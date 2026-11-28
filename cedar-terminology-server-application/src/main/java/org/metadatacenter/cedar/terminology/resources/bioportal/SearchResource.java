@@ -1,5 +1,8 @@
 package org.metadatacenter.cedar.terminology.resources.bioportal;
 
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_ACRONYM;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_TERM_IRI;
+
 import org.metadatacenter.terms.util.HTTPException;
 import org.metadatacenter.terms.util.OffsetPaging;
 import com.codahale.metrics.annotation.Timed;
@@ -38,6 +41,17 @@ import java.util.List;
 
 import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_EXACT_MATCH;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_MAX_DEPTH;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_Q;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_REQUIRE_DEFINITIONS;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SCOPE;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCES;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SUBTREE_ROOT_ID;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SUGGEST;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)
@@ -59,7 +73,7 @@ public class SearchResource extends AbstractTerminologyServerResource {
       + "A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Designer "
       + "searches it from the browser and holds no CEDAR credential to send.", tags = {"Classes", "Value sets", "Values"})
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "One page of matching classes, value sets and values", content = @Content(schema = @Schema(implementation = PagedSearchResults.class))),
+      @ApiResponse(responseCode = "200", description = "One page of matching classes, value sets and values" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedSearchResults.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
@@ -70,39 +84,36 @@ public class SearchResource extends AbstractTerminologyServerResource {
   @AnonymousAccess
   public Response search(
       @Parameter(description = "Search query. Example: melanoma.", required = true)
-      @QueryParam("q") @NotEmpty String q,
+      @QueryParam(QP_Q) @NotEmpty String q,
       @Parameter(description = "Comma-separated list of search scopes. Accepted values={all, classes, value_sets, values}. " +
           "Default: all.")
-      @QueryParam("scope") @DefaultValue("all") String scope,
+      @QueryParam(QP_SCOPE) @DefaultValue("all") String scope,
       @Parameter(description = "Comma-separated list of target ontologies and/or value sets. Example: " +
           "'ontologies=CEDARVS,NCIT'. By default, all BioPortal ontologies and value sets are considered. The value " +
           "of 'scope' overrides the list of sources specified using this parameter.")
-      @QueryParam("sources") String sources,
+      @QueryParam(QP_SOURCES) String sources,
       @Parameter(description = "Will perform a search specifically geared towards type-ahead suggestions. Default: false.")
-      @QueryParam("suggest") boolean suggest,
+      @QueryParam(QP_SUGGEST) boolean suggest,
       @Parameter(description = "Ontology for which the subtree search will be performed. Example: NCIT.")
-      @QueryParam("source") String source,
+      @QueryParam(QP_SOURCE_ACRONYM) String source,
       @Parameter(description = "Class identifier that limits the search to the branch rooted on that class. It must be URL " +
           "encoded. Example: http%3A%2F%2Fncicb.nci.nih.gov%2Fxml%2Fowl%2FEVS%2FThesaurus.owl%23C3224.")
-      @QueryParam("subtree_root_id") String subtreeRootId,
+      @QueryParam(QP_TERM_IRI) String subtreeRootId,
       @Parameter(description = "Subtree depth.")
-      @QueryParam("max_depth") @DefaultValue("1") int maxDepth,
-      @Parameter(description = "Page to be returned, counting from 1, for clients that page by number. Cannot be "
-          + "sent with limit or offset. Example: 7.")
-      @QueryParam("page") Integer page,
-      @Parameter(description = "Number of results per page, at most 1000. Example: 10.")
-      @QueryParam("page_size") int pageSize,
-      @Parameter(description = "Alias for the page size, accepted in either spelling.")
-      @QueryParam("pageSize") int pageSizeAlias,
-      @Parameter(description = "How many results to return, from 1 to 1000. Defaults to the configured page size.")
-      @QueryParam("limit") Integer limit,
-      @Parameter(description = "How many results to skip. Defaults to 0.")
-      @QueryParam("offset") Integer offset) throws CedarException {
+      @QueryParam(QP_MAX_DEPTH) @DefaultValue("1") int maxDepth,
+      @Parameter(description = LIMIT_DESCRIPTION)
+      @QueryParam(QP_LIMIT) Integer limit,
+      @Parameter(description = OFFSET_DESCRIPTION)
+      @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
 
     CedarRequestContext c = buildAnonymousRequestContext();
+    if (uriInfo.getQueryParameters().containsKey("source")
+        || uriInfo.getQueryParameters().containsKey("subtree_root_id")) {
+      return CedarResponse.badRequest().message("Use source_acronym and term_iri for subtree searches").build();
+    }
 
     try {
-      OffsetPaging.Request paging = pagingOf(page, pageSize, pageSizeAlias, limit, offset);
+      OffsetPaging.Request paging = pagingOf(limit, offset);
       // Review and clean scope
       List<String> scopeList = new ArrayList<>();
       List<String> referenceScopeList = Arrays
@@ -144,10 +155,10 @@ public class SearchResource extends AbstractTerminologyServerResource {
    */
   @GET
   @Timed
-  @Path("/property_search")
+  @Path("/property-search")
   @Operation(summary = "Property search", description = "Search for properties.", tags = {"Properties"})
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "One page of matching properties", content = @Content(schema = @Schema(implementation = PagedSearchResults.class))),
+      @ApiResponse(responseCode = "200", description = "One page of matching properties" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedSearchResults.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "401", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Unauthorized"),
       @ApiResponse(responseCode = "403", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Forbidden"),
@@ -156,32 +167,25 @@ public class SearchResource extends AbstractTerminologyServerResource {
   })
   public Response propertySearch(
       @Parameter(description = "Search query. Example: title.", required = true)
-      @QueryParam("q") @NotEmpty String q,
+      @QueryParam(QP_Q) @NotEmpty String q,
       @Parameter(description = "Comma-separated list of target ontologies. Example: 'ontologies=BIBFRAME'. By default, all " +
           "BioPortal ontologies and value sets are considered.")
-      @QueryParam("sources") String sources,
+      @QueryParam(QP_SOURCES) String sources,
       @Parameter(description = "Restricts results only to the exact matches of the query in the property id, label, or the " +
           "generated label (a label, auto-generated from the id). Default: false.")
-      @QueryParam("exact_match") boolean exactMatch,
+      @QueryParam(QP_EXACT_MATCH) boolean exactMatch,
       @Parameter(description = "Filter results only to those that include definitions.")
-      @QueryParam("require_definitions") boolean requireDefinitions,
-      @Parameter(description = "Page to be returned, counting from 1, for clients that page by number. Cannot be "
-          + "sent with limit or offset. Example: 7.")
-      @QueryParam("page") Integer page,
-      @Parameter(description = "Number of results per page, at most 1000. Example: 10.")
-      @QueryParam("page_size") int pageSize,
-      @Parameter(description = "Alias for the page size, accepted in either spelling.")
-      @QueryParam("pageSize") int pageSizeAlias,
-      @Parameter(description = "How many results to return, from 1 to 1000. Defaults to the configured page size.")
-      @QueryParam("limit") Integer limit,
-      @Parameter(description = "How many results to skip. Defaults to 0.")
-      @QueryParam("offset") Integer offset) throws CedarException {
+      @QueryParam(QP_REQUIRE_DEFINITIONS) boolean requireDefinitions,
+      @Parameter(description = LIMIT_DESCRIPTION)
+      @QueryParam(QP_LIMIT) Integer limit,
+      @Parameter(description = OFFSET_DESCRIPTION)
+      @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
 
     CedarRequestContext c = buildRequestContext();
     c.must(c.user()).be(LoggedIn);
 
     try {
-      OffsetPaging.Request paging = pagingOf(page, pageSize, pageSizeAlias, limit, offset);
+      OffsetPaging.Request paging = pagingOf(limit, offset);
       // Sources list
       List<String> sourcesList = new ArrayList<>();
       if (sources != null && sources.length() > 0) {

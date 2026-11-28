@@ -1,5 +1,7 @@
 package org.metadatacenter.cedar.terminology.resources.bioportal;
 
+import static org.metadatacenter.constant.CedarPathParameters.PP_ACRONYM;
+
 import org.metadatacenter.terms.util.HTTPException;
 import org.metadatacenter.terms.util.OffsetPaging;
 import com.codahale.metrics.annotation.Timed;
@@ -40,6 +42,11 @@ import java.util.List;
 import java.util.concurrent.ExecutionException;
 
 import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
+import static org.metadatacenter.constant.CedarPathParameters.PP_ID;
+import static org.metadatacenter.constant.CedarPathParameters.PP_ONTOLOGY;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_LANG;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)
@@ -53,7 +60,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
 
   @GET
   @Timed
-  @Path("ontologies/{ontology}/classes/{id}")
+  @Path("ontologies/{acronym}/classes/{id}")
   @Operation(summary = "Find class", description = "Find class (either regular or provisional) by ontology and class id.")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The class", content = @Content(schema = @Schema(implementation = OntologyClass.class))),
@@ -67,12 +74,12 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @Parameter(description = "Class identifier. Examples: http://data.bioontology.org/provisional_classes/" +
           "4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). " +
           "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).", required = true)
-      @PathParam("id") @Encoded String id,
+      @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
-      @PathParam("ontology") String ontology,
+      @PathParam(PP_ACRONYM) String ontology,
       @Parameter(description = "Optional BCP-47 language for the returned label (e.g. fr). Honored for "
           + "locally-served ontologies; ignored for BioPortal-proxied ones.")
-      @QueryParam("lang") String lang) throws
+      @QueryParam(QP_LANG) String lang) throws
       CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
@@ -88,10 +95,10 @@ public class ClassResource extends AbstractTerminologyServerResource {
 
   @GET
   @Timed
-  @Path("ontologies/{ontology}/classes")
+  @Path("ontologies/{acronym}/classes")
   @Operation(summary = "Get classes", description = "Get all classes from a specific ontology (including both regular and provisional classes).")
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "One page of the ontology's classes", content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
+      @ApiResponse(responseCode = "200", description = "One page of the ontology's classes" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "401", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Unauthorized"),
       @ApiResponse(responseCode = "403", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Forbidden"),
@@ -100,21 +107,14 @@ public class ClassResource extends AbstractTerminologyServerResource {
   })
   public Response findAllClassesForOntology(
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
-      @PathParam("ontology") String ontology,
-      @Parameter(description = "Page to be returned, counting from 1, for clients that page by number. Cannot be "
-          + "sent with limit or offset. Example: 7.")
-      @QueryParam("page") Integer page,
-      @Parameter(description = "Number of results per page, at most 1000. Example: 10.")
-      @QueryParam("pageSize") int pageSize,
-      @Parameter(description = "Alias for the page size, accepted in either spelling.")
-      @QueryParam("page_size") int pageSizeAlias,
-      @Parameter(description = "How many results to return, from 1 to 1000. Defaults to the configured page size.")
-      @QueryParam("limit") Integer limit,
-      @Parameter(description = "How many results to skip. Defaults to 0.")
-      @QueryParam("offset") Integer offset) throws CedarException {
+      @PathParam(PP_ACRONYM) String ontology,
+      @Parameter(description = LIMIT_DESCRIPTION)
+      @QueryParam(QP_LIMIT) Integer limit,
+      @Parameter(description = OFFSET_DESCRIPTION)
+      @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
-    OffsetPaging.Request paging = pagingOf(page, pageSize, pageSizeAlias, limit, offset);
+    OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<OntologyClass> classes =
           enveloped(OffsetPaging.fetch(paging, (p, s) ->
@@ -129,7 +129,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
 
   @GET
   @Timed
-  @Path("ontologies/{ontology}/classes/{id}/tree")
+  @Path("ontologies/{acronym}/classes/{id}/tree")
   @Operation(summary = "Get class tree", description = "Get class tree (only for regular classes).")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The paths from the ontology's roots down to the class", content = @Content(array = @ArraySchema(schema = @Schema(implementation = TreeNode.class)))),
@@ -141,9 +141,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
   })
   public Response findClassTree(
       @Parameter(description = "Class identifier. Example: http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224.", required = true)
-      @PathParam("id") @Encoded String id,
+      @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
-      @PathParam("ontology") String ontology) throws
+      @PathParam(PP_ACRONYM) String ontology) throws
       CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
@@ -162,10 +162,10 @@ public class ClassResource extends AbstractTerminologyServerResource {
 
   @GET
   @Timed
-  @Path("ontologies/{ontology}/classes/{id}/children")
+  @Path("ontologies/{acronym}/classes/{id}/children")
   @Operation(summary = "Get class children", description = "Get class children (only for regular classes).")
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "One page of the class's children", content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
+      @ApiResponse(responseCode = "200", description = "One page of the class's children" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "401", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Unauthorized"),
       @ApiResponse(responseCode = "403", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Forbidden"),
@@ -174,23 +174,16 @@ public class ClassResource extends AbstractTerminologyServerResource {
   })
   public Response findClassChildren(
       @Parameter(description = "Class identifier. Example: http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224.", required = true)
-      @PathParam("id") @Encoded String id,
+      @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
-      @PathParam("ontology") String ontology,
-      @Parameter(description = "Page to be returned, counting from 1, for clients that page by number. Cannot be "
-          + "sent with limit or offset. Example: 7.")
-      @QueryParam("page") Integer page,
-      @Parameter(description = "Number of results per page, at most 1000. Example: 10.")
-      @QueryParam("pageSize") int pageSize,
-      @Parameter(description = "Alias for the page size, accepted in either spelling.")
-      @QueryParam("page_size") int pageSizeAlias,
-      @Parameter(description = "How many results to return, from 1 to 1000. Defaults to the configured page size.")
-      @QueryParam("limit") Integer limit,
-      @Parameter(description = "How many results to skip. Defaults to 0.")
-      @QueryParam("offset") Integer offset) throws CedarException {
+      @PathParam(PP_ACRONYM) String ontology,
+      @Parameter(description = LIMIT_DESCRIPTION)
+      @QueryParam(QP_LIMIT) Integer limit,
+      @Parameter(description = OFFSET_DESCRIPTION)
+      @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
-    OffsetPaging.Request paging = pagingOf(page, pageSize, pageSizeAlias, limit, offset);
+    OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<OntologyClass> children = enveloped(OffsetPaging.fetch(paging, (p, s) ->
           terminologyService.getClassChildren(id, ontology, p,
@@ -206,12 +199,12 @@ public class ClassResource extends AbstractTerminologyServerResource {
 
   @GET
   @Timed
-  @Path("ontologies/{ontology}/classes/{id}/descendants")
+  @Path("ontologies/{acronym}/classes/{id}/descendants")
   @Operation(summary = "Get class descendants", description = "Get class descendants. <br /> <br />A credential is "
       + "optional. The route was opened to anonymous callers in 2019 for CEDAR's public metadata viewer, and it "
       + "has served them in every release since.")
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "One page of the class's descendants", content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
+      @ApiResponse(responseCode = "200", description = "One page of the class's descendants" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
@@ -224,23 +217,16 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @Parameter(description = "Class identifier. Examples: http://data.bioontology.org/provisional_classes/" +
           "4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). " +
           "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).", required = true)
-      @PathParam("id") @Encoded String id,
+      @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
-      @PathParam("ontology") String ontology,
-      @Parameter(description = "Page to be returned, counting from 1, for clients that page by number. Cannot be "
-          + "sent with limit or offset. Example: 7.")
-      @QueryParam("page") Integer page,
-      @Parameter(description = "Number of results per page, at most 1000. Example: 10.")
-      @QueryParam("pageSize") int pageSize,
-      @Parameter(description = "Alias for the page size, accepted in either spelling.")
-      @QueryParam("page_size") int pageSizeAlias,
-      @Parameter(description = "How many results to return, from 1 to 1000. Defaults to the configured page size.")
-      @QueryParam("limit") Integer limit,
-      @Parameter(description = "How many results to skip. Defaults to 0.")
-      @QueryParam("offset") Integer offset)
+      @PathParam(PP_ACRONYM) String ontology,
+      @Parameter(description = LIMIT_DESCRIPTION)
+      @QueryParam(QP_LIMIT) Integer limit,
+      @Parameter(description = OFFSET_DESCRIPTION)
+      @QueryParam(QP_OFFSET) Integer offset)
       throws CedarException {
     CedarRequestContext ctx = buildAnonymousRequestContext();
-    OffsetPaging.Request paging = pagingOf(page, pageSize, pageSizeAlias, limit, offset);
+    OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<OntologyClass> descendants = enveloped(OffsetPaging.fetch(paging, (p, s) ->
           terminologyService.getClassDescendants(id, ontology,
@@ -255,7 +241,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
 
   @GET
   @Timed
-  @Path("ontologies/{ontology}/classes/{id}/parents")
+  @Path("ontologies/{acronym}/classes/{id}/parents")
   @Operation(summary = "Get class parents", description = "Get class parents.")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The class's parents", content = @Content(array = @ArraySchema(schema = @Schema(implementation = OntologyClass.class)))),
@@ -267,9 +253,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
   })
   public Response findClassParents(
       @Parameter(description = "Class identifier. Example: http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224.", required = true)
-      @PathParam("id") @Encoded String id,
+      @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
-      @PathParam("ontology") String ontology)
+      @PathParam(PP_ACRONYM) String ontology)
       throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
@@ -288,7 +274,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @Path("classes/provisional")
   @Operation(summary = "Get provisional classes", description = "Get provisional classes (including provisional value sets and provisional values).")
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "One page of provisional classes", content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
+      @ApiResponse(responseCode = "200", description = "One page of provisional classes" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "401", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Unauthorized"),
       @ApiResponse(responseCode = "403", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Forbidden"),
@@ -296,20 +282,13 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
   public Response findAllProvisionalClasses(
-      @Parameter(description = "Page to be returned, counting from 1, for clients that page by number. Cannot be "
-          + "sent with limit or offset. Example: 7.")
-      @QueryParam("page") Integer page,
-      @Parameter(description = "Number of results per page, at most 1000. Example: 10.")
-      @QueryParam("pageSize") int pageSize,
-      @Parameter(description = "Alias for the page size, accepted in either spelling.")
-      @QueryParam("page_size") int pageSizeAlias,
-      @Parameter(description = "How many results to return, from 1 to 1000. Defaults to the configured page size.")
-      @QueryParam("limit") Integer limit,
-      @Parameter(description = "How many results to skip. Defaults to 0.")
-      @QueryParam("offset") Integer offset) throws CedarException {
+      @Parameter(description = LIMIT_DESCRIPTION)
+      @QueryParam(QP_LIMIT) Integer limit,
+      @Parameter(description = OFFSET_DESCRIPTION)
+      @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
-    OffsetPaging.Request paging = pagingOf(page, pageSize, pageSizeAlias, limit, offset);
+    OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<OntologyClass> classes = enveloped(OffsetPaging.fetch(paging, (p, s) ->
           terminologyService.findAllProvisionalClasses(null, p, s, apiKey)), paging);
@@ -326,11 +305,11 @@ public class ClassResource extends AbstractTerminologyServerResource {
 
   @GET
   @Timed
-  @Path("ontologies/{ontology}/classes/provisional")
+  @Path("ontologies/{acronym}/classes/provisional")
   @Operation(summary = "Get all provisional classes in a particular ontology", description = "Get all provisional classes in a particular ontology (including provisional value sets and " +
           "provisional values)")
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "One page of the ontology's provisional classes", content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
+      @ApiResponse(responseCode = "200", description = "One page of the ontology's provisional classes" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "401", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Unauthorized"),
       @ApiResponse(responseCode = "403", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Forbidden"),
@@ -339,21 +318,14 @@ public class ClassResource extends AbstractTerminologyServerResource {
   })
   public Response findAllProvisionalClassesForOntology(
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
-      @PathParam("ontology") String ontology,
-      @Parameter(description = "Page to be returned, counting from 1, for clients that page by number. Cannot be "
-          + "sent with limit or offset. Example: 7.")
-      @QueryParam("page") Integer page,
-      @Parameter(description = "Number of results per page, at most 1000. Example: 10.")
-      @QueryParam("pageSize") int pageSize,
-      @Parameter(description = "Alias for the page size, accepted in either spelling.")
-      @QueryParam("page_size") int pageSizeAlias,
-      @Parameter(description = "How many results to return, from 1 to 1000. Defaults to the configured page size.")
-      @QueryParam("limit") Integer limit,
-      @Parameter(description = "How many results to skip. Defaults to 0.")
-      @QueryParam("offset") Integer offset) throws CedarException {
+      @PathParam(PP_ACRONYM) String ontology,
+      @Parameter(description = LIMIT_DESCRIPTION)
+      @QueryParam(QP_LIMIT) Integer limit,
+      @Parameter(description = OFFSET_DESCRIPTION)
+      @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
-    OffsetPaging.Request paging = pagingOf(page, pageSize, pageSizeAlias, limit, offset);
+    OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<OntologyClass> classes =
           enveloped(OffsetPaging.fetch(paging, (p, s) ->

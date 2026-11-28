@@ -37,6 +37,10 @@ import java.util.List;
 import java.util.concurrent.ExecutionException;
 
 import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
+import static org.metadatacenter.constant.CedarPathParameters.PP_ID;
+import static org.metadatacenter.constant.CedarPathParameters.PP_VS_COLLECTION;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)
@@ -63,9 +67,9 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
   })
   public Response findValueSet(
       @Parameter(description = "Provisional value set short identifier. Example: af033050-b04b-0133-981f-005056010074", required = true)
-      @PathParam("id") @Encoded String id,
+      @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "Value set collection. Example: CEDARVS.", required = true)
-      @PathParam("vs_collection") String vsCollection)
+      @PathParam(PP_VS_COLLECTION) String vsCollection)
       throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
@@ -84,7 +88,7 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
   @Path("vs-collections/{vs_collection}/value-sets")
   @Operation(summary = "Get all value sets in a value set collection", description = "Get all value sets in a value set collection.")
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "One page of the collection's value sets", content = @Content(schema = @Schema(implementation = PagedValueSets.class))),
+      @ApiResponse(responseCode = "200", description = "One page of the collection's value sets" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedValueSets.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "401", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Unauthorized"),
       @ApiResponse(responseCode = "403", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Forbidden"),
@@ -93,21 +97,14 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
   })
   public Response findValueSetsByVsCollection(
       @Parameter(description = "Value set collection. Example: CEDARVS.", required = true)
-      @PathParam("vs_collection") String vsCollection,
-      @Parameter(description = "Page to be returned, counting from 1, for clients that page by number. Cannot be "
-          + "sent with limit or offset. Example: 7.")
-      @QueryParam("page") Integer page,
-      @Parameter(description = "Number of results per page, at most 1000. Example: 10.")
-      @QueryParam("pageSize") int pageSize,
-      @Parameter(description = "Alias for the page size, accepted in either spelling.")
-      @QueryParam("page_size") int pageSizeAlias,
-      @Parameter(description = "How many results to return, from 1 to 1000. Defaults to the configured page size.")
-      @QueryParam("limit") Integer limit,
-      @Parameter(description = "How many results to skip. Defaults to 0.")
-      @QueryParam("offset") Integer offset) throws CedarException {
+      @PathParam(PP_VS_COLLECTION) String vsCollection,
+      @Parameter(description = LIMIT_DESCRIPTION)
+      @QueryParam(QP_LIMIT) Integer limit,
+      @Parameter(description = OFFSET_DESCRIPTION)
+      @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
-    OffsetPaging.Request paging = pagingOf(page, pageSize, pageSizeAlias, limit, offset);
+    OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<ValueSet> valueSets =
           enveloped(OffsetPaging.fetch(paging, (p, s) ->
@@ -137,9 +134,9 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
   })
   public Response findValueSetByValue(
       @Parameter(description = "Value identifier. Example: 42f22880-b04b-0133-848f-005056010073", required = true)
-      @PathParam("id") @Encoded String id,
+      @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "Value set collection. Example: CEDARVS.", required = true)
-      @PathParam("vs_collection") String vsCollection) throws CedarException {
+      @PathParam(PP_VS_COLLECTION) String vsCollection) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
@@ -166,9 +163,9 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
   })
   public Response findValueSetTree(
       @Parameter(description = "Provisional value set short identifier. Example: af033050-b04b-0133-981f-005056010074", required = true)
-      @PathParam("id") @Encoded String id,
+      @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "Value set collection. Example: CEDARVS.", required = true)
-      @PathParam("vs_collection") String vsCollection)
+      @PathParam(PP_VS_COLLECTION) String vsCollection)
       throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);

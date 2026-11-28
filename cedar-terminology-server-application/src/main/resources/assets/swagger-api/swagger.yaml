@@ -2,7 +2,7 @@ openapi: 3.0.1
 info:
   description: CEDAR Terminology Server API
   title: CEDAR Terminology Server API
-  version: 2.9.37
+  version: 2.9.38
 paths:
   /:
     get:
@@ -23,27 +23,8 @@ paths:
         values).
       operationId: findAllProvisionalClasses
       parameters:
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -61,7 +42,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedOntologyClasses"
-          description: One page of provisional classes
+          description: "One page of provisional classes. The answer carries totalCount,\
+            \ request (the limit and offset served), currentOffset, and paging, which\
+            \ holds links to the first, previous, next and last pages."
         "400":
           content:
             application/json:
@@ -108,7 +91,7 @@ paths:
       parameters:
       - description: "Class/term IRI. Example: http://purl.obolibrary.org/obo/DOID_9351."
         in: query
-        name: uri
+        name: term_iri
         required: true
         schema:
           type: string
@@ -150,13 +133,11 @@ paths:
         \ and any user-supplied initial characters and returns conforming values.\
         \ <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format\
         \ are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json.\
-        \ <br /> <br />Note that in some cases, the server will need to sort the results\
-        \ obtained from BioPortal and the original pagination information will not\
-        \ be valid any more. In those situations, the values of some of the pagination\
-        \ fields returned as part of the results (e.g., pageCount, nextPage, etc.)\
-        \ cannot be computed consistently, and the server will assign a 'null' value\
-        \ to those fields. <br /> <br />A credential is optional. The route has served\
-        \ anonymous callers in every release since it was introduced in 2024."
+        \ <br /> <br />The results are paged by limit (1 to 500, default 100; a larger\
+        \ limit is refused with 400) and offset, sent in the body. A body with a page\
+        \ other than 1 is refused with 400. <br /> <br />A credential is optional.\
+        \ The route has served anonymous callers in every release since it was introduced\
+        \ in 2024."
       operationId: cedarIntegratedRetrieve
       requestBody:
         content:
@@ -174,7 +155,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegratedRetrieveResults"
-          description: A paginated list of search results
+          description: "One page of results. The answer carries totalCount, request\
+            \ (the limit and offset served) and currentOffset. A POST has no URL to\
+            \ link to, so the answer carries no paging links: ask for the next page\
+            \ by sending the next offset."
         "400":
           content:
             application/json:
@@ -213,10 +197,13 @@ paths:
         \ or a field's actions applied), it reads up to the first 1,000 results of\
         \ each source, reorders them as one list and pages that list exactly. A source\
         \ holding more is truncated, and the answer then carries countCapped: true,\
-        \ with totalCount counting what was read. <br /> <br />A credential is optional.\
-        \ The route serves anonymous callers because the CEDAR Embeddable Editor calls\
-        \ it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR\
-        \ credential to send."
+        \ with totalCount counting what was read. <br /> <br />The results are paged\
+        \ by limit (1 to 500, default 100; a larger limit is refused with 400) and\
+        \ offset, sent in the body. A body's page and pageSize are ignored when page\
+        \ is absent or 1, and a body with any other page is refused with 400. <br\
+        \ /> <br />A credential is optional. The route serves anonymous callers because\
+        \ the CEDAR Embeddable Editor calls it from the browser, often on pages hosted\
+        \ outside CEDAR, and holds no CEDAR credential to send."
       operationId: cedarIntegratedSearch
       parameters:
       - description: "Optional BCP-47 language for result labels (e.g. fr). Honored\
@@ -242,7 +229,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegratedSearchResults"
-          description: A paginated list of search results
+          description: "One page of results. The answer carries totalCount, request\
+            \ (the limit and offset served) and currentOffset. A POST has no URL to\
+            \ link to, so the answer carries no paging links: ask for the next page\
+            \ by sending the next offset."
         "400":
           content:
             application/json:
@@ -323,14 +313,14 @@ paths:
       summary: Find all ontologies
       tags:
       - Ontologies
-  /bioportal/ontologies/{id}:
+  /bioportal/ontologies/{acronym}:
     get:
       description: Find ontology by id.
       operationId: findOntology
       parameters:
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: id
+        name: acronym
         required: true
         schema:
           type: string
@@ -376,153 +366,7 @@ paths:
       summary: Find ontology by id
       tags:
       - Ontologies
-  /bioportal/ontologies/{id}/versions:
-    get:
-      description: "Versions of an ontology available in the local, version-pinned\
-        \ store, each with its content-hash id, self-declared version, release timestamp,\
-        \ effectiveDate (the release day, or ingest day when the source records no\
-        \ release), and whether it is the current one. Empty when the ontology is\
-        \ served from BioPortal (which has no equivalent)."
-      operationId: getVersions
-      parameters:
-      - description: "Ontology acronym. Examples: DOID, INCENTIVE."
-        in: path
-        name: id
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/OntologyVersion"
-          description: "The versions held locally, newest state marked latest"
-        "401":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CedarError"
-          description: Unauthorized
-        "500":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CedarError"
-          description: Internal server error
-      security:
-      - api_key: []
-      summary: List local versions of an ontology
-      tags:
-      - Ontologies
-  /bioportal/ontologies/{id}/versions/current:
-    get:
-      description: "The version triple {id (content hash), effectiveDate, declaredVersion}\
-        \ of the ontology's current (latest) local snapshot. This is the publish-time\
-        \ 'resolve current' capability: a publish pipeline calls it per value-constraint\
-        \ entry to freeze the entry against its ontology's current state. 404 when\
-        \ the ontology is not served locally (BioPortal has no content-hash triple\
-        \ to freeze)."
-      operationId: resolveCurrentVersion
-      parameters:
-      - description: "Ontology acronym. Examples: DOID, INCENTIVE."
-        in: path
-        name: id
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/VersionTriple"
-          description: The current version triple
-        "401":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CedarError"
-          description: Unauthorized
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CedarError"
-          description: Ontology not served locally
-        "500":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CedarError"
-          description: Internal server error
-      security:
-      - api_key: []
-      summary: Resolve the current version triple of an ontology
-      tags:
-      - Ontologies
-  /bioportal/ontologies/{id}/versions/diff:
-    get:
-      description: "The route compares two versions of an ontology in the local store,\
-        \ each given by version_id or tag. For concepts, hierarchy edges and typed\
-        \ relations, the response gives the count in each version and the number added\
-        \ and removed. It also counts the concepts whose preferred label, obsolescence\
-        \ or replacement changed and the concepts newly obsoleted, and it lists up\
-        \ to 25 each of the concepts added, removed and changed. The route returns\
-        \ 404 when the ontology or either version is not served locally."
-      operationId: diffVersions
-      parameters:
-      - description: Ontology acronym.
-        in: path
-        name: id
-        required: true
-        schema:
-          type: string
-      - description: Base version (version_id or tag).
-        in: query
-        name: from
-        required: true
-        schema:
-          type: string
-      - description: "Target version (version_id or tag, e.g. latest)."
-        in: query
-        name: to
-        required: true
-        schema:
-          type: string
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/VersionDiff"
-          description: The vocabulary diff between the two versions
-        "401":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CedarError"
-          description: Unauthorized
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CedarError"
-          description: Ontology or version not found locally
-        "500":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CedarError"
-          description: Internal server error
-      security:
-      - api_key: []
-      summary: Diff two local versions of an ontology
-      tags:
-      - Ontologies
-  /bioportal/ontologies/{ontology}/classes:
+  /bioportal/ontologies/{acronym}/classes:
     get:
       description: Get all classes from a specific ontology (including both regular
         and provisional classes).
@@ -530,31 +374,12 @@ paths:
       parameters:
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -572,7 +397,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedOntologyClasses"
-          description: One page of the ontology's classes
+          description: "One page of the ontology's classes. The answer carries totalCount,\
+            \ request (the limit and offset served), currentOffset, and paging, which\
+            \ holds links to the first, previous, next and last pages."
         "400":
           content:
             application/json:
@@ -608,7 +435,7 @@ paths:
       summary: Get classes
       tags:
       - Classes
-  /bioportal/ontologies/{ontology}/classes/provisional:
+  /bioportal/ontologies/{acronym}/classes/provisional:
     get:
       description: Get all provisional classes in a particular ontology (including
         provisional value sets and provisional values)
@@ -616,31 +443,12 @@ paths:
       parameters:
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -658,7 +466,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedOntologyClasses"
-          description: One page of the ontology's provisional classes
+          description: "One page of the ontology's provisional classes. The answer\
+            \ carries totalCount, request (the limit and offset served), currentOffset,\
+            \ and paging, which holds links to the first, previous, next and last\
+            \ pages."
         "400":
           content:
             application/json:
@@ -694,7 +505,7 @@ paths:
       summary: Get all provisional classes in a particular ontology
       tags:
       - Classes
-  /bioportal/ontologies/{ontology}/classes/roots:
+  /bioportal/ontologies/{acronym}/classes/roots:
     get:
       description: "Get root classes in a particular ontology. For the CEDARPC ontology,\
         \ all provisional classes in it will be returned."
@@ -702,7 +513,7 @@ paths:
       parameters:
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -751,7 +562,7 @@ paths:
       tags:
       - Classes
       - Ontologies
-  /bioportal/ontologies/{ontology}/classes/{id}:
+  /bioportal/ontologies/{acronym}/classes/{id}:
     get:
       description: Find class (either regular or provisional) by ontology and class
         id.
@@ -767,7 +578,7 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -819,7 +630,7 @@ paths:
       summary: Find class
       tags:
       - Classes
-  /bioportal/ontologies/{ontology}/classes/{id}/children:
+  /bioportal/ontologies/{acronym}/classes/{id}/children:
     get:
       description: Get class children (only for regular classes).
       operationId: findClassChildren
@@ -832,31 +643,12 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -874,7 +666,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedOntologyClasses"
-          description: One page of the class's children
+          description: "One page of the class's children. The answer carries totalCount,\
+            \ request (the limit and offset served), currentOffset, and paging, which\
+            \ holds links to the first, previous, next and last pages."
         "400":
           content:
             application/json:
@@ -910,7 +704,7 @@ paths:
       summary: Get class children
       tags:
       - Classes
-  /bioportal/ontologies/{ontology}/classes/{id}/descendants:
+  /bioportal/ontologies/{acronym}/classes/{id}/descendants:
     get:
       description: "Get class descendants. <br /> <br />A credential is optional.\
         \ The route was opened to anonymous callers in 2019 for CEDAR's public metadata\
@@ -927,31 +721,12 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -969,7 +744,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedOntologyClasses"
-          description: One page of the class's descendants
+          description: "One page of the class's descendants. The answer carries totalCount,\
+            \ request (the limit and offset served), currentOffset, and paging, which\
+            \ holds links to the first, previous, next and last pages."
         "400":
           content:
             application/json:
@@ -994,7 +771,7 @@ paths:
       summary: Get class descendants
       tags:
       - Classes
-  /bioportal/ontologies/{ontology}/classes/{id}/parents:
+  /bioportal/ontologies/{acronym}/classes/{id}/parents:
     get:
       description: Get class parents.
       operationId: findClassParents
@@ -1007,7 +784,7 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -1055,7 +832,7 @@ paths:
       summary: Get class parents
       tags:
       - Classes
-  /bioportal/ontologies/{ontology}/classes/{id}/tree:
+  /bioportal/ontologies/{acronym}/classes/{id}/tree:
     get:
       description: Get class tree (only for regular classes).
       operationId: findClassTree
@@ -1068,7 +845,7 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -1116,14 +893,14 @@ paths:
       summary: Get class tree
       tags:
       - Classes
-  /bioportal/ontologies/{ontology}/properties:
+  /bioportal/ontologies/{acronym}/properties:
     get:
       description: Get all properties from a specific ontology.
       operationId: findAllPropertiesForOntology
       parameters:
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -1171,14 +948,14 @@ paths:
       summary: Get properties
       tags:
       - Properties
-  /bioportal/ontologies/{ontology}/properties/roots:
+  /bioportal/ontologies/{acronym}/properties/roots:
     get:
       description: Get root properties in a particular ontology.
       operationId: findRootProperties
       parameters:
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -1227,7 +1004,7 @@ paths:
       tags:
       - Properties
       - Ontologies
-  /bioportal/ontologies/{ontology}/properties/{id}:
+  /bioportal/ontologies/{acronym}/properties/{id}:
     get:
       description: Find property by id.
       operationId: findProperty
@@ -1240,7 +1017,7 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -1286,7 +1063,7 @@ paths:
       summary: Find property
       tags:
       - Properties
-  /bioportal/ontologies/{ontology}/properties/{id}/children:
+  /bioportal/ontologies/{acronym}/properties/{id}/children:
     get:
       description: Get property children (only for regular classes).
       operationId: findPropertyChildren
@@ -1299,7 +1076,7 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -1347,7 +1124,7 @@ paths:
       summary: Get property children
       tags:
       - Properties
-  /bioportal/ontologies/{ontology}/properties/{id}/descendants:
+  /bioportal/ontologies/{acronym}/properties/{id}/descendants:
     get:
       description: Get property descendants.
       operationId: findPropertyDescendants
@@ -1360,7 +1137,7 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -1408,7 +1185,7 @@ paths:
       summary: Get property descendants
       tags:
       - Properties
-  /bioportal/ontologies/{ontology}/properties/{id}/parents:
+  /bioportal/ontologies/{acronym}/properties/{id}/parents:
     get:
       description: Get property parents.
       operationId: findPropertyParents
@@ -1421,7 +1198,7 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -1469,7 +1246,7 @@ paths:
       summary: Get property parents
       tags:
       - Properties
-  /bioportal/ontologies/{ontology}/properties/{id}/tree:
+  /bioportal/ontologies/{acronym}/properties/{id}/tree:
     get:
       description: Get property tree.
       operationId: findPropertyTree
@@ -1482,7 +1259,7 @@ paths:
           type: string
       - description: "BioPortal ontology identifier. Examples: NCIT, FMA, OBI."
         in: path
-        name: ontology
+        name: acronym
         required: true
         schema:
           type: string
@@ -1530,7 +1307,162 @@ paths:
       summary: Get property tree
       tags:
       - Properties
-  /bioportal/property_search:
+  /bioportal/ontologies/{acronym}/versions:
+    get:
+      description: "Versions of an ontology available in the local, version-pinned\
+        \ store, each with its content-hash id, self-declared version, release timestamp,\
+        \ effectiveDate (the release day, or ingest day when the source records no\
+        \ release), and whether it is the current one. Empty when the ontology is\
+        \ served from BioPortal (which has no equivalent)."
+      operationId: getVersions
+      parameters:
+      - description: "Ontology acronym. Examples: DOID, INCENTIVE."
+        in: path
+        name: acronym
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OntologyVersion"
+          description: "The versions held locally, newest state marked latest"
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Unauthorized
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Internal server error
+      security:
+      - api_key: []
+      summary: List local versions of an ontology
+      tags:
+      - Ontologies
+  /bioportal/ontologies/{acronym}/versions/current:
+    get:
+      description: "The version triple {id (content hash), effectiveDate, declaredVersion}\
+        \ of the ontology's current (latest) local snapshot. This is the publish-time\
+        \ 'resolve current' capability: a publish pipeline calls it per value-constraint\
+        \ entry to freeze the entry against its ontology's current state. 404 when\
+        \ the ontology is not served locally (BioPortal has no content-hash triple\
+        \ to freeze)."
+      operationId: resolveCurrentVersion
+      parameters:
+      - description: "Ontology acronym. Examples: DOID, INCENTIVE."
+        in: path
+        name: acronym
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionTriple"
+          description: The current version triple
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Unauthorized
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Ontology not served locally
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Internal server error
+      security:
+      - api_key: []
+      summary: Resolve the current version triple of an ontology
+      tags:
+      - Ontologies
+  /bioportal/ontologies/{acronym}/versions/diff:
+    get:
+      description: "The route compares two versions of an ontology in the local store,\
+        \ each given by version_id or tag. For concepts, hierarchy edges and typed\
+        \ relations, the response gives the count in each version and the number added\
+        \ and removed. It also counts the concepts whose preferred label, obsolescence\
+        \ or replacement changed and the concepts newly obsoleted, and it lists up\
+        \ to 25 each of the concepts added, removed and changed. The route returns\
+        \ 404 when the ontology or either version is not served locally, and 400 when\
+        \ from_version or to_version is missing or the request sends from or to, which\
+        \ they replaced."
+      operationId: diffVersions
+      parameters:
+      - description: Ontology acronym.
+        in: path
+        name: acronym
+        required: true
+        schema:
+          type: string
+      - description: Base version (version_id or tag).
+        in: query
+        name: from_version
+        required: true
+        schema:
+          type: string
+      - description: "Target version (version_id or tag, e.g. latest)."
+        in: query
+        name: to_version
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionDiff"
+          description: The vocabulary diff between the two versions
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: "A version is missing, or the request sent from or to, which\
+            \ from_version and to_version replaced"
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Unauthorized
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Ontology or version not found locally
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Internal server error
+      security:
+      - api_key: []
+      summary: Diff two local versions of an ontology
+      tags:
+      - Ontologies
+  /bioportal/property-search:
     get:
       description: Search for properties.
       operationId: propertySearch
@@ -1561,27 +1493,8 @@ paths:
         name: require_definitions
         schema:
           type: boolean
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -1599,7 +1512,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedSearchResults"
-          description: One page of matching properties
+          description: "One page of matching properties. The answer carries totalCount,\
+            \ request (the limit and offset served), currentOffset, and paging, which\
+            \ holds links to the first, previous, next and last pages."
         "400":
           content:
             application/json:
@@ -1729,13 +1644,13 @@ paths:
       - description: "Ontology for which the subtree search will be performed. Example:\
           \ NCIT."
         in: query
-        name: source
+        name: source_acronym
         schema:
           type: string
       - description: "Class identifier that limits the search to the branch rooted\
           \ on that class. It must be URL encoded. Example: http%3A%2F%2Fncicb.nci.nih.gov%2Fxml%2Fowl%2FEVS%2FThesaurus.owl%23C3224."
         in: query
-        name: subtree_root_id
+        name: term_iri
         schema:
           type: string
       - description: Subtree depth.
@@ -1745,27 +1660,8 @@ paths:
           type: integer
           format: int32
           default: 1
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -1783,7 +1679,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedSearchResults"
-          description: "One page of matching classes, value sets and values"
+          description: "One page of matching classes, value sets and values. The answer\
+            \ carries totalCount, request (the limit and offset served), currentOffset,\
+            \ and paging, which holds links to the first, previous, next and last\
+            \ pages."
         "400":
           content:
             application/json:
@@ -1821,7 +1720,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/VerificationRequest"
+              $ref: "#/components/schemas/TermVerificationRequest"
         required: true
       responses:
         "200":
@@ -1998,27 +1897,8 @@ paths:
         required: true
         schema:
           type: string
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -2036,7 +1916,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedValueSets"
-          description: One page of the collection's value sets
+          description: "One page of the collection's value sets. The answer carries\
+            \ totalCount, request (the limit and offset served), currentOffset, and\
+            \ paging, which holds links to the first, previous, next and last pages."
         "400":
           content:
             application/json:
@@ -2190,7 +2072,7 @@ paths:
       summary: Get value set tree
       tags:
       - Value sets
-  /bioportal/vs-collections/{vs_collection}/value-sets/{vs}/values:
+  /bioportal/vs-collections/{vs_collection}/value-sets/{id}/values:
     get:
       description: Find all values in a value set (either regular or provisional).
       operationId: findValuesByValueSet
@@ -2203,31 +2085,12 @@ paths:
           type: string
       - description: "Value set identifier. Example: http://www.semanticweb.org/jgraybeal/ontologies/2015/7/cedarvaluesets#Study_File_Type"
         in: path
-        name: vs
+        name: id
         required: true
         schema:
           type: string
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -2245,7 +2108,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedValues"
-          description: One page of the value set's values
+          description: "One page of the value set's values. The answer carries totalCount,\
+            \ request (the limit and offset served), currentOffset, and paging, which\
+            \ holds links to the first, previous, next and last pages."
         "400":
           content:
             application/json:
@@ -2357,27 +2222,8 @@ paths:
         required: true
         schema:
           type: string
-      - description: "Page to be returned, counting from 1, for clients that page\
-          \ by number. Cannot be sent with limit or offset. Example: 7."
-        in: query
-        name: page
-        schema:
-          type: integer
-          format: int32
-      - description: "Number of results per page, at most 1000. Example: 10."
-        in: query
-        name: pageSize
-        schema:
-          type: integer
-          format: int32
-      - description: "Alias for the page size, accepted in either spelling."
-        in: query
-        name: page_size
-        schema:
-          type: integer
-          format: int32
-      - description: "How many results to return, from 1 to 1000. Defaults to the\
-          \ configured page size."
+      - description: "How many results to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -2395,8 +2241,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PagedValues"
-          description: One page of the values in the value set the given value belongs
-            to
+          description: "One page of the values in the value set the given value belongs\
+            \ to. The answer carries totalCount, request (the limit and offset served),\
+            \ currentOffset, and paging, which holds links to the first, previous,\
+            \ next and last pages."
         "400":
           content:
             application/json:
@@ -2750,15 +2598,15 @@ paths:
       operationId: find
       parameters:
       - in: query
-        name: sourceAcronym
+        name: source_acronym
         schema:
           type: string
       - in: query
-        name: versionId
+        name: version_id
         schema:
           type: string
       - in: query
-        name: propertyIri
+        name: property_iri
         schema:
           type: string
       - in: query
@@ -2810,18 +2658,23 @@ paths:
       summary: Find a property at an ontology version
   /properties/hierarchy:
     get:
+      description: "Paged by limit and offset. Nothing counts the properties, so countCapped\
+        \ is always true and totalCount is a lower bound: everything up to this page,\
+        \ and one more when the page came back full. The answer carries request, currentOffset\
+        \ and paging, whose links lead to the first, previous and next pages and leave\
+        \ out the last."
       operationId: hierarchy
       parameters:
       - in: query
-        name: sourceAcronym
+        name: source_acronym
         schema:
           type: string
       - in: query
-        name: versionId
+        name: version_id
         schema:
           type: string
       - in: query
-        name: propertyIri
+        name: property_iri
         schema:
           type: string
       - in: query
@@ -2835,7 +2688,8 @@ paths:
           type: integer
           format: int32
           default: 0
-      - description: "How many children to return, from 1 to 200. Defaults to 50."
+      - description: "How many children to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -2854,9 +2708,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/CedarError"
           description: "sourceAcronym, propertyIri or kind is missing, kind is unknown,\
-            \ limit is outside 1 to 200, or offset is negative. The message names\
-            \ the problem. A limit or offset that is not a 32-bit integer is refused\
-            \ with a message that identifies the parameter and says what form it takes."
+            \ limit is outside 1 to 500, offset is negative, or the request carries\
+            \ page, pageSize or page_size. The message names the problem. A limit\
+            \ or offset that is not a 32-bit integer is refused with a message that\
+            \ identifies the parameter and says what form it takes."
         "404":
           content:
             application/json:
@@ -2888,14 +2743,19 @@ paths:
       summary: Property ancestors and paged children at an ontology version
   /properties/roots:
     get:
+      description: "Paged by limit and offset. Nothing counts the properties, so countCapped\
+        \ is always true and totalCount is a lower bound: everything up to this page,\
+        \ and one more when the page came back full. The answer carries request, currentOffset\
+        \ and paging, whose links lead to the first, previous and next pages and leave\
+        \ out the last."
       operationId: roots
       parameters:
       - in: query
-        name: sourceAcronym
+        name: source_acronym
         schema:
           type: string
       - in: query
-        name: versionId
+        name: version_id
         schema:
           type: string
       - in: query
@@ -2909,7 +2769,8 @@ paths:
           type: integer
           format: int32
           default: 0
-      - description: "How many roots to return, from 1 to 200. Defaults to 50."
+      - description: "How many roots to return, from 1 to 500. Defaults to 100. A\
+          \ larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -2928,9 +2789,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/CedarError"
           description: "sourceAcronym or kind is missing, kind is unknown, limit is\
-            \ outside 1 to 200, or offset is negative. The message names the problem.\
-            \ A limit or offset that is not a 32-bit integer is refused with a message\
-            \ that identifies the parameter and says what form it takes."
+            \ outside 1 to 500, offset is negative, or the request carries page, pageSize\
+            \ or page_size. The message names the problem. A limit or offset that\
+            \ is not a 32-bit integer is refused with a message that identifies the\
+            \ parameter and says what form it takes."
         "404":
           content:
             application/json:
@@ -2961,6 +2823,10 @@ paths:
       summary: Paged root properties at an ontology version
   /properties/search:
     post:
+      description: "Paged by limit (1 to 500, default 100) and offset. The answer\
+        \ carries totalCount, request and currentOffset. A POST has no URL to link\
+        \ to, so the answer carries no paging links: ask for the next page by sending\
+        \ the next offset."
       operationId: search
       requestBody:
         content:
@@ -2981,10 +2847,10 @@ paths:
                 $ref: "#/components/schemas/CedarError"
           description: "The body is missing or is not JSON (malformedJsonRequestBody),\
             \ or the search is refused: the query is empty, longer than 500 characters\
-            \ or holds no letter or number, a kind is unknown, the paging is out of\
-            \ range or mixes limit and offset with page and pageSize, more than 20\
-            \ sources are named, or a source names no sourceAcronym. The message names\
-            \ the problem."
+            \ or holds no letter or number, a kind is unknown, the limit or offset\
+            \ is out of range, the body sends a page other than 1, more than 20 sources\
+            \ are named, or a source names no sourceAcronym. The message names the\
+            \ problem."
         "404":
           content:
             application/json:
@@ -3025,7 +2891,7 @@ paths:
       operationId: versions
       parameters:
       - in: query
-        name: sourceAcronym
+        name: source_acronym
         schema:
           type: string
       responses:
@@ -3111,7 +2977,12 @@ paths:
         \ one, across the constraint types a controlled-term field can carry: ontology,\
         \ branch, class and valueSet. Returns per-type counts and each type's first\
         \ page, and describes every source it searched — the version that answered,\
-        \ and whether a constraint on it can be pinned."
+        \ and whether a constraint on it can be pinned. Each type's block is paged\
+        \ by limit (1 to 500, default 100; a larger limit is refused with 400) and\
+        \ offset, and carries totalCount, countCapped, request and currentOffset.\
+        \ A POST has no URL to link to, so a block carries no paging links: ask for\
+        \ the next page by sending the next offset. A body with a page other than\
+        \ 1 is refused with 400."
       operationId: versionAwareSearch
       requestBody:
         content:
@@ -3154,22 +3025,23 @@ paths:
         \ because a hierarchy belongs to a release and a term's parent can move between\
         \ two of them. With versionId, the release is that one. Without it, the release\
         \ is the one an unpinned search of the source reads. Children are alphabetical\
-        \ and capped; offset asks for the next page of them. With type=valueSet, the\
-        \ term is a value set and the children are its values. The source must be\
-        \ a value-set collection, and a release holds the value set only where values\
-        \ hang below it."
+        \ and paged by limit and offset; the answer carries totalCount, request, currentOffset\
+        \ and paging, which holds links to the first, previous, next and last pages\
+        \ of children. With type=valueSet, the term is a value set and the children\
+        \ are its values. The source must be a value-set collection, and a release\
+        \ holds the value set only where values hang below it."
       operationId: versionAwareSearchHierarchy
       parameters:
       - in: query
-        name: sourceAcronym
+        name: source_acronym
         schema:
           type: string
       - in: query
-        name: termIri
+        name: term_iri
         schema:
           type: string
       - in: query
-        name: versionId
+        name: version_id
         schema:
           type: string
       - description: How many children to skip. Defaults to 0.
@@ -3179,7 +3051,8 @@ paths:
           type: integer
           format: int32
           default: 0
-      - description: "How many children to return, from 1 to 500. Defaults to 50."
+      - description: "How many children to return, from 1 to 500. Defaults to 100.\
+          \ A larger limit is refused with 400."
         in: query
         name: limit
         schema:
@@ -3883,21 +3756,24 @@ components:
         limit:
           type: integer
           format: int32
-          description: "How many results to return, from 1 to 1000. Sent instead of\
-            \ page and pageSize."
+          description: "How many results to return, from 1 to 500. Defaults to 100.\
+            \ A larger limit is refused with 400."
         offset:
           type: integer
           format: int32
-          description: How many results to skip. Sent instead of page and pageSize.
+          description: "How many results to skip. Defaults to 0. The answer carries\
+            \ no paging links: ask for the next page by sending the next offset."
         page:
           type: integer
           format: int32
-          description: "Page to be returned, counting from 1. Cannot be sent with\
-            \ limit or offset. Example: 7."
+          deprecated: true
+          description: "Withdrawn. Accepted only as 1, which is ignored; any other\
+            \ value is refused with 400. Send limit and offset instead."
         pageSize:
           type: integer
           format: int32
-          description: "Number of results per page, at most 1000. Example: 10."
+          deprecated: true
+          description: Withdrawn and ignored. Send limit instead.
         valueConstraints:
           $ref: "#/components/schemas/IntegratedRetrieveValueConstraints"
       required:
@@ -3937,7 +3813,7 @@ components:
       - type
     IntegratedRetrieveResults:
       type: object
-      description: A paginated list of integrated-retrieve results.
+      description: One page of integrated-retrieve results.
       properties:
         collection:
           type: array
@@ -3952,26 +3828,6 @@ components:
           type: integer
           format: int64
           description: The offset of the first result on this page.
-        nextPage:
-          type: integer
-          format: int32
-          description: Next page.
-        page:
-          type: integer
-          format: int32
-          description: Current page.
-        pageCount:
-          type: integer
-          format: int32
-          description: Total number of pages.
-        pageSize:
-          type: integer
-          format: int32
-          description: Number of results per page.
-        prevPage:
-          type: integer
-          format: int32
-          description: Previous page.
         request:
           $ref: "#/components/schemas/TerminologyPageRequest"
         totalCount:
@@ -3980,11 +3836,6 @@ components:
           description: Total number of results.
       required:
       - collection
-      - nextPage
-      - page
-      - pageCount
-      - pageSize
-      - prevPage
       - totalCount
     IntegratedRetrieveValueConstraints:
       type: object
@@ -4140,21 +3991,24 @@ components:
         limit:
           type: integer
           format: int32
-          description: "How many results to return, from 1 to 1000. Sent instead of\
-            \ page and pageSize."
+          description: "How many results to return, from 1 to 500. Defaults to 100.\
+            \ A larger limit is refused with 400."
         offset:
           type: integer
           format: int32
-          description: How many results to skip. Sent instead of page and pageSize.
+          description: "How many results to skip. Defaults to 0. The answer carries\
+            \ no paging links: ask for the next page by sending the next offset."
         page:
           type: integer
           format: int32
-          description: "Page to be returned, counting from 1. Cannot be sent with\
-            \ limit or offset. Example: 7."
+          deprecated: true
+          description: "Withdrawn. Accepted only as 1, which is ignored; any other\
+            \ value is refused with 400. Send limit and offset instead."
         pageSize:
           type: integer
           format: int32
-          description: "Number of results per page, at most 1000. Example: 10."
+          deprecated: true
+          description: Withdrawn and ignored. Send limit instead.
         parameterObject:
           $ref: "#/components/schemas/IntegratedSearchParameterObject"
       required:
@@ -4194,7 +4048,7 @@ components:
       - type
     IntegratedSearchResults:
       type: object
-      description: A paginated list of integrated-search results.
+      description: One page of integrated-search results.
       properties:
         collection:
           type: array
@@ -4210,26 +4064,6 @@ components:
           type: integer
           format: int64
           description: The offset of the first result on this page.
-        nextPage:
-          type: integer
-          format: int32
-          description: Next page.
-        page:
-          type: integer
-          format: int32
-          description: Current page.
-        pageCount:
-          type: integer
-          format: int32
-          description: Total number of pages.
-        pageSize:
-          type: integer
-          format: int32
-          description: Number of results per page.
-        prevPage:
-          type: integer
-          format: int32
-          description: Previous page.
         request:
           $ref: "#/components/schemas/TerminologyPageRequest"
         totalCount:
@@ -4238,11 +4072,6 @@ components:
           description: Total number of results.
       required:
       - collection
-      - nextPage
-      - page
-      - pageCount
-      - pageSize
-      - prevPage
       - totalCount
     IntegratedSearchValueConstraints:
       type: object
@@ -4485,25 +4314,10 @@ components:
         currentOffset:
           type: integer
           format: int64
-        nextPage:
-          type: integer
-          format: int32
-        page:
-          type: integer
-          format: int32
-        pageCount:
-          type: integer
-          format: int32
-        pageSize:
-          type: integer
-          format: int32
         paging:
           type: object
           additionalProperties:
             type: string
-        prevPage:
-          type: integer
-          format: int32
         request:
           $ref: "#/components/schemas/PageRequest"
         totalCount:
@@ -4522,25 +4336,10 @@ components:
         currentOffset:
           type: integer
           format: int64
-        nextPage:
-          type: integer
-          format: int32
-        page:
-          type: integer
-          format: int32
-        pageCount:
-          type: integer
-          format: int32
-        pageSize:
-          type: integer
-          format: int32
         paging:
           type: object
           additionalProperties:
             type: string
-        prevPage:
-          type: integer
-          format: int32
         request:
           $ref: "#/components/schemas/PageRequest"
         totalCount:
@@ -4559,25 +4358,10 @@ components:
         currentOffset:
           type: integer
           format: int64
-        nextPage:
-          type: integer
-          format: int32
-        page:
-          type: integer
-          format: int32
-        pageCount:
-          type: integer
-          format: int32
-        pageSize:
-          type: integer
-          format: int32
         paging:
           type: object
           additionalProperties:
             type: string
-        prevPage:
-          type: integer
-          format: int32
         request:
           $ref: "#/components/schemas/PageRequest"
         totalCount:
@@ -4596,25 +4380,10 @@ components:
         currentOffset:
           type: integer
           format: int64
-        nextPage:
-          type: integer
-          format: int32
-        page:
-          type: integer
-          format: int32
-        pageCount:
-          type: integer
-          format: int32
-        pageSize:
-          type: integer
-          format: int32
         paging:
           type: object
           additionalProperties:
             type: string
-        prevPage:
-          type: integer
-          format: int32
         request:
           $ref: "#/components/schemas/PageRequest"
         totalCount:
@@ -4682,15 +4451,25 @@ components:
         limit:
           type: integer
           format: int32
+          description: "How many properties to return, from 1 to 500. Defaults to\
+            \ 100; a larger limit is refused with 400."
         offset:
           type: integer
           format: int32
+          description: "How many properties to skip. Defaults to 0. A page must end\
+            \ within the first 20,000 properties. The response carries no paging links:\
+            \ ask for the next page by sending the offset."
         page:
           type: integer
           format: int32
+          deprecated: true
+          description: "Withdrawn. Accepted only as 1, which is ignored; any other\
+            \ value is refused with 400. Send limit and offset instead."
         pageSize:
           type: integer
           format: int32
+          deprecated: true
+          description: Withdrawn and ignored. Send limit instead.
         query:
           type: string
         sources:
@@ -4715,17 +4494,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Hit"
-        page:
-          type: integer
-          format: int32
-        pageSize:
-          type: integer
-          format: int32
         request:
           $ref: "#/components/schemas/PageRequest"
-        total:
-          type: integer
-          format: int64
         totalCount:
           type: integer
           format: int64
@@ -4768,17 +4538,26 @@ components:
         limit:
           type: integer
           format: int32
+          description: "How many results a block returns, from 1 to 500. Defaults\
+            \ to 100; a larger limit is refused with 400."
         offset:
           type: integer
           format: int32
+          description: "How many results a block skips. Defaults to 0. The response\
+            \ carries no paging links: ask for the next page by sending the offset."
         ontologyOrder:
           type: string
         page:
           type: integer
           format: int32
+          deprecated: true
+          description: "Withdrawn. Accepted only as 1, which is ignored; any other\
+            \ value is refused with 400. Send limit and offset instead."
         pageSize:
           type: integer
           format: int32
+          deprecated: true
+          description: Withdrawn and ignored. Send limit instead.
         query:
           type: string
         sources:
@@ -4908,10 +4687,19 @@ components:
           type: string
         status:
           type: string
+    TermVerificationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        termIri:
+          type: string
+        valueConstraints:
+          $ref: "#/components/schemas/ValueConstraints"
     TerminologyPageRequest:
       type: object
-      description: "The page that was asked for, as a limit and an offset, after defaults\
-        \ were applied."
+      description: "The page that was served, as a limit and an offset, after defaults\
+        \ were applied. The answer carries no paging links: ask for the next page\
+        \ by sending the next offset."
       properties:
         limit:
           type: integer
@@ -4959,12 +4747,6 @@ components:
           format: int32
         distinctLabelCountCapped:
           type: boolean
-        page:
-          type: integer
-          format: int32
-        pageSize:
-          type: integer
-          format: int32
         request:
           $ref: "#/components/schemas/PageRequest"
         totalCount:
@@ -5172,13 +4954,6 @@ components:
       required:
       - uri
       - vsCollection
-    VerificationRequest:
-      type: object
-      properties:
-        iri:
-          type: string
-        valueConstraints:
-          $ref: "#/components/schemas/ValueConstraints"
     Version:
       type: object
       properties:

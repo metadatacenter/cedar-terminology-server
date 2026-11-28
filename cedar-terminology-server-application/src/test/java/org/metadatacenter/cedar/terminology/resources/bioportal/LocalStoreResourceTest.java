@@ -282,7 +282,7 @@ public class LocalStoreResourceTest {
     // A class-valued constraint names a term IRI but not its ontology. The IRI's namespace is mapped
     // back to LOCALTEST, whose current triple (v2) is returned — the freeze-on-publish path for a
     // class constraint. This is the only endpoint that resolves an ontology from a bare term IRI.
-    String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/classes/version-current?uri="
+    String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/classes/version-current?term_iri="
         + URLEncoder.encode(BASE + "melanoma", StandardCharsets.UTF_8);
     Response response = clientBuilder.build().target(url).request()
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
@@ -300,7 +300,7 @@ public class LocalStoreResourceTest {
   public void classCurrentVersionIs404ForAnUnservedNamespace() {
     // A term whose namespace maps to no locally served ontology cannot be pinned — 404, so a class
     // constraint pointing outside the local store is left unpinned rather than mis-resolved.
-    String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/classes/version-current?uri="
+    String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/classes/version-current?term_iri="
         + URLEncoder.encode("http://elsewhere.example/nope", StandardCharsets.UTF_8);
     Response response = clientBuilder.build().target(url).request()
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
@@ -330,7 +330,7 @@ public class LocalStoreResourceTest {
 
   @Test
   public void versionDiffServedFromLocalStore() {
-    String url = childrenUrlBase + "/" + ONT + "/versions/diff?from=v1&to=v2";
+    String url = childrenUrlBase + "/" + ONT + "/versions/diff?from_version=v1&to_version=v2";
     Response response = clientBuilder.build().target(url).request()
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
 
@@ -350,11 +350,37 @@ public class LocalStoreResourceTest {
 
   @Test
   public void versionDiffForUnknownVersionIs404() {
-    String url = childrenUrlBase + "/" + ONT + "/versions/diff?from=v1&to=nope";
+    String url = childrenUrlBase + "/" + ONT + "/versions/diff?from_version=v1&to_version=nope";
     Response response = clientBuilder.build().target(url).request()
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
     response.close();
     Assertions.assertEquals(Status.NOT_FOUND.getStatusCode(), response.getStatus());
+  }
+
+  /**
+   * from and to became from_version and to_version. A request that still sends an old name is refused
+   * rather than answered as though it had sent no version, and so is one that leaves a version out.
+   * Each refusal names the parameter at fault.
+   */
+  @Test
+  public void versionDiffRefusesTheOldNamesAndAMissingVersion() throws Exception {
+    Map<String, Set<String>> refusals = Map.of(
+        "from=v1&to=v2", Set.of("from"),
+        "from_version=v1&to_version=v2&to=v2", Set.of("to"),
+        "to_version=v2", Set.of("from_version"),
+        "from_version=v1", Set.of("to_version"));
+    for (var refusal : refusals.entrySet()) {
+      String url = childrenUrlBase + "/" + ONT + "/versions/diff?" + refusal.getKey();
+      Response response = clientBuilder.build().target(url).request()
+          .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
+      String body = response.readEntity(String.class);
+      response.close();
+      Assertions.assertEquals(Status.BAD_REQUEST.getStatusCode(), response.getStatus(), refusal.getKey() + ": " + body);
+      Set<String> named = new java.util.HashSet<>();
+      new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).path("parameters").fieldNames()
+          .forEachRemaining(named::add);
+      Assertions.assertEquals(refusal.getValue(), named, refusal.getKey() + ": " + body);
+    }
   }
 
   /**
@@ -462,7 +488,7 @@ public class LocalStoreResourceTest {
         "{\"query\":\"disease\",\"sources\":[{\"sourceAcronym\":\"LOCALTEST\",\"versionId\":\"v2\"}]}"))) {
       Assertions.assertEquals(200, response.getStatus());
       JsonNode json = response.readEntity(JsonNode.class);
-      Assertions.assertEquals(1, json.get("total").asInt());
+      Assertions.assertEquals(1, json.get("totalCount").asInt());
       Assertions.assertEquals("v2", json.get("items").get(0).get("versionId").asText());
     }
     try (Response response = clientBuilder.build().target(root + "/hierarchy")
@@ -496,16 +522,12 @@ public class LocalStoreResourceTest {
   }
 
   /**
-   * A property hierarchy or roots page holds at most the store's 200, and the route refuses a larger
+   * A property hierarchy or roots page holds at most the store's 500, and the route refuses a larger
    * limit itself, with a message naming the range.
-   *
-   * <p>The routes accepted a limit up to 500 while the store refused any page over 200. A limit from
-   * 201 to 500 passed the route and was refused by the store, whose message spoke of an invalid page
-   * and did not mention the limit.
    */
   @org.junit.jupiter.params.ParameterizedTest(name = "{0} with limit {1}")
-  @org.junit.jupiter.params.provider.CsvSource({"hierarchy,200,200", "hierarchy,201,400", "hierarchy,500,400",
-      "roots,200,200", "roots,201,400", "roots,500,400"})
+  @org.junit.jupiter.params.provider.CsvSource({"hierarchy,500,200", "hierarchy,501,400",
+      "roots,500,200", "roots,501,400"})
   public void aPropertyPageIsBoundedByTheStorePageSize(String route, int limit, int status) {
     jakarta.ws.rs.client.WebTarget target = clientBuilder.build()
         .target("http://localhost:" + RULE.getLocalPort() + "/properties/" + route)
@@ -522,9 +544,67 @@ public class LocalStoreResourceTest {
         Assertions.assertEquals(1, (route.equals("hierarchy") ? body.path("children") : body.path("items")).size(),
             body.toString());
       } else {
-        Assertions.assertEquals("limit must be 1–200 and offset must not be negative", body.path("message").asText(),
+        Assertions.assertEquals("limit must be 1–500 and offset must not be negative", body.path("message").asText(),
             body.toString());
       }
+    }
+  }
+
+  /** A property hierarchy or roots request carrying a page-number parameter is refused. */
+  @org.junit.jupiter.params.ParameterizedTest(name = "{0} with {1}")
+  @org.junit.jupiter.params.provider.CsvSource({"hierarchy,page", "hierarchy,pageSize", "hierarchy,page_size",
+      "roots,page", "roots,pageSize", "roots,page_size"})
+  public void aPropertyPageRefusesAPageNumber(String route, String parameter) {
+    jakarta.ws.rs.client.WebTarget target = clientBuilder.build()
+        .target("http://localhost:" + RULE.getLocalPort() + "/properties/" + route)
+        .queryParam("sourceAcronym", ONT).queryParam("versionId", "v2").queryParam("kind", "object")
+        .queryParam(parameter, 1);
+    if (route.equals("hierarchy")) {
+      target = target.queryParam("propertyIri", BASE + "relatedTo");
+    }
+    try (Response response = target.request().get()) {
+      JsonNode body = response.readEntity(JsonNode.class);
+      Assertions.assertEquals(400, response.getStatus(), body.toString());
+      String message = body.path("message").asText();
+      Assertions.assertTrue(message.contains("limit") && message.contains("offset"), message);
+    }
+  }
+
+  /**
+   * A property search defaults to 100, serves 500 and refuses 501, ignores a body's page 1 with its
+   * page size, refuses any other page, and answers without the page-number fields.
+   */
+  @Test
+  public void aPropertySearchPagesByLimitAndOffsetAlone() {
+    String url = "http://localhost:" + RULE.getLocalPort() + "/properties/search";
+    String body = "{\"query\":\"disease\",\"sources\":[{\"sourceAcronym\":\"LOCALTEST\",\"versionId\":\"v2\"}]";
+    java.util.function.Function<String, Response> post =
+        extra -> clientBuilder.build().target(url).request().post(Entity.json(body + extra + "}"));
+    try (Response response = post.apply("")) {
+      JsonNode json = response.readEntity(JsonNode.class);
+      Assertions.assertEquals(200, response.getStatus(), json.toString());
+      Assertions.assertEquals(100, json.path("request").path("limit").asInt(), json.toString());
+      Assertions.assertEquals(0, json.path("currentOffset").asInt(), json.toString());
+      for (String dropped : List.of("total", "page", "pageSize")) {
+        Assertions.assertFalse(json.has(dropped), dropped + " in " + json);
+      }
+    }
+    try (Response response = post.apply(",\"page\":1,\"pageSize\":50")) {
+      JsonNode json = response.readEntity(JsonNode.class);
+      Assertions.assertEquals(200, response.getStatus(), json.toString());
+      Assertions.assertEquals(100, json.path("request").path("limit").asInt(), json.toString());
+    }
+    try (Response response = post.apply(",\"limit\":500")) {
+      Assertions.assertEquals(200, response.getStatus());
+    }
+    try (Response response = post.apply(",\"limit\":501")) {
+      Assertions.assertEquals(400, response.getStatus());
+    }
+    try (Response response = post.apply(",\"page\":2")) {
+      JsonNode json = response.readEntity(JsonNode.class);
+      Assertions.assertEquals(400, response.getStatus(), json.toString());
+      String message = json.path("message").asText();
+      Assertions.assertTrue(message.contains("limit") && message.contains("offset"), message);
     }
   }
 
