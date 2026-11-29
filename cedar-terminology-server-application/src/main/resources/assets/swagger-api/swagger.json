@@ -115,68 +115,6 @@
         "tags" : [ "Classes" ]
       }
     },
-    "/bioportal/classes/version-current" : {
-      "get" : {
-        "description" : "The version triple of the ontology that owns the given class/term IRI — the freeze-on-publish capability for a class-valued constraint, which names a term but not its ontology. The IRI's namespace is mapped to its ontology, then that ontology's current triple is returned. 404 when the ontology cannot be determined unambiguously or is not served locally.",
-        "operationId" : "resolveCurrentVersionForClass",
-        "parameters" : [ {
-          "description" : "Class/term IRI. Example: http://purl.obolibrary.org/obo/DOID_9351.",
-          "in" : "query",
-          "name" : "term_iri",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/VersionTriple"
-                }
-              }
-            },
-            "description" : "The version triple of the ontology that owns the class"
-          },
-          "401" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Unauthorized"
-          },
-          "404" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Ontology for the class not resolvable locally"
-          },
-          "500" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Internal server error"
-          }
-        },
-        "security" : [ {
-          "api_key" : [ ]
-        } ],
-        "summary" : "Resolve the current version triple for a class IRI",
-        "tags" : [ "Classes", "Ontologies" ]
-      }
-    },
     "/bioportal/integrated-retrieve" : {
       "post" : {
         "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. A body with a page other than 1 is refused with 400. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024.",
@@ -1924,68 +1862,6 @@
         "tags" : [ "Ontologies" ]
       }
     },
-    "/bioportal/ontologies/{acronym}/versions/current" : {
-      "get" : {
-        "description" : "The version triple {id (content hash), effectiveDate, declaredVersion} of the ontology's current (latest) local snapshot. This is the publish-time 'resolve current' capability: a publish pipeline calls it per value-constraint entry to freeze the entry against its ontology's current state. 404 when the ontology is not served locally (BioPortal has no content-hash triple to freeze).",
-        "operationId" : "resolveCurrentVersion",
-        "parameters" : [ {
-          "description" : "Ontology acronym. Examples: DOID, INCENTIVE.",
-          "in" : "path",
-          "name" : "acronym",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/VersionTriple"
-                }
-              }
-            },
-            "description" : "The current version triple"
-          },
-          "401" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Unauthorized"
-          },
-          "404" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Ontology not served locally"
-          },
-          "500" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Internal server error"
-          }
-        },
-        "security" : [ {
-          "api_key" : [ ]
-        } ],
-        "summary" : "Resolve the current version triple of an ontology",
-        "tags" : [ "Ontologies" ]
-      }
-    },
     "/bioportal/ontologies/{acronym}/versions/diff" : {
       "get" : {
         "description" : "The route compares two versions of an ontology in the local store, each given by version_id or tag. For concepts, hierarchy edges and typed relations, the response gives the count in each version and the number added and removed. It also counts the concepts whose preferred label, obsolescence or replacement changed and the concepts newly obsoleted, and it lists up to 25 each of the concepts added, removed and changed. The route returns 404 when the ontology or either version is not served locally, and 400 when from_version or to_version is missing or the request sends from or to, which they replaced.",
@@ -2599,68 +2475,6 @@
           "api_key" : [ ]
         } ],
         "summary" : "Find all value set collections",
-        "tags" : [ "Value set collections" ]
-      }
-    },
-    "/bioportal/vs-collections/version-current" : {
-      "get" : {
-        "description" : "The version triple of a value-set collection's current (\"latest\") locally-stored snapshot — the freeze-on-publish capability for a value-set-valued constraint. Value-set collections are ingested and versioned by the same content-hash mechanism as ontologies. 404 when the collection is not ingested and served locally.",
-        "operationId" : "resolveCurrentVersionForValueSetCollection",
-        "parameters" : [ {
-          "description" : "Value-set collection acronym. Example: CEDARVS.",
-          "in" : "query",
-          "name" : "collection",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/VersionTriple"
-                }
-              }
-            },
-            "description" : "The collection's current version triple"
-          },
-          "401" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Unauthorized"
-          },
-          "404" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Value-set collection not resolvable locally"
-          },
-          "500" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Internal server error"
-          }
-        },
-        "security" : [ {
-          "api_key" : [ ]
-        } ],
-        "summary" : "Resolve the current version triple for a value-set collection",
         "tags" : [ "Value set collections" ]
       }
     },
@@ -4402,6 +4216,91 @@
         },
         "summary" : "Where a term sits in its ontology",
         "tags" : [ "Search" ]
+      }
+    },
+    "/versions/current" : {
+      "get" : {
+        "description" : "Supply exactly one of source_acronym (ontology), term_iri (its owning ontology), or collection (value-set collection). Returns the latest local content-hash version triple. An unavailable or ambiguous source returns 404; no remote version is substituted.",
+        "operationId" : "resolve",
+        "parameters" : [ {
+          "description" : "Ontology acronym",
+          "in" : "query",
+          "name" : "source_acronym",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "IRI of a term whose ontology should be resolved",
+          "in" : "query",
+          "name" : "term_iri",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Value-set collection acronym",
+          "in" : "query",
+          "name" : "collection",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/VersionTriple"
+                }
+              }
+            },
+            "description" : "Current local version triple"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Supply exactly one nonblank selector"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Unauthorized"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Source is not resolvable locally"
+          },
+          "500" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Internal server error"
+          }
+        },
+        "security" : [ {
+          "api_key" : [ ]
+        } ],
+        "summary" : "Resolve a current terminology version",
+        "tags" : [ "Versions" ]
       }
     }
   },

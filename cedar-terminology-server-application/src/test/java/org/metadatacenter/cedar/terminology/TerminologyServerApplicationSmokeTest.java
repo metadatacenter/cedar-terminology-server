@@ -267,7 +267,8 @@ public class TerminologyServerApplicationSmokeTest {
         // the method body reaches the gate. It is probed with a query below instead.
         .filter(endpoint -> !endpoint.key().equals("GET /bioportal/property-search"))
         .toList();
-    Assertions.assertTrue(gated.size() >= 33,
+    // Three current-version routes are now one authenticated lookup.
+    Assertions.assertTrue(gated.size() >= 31,
         "the gated terminology surface should be nearly the whole route list: " + gated);
     RouteSurface.assertEveryRouteAnswers("http://localhost:" + SERVER.getLocalPort(), gated, 401);
   }

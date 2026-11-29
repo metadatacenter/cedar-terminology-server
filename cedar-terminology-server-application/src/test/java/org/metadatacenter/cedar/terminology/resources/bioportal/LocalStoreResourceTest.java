@@ -230,8 +230,29 @@ public class LocalStoreResourceTest {
   }
 
   @Test
+  public void currentVersionRequiresExactlyOneSelectorAndAuthentication() {
+    String base = "http://localhost:" + RULE.getLocalPort();
+    for (String query : List.of("", "?source_acronym=", "?source_acronym=" + ONT + "&collection=" + VS,
+        "?term_iri=%20", "?sourceAcronym=" + ONT)) {
+      try (Response response = clientBuilder.build().target(base + "/versions/current" + query).request()
+          .header(HTTP_HEADER_AUTHORIZATION, authHeader).get()) {
+        Assertions.assertEquals(400, response.getStatus(), query);
+      }
+    }
+    try (Response response = clientBuilder.build().target(base + "/versions/current?source_acronym=" + ONT)
+        .request().get()) { Assertions.assertEquals(401, response.getStatus()); }
+    for (String path : List.of("/bioportal/ontologies/" + ONT + "/versions/current",
+        "/bioportal/classes/version-current?term_iri=x", "/bioportal/vs-collections/version-current?collection=" + VS)) {
+      try (Response response = clientBuilder.build().target(base + path).request()
+          .header(HTTP_HEADER_AUTHORIZATION, authHeader).get()) {
+        Assertions.assertEquals(404, response.getStatus(), path);
+      }
+    }
+  }
+
+  @Test
   public void currentVersionTripleServedFromLocalStore() {
-    String url = childrenUrlBase + "/" + ONT + "/versions/current";
+    String url = "http://localhost:" + RULE.getLocalPort() + "/versions/current?source_acronym=" + ONT;
     Response response = clientBuilder.build().target(url).request()
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
 
@@ -247,8 +268,7 @@ public class LocalStoreResourceTest {
 
   @Test
   public void valueSetCollectionCurrentVersionServedFromLocalStore() {
-    String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT
-        + "/vs-collections/version-current?collection=" + VS;
+    String url = "http://localhost:" + RULE.getLocalPort() + "/versions/current?collection=" + VS;
     Response response = clientBuilder.build().target(url).request()
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
 
@@ -267,8 +287,7 @@ public class LocalStoreResourceTest {
     // An ordinary ontology acronym is not a value-set collection (the kind guard), and an unknown one
     // is not served — both 404, so a value-set constraint pointing at neither is left unpinned.
     for (String collection : new String[]{ONT, "NOPE"}) {
-      String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT
-          + "/vs-collections/version-current?collection=" + collection;
+      String url = "http://localhost:" + RULE.getLocalPort() + "/versions/current?collection=" + collection;
       Response response = clientBuilder.build().target(url).request()
           .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
       response.close();
@@ -282,7 +301,7 @@ public class LocalStoreResourceTest {
     // A class-valued constraint names a term IRI but not its ontology. The IRI's namespace is mapped
     // back to LOCALTEST, whose current triple (v2) is returned — the freeze-on-publish path for a
     // class constraint. This is the only endpoint that resolves an ontology from a bare term IRI.
-    String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/classes/version-current?term_iri="
+    String url = "http://localhost:" + RULE.getLocalPort() + "/versions/current?term_iri="
         + URLEncoder.encode(BASE + "melanoma", StandardCharsets.UTF_8);
     Response response = clientBuilder.build().target(url).request()
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
@@ -300,7 +319,7 @@ public class LocalStoreResourceTest {
   public void classCurrentVersionIs404ForAnUnservedNamespace() {
     // A term whose namespace maps to no locally served ontology cannot be pinned — 404, so a class
     // constraint pointing outside the local store is left unpinned rather than mis-resolved.
-    String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/classes/version-current?term_iri="
+    String url = "http://localhost:" + RULE.getLocalPort() + "/versions/current?term_iri="
         + URLEncoder.encode("http://elsewhere.example/nope", StandardCharsets.UTF_8);
     Response response = clientBuilder.build().target(url).request()
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
