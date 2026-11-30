@@ -1,7 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources.bioportal;
 
 import static org.metadatacenter.constant.CedarPathParameters.PP_ACRONYM;
-import static org.metadatacenter.constant.CedarQueryParameters.QP_TERM_IRI;
 
 import com.codahale.metrics.annotation.Timed;
 import io.swagger.v3.oas.annotations.Operation;
@@ -25,7 +24,6 @@ import org.metadatacenter.terms.domainObjects.OntologyClass;
 import org.metadatacenter.terms.domainObjects.OntologyProperty;
 import org.metadatacenter.terms.domainObjects.OntologyVersion;
 import org.metadatacenter.terms.domainObjects.VersionDiff;
-import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.util.HTTPException;
 import org.metadatacenter.util.http.CedarError;
 import org.metadatacenter.util.http.CedarResponse;
@@ -139,71 +137,6 @@ public class OntologyResource extends AbstractTerminologyServerResource {
     try {
       List<OntologyVersion> versions = terminologyService.getVersions(id);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(versions)).build();
-    } catch (IOException e) {
-      throw bioPortalUnusable(e);
-    }
-  }
-
-  @GET
-  @Timed
-  @Path("ontologies/{acronym}/versions/current")
-  @Operation(summary = "Resolve the current version triple of an ontology",
-      description = "The version triple {id (content hash), effectiveDate, declaredVersion} of the "
-          + "ontology's current (latest) local snapshot. This is the publish-time 'resolve current' "
-          + "capability: a publish pipeline calls it per value-constraint entry to freeze the entry "
-          + "against its ontology's current state. 404 when the ontology is not served locally "
-          + "(BioPortal has no content-hash triple to freeze).",
-      tags = {"Ontologies"})
-  @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "The current version triple", content = @Content(schema = @Schema(implementation = VersionTriple.class))),
-      @ApiResponse(responseCode = "401", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Unauthorized"),
-      @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Ontology not served locally"),
-      @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
-  })
-  public Response resolveCurrentVersion(
-      @Parameter(description = "Ontology acronym. Examples: DOID, INCENTIVE.", required = true)
-      @PathParam(PP_ACRONYM) String id) throws CedarException {
-    CedarRequestContext ctx = buildRequestContext();
-    ctx.must(ctx.user()).be(LoggedIn);
-    try {
-      VersionTriple triple = terminologyService.resolveCurrentVersion(id);
-      if (triple == null) {
-        return CedarResponse.notFound().build();
-      }
-      return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(triple)).build();
-    } catch (IOException e) {
-      throw bioPortalUnusable(e);
-    }
-  }
-
-  @GET
-  @Timed
-  @Path("classes/version-current")
-  @Operation(summary = "Resolve the current version triple for a class IRI",
-      description = "The version triple of the ontology that owns the given class/term IRI — the "
-          + "freeze-on-publish capability for a class-valued constraint, which names a term but not "
-          + "its ontology. The IRI's namespace is mapped to its ontology, then that ontology's current "
-          + "triple is returned. 404 when the ontology cannot be determined unambiguously or is not "
-          + "served locally.",
-      tags = {"Classes"})
-  @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "The version triple of the ontology that owns the class", content = @Content(schema = @Schema(implementation = VersionTriple.class))),
-      @ApiResponse(responseCode = "401", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Unauthorized"),
-      @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Ontology for the class not resolvable locally"),
-      @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
-  })
-  public Response resolveCurrentVersionForClass(
-      @Parameter(description = "Class/term IRI. Example: http://purl.obolibrary.org/obo/DOID_9351.",
-          required = true)
-      @QueryParam(QP_TERM_IRI) String uri) throws CedarException {
-    CedarRequestContext ctx = buildRequestContext();
-    ctx.must(ctx.user()).be(LoggedIn);
-    try {
-      VersionTriple triple = terminologyService.resolveCurrentVersionForClass(uri);
-      if (triple == null) {
-        return CedarResponse.notFound().build();
-      }
-      return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(triple)).build();
     } catch (IOException e) {
       throw bioPortalUnusable(e);
     }

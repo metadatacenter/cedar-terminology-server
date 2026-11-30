@@ -71,7 +71,7 @@ public class NoCatalogSearchTest {
   void theHierarchySaysThatNoCatalogIsConfigured() throws Exception {
     HttpResponse<String> response = CLIENT.send(HttpRequest.newBuilder(
             URI.create("http://localhost:" + SERVER.getLocalPort()
-                + "/search/hierarchy?sourceAcronym=LOCALTEST&termIri=http%3A%2F%2Flocaltest%2Fcancer&versionId=v2"))
+                + "/search/hierarchy?source_acronym=LOCALTEST&term_iri=http%3A%2F%2Flocaltest%2Fcancer&version_id=v2"))
         .GET().build(), HttpResponse.BodyHandlers.ofString());
     assertEquals(503, response.statusCode(), response.body());
     assertTrue(response.body().contains("no catalog is configured"), response.body());

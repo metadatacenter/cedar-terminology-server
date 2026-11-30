@@ -212,7 +212,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     final CedarMicroserviceIndexResource index =
         new CedarMicroserviceIndexResource(cedarConfig, getServerName());
 
-    environment.jersey().register(new PublishedTerminologyQueryFilter());
+    environment.jersey().register(new RetiredTerminologyQueryFilter());
     environment.jersey().register(index);
     // Register resources
     environment.jersey().register(new SearchResource(cedarConfig));
@@ -224,6 +224,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new TermVerificationResource(cedarConfig));
     environment.jersey().register(new IntegratedRetrieveResource(cedarConfig));
     environment.jersey().register(new ClassResource(cedarConfig));
+    environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.CurrentVersionResource(cedarConfig));
     environment.jersey().register(new OntologyResource(cedarConfig));
     environment.jersey().register(new RelationResource(cedarConfig));
     environment.jersey().register(new ValueSetCollectionResource(cedarConfig));

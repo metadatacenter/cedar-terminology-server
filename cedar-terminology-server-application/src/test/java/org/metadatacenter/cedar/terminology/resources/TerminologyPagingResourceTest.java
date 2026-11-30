@@ -324,9 +324,12 @@ public class TerminologyPagingResourceTest {
 
   @Test
   public void aHierarchyPagesItsChildrenAndLinksToTheRest() throws Exception {
-    String path = "/search/hierarchy?sourceAcronym=" + ONT + "&termIri=" + URLEncoder.encode(ROOT, StandardCharsets.UTF_8)
-        + "&versionId=" + version;
+    String path = "/search/hierarchy?source_acronym=" + ONT + "&term_iri=" + URLEncoder.encode(ROOT, StandardCharsets.UTF_8)
+        + "&version_id=" + version;
 
+    for (String retired : List.of("sourceAcronym", "versionId", "termIri", "propertyIri")) {
+      assertEquals(400, status(path + "&" + retired + "=ignored"), retired);
+    }
     JsonNode page = get(path + "&limit=10&offset=20");
 
     assertEquals(3, page.get("children").size());
@@ -346,18 +349,19 @@ public class TerminologyPagingResourceTest {
 
   @Test
   void exactTermVerificationIsVersionAwareAndStrictAtTheHttpBoundary() throws Exception {
-    String body = "{\"iri\":\"" + BASE + "c0\",\"valueConstraints\":{\"ontologies\":[{\"acronym\":\"" + ONT
+    String body = "{\"termIri\":\"" + BASE + "c0\",\"valueConstraints\":{\"ontologies\":[{\"acronym\":\"" + ONT
         + "\",\"iri\":\"" + BASE + "\",\"version\":{\"id\":\"" + version + "\"}}]}}";
+    assertEquals(400, postStatus("/bioportal/validate-term", body.replace("termIri", "iri")));
     JsonNode passed = post("/bioportal/validate-term", body);
     assertEquals("passed", passed.path("status").asText());
     assertEquals(BASE + "c0", passed.path("iri").asText());
     assertEquals("failed", post("/bioportal/validate-term", body.replace(BASE + "c0", BASE + "unknown")).path("status").asText());
     assertEquals("unavailable", post("/bioportal/validate-term", body.replace(version, "missing-release")).path("status").asText());
-    assertEquals("notChecked", post("/bioportal/validate-term", "{\"iri\":\"urn:test:value\",\"valueConstraints\":{}}").path("status").asText());
-    for (String invalid : List.of("{}", "null", "{\"iri\":12,\"valueConstraints\":{}}",
-        "{\"iri\":\"relative\",\"valueConstraints\":{}}", "{\"iri\":\"urn:test:value\",\"valueConstraints\":{\"ontologies\":null}}",
-        "{\"iri\":\"urn:test:value\",\"valueConstraints\":{\"futureConstraint\":true}}",
-        "{\"iri\":\"urn:test:value\",\"valueConstraints\":{\"branches\":[{\"uri\":\"urn:root\",\"acronym\":\"EX\",\"maxDepth\":1.5}]}}")) {
+    assertEquals("notChecked", post("/bioportal/validate-term", "{\"termIri\":\"urn:test:value\",\"valueConstraints\":{}}").path("status").asText());
+    for (String invalid : List.of("{}", "null", "{\"termIri\":12,\"valueConstraints\":{}}",
+        "{\"termIri\":\"relative\",\"valueConstraints\":{}}", "{\"termIri\":\"urn:test:value\",\"valueConstraints\":{\"ontologies\":null}}",
+        "{\"termIri\":\"urn:test:value\",\"valueConstraints\":{\"futureConstraint\":true}}",
+        "{\"termIri\":\"urn:test:value\",\"valueConstraints\":{\"branches\":[{\"uri\":\"urn:root\",\"acronym\":\"EX\",\"maxDepth\":1.5}]}}")) {
       assertEquals(400, postStatus("/bioportal/validate-term", invalid), invalid);
     }
   }

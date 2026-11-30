@@ -51,13 +51,11 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
   @ApiResponse(responseCode = "400", description = "Malformed identifier or value-constraint shape", content = @Content(schema = @Schema(implementation = CedarError.class)))
   public Response verify(@Parameter(hidden = true) JsonNode body) {
     try {
-      // Released CEE/CED bundles send iri. Reject ambiguity while those hosts migrate.
-      String identifier = body != null && body.has("termIri") ? "termIri" : "iri";
-      if (body == null || !body.isObject() || body.size() != 2 || !body.has(identifier)
-          || !body.path(identifier).isTextual() || !body.path("valueConstraints").isObject()) {
+      if (body == null || !body.isObject() || body.size() != 2 || !body.has("termIri")
+          || !body.path("termIri").isTextual() || !body.path("valueConstraints").isObject()) {
         return invalid("Expected an object containing termIri (string) and valueConstraints (object).");
       }
-      String iri = body.path(identifier).textValue();
+      String iri = body.path("termIri").textValue();
       if (!IriReference.toUri(iri).isAbsolute()) return invalid("termIri must be an absolute IRI.");
       ObjectNode input = body.path("valueConstraints").deepCopy();
       for (String array : ARRAYS) {

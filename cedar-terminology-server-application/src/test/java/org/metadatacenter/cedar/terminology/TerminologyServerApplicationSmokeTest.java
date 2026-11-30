@@ -174,7 +174,7 @@ public class TerminologyServerApplicationSmokeTest {
   @Test
   public void exactTermVerificationAcceptsAnAnonymousCallerWithoutClaimingUnconstrainedSuccess() throws Exception {
     HttpResponse<String> response = post("/bioportal/validate-term",
-        "{\"iri\":\"urn:test:term\",\"valueConstraints\":{}}");
+        "{\"termIri\":\"urn:test:term\",\"valueConstraints\":{}}");
     Assertions.assertEquals(200, response.statusCode());
     JsonNode answer = JsonMapper.STRICT_MAPPER.readTree(response.body());
     Assertions.assertEquals("notChecked", answer.path("status").asText());
@@ -267,7 +267,8 @@ public class TerminologyServerApplicationSmokeTest {
         // the method body reaches the gate. It is probed with a query below instead.
         .filter(endpoint -> !endpoint.key().equals("GET /bioportal/property-search"))
         .toList();
-    Assertions.assertTrue(gated.size() >= 33,
+    // Three current-version routes are now one authenticated lookup.
+    Assertions.assertTrue(gated.size() >= 31,
         "the gated terminology surface should be nearly the whole route list: " + gated);
     RouteSurface.assertEveryRouteAnswers("http://localhost:" + SERVER.getLocalPort(), gated, 401);
   }

@@ -156,11 +156,8 @@ public class BioPortalAnswerMatrixTest {
 
   /** The routes under {@code /bioportal} that read the local catalog alone and never ask BioPortal. */
   private static final Set<String> LOCAL_ROUTES = Set.of(
-      "GET /bioportal/classes/version-current",
       "GET /bioportal/ontologies/{acronym}/versions",
-      "GET /bioportal/ontologies/{acronym}/versions/current",
-      "GET /bioportal/ontologies/{acronym}/versions/diff",
-      "GET /bioportal/vs-collections/version-current");
+      "GET /bioportal/ontologies/{acronym}/versions/diff");
 
   /** The term verification route, whose answer to a BioPortal failure is a verdict rather than a status. */
   private static final String VERIFICATION = "POST /bioportal/validate-term";
@@ -287,7 +284,7 @@ public class BioPortalAnswerMatrixTest {
   public void termVerificationReportsWhatBioPortalCouldNotAnswer(Answer answer) throws Exception {
     ANSWER.set(answer);
     ASKED.set(0);
-    HttpResponse<String> response = send("/bioportal/validate-term {\"iri\":\""
+    HttpResponse<String> response = send("/bioportal/validate-term {\"termIri\":\""
         + URLDecoder.decode(CLASS, StandardCharsets.UTF_8) + "\",\"valueConstraints\":" + CONSTRAINTS + "}");
 
     assertTrue(ASKED.get() > 0, "verification did not ask BioPortal: " + response.body());

@@ -342,7 +342,7 @@ public class BioPortalSuccessPathsTest {
   }
 
   private static JsonNode verify(String iri, ObjectNode valueConstraints) {
-    ObjectNode body = JSON.createObjectNode().put("iri", iri);
+    ObjectNode body = JSON.createObjectNode().put("termIri", iri);
     body.set("valueConstraints", valueConstraints);
     return post("/bioportal/validate-term", body);
   }

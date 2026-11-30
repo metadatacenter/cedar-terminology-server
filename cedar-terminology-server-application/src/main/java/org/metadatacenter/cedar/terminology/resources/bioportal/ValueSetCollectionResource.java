@@ -16,7 +16,6 @@ import org.metadatacenter.exception.CedarException;
 import org.metadatacenter.exception.CedarProcessingException;
 import org.metadatacenter.rest.context.CedarRequestContext;
 import org.metadatacenter.terms.domainObjects.ValueSetCollection;
-import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.util.HTTPException;
 import org.metadatacenter.util.http.CedarError;
 import org.metadatacenter.util.http.CedarResponse;
@@ -29,7 +28,6 @@ import java.io.IOException;
 import java.util.List;
 
 import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
-import static org.metadatacenter.constant.CedarQueryParameters.QP_COLLECTION;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_INCLUDE_DETAILS;
 
 @Path("/bioportal")
@@ -71,34 +69,5 @@ public class ValueSetCollectionResource extends AbstractTerminologyServerResourc
     }
   }
 
-  @GET
-  @Timed
-  @Path("vs-collections/version-current")
-  @Operation(summary = "Resolve the current version triple for a value-set collection",
-      description = "The version triple of a value-set collection's current (\"latest\") locally-stored "
-          + "snapshot — the freeze-on-publish capability for a value-set-valued constraint. Value-set "
-          + "collections are ingested and versioned by the same content-hash mechanism as ontologies. "
-          + "404 when the collection is not ingested and served locally.")
-  @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "The collection's current version triple", content = @Content(schema = @Schema(implementation = VersionTriple.class))),
-      @ApiResponse(responseCode = "401", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Unauthorized"),
-      @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Value-set collection not resolvable locally"),
-      @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
-  })
-  public Response resolveCurrentVersionForValueSetCollection(
-      @Parameter(description = "Value-set collection acronym. Example: CEDARVS.", required = true)
-      @QueryParam(QP_COLLECTION) String collection) throws CedarException {
-    CedarRequestContext ctx = buildRequestContext();
-    ctx.must(ctx.user()).be(LoggedIn);
-    try {
-      VersionTriple triple = terminologyService.resolveCurrentVersionForValueSetCollection(collection);
-      if (triple == null) {
-        return CedarResponse.notFound().build();
-      }
-      return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(triple)).build();
-    } catch (IOException e) {
-      throw bioPortalUnusable(e);
-    }
-  }
 
 }

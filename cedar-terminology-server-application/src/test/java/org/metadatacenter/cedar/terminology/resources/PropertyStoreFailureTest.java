@@ -135,9 +135,9 @@ class PropertyStoreFailureTest {
 
   @ParameterizedTest(name = "{0} {1}")
   @CsvSource(delimiter = '|', value = {
-      "GET  | /properties?sourceAcronym=BROKEN&propertyIri=http://broken/relatedTo&kind=object |",
-      "GET  | /properties/hierarchy?sourceAcronym=BROKEN&propertyIri=http://broken/relatedTo&kind=object |",
-      "GET  | /properties/roots?sourceAcronym=BROKEN&kind=object |",
+      "GET  | /properties?source_acronym=BROKEN&property_iri=http://broken/relatedTo&kind=object |",
+      "GET  | /properties/hierarchy?source_acronym=BROKEN&property_iri=http://broken/relatedTo&kind=object |",
+      "GET  | /properties/roots?source_acronym=BROKEN&kind=object |",
       "POST | /properties/search | {\"query\":\"related\",\"sources\":[{\"sourceAcronym\":\"BROKEN\"}]}"})
   void aStoreFailureNamesItselfAndLogsTheDatabaseExceptionUnderItsErrorId(String method, String path, String body)
       throws Exception {
@@ -173,9 +173,9 @@ class PropertyStoreFailureTest {
    */
   @ParameterizedTest(name = "{0}: {1} {2}")
   @CsvSource(delimiter = '|', value = {
-      "406 | GET  | /properties/versions?sourceAcronym=BROKEN                 | application/json | | text/plain       |",
+      "406 | GET  | /properties/versions?source_acronym=BROKEN                 | application/json | | text/plain       |",
       "415 | POST | /properties/search                                        | text/plain | {\"query\":\"related\"} | application/json |",
-      "400 | GET  | /properties/roots?sourceAcronym=BROKEN&kind=object&offset=x | application/json | | application/json | "
+      "400 | GET  | /properties/roots?source_acronym=BROKEN&kind=object&offset=x | application/json | | application/json | "
           + "The query parameter offset must be an integer from -2147483648 to 2147483647"})
   void theOtherDocumentedRefusalsAnswerTheSharedErrorBody(int status, String method, String path,
                                                          String contentType, String body, String accept,

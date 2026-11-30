@@ -167,10 +167,10 @@ class VersionedPropertyPagingTest {
   @Test
   void aHierarchysLinksCarryTheOffsetAndNeverALastPage() throws Exception {
     VersionedPropertyService.Hierarchy page = service.hierarchy("EX", second, "urn:beta0", "object", 0, 10)
-        .paged("http://t/properties/hierarchy?sourceAcronym=EX&propertyIri=urn:beta0&kind=object");
+        .paged("http://t/properties/hierarchy?source_acronym=EX&property_iri=urn:beta0&kind=object");
 
     assertTrue(page.paging().get("next").contains("offset=10"));
-    assertTrue(page.paging().get("next").contains("propertyIri=urn"));
+    assertTrue(page.paging().get("next").contains("property_iri=urn"));
     assertFalse(page.paging().containsKey("last"));
   }
 
