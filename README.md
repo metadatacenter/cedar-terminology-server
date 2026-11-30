@@ -5,7 +5,7 @@
 CEDAR's terminology service. It exposes the BioPortal-compatible endpoints used by CEDAR clients and
 the version-aware search and hierarchy API backed by the local terminology store.
 
-`POST /bioportal/validate-term` accepts `{ "iri": "...", "valueConstraints": { ... } }` with the
+`POST /bioportal/validate-term` accepts `{ "termIri": "...", "valueConstraints": { ... } }` with the
 field's complete `_valueConstraints`. It verifies exact identifiers against ontology, branch,
 class and value-set constraints, including release pins and exclusion/move actions. Branch depth
 zero means all descendants; a value set admits its direct members. Label search is never used as

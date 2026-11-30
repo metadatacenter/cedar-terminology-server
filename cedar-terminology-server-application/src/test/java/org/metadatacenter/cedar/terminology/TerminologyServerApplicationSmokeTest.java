@@ -174,7 +174,7 @@ public class TerminologyServerApplicationSmokeTest {
   @Test
   public void exactTermVerificationAcceptsAnAnonymousCallerWithoutClaimingUnconstrainedSuccess() throws Exception {
     HttpResponse<String> response = post("/bioportal/validate-term",
-        "{\"iri\":\"urn:test:term\",\"valueConstraints\":{}}");
+        "{\"termIri\":\"urn:test:term\",\"valueConstraints\":{}}");
     Assertions.assertEquals(200, response.statusCode());
     JsonNode answer = JsonMapper.STRICT_MAPPER.readTree(response.body());
     Assertions.assertEquals("notChecked", answer.path("status").asText());

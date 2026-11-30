@@ -511,16 +511,16 @@ public class LocalStoreResourceTest {
       Assertions.assertEquals("v2", json.get("items").get(0).get("versionId").asText());
     }
     try (Response response = clientBuilder.build().target(root + "/hierarchy")
-        .queryParam("sourceAcronym", ONT).queryParam("versionId", "v2")
-        .queryParam("propertyIri", BASE + "hasDisease").queryParam("kind", "object").request().get()) {
+        .queryParam("source_acronym", ONT).queryParam("version_id", "v2")
+        .queryParam("property_iri", BASE + "hasDisease").queryParam("kind", "object").request().get()) {
       Assertions.assertEquals(200, response.getStatus());
       JsonNode json = response.readEntity(JsonNode.class);
       Assertions.assertEquals(BASE + "relatedTo", json.get("ancestors").get(0).get("iri").asText());
       Assertions.assertEquals("v2", json.get("selected").get("versionId").asText());
     }
     try (Response response = clientBuilder.build().target(root)
-        .queryParam("sourceAcronym", ONT).queryParam("versionId", "v1")
-        .queryParam("propertyIri", BASE + "hasDisease").queryParam("kind", "object").request().get()) {
+        .queryParam("source_acronym", ONT).queryParam("version_id", "v1")
+        .queryParam("property_iri", BASE + "hasDisease").queryParam("kind", "object").request().get()) {
       Assertions.assertEquals(503, response.getStatus(), "Legacy snapshot must not pretend its properties were extracted");
     }
   }
@@ -529,8 +529,8 @@ public class LocalStoreResourceTest {
   @org.junit.jupiter.params.provider.CsvSource({"400,LOCALTEST,v2,''", "404,UNKNOWN,v2,x", "503,LOCALTEST,v1,x"})
   public void propertyFailuresUseTheNativeErrorEnvelope(int status, String acronym, String version, String iri) {
     try (Response response = clientBuilder.build().target("http://127.0.0.1:" + RULE.getLocalPort() + "/properties")
-        .queryParam("sourceAcronym",acronym).queryParam("versionId",version)
-        .queryParam("propertyIri",iri).queryParam("kind","object").request().get()) {
+        .queryParam("source_acronym",acronym).queryParam("version_id",version)
+        .queryParam("property_iri",iri).queryParam("kind","object").request().get()) {
       Assertions.assertEquals(status,response.getStatus());
       JsonNode error = response.readEntity(JsonNode.class);
       Assertions.assertEquals(status,error.path("statusCode").asInt(),error.toString());
@@ -550,10 +550,10 @@ public class LocalStoreResourceTest {
   public void aPropertyPageIsBoundedByTheStorePageSize(String route, int limit, int status) {
     jakarta.ws.rs.client.WebTarget target = clientBuilder.build()
         .target("http://localhost:" + RULE.getLocalPort() + "/properties/" + route)
-        .queryParam("sourceAcronym", ONT).queryParam("versionId", "v2").queryParam("kind", "object")
+        .queryParam("source_acronym", ONT).queryParam("version_id", "v2").queryParam("kind", "object")
         .queryParam("limit", limit);
     if (route.equals("hierarchy")) {
-      target = target.queryParam("propertyIri", BASE + "relatedTo");
+      target = target.queryParam("property_iri", BASE + "relatedTo");
     }
     try (Response response = target.request().get()) {
       JsonNode body = response.readEntity(JsonNode.class);
@@ -576,10 +576,10 @@ public class LocalStoreResourceTest {
   public void aPropertyPageRefusesAPageNumber(String route, String parameter) {
     jakarta.ws.rs.client.WebTarget target = clientBuilder.build()
         .target("http://localhost:" + RULE.getLocalPort() + "/properties/" + route)
-        .queryParam("sourceAcronym", ONT).queryParam("versionId", "v2").queryParam("kind", "object")
+        .queryParam("source_acronym", ONT).queryParam("version_id", "v2").queryParam("kind", "object")
         .queryParam(parameter, 1);
     if (route.equals("hierarchy")) {
-      target = target.queryParam("propertyIri", BASE + "relatedTo");
+      target = target.queryParam("property_iri", BASE + "relatedTo");
     }
     try (Response response = target.request().get()) {
       JsonNode body = response.readEntity(JsonNode.class);
@@ -710,8 +710,8 @@ public class LocalStoreResourceTest {
 
   /** A term in LOCALTEST at the named release, ready to append further parameters to. */
   private static String termAt(String term, String versionId) {
-    return "sourceAcronym=" + ONT + "&termIri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
-        + "&versionId=" + versionId;
+    return "source_acronym=" + ONT + "&term_iri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
+        + "&version_id=" + versionId;
   }
 
   private static Set<String> childIris(JsonNode hierarchy) {
@@ -763,7 +763,7 @@ public class LocalStoreResourceTest {
 
   @Test
   public void anUnpinnedHierarchyIsReadAtTheCurrentRelease() {
-    String disease = "sourceAcronym=" + ONT + "&termIri=" + URLEncoder.encode(BASE + "disease", StandardCharsets.UTF_8);
+    String disease = "source_acronym=" + ONT + "&term_iri=" + URLEncoder.encode(BASE + "disease", StandardCharsets.UTF_8);
     JsonNode json = getHierarchy(disease, Status.OK);
     Assertions.assertEquals(Set.of(BASE + "cancer", BASE + "infection"), childIris(json));
     Assertions.assertEquals("v2", json.get("source").get("version").get("id").asText());
@@ -772,8 +772,8 @@ public class LocalStoreResourceTest {
   @Test
   public void versionAwareHierarchyRefusesARequestNamingNoTerm() {
     // An IRI addresses a term only within a source, so neither half is optional.
-    getHierarchy("sourceAcronym=" + ONT + "&versionId=v2", Status.BAD_REQUEST);
-    getHierarchy("termIri=" + URLEncoder.encode(BASE + "cancer", StandardCharsets.UTF_8) + "&versionId=v2",
+    getHierarchy("source_acronym=" + ONT + "&version_id=v2", Status.BAD_REQUEST);
+    getHierarchy("term_iri=" + URLEncoder.encode(BASE + "cancer", StandardCharsets.UTF_8) + "&version_id=v2",
         Status.BAD_REQUEST);
   }
 
@@ -792,8 +792,8 @@ public class LocalStoreResourceTest {
 
   /** A term of the LOCALVS collection at the named release, asked about as a value set. */
   private static String valueSetAt(String term, String versionId) {
-    return "sourceAcronym=" + VS + "&termIri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
-        + "&versionId=" + versionId + "&type=valueSet";
+    return "source_acronym=" + VS + "&term_iri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
+        + "&version_id=" + versionId + "&type=valueSet";
   }
 
   @Test
@@ -819,7 +819,7 @@ public class LocalStoreResourceTest {
 
   /** A term of the LOCALVS collection, asked about as a value set with no release named. */
   private static String currentValueSet(String term) {
-    return "sourceAcronym=" + VS + "&termIri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
+    return "source_acronym=" + VS + "&term_iri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
         + "&type=valueSet";
   }
 

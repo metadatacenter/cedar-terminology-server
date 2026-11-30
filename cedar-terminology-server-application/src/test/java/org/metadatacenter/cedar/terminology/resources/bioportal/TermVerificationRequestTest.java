@@ -59,7 +59,7 @@ class TermVerificationRequestTest {
   }
 
   private static JsonNode request(String constraints) throws Exception {
-    return json("{'iri': '" + TERM + "', 'valueConstraints': " + constraints + "}");
+    return json("{'termIri': '" + TERM + "', 'valueConstraints': " + constraints + "}");
   }
 
   private static void assertRefused(JsonNode body) {
@@ -67,27 +67,27 @@ class TermVerificationRequestTest {
     assertEquals(400, response.getStatus(), String.valueOf(body));
   }
 
-  @Test void canonicalAndReleasedClientNamesAgreeButCannotBeCombined() throws Exception {
-    for (String name : new String[]{"termIri", "iri"}) {
-      assertEquals(200, resource.verify(json("{'" + name + "': '" + TERM + "', 'valueConstraints': {}}")).getStatus());
-      assertEquals(TERM, verifiedIri.get());
-    }
+  @Test void canonicalNameIsAcceptedAndTheRetiredNameIsRefused() throws Exception {
+    assertRefused(json("{'iri': '" + TERM + "', 'valueConstraints': {}}"));
     assertRefused(json("{'termIri': '" + TERM + "', 'iri': '" + TERM + "', 'valueConstraints': {}}"));
+    assertNull(verifiedIri.get(), "Retired names must not reach the service");
+    assertEquals(200, resource.verify(request("{}")).getStatus());
+    assertEquals(TERM, verifiedIri.get());
   }
 
   @Test void aBodyThatIsNotExactlyAnIriAndItsConstraintsIsRefused() throws Exception {
     assertRefused(null);
     assertRefused(json("[]"));
-    assertRefused(json("{'iri': '" + TERM + "'}"));
-    assertRefused(json("{'iri': '" + TERM + "', 'valueConstraints': {}, 'label': 'x'}"));
+    assertRefused(json("{'termIri': '" + TERM + "'}"));
+    assertRefused(json("{'termIri': '" + TERM + "', 'valueConstraints': {}, 'label': 'x'}"));
     assertRefused(json("{'term': '" + TERM + "', 'valueConstraints': {}}"));
-    assertRefused(json("{'iri': 4, 'valueConstraints': {}}"));
-    assertRefused(json("{'iri': '" + TERM + "', 'valueConstraints': []}"));
+    assertRefused(json("{'termIri': 4, 'valueConstraints': {}}"));
+    assertRefused(json("{'termIri': '" + TERM + "', 'valueConstraints': []}"));
   }
 
   @Test void theTermMustBeAnAbsoluteIri() throws Exception {
-    assertRefused(json("{'iri': 'DOID_4', 'valueConstraints': {}}"));
-    assertRefused(json("{'iri': 'http://example.org/a b', 'valueConstraints': {}}"));
+    assertRefused(json("{'termIri': 'DOID_4', 'valueConstraints': {}}"));
+    assertRefused(json("{'termIri': 'http://example.org/a b', 'valueConstraints': {}}"));
   }
 
   @ParameterizedTest
@@ -140,7 +140,7 @@ class TermVerificationRequestTest {
 
   @Test void aWellFormedRequestIsRelayedWithTheTermSpelledAsGiven() throws Exception {
     String spelled = "http://purl.obolibrary.org/obo/DOID_%34";
-    Response response = resource.verify(json("{'iri': '" + spelled + "', 'valueConstraints': {'ontologies': [{'acronym': 'DOID'}]}}"));
+    Response response = resource.verify(json("{'termIri': '" + spelled + "', 'valueConstraints': {'ontologies': [{'acronym': 'DOID'}]}}"));
     assertEquals(200, response.getStatus());
     assertEquals(spelled, verifiedIri.get());
     assertEquals("passed", ((TermVerification) response.getEntity()).status());
