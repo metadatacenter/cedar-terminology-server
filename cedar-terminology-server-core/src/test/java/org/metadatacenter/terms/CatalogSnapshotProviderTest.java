@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -391,5 +392,91 @@ public class CatalogSnapshotProviderTest {
     assertEquals(List.of("EX"),
         service.findAllOntologies(true, null).stream().map(Ontology::getId).collect(Collectors.toList()));
     assertEquals("EX", service.findOntology("EX", false, null).getId());
+    assertThrows(UnsupportedOperationException.class, () -> service.findOntology("NOPE", false, null),
+        "an ontology the catalog does not serve is left to the remote service");
+  }
+
+  /** A catalog serving one single-concept snapshot for each acronym, under {@code dir}. */
+  private static CatalogStore catalogOf(Path dir, List<String> acronyms) throws Exception {
+    CatalogStore cat = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString());
+    cat.initSchema();
+    for (String acronym : acronyms) {
+      Path file = dir.resolve(acronym + ".sqlite");
+      try (SnapshotStore store = SnapshotStore.openFile(file.toString())) {
+        store.initSchema();
+        store.addConcept("http://x/" + acronym, acronym);
+        store.materialize();
+      }
+      cat.upsertOntology(new CatalogStore.OntologyInfo(acronym, acronym, null, "OWL"));
+      cat.addSnapshot(new CatalogStore.SnapshotInfo(acronym + "-v1", acronym, "1.0", "2025-01-01",
+          "2025-01-02T00:00:00Z", "OWL", "subsumption", 1, 1, file.toString(), acronym + "-v1", "open"));
+      cat.setTag(acronym, CatalogStore.TAG_LATEST, acronym + "-v1");
+    }
+    return cat;
+  }
+
+  private static void withOpenSnapshotLimits(String max, String quietMillis, ThrowingRunnable body) throws Exception {
+    System.setProperty("cedar.terminology.openSnapshots.max", max);
+    System.setProperty("cedar.terminology.openSnapshots.quietMillis", quietMillis);
+    try {
+      body.run();
+    } finally {
+      System.clearProperty("cedar.terminology.openSnapshots.max");
+      System.clearProperty("cedar.terminology.openSnapshots.quietMillis");
+    }
+  }
+
+  @FunctionalInterface
+  private interface ThrowingRunnable {
+    void run() throws Exception;
+  }
+
+  @Test
+  public void noSnapshotIsClosedWhileEachHasBeenAskedForWithinTheQuietWindow() throws Exception {
+    withOpenSnapshotLimits("1", "600000", () -> {
+      Path dir = Files.createTempDirectory("busy");
+      try (CatalogSnapshotProvider busy = new CatalogSnapshotProvider(catalogOf(dir, List.of("A", "B")), Set.of("A", "B"))) {
+        SnapshotStore a = busy.forOntology("A").orElseThrow();
+        busy.forOntology("B").orElseThrow();
+        assertEquals(2, busy.openSnapshotCount(), "a store in use may be over the ceiling, never closed");
+        assertTrue(a.contains("http://x/A"), "the store first handed out is still open");
+      }
+    });
+  }
+
+  @Test
+  public void quietSnapshotsAreClosedOnlyDownToTheCeiling() throws Exception {
+    withOpenSnapshotLimits("2", "0", () -> {
+      Path dir = Files.createTempDirectory("ceiling");
+      try (CatalogSnapshotProvider provider =
+               new CatalogSnapshotProvider(catalogOf(dir, List.of("A", "B", "C")), Set.of("A", "B", "C"))) {
+        // Each store is read once, so this thread holds a connection of each for closing to close.
+        SnapshotStore a = provider.forOntology("A").orElseThrow();
+        assertTrue(a.contains("http://x/A"));
+        SnapshotStore b = provider.forOntology("B").orElseThrow();
+        assertTrue(b.contains("http://x/B"));
+        provider.forOntology("C").orElseThrow();
+        assertEquals(2, provider.openSnapshotCount(), "the oldest quiet store goes, and only as many as needed");
+        assertThrows(java.sql.SQLException.class, () -> a.contains("http://x/A"), "the store that went is closed");
+        assertTrue(b.contains("http://x/B"), "the store kept is still open");
+      }
+    });
+  }
+
+  @Test
+  public void closingTheProviderClosesEveryStoreItOpenedAndTheCatalog() throws Exception {
+    Path dir = Files.createTempDirectory("closing");
+    CatalogStore cat = catalogOf(dir, List.of("A", "B"));
+    CatalogSnapshotProvider closing = new CatalogSnapshotProvider(cat, Set.of("A", "B"));
+    SnapshotStore a = closing.forOntology("A").orElseThrow();
+    SnapshotStore b = closing.forOntology("B").orElseThrow();
+    // Read once each, so this thread holds a connection of each for closing to close.
+    assertTrue(a.contains("http://x/A"));
+    assertTrue(b.contains("http://x/B"));
+    closing.close();
+    assertEquals(0, closing.openSnapshotCount());
+    assertThrows(java.sql.SQLException.class, () -> a.contains("http://x/A"));
+    assertThrows(java.sql.SQLException.class, () -> b.contains("http://x/B"));
+    assertThrows(java.sql.SQLException.class, cat::listOntologies);
   }
 }
