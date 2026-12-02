@@ -230,6 +230,111 @@ public class OwlHierarchyExtractorTest {
   }
 
   @Test
+  public void anUntaggedLabelBeatsALabelInAnotherLanguage() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(BASE + "untagged"));
+    OWLClass disease = df.getOWLClass(iri("disease"));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(disease));
+    // The French label is asserted first, so the untagged one wins only by its language rank.
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), disease.getIRI(),
+        df.getOWLLiteral("grippe", "fr")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), disease.getIRI(),
+        df.getOWLLiteral("Influenza")));
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new OwlHierarchyExtractor().extract(o, s);
+      assertEquals("Influenza", s.prefLabel(BASE + "disease").orElseThrow());
+    }
+  }
+
+  @Test
+  public void anUntaggedListStillBeatsAPlainLabelInAnotherLanguage() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(BASE + "untaggedlist"));
+    OWLClass disease = df.getOWLClass(iri("disease"));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(disease));
+    // Language outranks shape whatever order the literals are read in: the untagged list is the
+    // better candidate, and it reduces to its first line.
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), disease.getIRI(),
+        df.getOWLLiteral("grippe", "fr")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), disease.getIRI(),
+        df.getOWLLiteral("Influenza\nFlu")));
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new OwlHierarchyExtractor().extract(o, s);
+      assertEquals("Influenza", s.prefLabel(BASE + "disease").orElseThrow());
+    }
+  }
+
+  @Test
+  public void aRegionalOrUpperCaseEnglishTagCountsAsEnglish() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(BASE + "regional"));
+    OWLClass colour = df.getOWLClass(iri("colour"));
+    OWLClass flu = df.getOWLClass(iri("flu"));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(colour));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(flu));
+    // Each English label follows an untagged one, which it can beat only by being read as English.
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), colour.getIRI(),
+        df.getOWLLiteral("Farbe")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), colour.getIRI(),
+        df.getOWLLiteral("Colour", "en-GB")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), flu.getIRI(),
+        df.getOWLLiteral("Grippe")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), flu.getIRI(),
+        df.getOWLLiteral("Influenza", "EN")));
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new OwlHierarchyExtractor().extract(o, s);
+      assertEquals("Colour", s.prefLabel(BASE + "colour").orElseThrow());
+      assertEquals("Influenza", s.prefLabel(BASE + "flu").orElseThrow());
+    }
+  }
+
+  @Test
+  public void anEnglishListBeatsAPlainUntaggedLabel() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(BASE + "listvsuntagged"));
+    OWLClass disease = df.getOWLClass(iri("disease"));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(disease));
+    // Language outranks shape by a whole step: a plain untagged name does not offset an English
+    // list, which still reduces to its first line.
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), disease.getIRI(),
+        df.getOWLLiteral("Grippe")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), disease.getIRI(),
+        df.getOWLLiteral("Influenza\nFlu", "en")));
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new OwlHierarchyExtractor().extract(o, s);
+      assertEquals("Influenza", s.prefLabel(BASE + "disease").orElseThrow());
+    }
+  }
+
+  @Test
+  public void aBetterSkosPrefLabelIsChosenWhenThereIsNoRdfsLabel() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(BASE + "skospref"));
+    OWLAnnotationProperty skosPref =
+        df.getOWLAnnotationProperty(IRI.create("http://www.w3.org/2004/02/skos/core#prefLabel"));
+    OWLClass disease = df.getOWLClass(iri("disease"));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(disease));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(skosPref, disease.getIRI(),
+        df.getOWLLiteral("grippe", "fr")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(skosPref, disease.getIRI(),
+        df.getOWLLiteral("Influenza", "en")));
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new OwlHierarchyExtractor().extract(o, s);
+      assertEquals("Influenza", s.prefLabel(BASE + "disease").orElseThrow());
+    }
+  }
+
+  @Test
   public void definitionsAreCapturedAndLeaveContentIdentityAlone() throws Exception {
     OWLOntologyManager m = OWLManager.createOWLOntologyManager();
     OWLDataFactory df = m.getOWLDataFactory();

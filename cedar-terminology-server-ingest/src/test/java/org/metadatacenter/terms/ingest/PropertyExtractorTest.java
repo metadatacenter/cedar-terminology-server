@@ -91,6 +91,149 @@ class PropertyExtractorTest {
     assertEquals(propertyHash(extractor.extractOwl(xml)), propertyHash(extractor.extract(xml)));
   }
 
+  private static final String PREFIXES =
+      """
+      @prefix : <urn:test:> .
+      @prefix owl: <http://www.w3.org/2002/07/owl#> .
+      @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+      @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+      @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+      """;
+
+  private Map<String, org.metadatacenter.terms.store.SnapshotProperties.Property> byIri(
+      List<org.metadatacenter.terms.store.SnapshotProperties.Property> properties) {
+    Map<String, org.metadatacenter.terms.store.SnapshotProperties.Property> out = new HashMap<>();
+    for (var p : properties) out.put(p.iri(), p);
+    return out;
+  }
+
+  @Test
+  void aPropertysLabelIsEnglishThenUntaggedThenAnyOtherLanguageAndNeverBlank() throws Exception {
+    Path turtle = dir.resolve("labels.ttl");
+    Files.writeString(
+        turtle,
+        PREFIXES
+            + """
+      :english a owl:ObjectProperty; rdfs:label "Enfant"@fr, "Child plain", "Child"@en .
+      :untagged a owl:ObjectProperty; rdfs:label "Enfant"@fr, "Child plain" .
+      :foreign a owl:ObjectProperty; rdfs:label "Kind"@de, "Enfant"@fr .
+      :blank a owl:ObjectProperty; rdfs:label "  "@en, "Real"@fr .
+      :commented a owl:ObjectProperty; rdfs:comment "Not a name"@en .
+      :skos a owl:ObjectProperty; skos:prefLabel "Preferred"@fr .
+      """);
+    var properties = byIri(new PropertyExtractor().extract(turtle));
+    assertEquals("Child", properties.get("urn:test:english").label());
+    assertEquals("Child plain", properties.get("urn:test:untagged").label());
+    assertEquals("Enfant", properties.get("urn:test:foreign").label(), "among other languages, by value");
+    assertEquals("Real", properties.get("urn:test:blank").label(), "a blank label names nothing");
+    assertEquals("Preferred", properties.get("urn:test:skos").label());
+    // A comment is not a name, so the property falls back to its IRI, here whole for want of a
+    // '#' or '/' to cut it at.
+    assertEquals("urn:test:commented", properties.get("urn:test:commented").label());
+  }
+
+  @Test
+  void aPropertyWithNoLabelIsNamedByTheLastSegmentOfItsIri() throws Exception {
+    var m = OWLManager.createOWLOntologyManager();
+    var o = m.createOntology();
+    var df = m.getOWLDataFactory();
+    m.addAxiom(o, df.getOWLDeclarationAxiom(df.getOWLObjectProperty(IRI.create("http://e/a#part_of"))));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(df.getOWLObjectProperty(IRI.create("http://e/a/has_part"))));
+    var properties = byIri(new PropertyExtractor().extract(o));
+    assertEquals("part_of", properties.get("http://e/a#part_of").label());
+    assertEquals("has_part", properties.get("http://e/a/has_part").label());
+  }
+
+  @Test
+  void aPropertyIsObsoleteOnlyWhenDeprecatedIsTrueOrOne() throws Exception {
+    var m = OWLManager.createOWLOntologyManager();
+    var o = m.createOntology();
+    var df = m.getOWLDataFactory();
+    var deprecated = df.getOWLAnnotationProperty(IRI.create("http://www.w3.org/2002/07/owl#deprecated"));
+    for (String value : List.of("true", "1", "false", "0")) {
+      var p = df.getOWLObjectProperty(IRI.create("urn:p-" + value));
+      m.addAxiom(o, df.getOWLDeclarationAxiom(p));
+      m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(deprecated, p.getIRI(), df.getOWLLiteral(value)));
+    }
+    var other = df.getOWLObjectProperty(IRI.create("urn:p-commented"));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(other));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSComment(), other.getIRI(), df.getOWLLiteral("true")));
+    var properties = byIri(new PropertyExtractor().extract(o));
+    assertTrue(properties.get("urn:p-true").obsolete());
+    assertTrue(properties.get("urn:p-1").obsolete());
+    assertFalse(properties.get("urn:p-false").obsolete());
+    assertFalse(properties.get("urn:p-0").obsolete());
+    assertFalse(properties.get("urn:p-commented").obsolete(), "only owl:deprecated deprecates");
+  }
+
+  @Test
+  void propertiesAreReturnedInIriOrder() throws Exception {
+    var m = OWLManager.createOWLOntologyManager();
+    var o = m.createOntology();
+    var df = m.getOWLDataFactory();
+    for (String name : List.of("urn:z", "urn:a", "urn:m")) {
+      m.addAxiom(o, df.getOWLDeclarationAxiom(df.getOWLObjectProperty(IRI.create(name))));
+    }
+    assertEquals(
+        List.of("urn:a", "urn:m", "urn:z"),
+        new PropertyExtractor().extract(o).stream().map(x -> x.iri()).toList());
+  }
+
+  @Test
+  void streamingKeepsAPropertyDeclaredByAnyOfItsCharacteristics() throws Exception {
+    Path turtle = dir.resolve("characteristics.ttl");
+    Files.writeString(
+        turtle,
+        PREFIXES
+            + """
+      :transitive a owl:TransitiveProperty; rdfs:label "transitive" .
+      :functional a owl:FunctionalProperty, owl:ObjectProperty; rdfs:label "functional" .
+      :inverseFunctional a owl:InverseFunctionalProperty; rdfs:label "inverse functional" .
+      :symmetric a owl:SymmetricProperty; rdfs:label "symmetric" .
+      :asymmetric a owl:AsymmetricProperty; rdfs:label "asymmetric" .
+      :reflexive a owl:ReflexiveProperty; rdfs:label "reflexive" .
+      :irreflexive a owl:IrreflexiveProperty; rdfs:label "irreflexive" .
+      :plain a rdf:Property; rdfs:label "plain" .
+      :data a owl:DatatypeProperty; rdfs:label "data" .
+      :annotation a owl:AnnotationProperty; rdfs:label "annotation"@en; owl:deprecated true .
+      :inverse owl:inverseOf :transitive; rdfs:label "inverse" .
+      :equivalent owl:equivalentProperty :data; rdfs:label "equivalent" .
+      :sub rdfs:subPropertyOf :symmetric; rdfs:label "sub" .
+      :thing a owl:Class; rdfs:label "thing" .
+      """);
+    PropertyExtractor extractor = new PropertyExtractor();
+    var streamed = extractor.extract(turtle);
+    var parsed = extractor.extractOwl(turtle);
+    assertEquals(
+        parsed.stream().map(x -> x.iri() + " " + x.kind() + " " + x.label() + " " + x.obsolete()).toList(),
+        streamed.stream().map(x -> x.iri() + " " + x.kind() + " " + x.label() + " " + x.obsolete()).toList());
+    assertEquals(propertyHash(parsed), propertyHash(streamed));
+    var found = byIri(streamed);
+    for (String name : List.of("transitive", "inverseFunctional", "symmetric", "asymmetric", "reflexive",
+        "irreflexive", "data", "annotation", "inverse", "sub")) {
+      assertTrue(found.containsKey("urn:test:" + name), name + " is a property: " + found.keySet());
+    }
+    assertEquals("transitive", found.get("urn:test:transitive").label());
+    assertTrue(found.get("urn:test:annotation").obsolete());
+    assertFalse(found.containsKey("urn:test:thing"));
+  }
+
+  @Test
+  void aFunctionalSyntaxDocumentIsReadByTheFullParser() throws Exception {
+    Path functional = dir.resolve("properties.ofn");
+    Files.writeString(
+        functional,
+        """
+        Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+        Ontology(<urn:functional>
+          Declaration(ObjectProperty(<urn:functional:p>))
+          AnnotationAssertion(rdfs:label <urn:functional:p> "Functional property"@en)
+        )
+        """);
+    var properties = byIri(new PropertyExtractor().extract(functional));
+    assertEquals("Functional property", properties.get("urn:functional:p").label());
+  }
+
   private String propertyHash(
       List<org.metadatacenter.terms.store.SnapshotProperties.Property> properties)
       throws Exception {

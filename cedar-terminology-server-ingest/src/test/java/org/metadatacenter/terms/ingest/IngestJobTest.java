@@ -1047,4 +1047,53 @@ public class IngestJobTest {
     assertEquals(keptFirst, again);
     assertFalse(Files.exists(raw));
   }
+
+  /**
+   * A download that arrives compressed, as a gzip stream or a zip archive, is kept as it came rather
+   * than compressed a second time. Only the magic bytes decide, so a text file that merely starts
+   * with one of the two letters of a zip signature is still compressed on the way in.
+   */
+  @Test
+  public void retainByHash_keepsACompressedDownloadAsItCame() throws Exception {
+    Path gz = tempDir.resolve("release.owl.gz");
+    try (var out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(gz))) {
+      out.write(Files.readAllBytes(sourceOwl));
+    }
+    byte[] gzBytes = Files.readAllBytes(gz);
+    Path keptGz = IngestJob.retainByHash(gz, IngestJob.sha256(gz));
+    assertTrue(keptGz.getFileName().toString().endsWith(".raw"), keptGz.toString());
+    assertEquals(java.util.Arrays.toString(gzBytes), java.util.Arrays.toString(Files.readAllBytes(keptGz)));
+
+    Path zip = tempDir.resolve("release.zip");
+    try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
+      zipEntry(out, "ontology.owl", Files.readAllBytes(sourceOwl));
+    }
+    Path keptZip = IngestJob.retainByHash(zip, IngestJob.sha256(zip));
+    assertTrue(keptZip.getFileName().toString().endsWith(".raw"), keptZip.toString());
+
+    for (String text : List.of("PK not an archive", "P", "\u001f not gzip")) {
+      Path plain = tempDir.resolve("plain.txt");
+      Files.writeString(plain, text);
+      Path kept = IngestJob.retainByHash(plain, IngestJob.sha256(plain));
+      assertTrue(kept.getFileName().toString().endsWith(".gz"), text + " was kept as " + kept);
+      assertEquals(text, Files.readString(IngestJob.decompress(kept)));
+    }
+  }
+
+  /** The ontology IRI a release declares in its header is recorded in the snapshot built from it. */
+  @Test
+  public void ingestRecordsTheDeclaredOntologyIriAndThePresentationInTheSnapshot() throws Exception {
+    IngestJob.IngestResult declared = new IngestJob(fakeSource()).ingestLatest(catalog, "EX", tempDir.resolve("a"));
+    try (SnapshotStore store = SnapshotStore.openFile(declared.snapshotFile().toString())) {
+      assertEquals(BASE + "test", store.getMeta("ontology_iri").orElseThrow());
+      assertTrue(store.getMeta(org.metadatacenter.terms.store.SourcePresentation.META_KEY).isPresent(),
+          "the source's presentation travels with the snapshot");
+    }
+
+    buildOntology(sourceOwl, null);
+    IngestJob.IngestResult anonymous = new IngestJob(fakeSource()).ingestLatest(catalog, "ANON", tempDir.resolve("b"));
+    try (SnapshotStore store = SnapshotStore.openFile(anonymous.snapshotFile().toString())) {
+      assertTrue(store.getMeta("ontology_iri").isEmpty(), "an anonymous ontology declares no IRI to record");
+    }
+  }
 }
