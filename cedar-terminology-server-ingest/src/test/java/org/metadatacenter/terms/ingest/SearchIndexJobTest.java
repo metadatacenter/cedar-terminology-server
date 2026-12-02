@@ -111,6 +111,68 @@ class SearchIndexJobTest {
     }
   }
 
+  /** A snapshot ingested before properties were kept: it has no property extraction at all. */
+  private Path snapshotWithoutPropertyExtraction() throws Exception {
+    Path file = dir.resolve("v1.sqlite");
+    try (SnapshotStore s = SnapshotStore.openFile(file.toString())) {
+      s.initSchema();
+      s.addConcept(EX + "animal", "Animal");
+      s.materialize();
+    }
+    return file;
+  }
+
+  @Test
+  void aSnapshotExtractedBeforePropertiesWereKeptIsCurrentOnceIndexed() throws Exception {
+    Path file = snapshotWithoutPropertyExtraction();
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString());
+         SearchIndexStore index = SearchIndexStore.openFile(dir.resolve("index.sqlite").toString())) {
+      catalogue(catalog, file, 1);
+      index.initSchema();
+      SearchIndexJob job = new SearchIndexJob(catalog, index);
+
+      assertTrue(job.indexOntology("EX", false, 0).indexed());
+      assertTrue(index.properties().version("EX").isEmpty(), "the index records no property version for it");
+      SearchIndexJob.Outcome again = job.indexOntology("EX", false, 0);
+      assertFalse(again.indexed());
+      assertEquals("already current", again.skipped());
+    }
+  }
+
+  @Test
+  void aForcedRunIndexesASnapshotExtractedBeforePropertiesWereKept() throws Exception {
+    Path file = snapshotWithoutPropertyExtraction();
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString());
+         SearchIndexStore index = SearchIndexStore.openFile(dir.resolve("index.sqlite").toString())) {
+      catalogue(catalog, file, 1);
+      index.initSchema();
+      SearchIndexJob job = new SearchIndexJob(catalog, index);
+
+      assertTrue(job.indexOntology("EX", false, 0).indexed());
+      SearchIndexJob.Outcome forced = job.indexOntology("EX", true, 0);
+      assertTrue(forced.indexed());
+      assertEquals(1, forced.terms());
+    }
+  }
+
+  @Test
+  void aSnapshotWhosePropertiesTheIndexLacksIsIndexedAgain() throws Exception {
+    // The term rows are current but the property rows were never written, as an index built before
+    // the two were published together can be.
+    Path file = snapshot();
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString());
+         SearchIndexStore index = SearchIndexStore.openFile(dir.resolve("index.sqlite").toString())) {
+      catalogue(catalog, file, 3);
+      index.initSchema();
+      index.replaceOntology("EX", "v1", "2026-01-01T00:00:00Z", List.of(), Map.of());
+      SearchIndexJob job = new SearchIndexJob(catalog, index);
+
+      assertTrue(job.indexOntology("EX", false, 0).indexed());
+      assertEquals("v1", index.properties().version("EX").orElseThrow());
+      assertEquals("already current", job.indexOntology("EX", false, 0).skipped());
+    }
+  }
+
   @Test
   void anOntologyIsSkippedOnlyWhenItIsLargerThanTheLimitOrHasNoSnapshotToRead() throws Exception {
     Path file = snapshot();

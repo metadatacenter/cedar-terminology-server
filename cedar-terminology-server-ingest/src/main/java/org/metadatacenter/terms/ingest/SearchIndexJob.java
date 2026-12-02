@@ -68,7 +68,7 @@ public class SearchIndexJob {
     }
     CatalogStore.SnapshotInfo snapshot = latest.get();
     if (!force && snapshot.versionId().equals(index.indexedVersion(acronym).orElse(null))
-        && snapshot.versionId().equals(index.properties().version(acronym).orElse(null))) {
+        && propertiesCurrent(acronym, snapshot)) {
       return new Outcome(acronym, snapshot.versionId(), 0, 0, "already current");
     }
     if (skipLargerThan > 0 && snapshot.classCount() != null && snapshot.classCount() > skipLargerThan) {
@@ -137,6 +137,31 @@ public class SearchIndexJob {
     }
     index.replaceOntology(acronym, snapshot.versionId(), Instant.now().toString(), terms, names, properties);
     return new Outcome(acronym, snapshot.versionId(), terms.size(), nameCount, null);
+  }
+
+  /**
+   * Whether the index holds this snapshot's properties, or the snapshot has none for it to hold.
+   *
+   * A snapshot extracted before properties were kept has no property extraction, so the index
+   * records no property version for it. Indexing it again cannot add one: a snapshot file is never
+   * changed, and a property backfill publishes a new snapshot with a new version id, which the term
+   * version check already catches. Without this, every run indexed such a snapshot again.
+   *
+   * A snapshot that has properties the index lacks is indexed again, which repairs an index whose
+   * property rows were never written.
+   */
+  private boolean propertiesCurrent(String acronym, CatalogStore.SnapshotInfo snapshot) throws SQLException {
+    if (snapshot.versionId().equals(index.properties().version(acronym).orElse(null))) {
+      return true;
+    }
+    Path file = resolve(snapshot.filePath());
+    if (!Files.exists(file)) {
+      // Not current, so the run goes on to report the missing file.
+      return false;
+    }
+    try (SnapshotStore store = SnapshotStore.openForRead(file.toString())) {
+      return !store.properties().available();
+    }
   }
 
   private static String prefLabelOf(List<SearchIndexStore.IndexedTerm> terms, String iri) {
