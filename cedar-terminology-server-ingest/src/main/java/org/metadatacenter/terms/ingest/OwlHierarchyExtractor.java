@@ -1,6 +1,5 @@
 package org.metadatacenter.terms.ingest;
 
-import java.util.Locale;
 
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
@@ -70,10 +69,6 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
    *  {@code rdfs:subClassOf}. It is still subsumption, so this property is always a hierarchy edge. */
   private static final IRI OBO_RELATIONSHIP_IS_A = IRI.create("http://purl.obolibrary.org/obo/TEMP#is_a");
 
-  /** SKOS preferred label: the label BioPortal serves for UMLS/TTL ontologies (e.g. ICD10CM, MESH,
-   *  LOINC), which carry an OWL {@code rdfs:subClassOf} hierarchy but label concepts with
-   *  {@code skos:prefLabel} rather than {@code rdfs:label}. */
-  private static final IRI SKOS_PREF_LABEL = IRI.create("http://www.w3.org/2004/02/skos/core#prefLabel");
 
   /**
    * Object properties whose {@code some Filler} restriction superclasses count as hierarchy edges,
@@ -268,33 +263,26 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // literal, the plain one is the name the source meant, so language decides first and a literal
     // holding no line break wins among equals — see {@link Names}. ABD's meningitis class asserts
     // "Meningitis" and a six-line list of the kinds of meningitis, and the list was winning.
-    String rdfsLabel = null;
-    int rdfsRank = -1;
-    String prefLabel = null;
-    int prefRank = -1;
+    //
+    // The rule itself is LabelChoice's, shared with properties. Of two equally ranked literals the
+    // first met is kept.
+    String best = null;
+    int bestRank = -1;
     // Across the import closure: an imported class carries its label in the imported ontology.
     for (OWLOntology o : ont.getImportsClosure()) {
       for (OWLAnnotationAssertionAxiom ax : o.getAnnotationAssertionAxioms(cls.getIRI())) {
         if (!(ax.getValue() instanceof OWLLiteral literal)) {
           continue;
         }
-        String name = Names.nameOf(literal.getLiteral());
-        if (name == null) {
-          continue;
-        }
-        int rank = rankOf(literal);
-        if (ax.getProperty().isLabel()) {
-          if (rank > rdfsRank) {
-            rdfsRank = rank;
-            rdfsLabel = name;
-          }
-        } else if (ax.getProperty().getIRI().equals(SKOS_PREF_LABEL) && rank > prefRank) {
-          prefRank = rank;
-          prefLabel = name;
+        int rank = LabelChoice.rank(
+            ax.getProperty().getIRI().toString(), literal.getLang(), literal.getLiteral());
+        if (rank > bestRank) {
+          bestRank = rank;
+          best = Names.nameOf(literal.getLiteral());
         }
       }
     }
-    return rdfsLabel != null ? rdfsLabel : prefLabel;
+    return best;
   }
 
   /**
@@ -355,31 +343,6 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
         }
       }
     }
-  }
-
-  /**
-   * Language preference for choosing among a class's labels: English best, then an untagged literal,
-   * then any other language. Matches BioPortal, which serves the English label when several exist.
-   */
-  /**
-   * How good a candidate a literal is: its language first, then whether it is a name or a list.
-   *
-   * Language dominates because BioPortal serves the English label and diverging on which language
-   * names a term is the larger error. Among literals of equally good language, one holding no line
-   * break is preferred: it is a name as asserted, where the other has to be reduced to its first
-   * line to become one.
-   */
-  private static int rankOf(OWLLiteral literal) {
-    return langRank(literal) * 2 + (Names.hasBreak(literal.getLiteral()) ? 0 : 1);
-  }
-
-  private static int langRank(OWLLiteral literal) {
-    String lang = literal.getLang();
-    if (lang == null || lang.isEmpty()) {
-      return 1; // untagged
-    }
-    String lower = lang.toLowerCase(Locale.ROOT);
-    return lower.equals("en") || lower.startsWith("en-") ? 2 : 0;
   }
 
   private static boolean isDeprecated(OWLClass cls, OWLOntology ont, OWLAnnotationProperty deprecated) {

@@ -229,6 +229,26 @@ public final class PropertyExtractor {
     }
   }
 
+  /**
+   * The label a property is served under: the concept rule, {@link LabelChoice}, applied to the
+   * literals it asserts, so a property and a concept asserting the same labels are served under the
+   * same one. Of two equally ranked literals the smaller name wins, so that extracting the same
+   * release twice chooses the same label whatever order the axioms are read in. A property with no
+   * label is named by the last segment of its IRI.
+   */
+  static String labelOf(String iri, List<SnapshotProperties.Literal> literals) {
+    return literals.stream()
+        .filter(l -> LabelChoice.rank(l.predicate(), l.lang(), l.value()) >= 0)
+        .sorted(
+            Comparator.comparingInt(
+                    (SnapshotProperties.Literal l) ->
+                        -LabelChoice.rank(l.predicate(), l.lang(), l.value()))
+                .thenComparing(l -> Names.nameOf(l.value())))
+        .map(l -> Names.nameOf(l.value()))
+        .findFirst()
+        .orElseGet(() -> iri.substring(Math.max(iri.lastIndexOf('#'), iri.lastIndexOf('/')) + 1));
+  }
+
   public List<SnapshotProperties.Property> extract(OWLOntology ontology) {
     List<SnapshotProperties.Property> out = new ArrayList<>();
     for (OWLEntity entity : ontology.getSignature()) {
@@ -252,25 +272,8 @@ public final class PropertyExtractor {
             obsolete = true;
         }
       }
-      Comparator<SnapshotProperties.Literal> labelOrder =
-          Comparator.comparingInt(
-                  (SnapshotProperties.Literal l) ->
-                      l.lang().equalsIgnoreCase("en") ? 0 : l.lang().isEmpty() ? 1 : 2)
-              .thenComparingInt(l -> l.predicate().endsWith("#prefLabel") ? 0 : 1)
-              .thenComparing(SnapshotProperties.Literal::value);
       String iri = entity.getIRI().toString();
-      String label =
-          literals.stream()
-              .filter(
-                  l ->
-                      l.predicate().equals("http://www.w3.org/2000/01/rdf-schema#label")
-                          || l.predicate().equals("http://www.w3.org/2004/02/skos/core#prefLabel"))
-              .filter(l -> !l.value().isBlank())
-              .sorted(labelOrder)
-              .map(SnapshotProperties.Literal::value)
-              .findFirst()
-              .orElseGet(
-                  () -> iri.substring(Math.max(iri.lastIndexOf('#'), iri.lastIndexOf('/')) + 1));
+      String label = labelOf(iri, literals);
       Set<String> parents = new TreeSet<>();
       if (entity.isOWLObjectProperty())
         for (OWLSubObjectPropertyOfAxiom ax :
