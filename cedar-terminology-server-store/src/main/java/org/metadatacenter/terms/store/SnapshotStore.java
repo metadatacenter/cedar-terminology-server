@@ -1570,6 +1570,10 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Closes the store. A store opened to serve refuses every later read with an
+   * {@link IllegalStateException} rather than opening a connection nothing would close.
+   */
   @Override
   public void close() throws SQLException {
     if (reads != null) {

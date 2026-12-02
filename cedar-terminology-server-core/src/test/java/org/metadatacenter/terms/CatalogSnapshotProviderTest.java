@@ -19,6 +19,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -457,7 +458,7 @@ public class CatalogSnapshotProviderTest {
         assertTrue(b.contains("http://x/B"));
         provider.forOntology("C").orElseThrow();
         assertEquals(2, provider.openSnapshotCount(), "the oldest quiet store goes, and only as many as needed");
-        assertThrows(java.sql.SQLException.class, () -> a.contains("http://x/A"), "the store that went is closed");
+        assertThrows(IllegalStateException.class, () -> a.contains("http://x/A"), "the store that went is closed");
         assertTrue(b.contains("http://x/B"), "the store kept is still open");
       }
     });
@@ -475,8 +476,41 @@ public class CatalogSnapshotProviderTest {
     assertTrue(b.contains("http://x/B"));
     closing.close();
     assertEquals(0, closing.openSnapshotCount());
-    assertThrows(java.sql.SQLException.class, () -> a.contains("http://x/A"));
-    assertThrows(java.sql.SQLException.class, () -> b.contains("http://x/B"));
+    assertThrows(IllegalStateException.class, () -> a.contains("http://x/A"));
+    assertThrows(IllegalStateException.class, () -> b.contains("http://x/B"));
+    // This catalog was opened to write, so its one connection is simply closed.
     assertThrows(java.sql.SQLException.class, cat::listOntologies);
+  }
+
+  @Test
+  public void aSnapshotClosedForGoingQuietIsOpenedAfreshWhenAskedForAgain() throws Exception {
+    withOpenSnapshotLimits("1", "0", () -> {
+      Path dir = Files.createTempDirectory("reopen");
+      try (CatalogSnapshotProvider provider =
+               new CatalogSnapshotProvider(catalogOf(dir, List.of("A", "B")), Set.of("A", "B"))) {
+        SnapshotStore first = provider.forOntology("A").orElseThrow();
+        assertTrue(first.contains("http://x/A"));
+        provider.forOntology("B").orElseThrow();
+        assertThrows(IllegalStateException.class, () -> first.contains("http://x/A"),
+            "the quiet store was closed");
+
+        // The closed store left the cache, so asking again opens a new one rather than handing back
+        // the closed one, on this thread and on a thread that never read A.
+        SnapshotStore again = provider.forOntology("A").orElseThrow();
+        assertNotSame(first, again);
+        assertTrue(again.contains("http://x/A"));
+        boolean[] found = new boolean[1];
+        Thread other = new Thread(() -> {
+          try {
+            found[0] = provider.forOntology("A").orElseThrow().contains("http://x/A");
+          } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+          }
+        });
+        other.start();
+        other.join();
+        assertTrue(found[0], "another thread could not read the store opened again");
+      }
+    });
   }
 }

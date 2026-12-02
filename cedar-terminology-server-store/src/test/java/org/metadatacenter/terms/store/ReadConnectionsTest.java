@@ -139,6 +139,48 @@ public class ReadConnectionsTest {
     }
   }
 
+  @Test
+  public void aConnectionOpenedWhileTheStoreClosesIsClosedAndGivenBack(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("served.sqlite");
+    createSnapshot(file);
+    String path = readOnly(file);
+    // The new connection is held in preparation until the store has closed, so the close cannot
+    // have seen it.
+    java.util.concurrent.CountDownLatch preparing = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
+    Connection[] prepared = new Connection[1];
+    ReadConnections.Configurer waitForClose = fresh -> {
+      prepared[0] = fresh;
+      preparing.countDown();
+      try {
+        closed.await();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    };
+    ReadConnections reads =
+        ReadConnections.of(path, DriverManager.getConnection("jdbc:sqlite:" + path), waitForClose, 2);
+    int takenByAll = ReadConnections.takenByAll();
+    Throwable[] thrown = new Throwable[1];
+    Thread reader = new Thread(() -> {
+      try {
+        reads.get();
+      } catch (Throwable t) {
+        thrown[0] = t;
+      }
+    });
+    reader.start();
+    preparing.await();
+    reads.close();
+    closed.countDown();
+    reader.join();
+
+    assertTrue(thrown[0] instanceof IllegalStateException, "the read was not refused: " + thrown[0]);
+    assertTrue(prepared[0].isClosed(), "the connection opened during the close was left open");
+    assertEquals(1, reads.taken(), "the store still counts the connection it closed");
+    assertEquals(takenByAll, ReadConnections.takenByAll(), "all stores still count it");
+  }
+
   private static Connection connectionOf(ReadConnections reads) {
     try {
       return reads.get();
