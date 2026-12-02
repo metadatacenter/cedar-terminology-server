@@ -77,6 +77,35 @@ public class CatalogStoreTest {
   }
 
   @Test
+  public void upsertOntology_aRealTitleReplacesAnEarlierRealTitleAndAMissingNameKeepsIt() throws Exception {
+    catalog.upsertOntology(new OntologyInfo("DOID", "Disease Ontology", "http://purl.obolibrary.org/obo/doid.owl", "OWL"));
+    assertEquals("Disease Ontology", catalog.ontologyName("DOID"));
+    // A source that gives no name at all is treated like one that gives only the acronym.
+    catalog.upsertOntology(new OntologyInfo("DOID", null, "http://purl.obolibrary.org/obo/doid.owl", "OWL"));
+    assertEquals("Disease Ontology", catalog.ontologyName("DOID"));
+  }
+
+  @Test
+  public void upsertOntology_aBlankStoredNameGivesWayToTheAcronym() throws Exception {
+    catalog.upsertOntology(new OntologyInfo("BLANK", " ", "http://ex.org/blank", "OWL"));
+    catalog.upsertOntology(new OntologyInfo("BLANK", "BLANK", "http://ex.org/blank", "OWL"));
+    assertEquals("BLANK", catalog.ontologyName("BLANK"));
+  }
+
+  @Test
+  public void addSnapshot_reportsWhetherItWasNewAndKeepsTheFirstProvenance() throws Exception {
+    SnapshotInfo v3 = doidSnapshot("hashV3", "2025-09-01");
+    assertTrue(catalog.addSnapshot(v3, new CatalogStore.SnapshotProvenance("bioportal", 42, "2025-08-30")));
+    // A repeat observation of the same bytes is not new, and does not rewrite where they came from.
+    assertFalse(catalog.addSnapshot(v3, new CatalogStore.SnapshotProvenance("url", 43, "2025-09-02")));
+
+    var provenance = catalog.snapshotProvenance("hashV3", "DOID").orElseThrow();
+    assertEquals("bioportal", provenance.backend());
+    assertEquals(Integer.valueOf(42), provenance.submissionId());
+    assertEquals("2025-08-30", provenance.sourceDate());
+  }
+
+  @Test
   public void inTransaction_rollsBackEveryWriteOnFailure() throws Exception {
     // The atomicity a crash mid-ingest relies on: a unit of work that writes and then fails must leave
     // the catalog exactly as it was — the tag flip and the new snapshot are both rolled back.
