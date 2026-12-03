@@ -51,7 +51,8 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
   @Path("/integrated-retrieve")
   @Consumes(MediaType.APPLICATION_JSON)
   @Operation(summary = "Retrieve classes and values based on CEDAR value constraints", description = "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint " +
-          "takes a controlled term field specification and any user-supplied initial characters and returns " +
+          "JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. " +
+          "This endpoint takes a controlled term field specification and any user-supplied initial characters and returns " +
           "conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are " +
           "available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/" +
           "integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to " + PageLimits.MAX_LIMIT +

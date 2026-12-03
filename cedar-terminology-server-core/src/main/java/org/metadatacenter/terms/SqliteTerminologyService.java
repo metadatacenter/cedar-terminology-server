@@ -19,8 +19,6 @@ import org.metadatacenter.terms.util.Util;
 import org.metadatacenter.terms.util.ValueSetIds;
 
 import java.io.IOException;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -368,13 +366,9 @@ public class SqliteTerminologyService implements ITerminologyService {
     return new UnsupportedOperationException("Not served by the local snapshot backend: " + op);
   }
 
-  /**
-   * Class ids arrive URL-encoded from the resource layer (the endpoints declare {@code @Encoded});
-   * the local store is keyed by the decoded IRI, so decode before looking up. Decoding is
-   * idempotent for already-decoded IRIs (which contain no percent-escapes).
-   */
+  /** Accept raw JSON IRIs and once-encoded transport identifiers without changing RDF identity. */
   private static String decodeIri(String id) {
-    return id == null ? null : URLDecoder.decode(id, StandardCharsets.UTF_8);
+    return Util.decodeIriIfEncoded(id);
   }
 
   /**

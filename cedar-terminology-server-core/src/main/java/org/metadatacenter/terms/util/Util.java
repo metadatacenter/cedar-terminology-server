@@ -29,16 +29,18 @@ public class Util {
     return "apikey token=" + apikey;
   }
 
+  /**
+   * JSON supplies raw absolute IRIs; their plus signs and percent escapes are identity, not form
+   * encoding. Older callers and @Encoded path parameters supply a fully encoded IRI instead.
+   * Decode only that transport form, once. A scheme followed by ':' identifies the raw form.
+   */
+  public static String decodeIriIfEncoded(String iri) {
+    if (iri == null || iri.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*")) return iri;
+    return URLDecoder.decode(iri, java.nio.charset.StandardCharsets.UTF_8);
+  }
+
   public static String encodeIfNeeded(String uri) throws UnsupportedEncodingException {
-    String decodedUri = URLDecoder.decode(uri, "UTF-8");
-    // It is necessary to encode it
-    if (uri.compareTo(decodedUri) == 0) {
-      return URLEncoder.encode(uri, "UTF-8");
-    }
-    // If was already encoded
-    else {
-      return uri;
-    }
+    return URLEncoder.encode(decodeIriIfEncoded(uri), "UTF-8");
   }
 
   /**

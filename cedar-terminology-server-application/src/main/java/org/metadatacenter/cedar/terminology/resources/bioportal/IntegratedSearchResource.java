@@ -59,7 +59,8 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
   @Path("/integrated-search")
   @Consumes(MediaType.APPLICATION_JSON)
   @Operation(summary = "Search for classes and values based on CEDAR value constraints", description = "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint " +
-          "takes a controlled term field specification and any user-supplied initial characters and returns " +
+          "JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. " +
+          "This endpoint takes a controlled term field specification and any user-supplied initial characters and returns " +
           "conforming values. Moved terms looked up outside the matching results use their source constraint's " +
           "release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release " +
           "returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are " +
