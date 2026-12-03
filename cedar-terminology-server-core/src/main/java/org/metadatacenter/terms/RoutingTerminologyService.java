@@ -400,7 +400,23 @@ public class RoutingTerminologyService implements ITerminologyService {
   @Override
   public PagedResults<SearchResult> integratedRetrieve(ValueConstraints valueConstraints, int page, int pageSize,
                                                        String apiKey) throws IOException {
-    return remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey);
+    if (!RetrievalSources.pinned(valueConstraints))
+      return remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey);
+    List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
+    for (ValueConstraints part : RetrievalSources.parts(valueConstraints)) {
+      if (RetrievalSources.pinned(part)) {
+        if (local == null) throw new PinnedVersionUnavailableException("Pinned retrieval requires a local snapshot.");
+        sources.add((p, size) -> {
+          try { return local.integratedRetrieve(part, p, size, apiKey); }
+          catch (UnsupportedOperationException unavailable) {
+            throw new PinnedVersionUnavailableException("The pinned retrieval source cannot be served locally.");
+          }
+        });
+      } else {
+        sources.add((p, size) -> remote.integratedRetrieve(part, p, size, apiKey));
+      }
+    }
+    return RetrievalSources.page(sources, page, pageSize);
   }
 
   /* ---------------------------------------------------------------------------------------------

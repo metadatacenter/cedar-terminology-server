@@ -58,7 +58,8 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
           ", default " + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400) and offset, sent in the " +
           "body. Offsets address the concatenated sources, including windows that cross a source boundary. " +
           "Source order and overlapping terms are preserved. Branch maxDepth limits descendants before counting and paging; " +
-          "the root is excluded, and omitted or zero depth is unlimited. A body with a page other than 1 is refused with 400. <br /> <br />A credential is optional. The route has served anonymous callers in every " +
+          "the root is excluded, and omitted or zero depth is unlimited. Explicit version pins read their local snapshots; " +
+          "an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. A body with a page other than 1 is refused with 400. <br /> <br />A credential is optional. The route has served anonymous callers in every " +
           "release since it was introduced in 2024.", tags = {"Classes", "Value sets", "Values"})
   @RequestBody(description = "Object that encapsulates the information needed to run the " +
           "search query. The \"valueConstraints\" field specification is based on CEDAR's \"_valueConstraints\" " +
@@ -66,6 +67,7 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of results" + PAGED_POST_ENVELOPE, content = @Content(schema = @Schema(implementation = IntegratedRetrieveResults.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
+      @ApiResponse(responseCode = "422", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A pinned release cannot be served"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
@@ -94,6 +96,9 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
 
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(results)).build();
 
+    } catch (org.metadatacenter.terms.PinnedVersionUnavailableException e) {
+      return org.metadatacenter.util.http.CedarResponse.status(org.metadatacenter.http.CedarResponseStatus.UNPROCESSABLE_ENTITY)
+          .errorKey(org.metadatacenter.error.CedarErrorKey.PINNED_VERSION_UNAVAILABLE).message(e.getMessage()).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
     } catch (IOException e) {

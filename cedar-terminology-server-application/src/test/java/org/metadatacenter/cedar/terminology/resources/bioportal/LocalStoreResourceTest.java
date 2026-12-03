@@ -899,4 +899,41 @@ public class LocalStoreResourceTest {
     Assertions.assertEquals(BASE + "disease", branch.get("termBaseIri").asText());
     Assertions.assertEquals(3, branch.get("descendantCount").asInt());
   }
+  @Test
+  public void integratedRetrieveHonorsPinsBeforePagingAndRejectsMissingReleases() throws Exception {
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    for (String kind : List.of("ontologies", "branches", "valueSets")) {
+      var constraints = mapper.createObjectNode();
+      for (String key : List.of("ontologies", "branches", "valueSets", "classes")) constraints.putArray(key);
+      var source = ((com.fasterxml.jackson.databind.node.ArrayNode) constraints.path(kind)).addObject();
+      if (kind.equals("ontologies")) source.put("uri", "http://data.bioontology.org/ontologies/" + ONT)
+          .put("acronym", ONT).put("name", "Local").put("version", "v1");
+      if (kind.equals("branches")) source.put("uri", BASE + "disease").put("acronym", ONT).put("maxDepth", 1).put("version", "v1");
+      if (kind.equals("valueSets")) source.put("uri", BASE + "disease").put("vsCollection", VS).put("name", "Values").put("version", "vs1");
+      List<String> expected = kind.equals("ontologies")
+          ? List.of(BASE + "cancer", BASE + "disease", BASE + "melanoma") : List.of(BASE + "cancer");
+      for (int offset = 0; offset <= expected.size(); offset++) {
+        var body = mapper.createObjectNode().put("limit", 1).put("offset", offset);
+        body.set("valueConstraints", constraints);
+        try (Response response = clientBuilder.build().target("http://127.0.0.1:" + RULE.getLocalPort()
+            + "/bioportal/integrated-retrieve").request().post(Entity.json(body))) {
+          Assertions.assertEquals(200, response.getStatus(), kind);
+          JsonNode result = response.readEntity(JsonNode.class);
+          Assertions.assertEquals(expected.size(), result.path("totalCount").asInt());
+          Assertions.assertEquals(offset, result.path("currentOffset").asInt());
+          Assertions.assertEquals(1, result.path("request").path("limit").asInt());
+          Assertions.assertEquals(offset < expected.size() ? 1 : 0, result.path("collection").size());
+          if (offset < expected.size()) Assertions.assertEquals(expected.get(offset), result.path("collection").get(0).path("@id").asText());
+        }
+      }
+      source.put("version", "not-held");
+      var body = mapper.createObjectNode(); body.set("valueConstraints", constraints);
+      try (Response response = clientBuilder.build().target("http://127.0.0.1:" + RULE.getLocalPort()
+          + "/bioportal/integrated-retrieve").request().post(Entity.json(body))) {
+        Assertions.assertEquals(422, response.getStatus());
+        Assertions.assertTrue(response.readEntity(String.class).contains("pinnedVersionUnavailable"));
+      }
+    }
+  }
+
 }
