@@ -334,6 +334,7 @@ public class TerminologyService implements ITerminologyService {
 
       for (int currentSourceTypeIndex = 0; currentSourceTypeIndex < numberOfSourcesOfType; currentSourceTypeIndex++) {
         int numberOfResultsInSource = 0;
+        List<SearchResult> depthLimited = null;
         if (sourceType.equals(SourceType.CLASSES)) {
           numberOfResultsInSource = valueConstraints.getClasses().size();
           totalNumberOfResults += numberOfResultsInSource;
@@ -342,8 +343,13 @@ public class TerminologyService implements ITerminologyService {
             valueConstraints.getOntologies().get(currentSourceTypeIndex), 1, apiKey).getTotalCount();
           totalNumberOfResults += numberOfResultsInSource;
         } else if (sourceType.equals(SourceType.BRANCHES)) {
-          numberOfResultsInSource = integratedSearchBranches(Optional.empty(),
-            valueConstraints.getBranches().get(currentSourceTypeIndex), 1, 1, apiKey).getTotalCount();
+          BranchValueConstraint branch = valueConstraints.getBranches().get(currentSourceTypeIndex);
+          if (branch.getMaxDepth() != null && branch.getMaxDepth() > 0) {
+            depthLimited = depthLimitedBranch(branch, apiKey);
+            numberOfResultsInSource = depthLimited.size();
+          } else {
+            numberOfResultsInSource = integratedSearchBranches(Optional.empty(), branch, 1, 1, apiKey).getTotalCount();
+          }
           totalNumberOfResults += numberOfResultsInSource;
         } else if (sourceType.equals(SourceType.VALUE_SETS)) {
           numberOfResultsInSource = integratedSearchValueSets(Optional.empty(),
@@ -372,8 +378,9 @@ public class TerminologyService implements ITerminologyService {
               pageOfResultsForSource = integratedRetrieveOntologies(
                 valueConstraints.getOntologies().get(currentSourceTypeIndex), effectivePageForSource, pageSize, apiKey);
             else if (sourceType.equals(SourceType.BRANCHES))
-              pageOfResultsForSource = integratedRetrieveBranches(
-                valueConstraints.getBranches().get(currentSourceTypeIndex), effectivePageForSource, pageSize, apiKey);
+              pageOfResultsForSource = depthLimited == null ? integratedRetrieveBranches(
+                valueConstraints.getBranches().get(currentSourceTypeIndex), effectivePageForSource, pageSize, apiKey)
+                  : Util.generatePaginatedResults(depthLimited, effectivePageForSource, pageSize, Optional.empty());
             else if (sourceType.equals(SourceType.VALUE_SETS))
               pageOfResultsForSource = integratedRetrieveValueSets(
                 valueConstraints.getValueSets().get(currentSourceTypeIndex), effectivePageForSource, pageSize, apiKey);
@@ -487,6 +494,43 @@ public class TerminologyService implements ITerminologyService {
       searchResults.add(ObjectConverter.toSearchResult(cvc));
 
     return Util.generatePaginatedResults(searchResults, page, pageSize, Optional.empty());
+  }
+
+  /** Collect depth-eligible identifiers, then retain the upstream descendant order before paging. */
+  private List<SearchResult> depthLimitedBranch(BranchValueConstraint branch, String apiKey) throws IOException {
+    Set<String> seen = new HashSet<>();
+    seen.add(branch.getUri()); // Descendant retrieval excludes the branch root, including cycles back to it.
+    Set<String> eligible = new HashSet<>();
+    List<String> level = List.of(branch.getUri());
+    final int batchSize = 500;
+    for (int depth = 1; depth <= branch.getMaxDepth() && !level.isEmpty(); depth++) {
+      List<String> next = new ArrayList<>();
+      for (String parent : level) {
+        int page = 1;
+        PagedResults<OntologyClass> children;
+        do {
+          children = getClassChildren(parent, branch.getAcronym(), page++, batchSize, apiKey);
+          for (OntologyClass child : children.getCollection()) {
+            if (seen.add(child.getLdId())) {
+              eligible.add(child.getLdId());
+              next.add(child.getLdId());
+            }
+          }
+        } while (children.hasNextPage());
+      }
+      level = next;
+    }
+    List<SearchResult> ordered = new ArrayList<>();
+    int page = 1;
+    while (!eligible.isEmpty()) {
+      PagedResults<SearchResult> descendants = integratedRetrieveBranches(branch, page++, batchSize, apiKey);
+      for (SearchResult descendant : descendants.getCollection()) {
+        if (eligible.remove(descendant.getLdId())) ordered.add(descendant);
+      }
+      if (!descendants.hasNextPage()) break;
+    }
+    if (!eligible.isEmpty()) throw new IOException("Branch children and descendants returned inconsistent membership.");
+    return ordered;
   }
 
   private PagedResults<SearchResult> integratedRetrieveBranches(BranchValueConstraint branchValueConstraint, int page, int pageSize, String apiKey) throws IOException

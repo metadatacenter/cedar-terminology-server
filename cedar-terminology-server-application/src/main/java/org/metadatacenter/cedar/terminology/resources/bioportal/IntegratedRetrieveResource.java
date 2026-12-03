@@ -57,7 +57,8 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
           "integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to " + PageLimits.MAX_LIMIT +
           ", default " + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400) and offset, sent in the " +
           "body. Offsets address the concatenated sources, including windows that cross a source boundary. " +
-          "Source order and overlapping terms are preserved. A body with a page other than 1 is refused with 400. <br /> <br />A credential is optional. The route has served anonymous callers in every " +
+          "Source order and overlapping terms are preserved. Branch maxDepth limits descendants before counting and paging; " +
+          "the root is excluded, and omitted or zero depth is unlimited. A body with a page other than 1 is refused with 400. <br /> <br />A credential is optional. The route has served anonymous callers in every " +
           "release since it was introduced in 2024.", tags = {"Classes", "Value sets", "Values"})
   @RequestBody(description = "Object that encapsulates the information needed to run the " +
           "search query. The \"valueConstraints\" field specification is based on CEDAR's \"_valueConstraints\" " +

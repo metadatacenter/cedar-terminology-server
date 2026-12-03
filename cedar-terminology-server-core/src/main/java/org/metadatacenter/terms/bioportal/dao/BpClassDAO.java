@@ -98,7 +98,7 @@ public class BpClassDAO
 
   public BpPagedResults<BpClass> getChildren(String id, String ontology, int page, int pageSize, String apiKey) throws IOException
   {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + id + "/children?"
+    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "/children?"
         + "&page=" + page + "&pagesize=" + pageSize + "&include=prefLabel,hasChildren,created,synonym,definition";
     logger.info("Url: " + url);
 
@@ -140,7 +140,7 @@ public class BpClassDAO
   public List<BpClass> getParents(String id, String ontology, String apiKey) throws IOException
   {
     String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES
-        + id + "/parents" + "?include=prefLabel,hasChildren,created,synonym,definition";
+        + Util.encodeIfNeeded(id) + "/parents" + "?include=prefLabel,hasChildren,created,synonym,definition";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)

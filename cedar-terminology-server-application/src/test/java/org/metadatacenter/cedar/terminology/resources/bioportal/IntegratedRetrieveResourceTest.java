@@ -38,6 +38,48 @@ class IntegratedRetrieveResourceTest extends AbstractTerminologyServerResourceTe
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {-1, 0, 1, 2})
+  void depthLimitsCountsAndWindowsBeforeCombiningSources(int depth) {
+    ObjectNode constraints = mapper.createObjectNode();
+    for (String name : List.of("classes", "ontologies", "branches", "valueSets")) constraints.putArray(name);
+    var branch = constraints.putArray("branches").addObject().put("uri", ORGANISM).put("acronym", VIRUSES);
+    if (depth >= 0) branch.put("maxDepth", depth);
+    List<String> descendants = depth == 1 ? List.of(VIRUS, BACTERIUM)
+        : depth == 2 ? List.of(VIRUS, CORONAVIRUS, INFLUENZA_VIRUS, BACTERIUM)
+        : List.of(VIRUS, CORONAVIRUS, HUMAN_CORONAVIRUS, BAT_CORONAVIRUS, INFLUENZA_VIRUS, BACTERIUM);
+    for (boolean mixed : List.of(false, true)) {
+      ObjectNode selected = constraints.deepCopy();
+      List<String> expected = new ArrayList<>();
+      if (mixed) {
+        selected.putArray("classes").addObject().put("uri", ROOT).put("source", ONTOLOGY)
+            .put("prefLabel", "Root").put("label", "Root").put("type", "OntologyClass");
+        expected.add(ROOT);
+      }
+      expected.addAll(descendants);
+      for (int limit : List.of(1, 2, 3)) {
+        List<String> walked = new ArrayList<>();
+        for (int offset = 0; offset <= expected.size(); offset++) {
+          var result = retrieve(selected, limit, offset);
+          assertPaging(result, expected.size(), limit, offset);
+          var ids = result.getCollection().stream().map(SearchResult::getLdId).toList();
+          assertEquals(expected.subList(offset, Math.min(offset + limit, expected.size())), ids);
+          if (offset % limit == 0) walked.addAll(ids);
+        }
+        assertEquals(expected, walked);
+        assertFalse(walked.contains(ORGANISM), "retrieval continues to exclude the branch root");
+      }
+      for (String iri : expected) {
+        ObjectNode verification = mapper.createObjectNode().put("termIri", iri);
+        verification.set("valueConstraints", selected);
+        try (Response response = request(baseUrlBp + "/validate-term").post(Entity.json(verification))) {
+          assertEquals(200, response.getStatus());
+          assertEquals("passed", response.readEntity(com.fasterxml.jackson.databind.JsonNode.class).path("status").asText(), iri);
+        }
+      }
+    }
+  }
+
   private static PagedResults<SearchResult> retrieve(ObjectNode constraints, int limit, int offset) {
     ObjectNode body = mapper.createObjectNode().put("limit", limit).put("offset", offset);
     body.set("valueConstraints", constraints);
