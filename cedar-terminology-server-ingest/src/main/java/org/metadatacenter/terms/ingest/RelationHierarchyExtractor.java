@@ -225,31 +225,33 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
   /**
    * The best label seen so far for each concept, under one language preference.
    *
-   * First literal wins, except that a name displaces a list: where a concept asserts both a plain
-   * label and a list packed into one literal, the plain one is the name the source meant — whichever
-   * order the two are read in, which is not fixed.
+   * A name displaces a list: where a concept asserts both a plain label and a list packed into one
+   * literal, the plain one is the name the source meant. Of two names, or of two lists, the smaller
+   * in code-point order ({@link LabelChoice#NAME_ORDER}) is kept. Both hold whichever order the
+   * literals are read in, which is not fixed.
    */
   private static final class Labels {
-    private final Map<String, String> held = new HashMap<>();
-    private final Set<String> fromList = new HashSet<>();
+    private record Held(String name, boolean list) {}
+
+    private final Map<String, Held> held = new HashMap<>();
 
     void offer(String concept, String name, boolean list) {
-      if (!held.containsKey(concept)) {
-        held.put(concept, name);
-        if (list) {
-          fromList.add(concept);
-        }
-      } else if (!list && fromList.remove(concept)) {
-        held.put(concept, name);
+      Held current = held.get(concept);
+      if (current == null
+          || current.list() && !list
+          || current.list() == list && LabelChoice.NAME_ORDER.compare(name, current.name()) < 0) {
+        held.put(concept, new Held(name, list));
       }
     }
 
     String get(String concept) {
-      return held.get(concept);
+      Held h = held.get(concept);
+      return h == null ? null : h.name();
     }
 
     String getOrDefault(String concept, String fallback) {
-      return held.getOrDefault(concept, fallback);
+      Held h = held.get(concept);
+      return h == null ? fallback : h.name();
     }
   }
 }

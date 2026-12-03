@@ -265,24 +265,17 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // "Meningitis" and a six-line list of the kinds of meningitis, and the list was winning.
     //
     // The rule itself is LabelChoice's, shared with properties. Of two equally ranked literals the
-    // first met is kept.
-    String best = null;
-    int bestRank = -1;
+    // smaller name is kept, since the axioms are met in no fixed order.
+    LabelChoice.Best best = new LabelChoice.Best();
     // Across the import closure: an imported class carries its label in the imported ontology.
     for (OWLOntology o : ont.getImportsClosure()) {
       for (OWLAnnotationAssertionAxiom ax : o.getAnnotationAssertionAxioms(cls.getIRI())) {
-        if (!(ax.getValue() instanceof OWLLiteral literal)) {
-          continue;
-        }
-        int rank = LabelChoice.rank(
-            ax.getProperty().getIRI().toString(), literal.getLang(), literal.getLiteral());
-        if (rank > bestRank) {
-          bestRank = rank;
-          best = Names.nameOf(literal.getLiteral());
+        if (ax.getValue() instanceof OWLLiteral literal) {
+          best.offer(ax.getProperty().getIRI().toString(), literal.getLang(), literal.getLiteral());
         }
       }
     }
-    return best;
+    return best.name();
   }
 
   /**

@@ -232,9 +232,9 @@ public final class PropertyExtractor {
   /**
    * The label a property is served under: the concept rule, {@link LabelChoice}, applied to the
    * literals it asserts, so a property and a concept asserting the same labels are served under the
-   * same one. Of two equally ranked literals the smaller name wins, so that extracting the same
-   * release twice chooses the same label whatever order the axioms are read in. A property with no
-   * label is named by the last segment of its IRI.
+   * same one. Of two equally ranked literals the smaller name in code-point order wins, so that
+   * extracting the same release twice chooses the same label whatever order the axioms are read in.
+   * A property with no label is named by the last segment of its IRI.
    */
   static String labelOf(String iri, List<SnapshotProperties.Literal> literals) {
     return literals.stream()
@@ -243,7 +243,7 @@ public final class PropertyExtractor {
             Comparator.comparingInt(
                     (SnapshotProperties.Literal l) ->
                         -LabelChoice.rank(l.predicate(), l.lang(), l.value()))
-                .thenComparing(l -> Names.nameOf(l.value())))
+                .thenComparing(l -> Names.nameOf(l.value()), LabelChoice.NAME_ORDER))
         .map(l -> Names.nameOf(l.value()))
         .findFirst()
         .orElseGet(() -> iri.substring(Math.max(iri.lastIndexOf('#'), iri.lastIndexOf('/')) + 1));

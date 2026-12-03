@@ -9,6 +9,8 @@ import org.semanticweb.owlapi.model.OWLDataFactory;
 import org.semanticweb.owlapi.model.OWLOntology;
 import org.semanticweb.owlapi.model.OWLOntologyManager;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -159,6 +161,46 @@ public class RelationHierarchyExtractorTest {
       assertEquals(2, result.edgeCount());
       assertEquals(List.of(new SnapshotStore.DefinitionRow(EX + "cat", "skos:definition", "en",
           "A small domesticated feline.")), s.allDefinitions());
+    }
+  }
+
+  @Test
+  public void equallyRankedLabelsChooseTheSmallestNameWhicheverIsReadFirst() throws Exception {
+    // Each concept asserts skos:prefLabel literals this extractor ranks equally: two English ones,
+    // two lists, or two in other languages with no English beside them. Whichever was read first
+    // was kept, and that order is not fixed. The names are compared as served, after trimming and
+    // the first-line rule.
+    List<String[]> labels = List.of(
+        new String[]{"english", "en", " Zeta"}, new String[]{"english", "en-GB", "Alpha"},
+        new String[]{"lists", "en", "\nZeta\nAlpha"}, new String[]{"lists", "en", "Mu\nNu"},
+        new String[]{"other", "fr", "chat"}, new String[]{"other", "de", "Katze"});
+    String expectedHash = null;
+    for (boolean reversed : List.of(false, true)) {
+      OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+      OWLDataFactory df = m.getOWLDataFactory();
+      OWLOntology o = m.createOntology(IRI.create(EX + "ties"));
+      OWLAnnotationProperty prefP = df.getOWLAnnotationProperty(IRI.create(PREF_LABEL));
+      List<String[]> ordered = new ArrayList<>(labels);
+      if (reversed) {
+        Collections.reverse(ordered);
+      }
+      for (String[] l : ordered) {
+        m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(prefP, IRI.create(EX + l[0]), df.getOWLLiteral(l[2], l[1])));
+      }
+      try (SnapshotStore s = SnapshotStore.openInMemory()) {
+        s.initSchema();
+        new RelationHierarchyExtractor(skosConfig()).extract(o, s);
+        String order = reversed ? "reversed" : "as listed";
+        assertEquals("Alpha", s.prefLabel(EX + "english").orElseThrow(), order);
+        assertEquals("Mu", s.prefLabel(EX + "lists").orElseThrow(), order);
+        assertEquals("Katze", s.prefLabel(EX + "other").orElseThrow(), order);
+        String hash = s.normalizedContentHash(true);
+        if (expectedHash == null) {
+          expectedHash = hash;
+        } else {
+          assertEquals(expectedHash, hash, "one release read in either order has one content identity");
+        }
+      }
     }
   }
 }
