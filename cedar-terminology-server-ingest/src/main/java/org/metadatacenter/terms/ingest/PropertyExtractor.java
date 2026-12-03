@@ -3,6 +3,7 @@ package org.metadatacenter.terms.ingest;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.function.ToLongFunction;
 import org.metadatacenter.terms.store.SnapshotProperties;
 import org.openrdf.model.Literal;
 import org.openrdf.model.Statement;
@@ -215,6 +216,7 @@ public final class PropertyExtractor {
           "<?xml version=\"1.0\"?><rdf:RDF"
               + " xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/>");
       manager.getIRIMappers().add(iri -> IRI.create(empty.toUri()));
+      SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
       OWLOntology ontology =
           manager.loadOntologyFromOntologyDocument(
               new FileDocumentSource(file.toFile()),
@@ -223,7 +225,7 @@ public final class PropertyExtractor {
                   // class signatures even though this extractor only needs properties.
                   .setRepairIllegalPunnings(false)
                   .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT));
-      return extract(ontology);
+      return extract(ontology, recorder.orderOf(ontology));
     } finally {
       Files.deleteIfExists(empty);
     }
@@ -232,24 +234,39 @@ public final class PropertyExtractor {
   /**
    * The label a property is served under: the concept rule, {@link LabelChoice}, applied to the
    * literals it asserts, so a property and a concept asserting the same labels are served under the
-   * same one. Of two equally ranked literals the smaller name in code-point order wins, so that
-   * extracting the same release twice chooses the same label whatever order the axioms are read in.
-   * A property with no label is named by the last segment of its IRI.
+   * same one. Of two equally ranked literals the one the source states first wins, so that extracting
+   * the same release twice chooses the same label whatever order the axioms are read in. A property
+   * with no label is named by the last segment of its IRI.
+   *
+   * @param position each literal's position in the source, or {@link SourceOrder#UNKNOWN}
    */
-  static String labelOf(String iri, List<SnapshotProperties.Literal> literals) {
-    return literals.stream()
-        .filter(l -> LabelChoice.rank(l.predicate(), l.lang(), l.value()) >= 0)
-        .sorted(
-            Comparator.comparingInt(
-                    (SnapshotProperties.Literal l) ->
-                        -LabelChoice.rank(l.predicate(), l.lang(), l.value()))
-                .thenComparing(l -> Names.nameOf(l.value()), LabelChoice.NAME_ORDER))
-        .map(l -> Names.nameOf(l.value()))
-        .findFirst()
-        .orElseGet(() -> iri.substring(Math.max(iri.lastIndexOf('#'), iri.lastIndexOf('/')) + 1));
+  static String labelOf(String iri, List<SnapshotProperties.Literal> literals,
+                        ToLongFunction<SnapshotProperties.Literal> position) {
+    LabelChoice.Best best = new LabelChoice.Best();
+    for (SnapshotProperties.Literal l : literals) {
+      best.offer(l.predicate(), l.lang(), l.value(), position.applyAsLong(l));
+    }
+    String name = best.name();
+    return name != null
+        ? name
+        : iri.substring(Math.max(iri.lastIndexOf('#'), iri.lastIndexOf('/')) + 1);
   }
 
+  /** Extracts with no source order: equally ranked labels are decided by code-point order. */
   public List<SnapshotProperties.Property> extract(OWLOntology ontology) {
+    return extract(ontology, SourceOrder.NONE);
+  }
+
+  /**
+   * Extracts the properties an ontology declares, deciding between equally ranked labels by the
+   * order of the source it was read from.
+   *
+   * A Turtle source reaches here as the reduced document {@link #extractRdf} writes, and its order
+   * decides. That keeps the source's order between the labels of one property: they are written in
+   * source order, and a label written ahead of them as a witness is the source's first literal of
+   * its predicate, so it comes first in the source as well.
+   */
+  public List<SnapshotProperties.Property> extract(OWLOntology ontology, SourceOrder order) {
     List<SnapshotProperties.Property> out = new ArrayList<>();
     for (OWLEntity entity : ontology.getSignature()) {
       String kind =
@@ -260,20 +277,27 @@ public final class PropertyExtractor {
                   : entity.isOWLAnnotationProperty() ? "annotation" : null;
       if (kind == null || entity.isBuiltIn()) continue;
       List<SnapshotProperties.Literal> literals = new ArrayList<>();
+      Map<SnapshotProperties.Literal, Long> positions = new HashMap<>();
       boolean obsolete = false;
       for (OWLAnnotationAssertionAxiom ax :
           ontology.getAnnotationAssertionAxioms(entity.getIRI())) {
         if (ax.getValue() instanceof OWLLiteral literal) {
           String predicate = ax.getProperty().getIRI().toString();
-          literals.add(
-              new SnapshotProperties.Literal(predicate, literal.getLang(), literal.getLiteral()));
+          SnapshotProperties.Literal l =
+              new SnapshotProperties.Literal(predicate, literal.getLang(), literal.getLiteral());
+          literals.add(l);
+          positions.merge(
+              l,
+              order.position(ontology, entity.getIRI(), ax.getProperty().getIRI(), literal),
+              Math::min);
           if (predicate.equals("http://www.w3.org/2002/07/owl#deprecated")
               && (literal.getLiteral().equals("true") || literal.getLiteral().equals("1")))
             obsolete = true;
         }
       }
       String iri = entity.getIRI().toString();
-      String label = labelOf(iri, literals);
+      String label =
+          labelOf(iri, literals, l -> positions.getOrDefault(l, SourceOrder.UNKNOWN));
       Set<String> parents = new TreeSet<>();
       if (entity.isOWLObjectProperty())
         for (OWLSubObjectPropertyOfAxiom ax :

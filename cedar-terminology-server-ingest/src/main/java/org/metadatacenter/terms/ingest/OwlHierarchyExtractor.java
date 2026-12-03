@@ -93,10 +93,19 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
 
   /**
    * Extracts the hierarchy from an already-loaded ontology into the store and materializes the
-   * closure. The store should be freshly initialized ({@link SnapshotStore#initSchema()}).
+   * closure. The store should be freshly initialized ({@link SnapshotStore#initSchema()}). With no
+   * source order, equally ranked labels are decided by code-point order.
    */
   @Override
   public Result extract(OWLOntology ont, SnapshotStore store) throws SQLException {
+    return extract(ont, SourceOrder.NONE, store);
+  }
+
+  /**
+   * Extracts the hierarchy as {@link #extract(OWLOntology, SnapshotStore)} does, deciding between
+   * equally ranked labels by the order of the source the ontology was read from.
+   */
+  public Result extract(OWLOntology ont, SourceOrder order, SnapshotStore store) throws SQLException {
     OWLDataFactory df = ont.getOWLOntologyManager().getOWLDataFactory();
     OWLAnnotationProperty deprecated = df.getOWLDeprecated();
     OWLAnnotationProperty replacedBy = df.getOWLAnnotationProperty(TERM_REPLACED_BY);
@@ -108,7 +117,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
       if (cls.isOWLThing() || cls.isOWLNothing()) {
         continue;
       }
-      store.addConcept(cls.getIRI().toString(), label(cls, ont),
+      store.addConcept(cls.getIRI().toString(), label(cls, ont, order),
           isDeprecated(cls, ont, deprecated), replacedBy(cls, ont, replacedBy));
       captureLabels(cls, ont, labelRows);
       captureDefinitions(cls, ont, definitionRows);
@@ -182,8 +191,9 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // unreachable offline — otherwise OWLAPI throws UnloadableImportException.
     OWLOntologyLoaderConfiguration config = new OWLOntologyLoaderConfiguration()
         .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
+    SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
     OWLOntology ont = manager.loadOntologyFromOntologyDocument(new FileDocumentSource(file), config);
-    return extract(ont, store);
+    return extract(ont, recorder.orderOf(ont), store);
   }
 
   /**
@@ -249,7 +259,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
    * {@code xref: X "desc"} as a second {@code rdfs:label}), which must not be mistaken for the term's
    * name and would otherwise diverge from BioPortal.
    */
-  private static String label(OWLClass cls, OWLOntology ont) {
+  private static String label(OWLClass cls, OWLOntology ont, SourceOrder order) {
     // A class can carry the label in several languages; BioPortal serves the English one. Pick the
     // best-ranked literal (English, then untagged, then any other) rather than the first encountered,
     // so a multilingual ontology (NANDO's Japanese, ONTOAD's French, ...) does not diverge from
@@ -265,13 +275,15 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // "Meningitis" and a six-line list of the kinds of meningitis, and the list was winning.
     //
     // The rule itself is LabelChoice's, shared with properties. Of two equally ranked literals the
-    // smaller name is kept, since the axioms are met in no fixed order.
+    // one the source states first is kept, since the axioms are met in no fixed order.
     LabelChoice.Best best = new LabelChoice.Best();
     // Across the import closure: an imported class carries its label in the imported ontology.
     for (OWLOntology o : ont.getImportsClosure()) {
       for (OWLAnnotationAssertionAxiom ax : o.getAnnotationAssertionAxioms(cls.getIRI())) {
         if (ax.getValue() instanceof OWLLiteral literal) {
-          best.offer(ax.getProperty().getIRI().toString(), literal.getLang(), literal.getLiteral());
+          IRI predicate = ax.getProperty().getIRI();
+          best.offer(predicate.toString(), literal.getLang(), literal.getLiteral(),
+              order.position(o, cls.getIRI(), predicate, literal));
         }
       }
     }

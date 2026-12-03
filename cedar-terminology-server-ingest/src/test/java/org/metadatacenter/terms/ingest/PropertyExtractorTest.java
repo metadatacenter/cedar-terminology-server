@@ -124,7 +124,8 @@ class PropertyExtractorTest {
     var properties = byIri(new PropertyExtractor().extract(turtle));
     assertEquals("Child", properties.get("urn:test:english").label());
     assertEquals("Child plain", properties.get("urn:test:untagged").label());
-    assertEquals("Enfant", properties.get("urn:test:foreign").label(), "among other languages, by value");
+    assertEquals("Kind", properties.get("urn:test:foreign").label(),
+        "among other languages, the first in the source");
     assertEquals("Real", properties.get("urn:test:blank").label(), "a blank label names nothing");
     assertEquals("Preferred", properties.get("urn:test:skos").label());
     // A comment is not a name, so the property falls back to its IRI, here whole for want of a

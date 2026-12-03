@@ -9,8 +9,6 @@ import org.semanticweb.owlapi.model.OWLOntology;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -116,7 +114,7 @@ class LabelChoiceTest {
   }
 
   @Test
-  void ofTwoEquallyRankedLabelsAPropertyTakesTheSmallerName() throws Exception {
+  void ofEquallyRankedLabelsAPropertyTakesTheFirstInTheSource() throws Exception {
     Path file = dir.resolve("ties.ttl");
     Files.writeString(file, """
         @prefix : <urn:test:> .
@@ -126,7 +124,7 @@ class LabelChoiceTest {
         """);
     Map<String, SnapshotProperties.Property> properties = new PropertyExtractor().extract(file).stream()
         .collect(Collectors.toMap(SnapshotProperties.Property::iri, Function.identity()));
-    assertEquals("Alpha", properties.get("urn:test:p").label());
+    assertEquals("Zeta", properties.get("urn:test:p").label());
     assertEquals(List.of("Alpha", "Mu", "Zeta"),
         properties.get("urn:test:p").literals().stream().map(SnapshotProperties.Literal::value).sorted().toList(),
         "every literal is kept beside the label chosen");
@@ -146,64 +144,39 @@ class LabelChoiceTest {
   }
 
   @Test
-  void ofEquallyRankedLabelsTheSmallestNameIsChosenInEitherOrder() {
-    List<String[]> ties = List.of(
-        new String[]{RDFS, "en", " Zeta"}, new String[]{RDFS, "en-GB", "Alpha"},
-        new String[]{RDFS, "en", "\nAardvark\nZebra"}, new String[]{RDFS, "en", "Mu"});
+  void ofEquallyRankedLabelsTheFirstInTheSourceIsChosenInEitherOrder() {
+    // Positions 3, 1 and 2: "Mu" comes first in the source although "Alpha" is the smaller name.
+    // The list ranks below the names, so its earlier position does not compete.
+    List<Object[]> ties = List.of(
+        new Object[]{RDFS, "en", " Zeta", 3L}, new Object[]{RDFS, "en-GB", "Alpha", 2L},
+        new Object[]{RDFS, "en", "\nAardvark\nZebra", 0L}, new Object[]{RDFS, "en", "Mu", 1L});
     for (boolean reversed : List.of(false, true)) {
       LabelChoice.Best best = new LabelChoice.Best();
       for (int i = 0; i < ties.size(); i++) {
-        String[] l = ties.get(reversed ? ties.size() - 1 - i : i);
-        best.offer(l[0], l[1], l[2]);
+        Object[] l = ties.get(reversed ? ties.size() - 1 - i : i);
+        best.offer((String) l[0], (String) l[1], (String) l[2], (Long) l[3]);
       }
-      // " Zeta" is the smallest literal but not the smallest name, and the list ranks below the
-      // names, so its "Aardvark" does not compete.
-      assertEquals("Alpha", best.name(), reversed ? "reversed" : "as listed");
+      assertEquals("Mu", best.name(), reversed ? "reversed" : "as listed");
     }
     LabelChoice.Best none = new LabelChoice.Best();
-    none.offer(RDFS, "en", " ");
+    none.offer(RDFS, "en", " ", 0L);
     assertNull(none.name());
   }
 
   @Test
-  void aPropertysTiedLabelsGiveOneLabelAndOneContentIdentityInEitherOrder() throws Exception {
-    // U+FF21 and U+1D400 are tied labels on which code-point order and String.compareTo disagree.
-    List<String> pLabels = List.of("\"Zeta\"@en", "\" Alpha \"@en");
-    List<String> qLabels = List.of("\"\\uFF21\"@en", "\"\\U0001D400\"@en");
-    String expectedHash = null;
+  void withoutAPositionEquallyRankedLabelsFallBackToCodePointOrder() {
     for (boolean reversed : List.of(false, true)) {
-      Path file = dir.resolve(reversed ? "reversed.ttl" : "listed.ttl");
-      Files.writeString(file, """
-          @prefix : <urn:test:> .
-          @prefix owl: <http://www.w3.org/2002/07/owl#> .
-          @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-          :p a owl:ObjectProperty; rdfs:label %s .
-          :q a owl:ObjectProperty; rdfs:label %s .
-          """.formatted(joined(pLabels, reversed), joined(qLabels, reversed)));
-      List<SnapshotProperties.Property> properties = new PropertyExtractor().extract(file);
-      Map<String, String> labels = properties.stream()
-          .collect(Collectors.toMap(SnapshotProperties.Property::iri, SnapshotProperties.Property::label));
-      String order = reversed ? "reversed" : "as listed";
-      assertEquals("Alpha", labels.get("urn:test:p"), order);
-      assertEquals("\uFF21", labels.get("urn:test:q"), order);
-      try (SnapshotStore store = SnapshotStore.openInMemory()) {
-        store.initSchema();
-        store.properties().write(properties);
-        String hash = store.normalizedContentHash(true);
-        if (expectedHash == null) {
-          expectedHash = hash;
-        } else {
-          assertEquals(expectedHash, hash, "one release read in either order has one content identity");
-        }
+      LabelChoice.Best best = new LabelChoice.Best();
+      List<String> names = reversed ? List.of("Zeta", "Alpha") : List.of("Alpha", "Zeta");
+      for (String name : names) {
+        best.offer(RDFS, "en", name, SourceOrder.UNKNOWN);
       }
+      assertEquals("Alpha", best.name(), reversed ? "reversed" : "as listed");
     }
-  }
-
-  private static String joined(List<String> literals, boolean reversed) {
-    List<String> ordered = new ArrayList<>(literals);
-    if (reversed) {
-      Collections.reverse(ordered);
-    }
-    return String.join(", ", ordered);
+    // A known position comes before an unknown one.
+    LabelChoice.Best best = new LabelChoice.Best();
+    best.offer(RDFS, "en", "Alpha", SourceOrder.UNKNOWN);
+    best.offer(RDFS, "en", "Zeta", 7L);
+    assertEquals("Zeta", best.name());
   }
 }

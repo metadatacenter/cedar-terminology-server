@@ -13,8 +13,6 @@ import org.semanticweb.owlapi.model.OWLObjectProperty;
 import org.semanticweb.owlapi.model.OWLOntology;
 import org.semanticweb.owlapi.model.OWLOntologyManager;
 
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -568,56 +566,6 @@ public class OwlHierarchyExtractorTest {
         } else {
           assertEquals(first, s.normalizedContentHash(true),
               "one release extracted twice must have one content identity");
-        }
-      }
-    }
-  }
-
-  @Test
-  public void equallyRankedLabelsChooseTheSmallestNameWhicheverIsReadFirst() throws Exception {
-    // Each class asserts labels this rule ranks equally. Whichever the axiom iteration met first was
-    // kept, and that order is not fixed, so one release extracted twice could carry two labels and
-    // two content identities. The names are compared as served: " Zeta" is the smallest literal
-    // but "Zeta" is not the smallest name, and a list is compared by its first non-blank line.
-    // Code-point order puts upper case before lower case.
-    List<List<Object[]>> classes = List.of(
-        List.of(new Object[]{"padded", "rdfs", "en", " Zeta"}, new Object[]{"padded", "rdfs", "en-GB", "Alpha"},
-            new Object[]{"padded", "rdfs", "en", "Mu"}),
-        List.of(new Object[]{"lists", "rdfs", "", "\nZeta\nAlpha"}, new Object[]{"lists", "rdfs", "", "Mu\nNu"}),
-        List.of(new Object[]{"cased", "rdfs", "fr", "alpha"}, new Object[]{"cased", "rdfs", "de", "Beta"}),
-        List.of(new Object[]{"skos", "skos", "en", "Omega"}, new Object[]{"skos", "skos", "EN", "Gamma"}));
-    String expectedHash = null;
-    for (boolean reversed : List.of(false, true)) {
-      OWLOntologyManager m = OWLManager.createOWLOntologyManager();
-      OWLDataFactory df = m.getOWLDataFactory();
-      OWLOntology o = m.createOntology(IRI.create(BASE + "ties"));
-      OWLAnnotationProperty skosPrefLabel =
-          df.getOWLAnnotationProperty(IRI.create("http://www.w3.org/2004/02/skos/core#prefLabel"));
-      for (List<Object[]> labels : classes) {
-        List<Object[]> ordered = new ArrayList<>(labels);
-        if (reversed) {
-          Collections.reverse(ordered);
-        }
-        for (Object[] l : ordered) {
-          IRI cls = iri((String) l[0]);
-          m.addAxiom(o, df.getOWLDeclarationAxiom(df.getOWLClass(cls)));
-          OWLAnnotationProperty p = "rdfs".equals(l[1]) ? df.getRDFSLabel() : skosPrefLabel;
-          m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(p, cls, df.getOWLLiteral((String) l[3], (String) l[2])));
-        }
-      }
-      try (SnapshotStore s = SnapshotStore.openInMemory()) {
-        s.initSchema();
-        new OwlHierarchyExtractor().extract(o, s);
-        String order = reversed ? "reversed" : "as listed";
-        assertEquals("Alpha", s.prefLabel(BASE + "padded").orElseThrow(), order);
-        assertEquals("Mu", s.prefLabel(BASE + "lists").orElseThrow(), order);
-        assertEquals("Beta", s.prefLabel(BASE + "cased").orElseThrow(), order);
-        assertEquals("Gamma", s.prefLabel(BASE + "skos").orElseThrow(), order);
-        String hash = s.normalizedContentHash(true);
-        if (expectedHash == null) {
-          expectedHash = hash;
-        } else {
-          assertEquals(expectedHash, hash, "one release read in either order has one content identity");
         }
       }
     }
