@@ -82,10 +82,21 @@ class RawTermIdentifiersResourceTest {
   @Test void jsonIdentityAgreesWithEncodedClassReadAndMembership() throws Exception {
     for (String suffix : List.of("+", "%2B", "%25", "%2F")) {
       String root = BASE + "branch" + suffix, term = BASE + "CD3" + suffix;
-      // Jetty currently rejects encoded percent signs before dispatch; raw JSON cases below remain covered.
-      if (suffix.equals("+")) try (Response response = client.target(base() + "ontologies/RAW/classes/" + encoded(term)).request()
+      try (Response response = client.target(base() + "ontologies/RAW/classes/" + encoded(term)).request()
           .header("Authorization", auth).get()) {
         assertEquals(200, response.getStatus()); assertEquals(term, response.readEntity(JsonNode.class).path("@id").asText());
+      }
+      try (Response response = client.target(base() + "ontologies/RAW/classes/" + encoded(term)).request().get()) {
+        assertEquals(401, response.getStatus(), "Identifier encoding must not bypass class-read authorization");
+      }
+      for (String relation : List.of("children", "descendants")) {
+        try (Response response = client.target(base() + "ontologies/RAW/classes/" + encoded(root) + "/" + relation)
+            .request().header("Authorization", auth).get()) {
+          assertEquals(200, response.getStatus(), relation + " for " + suffix);
+          JsonNode page = response.readEntity(JsonNode.class);
+          assertEquals(1, page.path("totalCount").asInt());
+          assertEquals(term, page.path("collection").get(0).path("@id").asText());
+        }
       }
       for (boolean encodedInput : List.of(false, true)) {
         ObjectNode constraints = MAPPER.createObjectNode();

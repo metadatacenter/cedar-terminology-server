@@ -75,7 +75,8 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
   public Response findClass(
-      @Parameter(description = "Class identifier. Examples: http://data.bioontology.org/provisional_classes/" +
+      @Parameter(description = "Full class IRI, percent-encoded once as one path segment. A literal percent sign is encoded as %25; " +
+          "literal plus signs and percent escapes retain their RDF identity after transport decoding. Examples: http://data.bioontology.org/provisional_classes/" +
           "4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). " +
           "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).", required = true)
       @PathParam(PP_ID) @Encoded String id,
@@ -222,7 +223,8 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
   @AnonymousAccess
   public Response findClassDescendants(
-      @Parameter(description = "Class identifier. Examples: http://data.bioontology.org/provisional_classes/" +
+      @Parameter(description = "Full class IRI, percent-encoded once as one path segment. A literal percent sign is encoded as %25; " +
+          "literal plus signs and percent escapes retain their RDF identity after transport decoding. Examples: http://data.bioontology.org/provisional_classes/" +
           "4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). " +
           "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).", required = true)
       @PathParam(PP_ID) @Encoded String id,

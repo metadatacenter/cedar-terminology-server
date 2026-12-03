@@ -715,7 +715,7 @@
         "description" : "Find class (either regular or provisional) by ontology and class id. A missing class returns 404 with a CedarError, including for locally served ontologies. Upstream failures remain distinguishable from absence.",
         "operationId" : "findClass",
         "parameters" : [ {
-          "description" : "Class identifier. Examples: http://data.bioontology.org/provisional_classes/4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).",
+          "description" : "Full class IRI, percent-encoded once as one path segment. A literal percent sign is encoded as %25; literal plus signs and percent escapes retain their RDF identity after transport decoding. Examples: http://data.bioontology.org/provisional_classes/4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).",
           "in" : "path",
           "name" : "id",
           "required" : true,
@@ -918,7 +918,7 @@
         "description" : "Get class descendants. <br /> <br />A credential is optional. The route was opened to anonymous callers in 2019 for CEDAR's public metadata viewer, and it has served them in every release since.",
         "operationId" : "findClassDescendants",
         "parameters" : [ {
-          "description" : "Class identifier. Examples: http://data.bioontology.org/provisional_classes/4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).",
+          "description" : "Full class IRI, percent-encoded once as one path segment. A literal percent sign is encoded as %25; literal plus signs and percent escapes retain their RDF identity after transport decoding. Examples: http://data.bioontology.org/provisional_classes/4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).",
           "in" : "path",
           "name" : "id",
           "required" : true,
