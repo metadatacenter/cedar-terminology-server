@@ -2848,7 +2848,9 @@ paths:
         \ 1 is refused with 400. Snapshot branch searches retain at most 1,000 matching\
         \ branches per named source; leaves do not consume that budget. Their countCapped\
         \ is true only when at least one source has additional matching branches beyond\
-        \ that window."
+        \ that window. An empty or omitted query browses explicitly named sources\
+        \ through their snapshots, including indexed current sources. Empty corpus-wide\
+        \ searches are refused."
       operationId: versionAwareSearch
       requestBody:
         content:
@@ -4492,6 +4494,9 @@ components:
           description: Withdrawn and ignored. Send limit instead.
         query:
           type: string
+          description: "Text to match. Empty or omitted browses explicitly named sources\
+            \ using the snapshot pagination contract, whether or not their current\
+            \ release is indexed. Empty corpus-wide searches are refused."
         sources:
           type: array
           items:
