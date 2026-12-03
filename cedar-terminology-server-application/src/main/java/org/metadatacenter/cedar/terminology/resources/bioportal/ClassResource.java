@@ -30,6 +30,8 @@ import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.OntologyClass;
 import org.metadatacenter.terms.domainObjects.TreeNode;
 import org.metadatacenter.util.http.CedarError;
+import org.metadatacenter.util.http.CedarResponse;
+import org.metadatacenter.error.CedarErrorKey;
 import org.metadatacenter.util.json.JsonMapper;
 
 import jakarta.ws.rs.*;
@@ -61,7 +63,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("ontologies/{acronym}/classes/{id}")
-  @Operation(summary = "Find class", description = "Find class (either regular or provisional) by ontology and class id.")
+  @Operation(summary = "Find class", description = "Find class (either regular or provisional) by ontology and class id. "
+      + "A missing class returns 404 with a CedarError, including for locally served ontologies. Upstream failures "
+      + "remain distinguishable from absence.")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The class", content = @Content(schema = @Schema(implementation = OntologyClass.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
@@ -85,6 +89,10 @@ public class ClassResource extends AbstractTerminologyServerResource {
     ctx.must(ctx.user()).be(LoggedIn);
     try {
       OntologyClass c = terminologyService.findClass(id, ontology, apiKey, lang);
+      if (c == null) {
+        return CedarResponse.notFound().errorKey(CedarErrorKey.INVALID_INPUT)
+            .message("The ontology " + ontology + " does not contain the requested class.").build();
+      }
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(c)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);

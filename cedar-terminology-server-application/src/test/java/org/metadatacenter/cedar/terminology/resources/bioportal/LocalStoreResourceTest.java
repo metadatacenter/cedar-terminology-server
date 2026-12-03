@@ -186,6 +186,30 @@ public class LocalStoreResourceTest {
   }
 
   @Test
+  public void classLookupDistinguishesPresentAndMissingEncodedIris() {
+    for (String term : List.of("cancer", "missing#term/with?query=value")) {
+      String iri = BASE + term;
+      String url = childrenUrlBase + "/" + ONT + "/classes/" + URLEncoder.encode(iri, StandardCharsets.UTF_8);
+      try (var client = clientBuilder.build(); Response response = client.target(url).request()
+          .header(HTTP_HEADER_AUTHORIZATION, authHeader).get()) {
+        JsonNode body = response.readEntity(JsonNode.class);
+        if (term.equals("cancer")) {
+          Assertions.assertEquals(200, response.getStatus(), body.toString());
+          Assertions.assertEquals(iri, body.path("@id").asText());
+          Assertions.assertEquals("Cancer", body.path("prefLabel").asText());
+        } else {
+          Assertions.assertEquals(404, response.getStatus(), body.toString());
+          Assertions.assertEquals("NOT_FOUND", body.path("status").asText());
+          Assertions.assertEquals(404, body.path("statusCode").asInt());
+          Assertions.assertEquals("invalidInput", body.path("errorKey").asText());
+          Assertions.assertFalse(body.path("message").asText().isBlank());
+          Assertions.assertFalse(body.has("exception"));
+        }
+      }
+    }
+  }
+
+  @Test
   public void childrenServedFromLocalStore() {
     String classId = BASE + "cancer";
     String encoded = URLEncoder.encode(classId, StandardCharsets.UTF_8);

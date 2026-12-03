@@ -518,8 +518,9 @@ paths:
       - Ontologies
   /bioportal/ontologies/{acronym}/classes/{id}:
     get:
-      description: Find class (either regular or provisional) by ontology and class
-        id.
+      description: "Find class (either regular or provisional) by ontology and class\
+        \ id. A missing class returns 404 with a CedarError, including for locally\
+        \ served ontologies. Upstream failures remain distinguishable from absence."
       operationId: findClass
       parameters:
       - description: "Class identifier. Examples: http://data.bioontology.org/provisional_classes/4f82a7f0-bbba-0133-b23e-005056010074\
