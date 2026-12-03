@@ -88,10 +88,12 @@ paths:
         \ <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format\
         \ are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json.\
         \ <br /> <br />The results are paged by limit (1 to 500, default 100; a larger\
-        \ limit is refused with 400) and offset, sent in the body. A body with a page\
-        \ other than 1 is refused with 400. <br /> <br />A credential is optional.\
-        \ The route has served anonymous callers in every release since it was introduced\
-        \ in 2024."
+        \ limit is refused with 400) and offset, sent in the body. Offsets address\
+        \ the concatenated sources, including windows that cross a source boundary.\
+        \ Source order and overlapping terms are preserved. A body with a page other\
+        \ than 1 is refused with 400. <br /> <br />A credential is optional. The route\
+        \ has served anonymous callers in every release since it was introduced in\
+        \ 2024."
       operationId: cedarIntegratedRetrieve
       requestBody:
         content:

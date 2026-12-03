@@ -324,7 +324,7 @@ public class TerminologyService implements ITerminologyService {
                                                                                apiKey) throws IOException
   {
     List<SearchResult> allResults = new ArrayList<>();
-    int requestedStartIndex = (page - 1) * pageSize; // Example: page = 2, pageSize = 50, startIndex = 100 (element 101)
+    int requestedStartIndex = (page - 1) * pageSize;
     int currentIndex = 0;
     int numberOfRemainingResultsInPage = pageSize;
     int totalNumberOfResults = 0;
@@ -355,9 +355,12 @@ public class TerminologyService implements ITerminologyService {
         int effectiveEndIndexForSource = currentIndex + numberOfResultsInSource - 1;
 
         if (numberOfRemainingResultsInPage > 0 && requestedStartIndex <= effectiveEndIndexForSource) {
-          int effectivePageForSource = ((requestedStartIndex - effectiveStartIndexForSource) / pageSize) + 1;
-                   boolean finishedWithSource = false;
-          int expectedMaximumNumberOfResultsForSource = Math.min(numberOfResultsInSource, numberOfRemainingResultsInPage);
+          int sourceOffset = Math.max(0, requestedStartIndex - effectiveStartIndexForSource);
+          int effectivePageForSource = sourceOffset / pageSize + 1;
+          int skipInSourcePage = sourceOffset % pageSize;
+          boolean finishedWithSource = false;
+          int expectedMaximumNumberOfResultsForSource = Math.min(numberOfResultsInSource - sourceOffset,
+              numberOfRemainingResultsInPage);
           int numberOfResultsForSourceSoFar = 0;
 
           while (!finishedWithSource) {
@@ -376,10 +379,13 @@ public class TerminologyService implements ITerminologyService {
                 valueConstraints.getValueSets().get(currentSourceTypeIndex), effectivePageForSource, pageSize, apiKey);
 
             int numberOfResultsInPageForSource = pageOfResultsForSource.getCollection().size();
-            int numberOfRelevantResultsInPageForSource = Math.min(expectedMaximumNumberOfResultsForSource,
-              numberOfResultsInPageForSource);
+            int from = Math.min(skipInSourcePage, numberOfResultsInPageForSource);
+            int numberOfRelevantResultsInPageForSource = Math.min(
+                expectedMaximumNumberOfResultsForSource - numberOfResultsForSourceSoFar,
+                numberOfResultsInPageForSource - from);
             List<SearchResult> resultsForSourceInPage = pageOfResultsForSource.getCollection()
-              .subList(0, numberOfRelevantResultsInPageForSource);
+              .subList(from, from + numberOfRelevantResultsInPageForSource);
+            skipInSourcePage = 0;
 
             numberOfResultsForSourceSoFar += numberOfRelevantResultsInPageForSource;
             numberOfRemainingResultsInPage -= numberOfRelevantResultsInPageForSource;
