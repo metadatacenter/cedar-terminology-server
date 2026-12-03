@@ -85,7 +85,11 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
           + "limit (1 to " + PageLimits.MAX_LIMIT + ", default " + PageLimits.DEFAULT_LIMIT + "; a larger limit is "
           + "refused with 400) and offset, and carries totalCount, countCapped, request and currentOffset. A POST "
           + "has no URL to link to, so a block carries no paging links: ask for the next page by sending the next "
-          + "offset. A body with a page other than 1 is refused with 400.",
+          + "offset. A body with a page other than 1 is refused with 400. Snapshot branch searches retain at most "
+          + "1,000 matching branches per named source; leaves do not consume that budget. Their countCapped is true "
+          + "only when at least one source has additional matching branches beyond that window. An empty or omitted "
+          + "query browses explicitly named sources through their snapshots, including indexed current sources. "
+          + "Empty corpus-wide searches are refused.",
       tags = {"Search"})
   @RequestBody(description = "The query, the constraint types to answer, and the sources to search. A source "
       + "names the version to search it at, or none to search the current one. Keys are the versioned "

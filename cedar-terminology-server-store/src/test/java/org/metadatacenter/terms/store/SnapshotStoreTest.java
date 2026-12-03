@@ -224,6 +224,104 @@ public class SnapshotStoreTest {
     assertFalse(fullBefore.equals(fullAfter), "adding a typed relation changes the full hash");
   }
 
+  /** SHA-256 of the given bytes as lower-case hex, computed here rather than by the store. */
+  private static String sha256Hex(byte[] bytes) throws Exception {
+    byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+    StringBuilder hex = new StringBuilder();
+    for (byte b : digest) {
+      hex.append(String.format("%02x", b & 0xFF));
+    }
+    return hex.toString();
+  }
+
+  private static void lengthPrefixed(java.io.ByteArrayOutputStream out, String value) throws Exception {
+    byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    out.write(java.nio.ByteBuffer.allocate(4).putInt(bytes.length).array());
+    out.write(bytes);
+  }
+
+  @Test
+  public void normalizedContentHash_isTheSha256OfTheDocumentedCanonicalForm() throws Exception {
+    // The content hash is a stored identity, so its exact form is pinned: the documented lines,
+    // in IRI order, then the all-names section an extraction opts into. Nothing else may enter it.
+    try (SnapshotStore a = SnapshotStore.openInMemory()) {
+      a.initSchema();
+      a.addConcept("http://ex/b", "Bee", true, "http://ex/a");
+      a.addConcept("http://ex/a", "Ant");
+      a.addEdge("http://ex/b", "http://ex/a", "rdfs:subClassOf");
+      a.addRelation("http://ex/b", "eats", "http://ex/a");
+      a.materialize();
+
+      String structure = "C\thttp://ex/a\t0\nC\thttp://ex/b\t1\n"
+          + "E\thttp://ex/b\thttp://ex/a\trdfs:subClassOf\n"
+          + "R\thttp://ex/b\teats\thttp://ex/a\n";
+      String full = "C\thttp://ex/a\t0\tAnt\t\u0000\nC\thttp://ex/b\t1\tBee\thttp://ex/a\n"
+          + "E\thttp://ex/b\thttp://ex/a\trdfs:subClassOf\n"
+          + "R\thttp://ex/b\teats\thttp://ex/a\n";
+      assertEquals(sha256Hex(structure.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+          a.normalizedContentHash(false));
+      assertEquals(sha256Hex(full.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+          a.normalizedContentHash(true));
+
+      a.addLabels(List.of(new SnapshotStore.LabelRow("http://ex/a", "skos:altLabel", "en", "Emmet")));
+      a.setMeta(SnapshotStore.HASH_ALL_NAMES, "true");
+      java.io.ByteArrayOutputStream named = new java.io.ByteArrayOutputStream();
+      named.write(full.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      named.write("CEDAR-all-names-v1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      for (String column : new String[] {"http://ex/a", "skos:altLabel", "en", "Emmet"}) {
+        lengthPrefixed(named, column);
+      }
+      assertEquals(sha256Hex(named.toByteArray()), a.normalizedContentHash(true));
+      // Names never enter the structure-only identity.
+      assertEquals(sha256Hex(structure.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+          a.normalizedContentHash(false));
+    }
+  }
+
+  @Test
+  public void normalizedContentHash_withAllNamesTellsNamesApartByWhereEachEnds() throws Exception {
+    String first;
+    String second;
+    try (SnapshotStore a = SnapshotStore.openInMemory()) {
+      a.initSchema();
+      a.addConcept("http://ex/a", "Ant");
+      a.setMeta(SnapshotStore.HASH_ALL_NAMES, "true");
+      a.addLabels(List.of(new SnapshotStore.LabelRow("http://ex/a", "skos:altLabel", "en", "ab"),
+          new SnapshotStore.LabelRow("http://ex/a", "skos:altLabel", "en", "c")));
+      first = a.normalizedContentHash(true);
+    }
+    try (SnapshotStore b = SnapshotStore.openInMemory()) {
+      b.initSchema();
+      b.addConcept("http://ex/a", "Ant");
+      b.setMeta(SnapshotStore.HASH_ALL_NAMES, "true");
+      b.addLabels(List.of(new SnapshotStore.LabelRow("http://ex/a", "skos:altLabel", "en", "a"),
+          new SnapshotStore.LabelRow("http://ex/a", "skos:altLabel", "en", "bc")));
+      second = b.normalizedContentHash(true);
+    }
+    assertFalse(first.equals(second), "the same characters split into different names are different content");
+  }
+
+  @Test
+  public void servedDefinitionPrefersEnglishThenUntaggedThenAnyOtherLanguage() {
+    SnapshotStore.DefinitionEntry french = new SnapshotStore.DefinitionEntry("IAO:0000115", "fr", "A un chat");
+    SnapshotStore.DefinitionEntry untagged = new SnapshotStore.DefinitionEntry("IAO:0000115", "", "B untagged");
+    SnapshotStore.DefinitionEntry unset = new SnapshotStore.DefinitionEntry("IAO:0000115", null, "B unset");
+    SnapshotStore.DefinitionEntry english = new SnapshotStore.DefinitionEntry("IAO:0000115", "en-US", "C english");
+    assertEquals("C english", SnapshotStore.servedDefinition(List.of(french, untagged, english)));
+    assertEquals("B untagged", SnapshotStore.servedDefinition(List.of(french, untagged)));
+    assertEquals("B unset", SnapshotStore.servedDefinition(List.of(unset, french)));
+    assertEquals("A un chat", SnapshotStore.servedDefinition(List.of(french)));
+    assertEquals(null, SnapshotStore.servedDefinition(List.of()));
+  }
+
+  @Test
+  public void servedDefinitionPrefersADefinitionPropertyOverTheAlphabet() {
+    // Within one language the property decides before the text does.
+    SnapshotStore.DefinitionEntry iao = new SnapshotStore.DefinitionEntry("IAO:0000115", "en", "Z primary");
+    SnapshotStore.DefinitionEntry skos = new SnapshotStore.DefinitionEntry("skos:definition", "en", "A secondary");
+    assertEquals("Z primary", SnapshotStore.servedDefinition(List.of(skos, iao)));
+  }
+
   @Test
   public void normalizedContentHash_ignoresRelationIngestOrder() throws Exception {
     // The same relations added in the opposite order hash identically. The relation table keeps its

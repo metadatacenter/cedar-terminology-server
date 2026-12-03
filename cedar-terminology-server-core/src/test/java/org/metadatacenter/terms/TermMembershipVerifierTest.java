@@ -146,6 +146,73 @@ class TermMembershipVerifierTest {
     }
   }
 
+  @Test void aDeleteActionExcludesOnlyTheTermItNames() throws Exception {
+    String constraint = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\"}],\"actions\":[{\"action\":\"delete\",\"termUri\":\"" + BASE + "child\",\"source\":\"EX\",\"type\":\"OntologyClass\"}]}";
+    assertEquals("failed", check("child", constraint).status());
+    assertEquals("passed", check("grandchild", constraint).status());
+  }
+
+  @Test void aBranchWithoutADepthStillRejectsATermOutsideIt() throws Exception {
+    String branch = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\"}]}";
+    assertEquals("passed", check("grandchild", branch).status());
+    assertEquals("failed", check("outside", branch).status());
+  }
+
+  @Test void aBranchDeeperThanOneLevelIsWalkedLevelByLevel() throws Exception {
+    String branch = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\",\"maxDepth\":2}]}";
+    assertEquals("passed", check("grandchild", branch).status());
+    assertEquals("failed", check("outside", branch).status());
+  }
+
+  @Test void aClassWhoseSourceIsABioPortalUrlIsCheckedInTheOntologyTheUrlNames() throws Exception {
+    String classes = "{\"classes\":[{\"uri\":\"" + BASE + "child\",\"prefLabel\":\"child\",\"source\":\"https://data.bioontology.org/ontologies/EX\",\"type\":\"OntologyClass\"}]}";
+    assertEquals("passed", check("child", classes).status());
+  }
+
+  @Test void theVerdictCodeSaysWhetherTheTermWasVerifiedOrRefused() throws Exception {
+    String ontology = "{\"ontologies\":[{\"acronym\":\"EX\"}]}";
+    TermVerification passed = check("child", ontology);
+    assertEquals("passed", passed.status());
+    assertEquals("controlledTermVerified", passed.code());
+    TermVerification failed = check("unheld", ontology);
+    assertEquals("failed", failed.status());
+    assertEquals("controlledTermMembership", failed.code());
+  }
+
+  @Test void aPinnedBranchWithNoLocalReleaseIsUnavailableWithoutAskingTheRemote() throws Exception {
+    int[] calls = {0};
+    ITerminologyService remote = (ITerminologyService) java.lang.reflect.Proxy.newProxyInstance(
+        ITerminologyService.class.getClassLoader(), new Class[]{ITerminologyService.class}, (proxy, method, args) -> {
+          calls[0]++;
+          return concept((String) args[0]);
+        });
+    var pinnable = new SqliteTerminologyService.SnapshotProvider() {
+      public boolean supportsVersionPins() { return true; }
+      public Optional<SnapshotStore> forOntology(String source) { return Optional.empty(); }
+      public Optional<SnapshotStore> forOntology(String source, String version) { return Optional.empty(); }
+    };
+    verifier = new TermMembershipVerifier(pinnable, remote);
+    String branch = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\",\"version\":\"old\"}]}";
+    assertEquals("unavailable", check("child", branch).status());
+    assertEquals(0, calls[0], "a pin is never answered by the current remote release");
+  }
+
+  @Test void aMovedTermIsCheckedInTheSourceItsActionNamesAmongSeveral() throws Exception {
+    var provider = new SqliteTerminologyService.SnapshotProvider() {
+      public boolean supportsVersionPins() { return true; }
+      public Optional<SnapshotStore> forOntology(String source) { return forOntology(source, null); }
+      public Optional<SnapshotStore> forOntology(String source, String version) {
+        if ("EX".equals(source)) return Optional.of(current);
+        return "EY".equals(source) ? Optional.of(old) : Optional.empty();
+      }
+    };
+    verifier = new TermMembershipVerifier(provider, null);
+    String constraint = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\"}],"
+        + "\"ontologies\":[{\"acronym\":\"EY\"}],"
+        + "\"actions\":[{\"action\":\"move\",\"to\":0,\"termUri\":\"" + BASE + "outside\",\"source\":\"EX\",\"type\":\"OntologyClass\"}]}";
+    assertEquals("passed", check("outside", constraint).status());
+  }
+
   private static org.metadatacenter.terms.domainObjects.OntologyClass concept(String iri) {
     return new org.metadatacenter.terms.domainObjects.OntologyClass("id", iri, "Label ignored", null, "EX",
         null, null, null, null, false, null, false);

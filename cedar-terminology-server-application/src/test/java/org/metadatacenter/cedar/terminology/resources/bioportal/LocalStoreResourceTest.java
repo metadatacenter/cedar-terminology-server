@@ -186,6 +186,30 @@ public class LocalStoreResourceTest {
   }
 
   @Test
+  public void classLookupDistinguishesPresentAndMissingEncodedIris() {
+    for (String term : List.of("cancer", "missing#term/with?query=value")) {
+      String iri = BASE + term;
+      String url = childrenUrlBase + "/" + ONT + "/classes/" + URLEncoder.encode(iri, StandardCharsets.UTF_8);
+      try (var client = clientBuilder.build(); Response response = client.target(url).request()
+          .header(HTTP_HEADER_AUTHORIZATION, authHeader).get()) {
+        JsonNode body = response.readEntity(JsonNode.class);
+        if (term.equals("cancer")) {
+          Assertions.assertEquals(200, response.getStatus(), body.toString());
+          Assertions.assertEquals(iri, body.path("@id").asText());
+          Assertions.assertEquals("Cancer", body.path("prefLabel").asText());
+        } else {
+          Assertions.assertEquals(404, response.getStatus(), body.toString());
+          Assertions.assertEquals("NOT_FOUND", body.path("status").asText());
+          Assertions.assertEquals(404, body.path("statusCode").asInt());
+          Assertions.assertEquals("invalidInput", body.path("errorKey").asText());
+          Assertions.assertFalse(body.path("message").asText().isBlank());
+          Assertions.assertFalse(body.has("exception"));
+        }
+      }
+    }
+  }
+
+  @Test
   public void childrenServedFromLocalStore() {
     String classId = BASE + "cancer";
     String encoded = URLEncoder.encode(classId, StandardCharsets.UTF_8);
@@ -875,4 +899,73 @@ public class LocalStoreResourceTest {
     Assertions.assertEquals(BASE + "disease", branch.get("termBaseIri").asText());
     Assertions.assertEquals(3, branch.get("descendantCount").asInt());
   }
+  @Test
+  public void integratedRetrieveHonorsPinsBeforePagingAndRejectsMissingReleases() throws Exception {
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    for (String kind : List.of("ontologies", "branches", "valueSets")) {
+      var constraints = mapper.createObjectNode();
+      for (String key : List.of("ontologies", "branches", "valueSets", "classes")) constraints.putArray(key);
+      var source = ((com.fasterxml.jackson.databind.node.ArrayNode) constraints.path(kind)).addObject();
+      if (kind.equals("ontologies")) source.put("uri", "http://data.bioontology.org/ontologies/" + ONT)
+          .put("acronym", ONT).put("name", "Local").put("version", "v1");
+      if (kind.equals("branches")) source.put("uri", BASE + "disease").put("acronym", ONT).put("maxDepth", 1).put("version", "v1");
+      if (kind.equals("valueSets")) source.put("uri", BASE + "disease").put("vsCollection", VS).put("name", "Values").put("version", "vs1");
+      List<String> expected = kind.equals("ontologies")
+          ? List.of(BASE + "cancer", BASE + "disease", BASE + "melanoma") : List.of(BASE + "cancer");
+      for (int offset = 0; offset <= expected.size(); offset++) {
+        var body = mapper.createObjectNode().put("limit", 1).put("offset", offset);
+        body.set("valueConstraints", constraints);
+        try (Response response = clientBuilder.build().target("http://127.0.0.1:" + RULE.getLocalPort()
+            + "/bioportal/integrated-retrieve").request().post(Entity.json(body))) {
+          Assertions.assertEquals(200, response.getStatus(), kind);
+          JsonNode result = response.readEntity(JsonNode.class);
+          Assertions.assertEquals(expected.size(), result.path("totalCount").asInt());
+          Assertions.assertEquals(offset, result.path("currentOffset").asInt());
+          Assertions.assertEquals(1, result.path("request").path("limit").asInt());
+          Assertions.assertEquals(offset < expected.size() ? 1 : 0, result.path("collection").size());
+          if (offset < expected.size()) Assertions.assertEquals(expected.get(offset), result.path("collection").get(0).path("@id").asText());
+        }
+      }
+      source.put("version", "not-held");
+      var body = mapper.createObjectNode(); body.set("valueConstraints", constraints);
+      try (Response response = clientBuilder.build().target("http://127.0.0.1:" + RULE.getLocalPort()
+          + "/bioportal/integrated-retrieve").request().post(Entity.json(body))) {
+        Assertions.assertEquals(422, response.getStatus());
+        Assertions.assertTrue(response.readEntity(String.class).contains("pinnedVersionUnavailable"));
+      }
+    }
+  }
+
+  @Test
+  public void movedSearchTermsCannotEscapeTheirPinnedRelease() throws Exception {
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    for (String version : List.of("v1", "v2")) {
+      var constraints = mapper.createObjectNode();
+      for (String key : List.of("ontologies", "valueSets", "classes")) constraints.putArray(key);
+      constraints.putArray("branches").addObject().put("acronym", ONT).put("uri", BASE + "disease").put("version", version);
+      var actions = constraints.putArray("actions");
+      actions.addObject().put("action", "move").put("termUri", BASE + "infection").put("source", ONT).put("type", "OntologyClass").put("to", 0);
+      actions.addObject().put("action", "move").put("termUri", BASE + "cancer").put("source", ONT).put("type", "OntologyClass").put("to", 1);
+      var body = mapper.createObjectNode().put("limit", 10);
+      var parameters = body.putObject("parameterObject").put("inputText", "no label matches this");
+      parameters.set("valueConstraints", constraints);
+      String base = "http://127.0.0.1:" + RULE.getLocalPort() + "/bioportal/";
+      try (Response response = clientBuilder.build().target(base + "integrated-search").request().post(Entity.json(body))) {
+        Assertions.assertEquals(200, response.getStatus());
+        JsonNode result = response.readEntity(JsonNode.class);
+        var ids = new java.util.ArrayList<String>();
+        result.path("collection").forEach(term -> ids.add(term.path("@id").asText()));
+        Assertions.assertEquals(version.equals("v1") ? List.of(BASE + "cancer") : List.of(BASE + "infection", BASE + "cancer"), ids);
+        Assertions.assertEquals(ids.size(), result.path("totalCount").asInt());
+        for (String iri : ids) {
+          var verification = mapper.createObjectNode().put("termIri", iri); verification.set("valueConstraints", constraints);
+          try (Response verdict = clientBuilder.build().target(base + "validate-term").request().post(Entity.json(verification))) {
+            Assertions.assertEquals(200, verdict.getStatus());
+            Assertions.assertEquals("passed", verdict.readEntity(JsonNode.class).path("status").asText());
+          }
+        }
+      }
+    }
+  }
+
 }

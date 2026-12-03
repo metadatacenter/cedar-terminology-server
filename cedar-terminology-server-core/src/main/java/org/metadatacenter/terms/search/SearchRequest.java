@@ -17,6 +17,8 @@ import java.util.List;
  */
 @Schema(additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
 public record SearchRequest(
+    @Schema(description = "Text to match. Empty or omitted browses explicitly named sources using the snapshot "
+        + "pagination contract, whether or not their current release is indexed. Empty corpus-wide searches are refused.")
     String query,
     List<String> types,
     List<SourceSelector> sources,

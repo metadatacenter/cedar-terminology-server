@@ -128,7 +128,7 @@ public class VersionAwareSearchService {
 
     // The index answers whenever nothing is pinned and it holds what the catalog serves. Narrowing
     // to an ontology is not a different kind of search — it is the same search over less — so it
-    // keeps the index's matching, its label paging and its counts. Two things force the snapshot
+    // keeps the index's matching, its label paging and its counts. These cases force the snapshot
     // path instead: a pinned version, because the index holds current versions and no others; and a
     // named source the index is behind on or has never indexed, because answering it from the index
     // would credit hits to the catalog-current version its block reports — or return none for a
@@ -140,7 +140,10 @@ public class VersionAwareSearchService {
         .map(SourceSelector::sourceAcronym)
         .filter(java.util.Objects::nonNull)
         .toList();
-    boolean useIndex = index != null && !pinned && resolved.stream().allMatch(Resolved::isLocal);
+    // An empty query browses explicitly named sources. The text index requires a search term;
+    // snapshots already provide bounded browsing, including the branch eligibility predicate.
+    boolean browse = query.isEmpty() && !scope.isEmpty();
+    boolean useIndex = index != null && !pinned && !browse && resolved.stream().allMatch(Resolved::isLocal);
     if (useIndex && !scope.isEmpty()) {
       for (Resolved source : searchable) {
         String current = source.block().version() == null ? null : source.block().version().id();
@@ -179,12 +182,14 @@ public class VersionAwareSearchService {
       if (!types.contains(type)) {
         continue;
       }
+      BranchMatches branches = SearchRequest.TYPE_BRANCH.equals(type) && !useIndex
+          ? branchHits(query, searchable, request.lang()) : null;
       List<? extends Hit> all = switch (type) {
         case SearchRequest.TYPE_ONTOLOGY -> ontologyHits(query, resolved, request.ordersOntologiesByMatches(), scope);
         case SearchRequest.TYPE_CLASS -> useIndex
             ? corpusHits(query, false, offset, limit, scope) : classHits(query, searchable, request.lang());
         case SearchRequest.TYPE_BRANCH -> useIndex
-            ? corpusHits(query, true, offset, limit, scope) : branchHits(query, searchable, request.lang());
+            ? corpusHits(query, true, offset, limit, scope) : branches.hits();
         case SearchRequest.TYPE_VALUE_SET -> valueSetHits(query, corpusWide ? collections : searchable);
         default -> List.of();
       };
@@ -216,7 +221,7 @@ public class VersionAwareSearchService {
       results.put(type, facetable
           ? facetedPage(query, SearchRequest.TYPE_BRANCH.equals(type), all, offset, limit, scope)
           : paged(all, offset, limit,
-              !SearchRequest.TYPE_ONTOLOGY.equals(type) && all.size() >= COUNT_CAP));
+              branches != null ? branches.capped() : !SearchRequest.TYPE_ONTOLOGY.equals(type) && all.size() >= COUNT_CAP));
     }
     return describeResponse(new SearchResponse(query, List.copyOf(blocks.values()), results));
   }
@@ -487,14 +492,17 @@ public class VersionAwareSearchService {
    * The class results that have descendants, expressed as branch entries: what an author would be
    * constraining to, rather than one term.
    */
-  private List<BranchHit> branchHits(String query, List<Resolved> sources, String lang) throws SQLException {
+  private record BranchMatches(List<BranchHit> hits, boolean capped) {}
+
+  private BranchMatches branchHits(String query, List<Resolved> sources, String lang) throws SQLException {
     List<BranchHit> hits = new ArrayList<>();
+    boolean capped = false;
     for (Resolved source : sources) {
       SnapshotStore store = source.store();
-      for (SnapshotStore.Concept concept : store.searchByLabel(query, false, COUNT_CAP)) {
-        if (!concept.hasChildren()) {
-          continue;
-        }
+      // One lookahead branch distinguishes an exact cap-sized population from actual truncation.
+      List<SnapshotStore.Concept> matches = store.searchBranchesByLabel(query, false, COUNT_CAP + 1);
+      capped |= matches.size() > COUNT_CAP;
+      for (SnapshotStore.Concept concept : matches.subList(0, Math.min(COUNT_CAP, matches.size()))) {
         String label = displayLabel(store, concept, lang);
         List<MatchedLabel> matched = matchedLabels(store, concept, query, label);
         hits.add(new BranchHit(SearchRequest.TYPE_BRANCH, source.block().sourceSystem(), source.acronym(),
@@ -506,7 +514,7 @@ public class VersionAwareSearchService {
       }
     }
     hits.sort(hitOrder(query, BranchHit::termBaseLabel, BranchHit::obsolete, BranchHit::termBaseIri));
-    return hits;
+    return new BranchMatches(hits, capped);
   }
 
   /**

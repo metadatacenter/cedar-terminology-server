@@ -3,7 +3,7 @@
   "info" : {
     "description" : "CEDAR Terminology Server API",
     "title" : "CEDAR Terminology Server API",
-    "version" : "2.9.39"
+    "version" : "3.0.0"
   },
   "paths" : {
     "/" : {
@@ -117,7 +117,7 @@
     },
     "/bioportal/integrated-retrieve" : {
       "post" : {
-        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. A body with a page other than 1 is refused with 400. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024.",
+        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. Branch maxDepth limits descendants before counting and paging; the root is excluded, and omitted or zero depth is unlimited. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. A body with a page other than 1 is refused with 400. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024.",
         "operationId" : "cedarIntegratedRetrieve",
         "requestBody" : {
           "content" : {
@@ -161,6 +161,16 @@
             },
             "description" : "Not found"
           },
+          "422" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "A pinned release cannot be served"
+          },
           "500" : {
             "content" : {
               "application/json" : {
@@ -181,7 +191,7 @@
     },
     "/bioportal/integrated-search" : {
       "post" : {
-        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. A body's page and pageSize are ignored when page is absent or 1, and a body with any other page is refused with 400. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send.",
+        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. Moved terms looked up outside the matching results use their source constraint's release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. A body's page and pageSize are ignored when page is absent or 1, and a body with any other page is refused with 400. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send.",
         "operationId" : "cedarIntegratedSearch",
         "parameters" : [ {
           "description" : "Optional BCP-47 language for result labels (e.g. fr). Honored for locally-served, single-source constraints; ignored for BioPortal-proxied ones.",
@@ -702,10 +712,10 @@
     },
     "/bioportal/ontologies/{acronym}/classes/{id}" : {
       "get" : {
-        "description" : "Find class (either regular or provisional) by ontology and class id.",
+        "description" : "Find class (either regular or provisional) by ontology and class id. A missing class returns 404 with a CedarError, including for locally served ontologies. Upstream failures remain distinguishable from absence.",
         "operationId" : "findClass",
         "parameters" : [ {
-          "description" : "Class identifier. Examples: http://data.bioontology.org/provisional_classes/4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).",
+          "description" : "Full class IRI, percent-encoded once as one path segment. A literal percent sign is encoded as %25; literal plus signs and percent escapes retain their RDF identity after transport decoding. Examples: http://data.bioontology.org/provisional_classes/4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).",
           "in" : "path",
           "name" : "id",
           "required" : true,
@@ -908,7 +918,7 @@
         "description" : "Get class descendants. <br /> <br />A credential is optional. The route was opened to anonymous callers in 2019 for CEDAR's public metadata viewer, and it has served them in every release since.",
         "operationId" : "findClassDescendants",
         "parameters" : [ {
-          "description" : "Class identifier. Examples: http://data.bioontology.org/provisional_classes/4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).",
+          "description" : "Full class IRI, percent-encoded once as one path segment. A literal percent sign is encoded as %25; literal plus signs and percent escapes retain their RDF identity after transport decoding. Examples: http://data.bioontology.org/provisional_classes/4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).",
           "in" : "path",
           "name" : "id",
           "required" : true,
@@ -4076,7 +4086,7 @@
     },
     "/search" : {
       "post" : {
-        "description" : "Search the local terminology store at a named version or the current one, across the constraint types a controlled-term field can carry: ontology, branch, class and valueSet. Returns per-type counts and each type's first page, and describes every source it searched — the version that answered, and whether a constraint on it can be pinned. Each type's block is paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, and carries totalCount, countCapped, request and currentOffset. A POST has no URL to link to, so a block carries no paging links: ask for the next page by sending the next offset. A body with a page other than 1 is refused with 400.",
+        "description" : "Search the local terminology store at a named version or the current one, across the constraint types a controlled-term field can carry: ontology, branch, class and valueSet. Returns per-type counts and each type's first page, and describes every source it searched — the version that answered, and whether a constraint on it can be pinned. Each type's block is paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, and carries totalCount, countCapped, request and currentOffset. A POST has no URL to link to, so a block carries no paging links: ask for the next page by sending the next offset. A body with a page other than 1 is refused with 400. Snapshot branch searches retain at most 1,000 matching branches per named source; leaves do not consume that budget. Their countCapped is true only when at least one source has additional matching branches beyond that window. An empty or omitted query browses explicitly named sources through their snapshots, including indexed current sources. Empty corpus-wide searches are refused.",
         "operationId" : "versionAwareSearch",
         "requestBody" : {
           "content" : {
@@ -4442,11 +4452,7 @@
         "properties" : {
           "entities" : {
             "type" : "object",
-            "additionalProperties" : {
-              "type" : "object",
-              "description" : "Named domain entities associated with exception-mapped errors.",
-              "nullable" : true
-            },
+            "additionalProperties" : true,
             "description" : "Named domain entities associated with exception-mapped errors.",
             "nullable" : true
           },
@@ -4459,19 +4465,19 @@
           "errorKey" : {
             "type" : "string",
             "description" : "Stable machine-readable error identifier.",
-            "enum" : [ "templateElementNotCreated", "templateElementNotFound", "templateElementNotDeleted", "templateElementNotUpdated", "templateElementsNotListed", "templateFieldNotCreated", "templateFieldNotFound", "templateFieldNotDeleted", "templateFieldNotUpdated", "templateFieldsNotListed", "templateNotCreated", "templateNotFound", "templateNotDeleted", "templateNotUpdated", "templatesNotListed", "templateInstanceNotCreated", "templateInstanceNotFound", "templateInstanceNotDeleted", "templateInstanceNotUpdated", "templateInstancesNotListed", "noReadAccessToResource", "noWriteAccessToResource", "noReadAccessToFolder", "noWriteAccessToFolder", "noReadAccessToTemplate", "noWriteAccessToTemplate", "noReadAccessToTemplateElement", "noWriteAccessToTemplateElement", "noReadAccessToTemplateField", "noWriteAccessToTemplateField", "noReadAccessToTemplateInstance", "noWriteAccessToTemplateInstance", "noReadAccessToArtifact", "noWriteAccessToArtifact", "noReadAccessToCategory", "noWriteAccessToCategory", "folderNotFound", "artifactNotFound", "artifactPreconditionRequired", "artifactHasMovedOn", "verbatimWriteRefused", "nodeNotFound", "unknownResourceType", "missingParameter", "invalidInput", "sourceFolderNotFound", "sourceResourceNotFound", "targetFolderNotFound", "nodeNotMoved", "groupNotFound", "userNotFound", "uniqueConstraintCollision", "invalidData", "notAuthorized", "permissionMissing", "tokenInvalid", "userInfoLoadByTokenFailed", "userInfoLoadByApiKeyFailed", "cedarUserNotFound", "authorizationNotFound", "permissionNotOwned", "authorizationTypeUnknown", "apiKeyNotFound", "tokenMissing", "tokenExpired", "parentFolderNotSpecified", "parentFolderSpecifiedTwice", "pathNotNormalized", "parentFolderNotFound", "updateInvalidFolderName", "createInvalidFolderName", "nodeAlreadyPresent", "folderNotCreated", "missingNameAndDescription", "missingData", "folderNotDeleted", "artifactNotDeleted", "resourceNotCreated", "invalidResourceType", "invalidArtifactType", "readOtherProfileForbidden", "updateOtherProfileForbidden", "folderCanNotBeDeleted", "folderCanNotBeChanged", "groupAlreadyPresent", "groupCanBeModifiedOnlyByGroupAdmin", "groupCanBeDeletedOnlyByGroupAdmin", "groupMembersCanBeReadOnlyByGroupAdmin", "groupRequiresAdministrator", "groupUsersNotUpdated", "specialGroupCanNotBeDeleted", "folderPermissionsCanNotBeChanged", "unknownInstanceOutputFormat", "folderCopyNotAllowed", "methodNotImplemented", "upstreamServerError", "nothingToDo", "parentCategoryNotFound", "categoryAlreadyPresent", "categoryNotFound", "categoryCanNotBeDeleted", "rootCategoryCanNotBeDeleted", "unableToAttachCategory", "unableToDetachCategory", "noCategoriesWereAttached", "malformedJsonRequestBody", "malformedSearchTerm", "publishedArtifactCanNotBeChanged", "publishedArtifactCanNotBeDeleted", "versioningOnlyOnLatest", "versioningOnlyByOwner", "nonVersionedArtifactType", "createDraftOnlyFromPublished", "publishOnlyDraft", "draftNotCreated", "contentNotValid", "doiNotSupportedByResourceType", "doiCanNotBeSetForEmptyAtId", "doiCanNotBeAltered", "doiCanNotBeSet", "doiAlreadyExists", "dataCiteDOIDisabled", "pinnedVersionUnavailable", "resourceNotFound", "rateLimitExceeded", "rateLimitUnavailable", "internalError" ],
+            "enum" : [ "templateElementNotCreated", "templateElementNotFound", "templateElementNotDeleted", "templateElementNotUpdated", "templateElementsNotListed", "templateFieldNotCreated", "templateFieldNotFound", "templateFieldNotDeleted", "templateFieldNotUpdated", "templateFieldsNotListed", "templateNotCreated", "templateNotFound", "templateNotDeleted", "templateNotUpdated", "templatesNotListed", "templateInstanceNotCreated", "templateInstanceNotFound", "templateInstanceNotDeleted", "templateInstanceNotUpdated", "templateInstancesNotListed", "noReadAccessToResource", "noWriteAccessToResource", "noReadAccessToFolder", "noWriteAccessToFolder", "noReadAccessToTemplate", "noWriteAccessToTemplate", "noReadAccessToTemplateElement", "noWriteAccessToTemplateElement", "noReadAccessToTemplateField", "noWriteAccessToTemplateField", "noReadAccessToTemplateInstance", "noWriteAccessToTemplateInstance", "noReadAccessToArtifact", "noWriteAccessToArtifact", "noReadAccessToCategory", "noWriteAccessToCategory", "folderNotFound", "artifactNotFound", "artifactPreconditionRequired", "artifactHasMovedOn", "verbatimWriteRefused", "nodeNotFound", "unknownResourceType", "missingParameter", "invalidInput", "sourceFolderNotFound", "sourceResourceNotFound", "targetFolderNotFound", "nodeNotMoved", "groupNotFound", "userNotFound", "uniqueConstraintCollision", "invalidData", "notAuthorized", "permissionMissing", "tokenInvalid", "userInfoLoadByTokenFailed", "userInfoLoadByApiKeyFailed", "cedarUserNotFound", "authorizationNotFound", "permissionNotOwned", "authorizationTypeUnknown", "apiKeyNotFound", "tokenMissing", "tokenExpired", "parentFolderNotSpecified", "parentFolderSpecifiedTwice", "pathNotNormalized", "parentFolderNotFound", "updateInvalidFolderName", "createInvalidFolderName", "nodeAlreadyPresent", "folderNotCreated", "missingNameAndDescription", "missingData", "folderNotDeleted", "artifactNotDeleted", "resourceNotCreated", "invalidResourceType", "invalidArtifactType", "readOtherProfileForbidden", "updateOtherProfileForbidden", "folderCanNotBeDeleted", "folderCanNotBeChanged", "groupAlreadyPresent", "groupCanBeModifiedOnlyByGroupAdmin", "groupCanBeDeletedOnlyByGroupAdmin", "groupMembersCanBeReadOnlyByGroupAdmin", "groupRequiresAdministrator", "groupUsersNotUpdated", "specialGroupCanNotBeDeleted", "folderPermissionsCanNotBeChanged", "unknownInstanceOutputFormat", "folderCopyNotAllowed", "methodNotImplemented", "upstreamServerError", "nothingToDo", "parentCategoryNotFound", "categoryAlreadyPresent", "categoryNotFound", "categoryCanNotBeDeleted", "rootCategoryCanNotBeDeleted", "unableToAttachCategory", "unableToDetachCategory", "noCategoriesWereAttached", "malformedJsonRequestBody", "malformedSearchTerm", "publishedArtifactCanNotBeChanged", "publishedArtifactCanNotBeDeleted", "versioningOnlyOnLatest", "versioningOnlyByOwner", "nonVersionedArtifactType", "createDraftOnlyFromPublished", "publishOnlyDraft", "draftNotCreated", "contentNotValid", "doiNotSupportedByResourceType", "doiCanNotBeSetForEmptyAtId", "doiCanNotBeAltered", "doiCanNotBeSet", "doiAlreadyExists", "dataCiteDOIDisabled", "pinnedVersionUnavailable", "resourceNotFound", "rateLimitExceeded", "rateLimitUnavailable", "internalError", null ],
             "nullable" : true
           },
           "errorReasonKey" : {
             "type" : "string",
             "description" : "More specific machine-readable reason for the error.",
-            "enum" : [ "nonEmptyFolder", "nonEmptyCategory", "userHomeFolder", "systemFolder", "templateReferencedInInstances", "validationError", "continuationExpired" ],
+            "enum" : [ "nonEmptyFolder", "nonEmptyCategory", "userHomeFolder", "systemFolder", "templateReferencedInInstances", "validationError", "continuationExpired", null ],
             "nullable" : true
           },
           "errorType" : {
             "type" : "string",
             "description" : "Broad category of the error.",
-            "enum" : [ "notFound", "invalidArgument", "authorization", "permission", "server", "validationError" ],
+            "enum" : [ "notFound", "invalidArgument", "authorization", "permission", "server", "validationError", null ],
             "nullable" : true
           },
           "message" : {
@@ -4481,10 +4487,7 @@
           },
           "objects" : {
             "type" : "object",
-            "additionalProperties" : {
-              "type" : "object",
-              "description" : "Named structured values associated with the error."
-            },
+            "additionalProperties" : true,
             "description" : "Named structured values associated with the error."
           },
           "operation" : {
@@ -4494,10 +4497,7 @@
           },
           "parameters" : {
             "type" : "object",
-            "additionalProperties" : {
-              "type" : "object",
-              "description" : "Named scalar values associated with the error."
-            },
+            "additionalProperties" : true,
             "description" : "Named scalar values associated with the error."
           },
           "status" : {
@@ -4515,7 +4515,7 @@
           "suggestedAction" : {
             "type" : "string",
             "description" : "Recovery action suggested to the client.",
-            "enum" : [ "none", "requestRole", "logout", "logoutImmediately", "provideAuthorizationHeader", "refreshToken" ],
+            "enum" : [ "none", "requestRole", "logout", "logoutImmediately", "provideAuthorizationHeader", "refreshToken", null ],
             "nullable" : true
           }
         },
@@ -5476,30 +5476,37 @@
       },
       "OntologyDetails" : {
         "type" : "object",
+        "nullable" : true,
         "properties" : {
           "categories" : {
             "type" : "array",
             "items" : {
               "type" : "string"
-            }
+            },
+            "nullable" : true
           },
           "creationDate" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "description" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "documentation" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "hasOntologyLanguage" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "hasSubmissions" : {
             "type" : "boolean"
           },
           "homepage" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "metricsAvailable" : {
             "type" : "boolean"
@@ -5512,13 +5519,16 @@
             "type" : "array",
             "items" : {
               "type" : "string"
-            }
+            },
+            "nullable" : true
           },
           "released" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "version" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           }
         }
       },
@@ -6013,7 +6023,8 @@
             "description" : "Withdrawn and ignored. Send limit instead."
           },
           "query" : {
-            "type" : "string"
+            "type" : "string",
+            "description" : "Text to match. Empty or omitted browses explicitly named sources using the snapshot pagination contract, whether or not their current release is indexed. Empty corpus-wide searches are refused."
           },
           "sources" : {
             "type" : "array",
@@ -6421,16 +6432,19 @@
             "type" : "string"
           },
           "created" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "creator" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "definitions" : {
             "type" : "array",
             "items" : {
               "type" : "string"
-            }
+            },
+            "nullable" : true
           },
           "id" : {
             "type" : "string"
@@ -6445,13 +6459,15 @@
             "type" : "array",
             "items" : {
               "$ref" : "#/components/schemas/Relation"
-            }
+            },
+            "nullable" : true
           },
           "synonyms" : {
             "type" : "array",
             "items" : {
               "type" : "string"
-            }
+            },
+            "nullable" : true
           },
           "type" : {
             "type" : "string"
@@ -6486,6 +6502,7 @@
       },
       "ValueSetCollectionDetails" : {
         "type" : "object",
+        "nullable" : true,
         "properties" : {
           "categories" : {
             "type" : "array",

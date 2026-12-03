@@ -1,0 +1,61 @@
+package org.metadatacenter.terms;
+
+import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
+import org.metadatacenter.terms.customObjects.PagedResults;
+import org.metadatacenter.terms.domainObjects.SearchResult;
+import org.metadatacenter.terms.util.OffsetPaging;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Retrieval concatenates source populations; unlike search, it neither sorts nor deduplicates the union. */
+final class RetrievalSources {
+  private RetrievalSources() {}
+
+  static List<ValueConstraints> parts(ValueConstraints constraints) {
+    List<ValueConstraints> parts = new ArrayList<>();
+    if (!list(constraints.getClasses()).isEmpty())
+      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(), constraints.getClasses()));
+    for (var source : list(constraints.getOntologies()))
+      parts.add(ValueConstraints.part(List.of(source), List.of(), List.of(), List.of()));
+    for (var source : list(constraints.getBranches()))
+      parts.add(ValueConstraints.part(List.of(), List.of(source), List.of(), List.of()));
+    for (var source : list(constraints.getValueSets()))
+      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(source), List.of()));
+    return parts;
+  }
+
+  static boolean pinned(ValueConstraints constraints) {
+    return list(constraints.getClasses()).stream().anyMatch(c -> pinned(c.getVersion()))
+        || list(constraints.getOntologies()).stream().anyMatch(c -> pinned(c.getVersion()))
+        || list(constraints.getBranches()).stream().anyMatch(c -> pinned(c.getVersion()))
+        || list(constraints.getValueSets()).stream().anyMatch(c -> pinned(c.getVersion()));
+  }
+
+  static boolean pinned(String version) {
+    return version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version);
+  }
+
+  static PagedResults<SearchResult> page(List<OffsetPaging.PageSource<SearchResult>> sources, int page, int size)
+      throws IOException {
+    long start = (long) (page - 1) * size;
+    int total = 0;
+    List<SearchResult> result = new ArrayList<>();
+    for (var source : sources) {
+      var first = source.page(1, size);
+      int count = first.getTotalCount();
+      long localOffset = Math.max(0, start - total);
+      if (result.size() < size && localOffset < count) {
+        int remaining = Math.min(size - result.size(), count - (int) localOffset);
+        if (localOffset == 0 && first.getCollection().size() >= remaining)
+          result.addAll(first.getCollection().subList(0, remaining));
+        else
+          result.addAll(OffsetPaging.fetch(new OffsetPaging.Request((int) localOffset, remaining), source).getCollection());
+      }
+      total = Math.addExact(total, count);
+    }
+    return new PagedResults<>(total, start + result.size() < total, result);
+  }
+
+  private static <T> List<T> list(List<T> values) { return values == null ? List.of() : values; }
+}

@@ -1,5 +1,7 @@
 package org.metadatacenter.terms.domainObjects;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 //import com.wordnik.swagger.annotations.ApiModel;
@@ -26,18 +28,23 @@ public class ValueSet implements Serializable
   //@ApiModelProperty(required = true)
   private String prefLabel;
   //@ApiModelProperty(required = true)
+  @Schema(nullable = true)
   private String creator;
   //@ApiModelProperty(required = true)
   private String vsCollection;
   //@ApiModelProperty(required = false)
+  @ArraySchema(arraySchema = @Schema(nullable = true))
   private List<String> definitions;
   //@ApiModelProperty(required = false)
+  @ArraySchema(arraySchema = @Schema(nullable = true))
   private List<String> synonyms;
   //@ApiModelProperty(required = false)
+  @ArraySchema(arraySchema = @Schema(nullable = true))
   private List<Relation> relations;
   //@ApiModelProperty(hidden = true)
   private boolean provisional;
   //@ApiModelProperty(hidden = true)
+  @Schema(nullable = true)
   private String created;
 
   // The default constructor is used by Jackson for deserialization

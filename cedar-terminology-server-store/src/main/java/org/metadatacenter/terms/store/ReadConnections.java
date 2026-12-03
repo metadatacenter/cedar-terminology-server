@@ -54,6 +54,7 @@ final class ReadConnections implements AutoCloseable {
   private static final AtomicInteger TOTAL_OPEN = new AtomicInteger();
 
   private final String url;
+  private final String path;
   private final Configurer configurer;
   private final Connection shared;
   private final int limit;
@@ -63,9 +64,17 @@ final class ReadConnections implements AutoCloseable {
   private final ThreadLocal<Connection> perThread = new ThreadLocal<>();
   /** Which thread each opened connection was handed to, so a finished thread's can be reused. */
   private final Map<Connection, Thread> owners = new ConcurrentHashMap<>();
+  /**
+   * Set by {@link #close()}, after which no thread is handed a connection.
+   *
+   * A closed store that went on handing out connections would open new ones for any thread that
+   * had none, and nothing would ever close them. The store's owner has already closed it.
+   */
+  private volatile boolean closed;
 
-  private ReadConnections(String url, Connection shared, Configurer configurer, int limit, boolean counted) {
-    this.url = url;
+  private ReadConnections(String path, Connection shared, Configurer configurer, int limit, boolean counted) {
+    this.path = path;
+    this.url = "jdbc:sqlite:" + path;
     this.shared = shared;
     this.configurer = configurer;
     this.limit = limit;
@@ -75,7 +84,7 @@ final class ReadConnections implements AutoCloseable {
   /** Connections for a store a process caches many of, counted against the shared allowance. */
   static ReadConnections of(String path, Connection first, Configurer configurer, int limit)
       throws SQLException {
-    ReadConnections connections = new ReadConnections("jdbc:sqlite:" + path, first, configurer, limit, true);
+    ReadConnections connections = new ReadConnections(path, first, configurer, limit, true);
     connections.opened.add(first);
     return connections;
   }
@@ -91,13 +100,18 @@ final class ReadConnections implements AutoCloseable {
    */
   static ReadConnections single(String path, Connection first, Configurer configurer, int limit)
       throws SQLException {
-    ReadConnections connections = new ReadConnections("jdbc:sqlite:" + path, first, configurer, limit, false);
+    ReadConnections connections = new ReadConnections(path, first, configurer, limit, false);
     connections.opened.add(first);
     return connections;
   }
 
-  /** This thread's connection, opening one the first time the thread asks. */
+  /**
+   * This thread's connection, opening one the first time the thread asks.
+   *
+   * @throws IllegalStateException once the store is closed
+   */
   Connection get() throws SQLException {
+    refuseIfClosed();
     Connection mine = perThread.get();
     if (mine != null) {
       return mine;
@@ -133,10 +147,31 @@ final class ReadConnections implements AutoCloseable {
       }
       throw e;
     }
-    opened.add(fresh);
-    owners.put(fresh, Thread.currentThread());
+    // A close that ran while this connection was opening has already closed the others. Recording
+    // it would leave it open with nobody to close it, so it is closed here and the read refused.
+    synchronized (this) {
+      if (closed) {
+        if (counted) TOTAL_OPEN.decrementAndGet();
+        created.decrementAndGet();
+        try {
+          fresh.close();
+        } finally {
+          refuseIfClosed();
+        }
+      }
+      opened.add(fresh);
+      owners.put(fresh, Thread.currentThread());
+    }
     perThread.set(fresh);
     return fresh;
+  }
+
+  private void refuseIfClosed() {
+    if (closed) {
+      int query = path.indexOf('?');
+      String file = query < 0 ? path : path.substring(0, query);
+      throw new IllegalStateException("The store at " + file + " is closed; open it again to read it");
+    }
   }
 
   /**
@@ -169,8 +204,14 @@ final class ReadConnections implements AutoCloseable {
     return TOTAL_OPEN.get();
   }
 
+  /**
+   * Closes every connection this store opened. Closing again does nothing.
+   *
+   * A read after this fails rather than opening a connection for the thread that asked.
+   */
   @Override
-  public void close() throws SQLException {
+  public synchronized void close() throws SQLException {
+    closed = true;
     SQLException first = null;
     for (Connection connection : opened) {
       try {

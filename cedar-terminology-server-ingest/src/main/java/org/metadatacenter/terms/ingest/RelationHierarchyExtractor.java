@@ -60,8 +60,17 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     return new RelationHierarchyExtractor(HierarchyConfig.skos());
   }
 
+  /** Extracts with no source order: equally ranked labels are decided by code-point order. */
   @Override
   public Result extract(OWLOntology ont, SnapshotStore store) throws SQLException {
+    return extract(ont, SourceOrder.NONE, store);
+  }
+
+  /**
+   * Extracts as {@link #extract(OWLOntology, SnapshotStore)} does, deciding between equally ranked
+   * labels by the order of the source the ontology was read from.
+   */
+  public Result extract(OWLOntology ont, SourceOrder order, SnapshotStore store) throws SQLException {
     Set<String> concepts = new LinkedHashSet<>();
     Labels en = new Labels();
     Labels any = new Labels();
@@ -114,7 +123,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       } else if (prop.equals(config.labelPredicate())) {
         if (value instanceof OWLLiteral literal) {
           concepts.add(s);
-          recordLabel(any, en, s, literal);
+          recordLabel(any, en, s, literal, order.position(ont, subject, prop, literal));
         }
       } else if (prop.equals(DCT_IS_REPLACED_BY)) {
         if (value instanceof IRI r) {
@@ -197,8 +206,9 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     // this ontology's own relation-based hierarchy.
     OWLOntologyLoaderConfiguration config = new OWLOntologyLoaderConfiguration()
         .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
+    SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
     OWLOntology ont = manager.loadOntologyFromOntologyDocument(new FileDocumentSource(file), config);
-    return extract(ont, store);
+    return extract(ont, recorder.orderOf(ont), store);
   }
 
   private static void addEdge(Set<String> edges, Set<String> concepts, String child, String parent) {
@@ -207,7 +217,8 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     concepts.add(parent);
   }
 
-  private static void recordLabel(Labels any, Labels en, String concept, OWLLiteral literal) {
+  private static void recordLabel(Labels any, Labels en, String concept, OWLLiteral literal,
+                                  long position) {
     // A blank literal is not a label, and neither is a list packed into one literal. Taking a blank
     // leaves the concept unlabeled as far as everything downstream is concerned, and it then draws
     // the IRI-fragment fallback; a list reaches a reader as its entries run together on one line.
@@ -216,40 +227,43 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       return;
     }
     boolean list = Names.hasBreak(literal.getLiteral());
-    any.offer(concept, name, list);
+    any.offer(concept, name, list, position);
     if (literal.hasLang() && literal.getLang().toLowerCase(Locale.ROOT).startsWith("en")) {
-      en.offer(concept, name, list);
+      en.offer(concept, name, list, position);
     }
   }
 
   /**
    * The best label seen so far for each concept, under one language preference.
    *
-   * First literal wins, except that a name displaces a list: where a concept asserts both a plain
-   * label and a list packed into one literal, the plain one is the name the source meant — whichever
-   * order the two are read in, which is not fixed.
+   * A name displaces a list: where a concept asserts both a plain label and a list packed into one
+   * literal, the plain one is the name the source meant. Of two names, or of two lists, the one the
+   * source states first is kept ({@link LabelChoice#precedes}). Both hold whichever order the
+   * literals are read in, which is not fixed.
    */
   private static final class Labels {
-    private final Map<String, String> held = new HashMap<>();
-    private final Set<String> fromList = new HashSet<>();
+    private record Held(String name, boolean list, long position) {}
 
-    void offer(String concept, String name, boolean list) {
-      if (!held.containsKey(concept)) {
-        held.put(concept, name);
-        if (list) {
-          fromList.add(concept);
-        }
-      } else if (!list && fromList.remove(concept)) {
-        held.put(concept, name);
+    private final Map<String, Held> held = new HashMap<>();
+
+    void offer(String concept, String name, boolean list, long position) {
+      Held current = held.get(concept);
+      if (current == null
+          || current.list() && !list
+          || current.list() == list
+              && LabelChoice.precedes(position, name, current.position(), current.name())) {
+        held.put(concept, new Held(name, list, position));
       }
     }
 
     String get(String concept) {
-      return held.get(concept);
+      Held h = held.get(concept);
+      return h == null ? null : h.name();
     }
 
     String getOrDefault(String concept, String fallback) {
-      return held.getOrDefault(concept, fallback);
+      Held h = held.get(concept);
+      return h == null ? fallback : h.name();
     }
   }
 }

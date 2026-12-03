@@ -1,6 +1,5 @@
 package org.metadatacenter.terms.ingest;
 
-import java.util.Locale;
 
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
@@ -70,10 +69,6 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
    *  {@code rdfs:subClassOf}. It is still subsumption, so this property is always a hierarchy edge. */
   private static final IRI OBO_RELATIONSHIP_IS_A = IRI.create("http://purl.obolibrary.org/obo/TEMP#is_a");
 
-  /** SKOS preferred label: the label BioPortal serves for UMLS/TTL ontologies (e.g. ICD10CM, MESH,
-   *  LOINC), which carry an OWL {@code rdfs:subClassOf} hierarchy but label concepts with
-   *  {@code skos:prefLabel} rather than {@code rdfs:label}. */
-  private static final IRI SKOS_PREF_LABEL = IRI.create("http://www.w3.org/2004/02/skos/core#prefLabel");
 
   /**
    * Object properties whose {@code some Filler} restriction superclasses count as hierarchy edges,
@@ -98,10 +93,19 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
 
   /**
    * Extracts the hierarchy from an already-loaded ontology into the store and materializes the
-   * closure. The store should be freshly initialized ({@link SnapshotStore#initSchema()}).
+   * closure. The store should be freshly initialized ({@link SnapshotStore#initSchema()}). With no
+   * source order, equally ranked labels are decided by code-point order.
    */
   @Override
   public Result extract(OWLOntology ont, SnapshotStore store) throws SQLException {
+    return extract(ont, SourceOrder.NONE, store);
+  }
+
+  /**
+   * Extracts the hierarchy as {@link #extract(OWLOntology, SnapshotStore)} does, deciding between
+   * equally ranked labels by the order of the source the ontology was read from.
+   */
+  public Result extract(OWLOntology ont, SourceOrder order, SnapshotStore store) throws SQLException {
     OWLDataFactory df = ont.getOWLOntologyManager().getOWLDataFactory();
     OWLAnnotationProperty deprecated = df.getOWLDeprecated();
     OWLAnnotationProperty replacedBy = df.getOWLAnnotationProperty(TERM_REPLACED_BY);
@@ -113,7 +117,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
       if (cls.isOWLThing() || cls.isOWLNothing()) {
         continue;
       }
-      store.addConcept(cls.getIRI().toString(), label(cls, ont),
+      store.addConcept(cls.getIRI().toString(), label(cls, ont, order),
           isDeprecated(cls, ont, deprecated), replacedBy(cls, ont, replacedBy));
       captureLabels(cls, ont, labelRows);
       captureDefinitions(cls, ont, definitionRows);
@@ -187,8 +191,9 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // unreachable offline — otherwise OWLAPI throws UnloadableImportException.
     OWLOntologyLoaderConfiguration config = new OWLOntologyLoaderConfiguration()
         .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
+    SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
     OWLOntology ont = manager.loadOntologyFromOntologyDocument(new FileDocumentSource(file), config);
-    return extract(ont, store);
+    return extract(ont, recorder.orderOf(ont), store);
   }
 
   /**
@@ -254,7 +259,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
    * {@code xref: X "desc"} as a second {@code rdfs:label}), which must not be mistaken for the term's
    * name and would otherwise diverge from BioPortal.
    */
-  private static String label(OWLClass cls, OWLOntology ont) {
+  private static String label(OWLClass cls, OWLOntology ont, SourceOrder order) {
     // A class can carry the label in several languages; BioPortal serves the English one. Pick the
     // best-ranked literal (English, then untagged, then any other) rather than the first encountered,
     // so a multilingual ontology (NANDO's Japanese, ONTOAD's French, ...) does not diverge from
@@ -268,33 +273,21 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // literal, the plain one is the name the source meant, so language decides first and a literal
     // holding no line break wins among equals — see {@link Names}. ABD's meningitis class asserts
     // "Meningitis" and a six-line list of the kinds of meningitis, and the list was winning.
-    String rdfsLabel = null;
-    int rdfsRank = -1;
-    String prefLabel = null;
-    int prefRank = -1;
+    //
+    // The rule itself is LabelChoice's, shared with properties. Of two equally ranked literals the
+    // one the source states first is kept, since the axioms are met in no fixed order.
+    LabelChoice.Best best = new LabelChoice.Best();
     // Across the import closure: an imported class carries its label in the imported ontology.
     for (OWLOntology o : ont.getImportsClosure()) {
       for (OWLAnnotationAssertionAxiom ax : o.getAnnotationAssertionAxioms(cls.getIRI())) {
-        if (!(ax.getValue() instanceof OWLLiteral literal)) {
-          continue;
-        }
-        String name = Names.nameOf(literal.getLiteral());
-        if (name == null) {
-          continue;
-        }
-        int rank = rankOf(literal);
-        if (ax.getProperty().isLabel()) {
-          if (rank > rdfsRank) {
-            rdfsRank = rank;
-            rdfsLabel = name;
-          }
-        } else if (ax.getProperty().getIRI().equals(SKOS_PREF_LABEL) && rank > prefRank) {
-          prefRank = rank;
-          prefLabel = name;
+        if (ax.getValue() instanceof OWLLiteral literal) {
+          IRI predicate = ax.getProperty().getIRI();
+          best.offer(predicate.toString(), literal.getLang(), literal.getLiteral(),
+              order.position(o, cls.getIRI(), predicate, literal));
         }
       }
     }
-    return rdfsLabel != null ? rdfsLabel : prefLabel;
+    return best.name();
   }
 
   /**
@@ -355,31 +348,6 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
         }
       }
     }
-  }
-
-  /**
-   * Language preference for choosing among a class's labels: English best, then an untagged literal,
-   * then any other language. Matches BioPortal, which serves the English label when several exist.
-   */
-  /**
-   * How good a candidate a literal is: its language first, then whether it is a name or a list.
-   *
-   * Language dominates because BioPortal serves the English label and diverging on which language
-   * names a term is the larger error. Among literals of equally good language, one holding no line
-   * break is preferred: it is a name as asserted, where the other has to be reduced to its first
-   * line to become one.
-   */
-  private static int rankOf(OWLLiteral literal) {
-    return langRank(literal) * 2 + (Names.hasBreak(literal.getLiteral()) ? 0 : 1);
-  }
-
-  private static int langRank(OWLLiteral literal) {
-    String lang = literal.getLang();
-    if (lang == null || lang.isEmpty()) {
-      return 1; // untagged
-    }
-    String lower = lang.toLowerCase(Locale.ROOT);
-    return lower.equals("en") || lower.startsWith("en-") ? 2 : 0;
   }
 
   private static boolean isDeprecated(OWLClass cls, OWLOntology ont, OWLAnnotationProperty deprecated) {

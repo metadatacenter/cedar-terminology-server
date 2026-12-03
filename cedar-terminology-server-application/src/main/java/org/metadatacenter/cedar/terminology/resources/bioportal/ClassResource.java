@@ -30,6 +30,8 @@ import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.OntologyClass;
 import org.metadatacenter.terms.domainObjects.TreeNode;
 import org.metadatacenter.util.http.CedarError;
+import org.metadatacenter.util.http.CedarResponse;
+import org.metadatacenter.error.CedarErrorKey;
 import org.metadatacenter.util.json.JsonMapper;
 
 import jakarta.ws.rs.*;
@@ -61,7 +63,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("ontologies/{acronym}/classes/{id}")
-  @Operation(summary = "Find class", description = "Find class (either regular or provisional) by ontology and class id.")
+  @Operation(summary = "Find class", description = "Find class (either regular or provisional) by ontology and class id. "
+      + "A missing class returns 404 with a CedarError, including for locally served ontologies. Upstream failures "
+      + "remain distinguishable from absence.")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The class", content = @Content(schema = @Schema(implementation = OntologyClass.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
@@ -71,7 +75,8 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
   public Response findClass(
-      @Parameter(description = "Class identifier. Examples: http://data.bioontology.org/provisional_classes/" +
+      @Parameter(description = "Full class IRI, percent-encoded once as one path segment. A literal percent sign is encoded as %25; " +
+          "literal plus signs and percent escapes retain their RDF identity after transport decoding. Examples: http://data.bioontology.org/provisional_classes/" +
           "4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). " +
           "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).", required = true)
       @PathParam(PP_ID) @Encoded String id,
@@ -85,6 +90,10 @@ public class ClassResource extends AbstractTerminologyServerResource {
     ctx.must(ctx.user()).be(LoggedIn);
     try {
       OntologyClass c = terminologyService.findClass(id, ontology, apiKey, lang);
+      if (c == null) {
+        return CedarResponse.notFound().errorKey(CedarErrorKey.INVALID_INPUT)
+            .message("The ontology " + ontology + " does not contain the requested class.").build();
+      }
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(c)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -214,7 +223,8 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
   @AnonymousAccess
   public Response findClassDescendants(
-      @Parameter(description = "Class identifier. Examples: http://data.bioontology.org/provisional_classes/" +
+      @Parameter(description = "Full class IRI, percent-encoded once as one path segment. A literal percent sign is encoded as %25; " +
+          "literal plus signs and percent escapes retain their RDF identity after transport decoding. Examples: http://data.bioontology.org/provisional_classes/" +
           "4f82a7f0-bbba-0133-b23e-005056010074 (provisional class). " +
           "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224 (regular class).", required = true)
       @PathParam(PP_ID) @Encoded String id,

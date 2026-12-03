@@ -150,4 +150,41 @@ class OffsetPagingTest {
     assertNull(posted.getPaging());
     assertEquals(0L, posted.getCurrentOffset());
   }
+
+  @Test
+  void aSecondPageThatIsCappedCapsTheOffsetThatStraddlesIt() throws Exception {
+    OffsetPaging.PageSource<Integer> source = (page, size) -> {
+      List<Integer> collection = new ArrayList<>();
+      for (int i = (page - 1) * size; i < page * size; i++) {
+        collection.add(i);
+      }
+      PagedResults<Integer> r = new PagedResults<>(1000, true, collection);
+      r.setCountCapped(page > 1);
+      return r;
+    };
+
+    PagedResults<Integer> page = OffsetPaging.fetch(OffsetPaging.resolve(10, 5), source);
+
+    assertEquals(List.of(5, 6, 7, 8, 9, 10, 11, 12, 13, 14), page.getCollection());
+    assertTrue(page.getCountCapped(), "a cap on either page read is a cap on the answer");
+  }
+
+  @Test
+  void aSourceThatGivesNoTotalHasMoreOnlyWhenItFilledThePage() throws Exception {
+    OffsetPaging.PageSource<Integer> uncounted = (page, size) -> {
+      List<Integer> collection = new ArrayList<>();
+      for (int i = (page - 1) * size; i < Math.min(page * size, 25); i++) {
+        collection.add(i);
+      }
+      return new PagedResults<>(null, page * size < 25, collection);
+    };
+
+    PagedResults<Integer> full = OffsetPaging.fetch(OffsetPaging.resolve(10, 10), uncounted);
+    assertEquals(10, full.getCollection().size());
+    assertTrue(full.hasNextPage());
+
+    PagedResults<Integer> last = OffsetPaging.fetch(OffsetPaging.resolve(10, 20), uncounted);
+    assertEquals(List.of(20, 21, 22, 23, 24), last.getCollection());
+    assertFalse(last.hasNextPage());
+  }
 }

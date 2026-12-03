@@ -19,8 +19,6 @@ import org.metadatacenter.terms.util.Util;
 import org.metadatacenter.terms.util.ValueSetIds;
 
 import java.io.IOException;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -368,13 +366,9 @@ public class SqliteTerminologyService implements ITerminologyService {
     return new UnsupportedOperationException("Not served by the local snapshot backend: " + op);
   }
 
-  /**
-   * Class ids arrive URL-encoded from the resource layer (the endpoints declare {@code @Encoded});
-   * the local store is keyed by the decoded IRI, so decode before looking up. Decoding is
-   * idempotent for already-decoded IRIs (which contain no percent-escapes).
-   */
+  /** Accept raw JSON IRIs and once-encoded transport identifiers without changing RDF identity. */
   private static String decodeIri(String id) {
-    return id == null ? null : URLDecoder.decode(id, StandardCharsets.UTF_8);
+    return Util.decodeIriIfEncoded(id);
   }
 
   /**
@@ -449,6 +443,16 @@ public class SqliteTerminologyService implements ITerminologyService {
     } catch (SQLException e) {
       throw new IOException(e);
     }
+  }
+
+  @Override
+  public OntologyClass findClassAtVersion(String id, String ontology, String version, String apiKey, String lang)
+      throws IOException {
+    try {
+      SnapshotStore st = retrievalStore(ontology, version);
+      var concept = st.get(decodeIri(id));
+      return concept.isPresent() ? toClass(st, concept.get(), ontology, lang) : null;
+    } catch (SQLException e) { throw new IOException(e); }
   }
 
   @Override
@@ -827,8 +831,54 @@ public class SqliteTerminologyService implements ITerminologyService {
 
   @Override
   public PagedResults<SearchResult> integratedRetrieve(ValueConstraints valueConstraints, int page, int pageSize,
-                                                       String apiKey) {
-    throw unsupported("integratedRetrieve");
+                                                       String apiKey) throws IOException {
+    List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
+    for (ValueConstraints part : RetrievalSources.parts(valueConstraints)) {
+      sources.add((p, size) -> retrievePart(part, p, size));
+    }
+    return RetrievalSources.page(sources, page, pageSize);
+  }
+
+  private SnapshotStore retrievalStore(String acronym, String version) {
+    if (RetrievalSources.pinned(version) && !provider.supportsVersionPins())
+      throw new PinnedVersionUnavailableException("The snapshot provider cannot honor a version pin.");
+    return store(acronym, version);
+  }
+
+  private PagedResults<SearchResult> retrievePart(ValueConstraints part, int page, int pageSize) throws IOException {
+    try {
+      if (!listOf(part.getClasses()).isEmpty()) {
+        List<SearchResult> classes = new ArrayList<>();
+        for (ClassValueConstraint c : part.getClasses()) {
+          if (!RetrievalSources.pinned(c.getVersion())) classes.add(ObjectConverter.toSearchResult(c));
+          else {
+            String acronym = Util.getShortIdentifier(c.getSource());
+            SnapshotStore st = retrievalStore(acronym, c.getVersion());
+            var concept = st.get(decodeIri(c.getUri()));
+            if (concept.isPresent()) classes.add(ObjectConverter.toSearchResult(toClass(st, concept.get(), acronym, null)));
+          }
+        }
+        return pageOf(classes, page, pageSize);
+      }
+      SnapshotStore st;
+      String acronym;
+      List<SnapshotStore.Concept> rows;
+      if (!listOf(part.getOntologies()).isEmpty()) {
+        var c = part.getOntologies().get(0); acronym = c.getAcronym();
+        st = retrievalStore(acronym, c.getVersion()); rows = st.allConceptsDetailed();
+      } else if (!listOf(part.getBranches()).isEmpty()) {
+        var c = part.getBranches().get(0); acronym = c.getAcronym();
+        st = retrievalStore(acronym, c.getVersion());
+        String root = decodeIri(c.getUri());
+        rows = new ArrayList<>(st.searchByLabelUnderRoot(root, "", false, 0, c.getMaxDepth() == null ? 0 : c.getMaxDepth()));
+        rows.removeIf(term -> root.equals(term.iri()));
+        rows.sort(Comparator.comparing(SnapshotStore.Concept::iri));
+      } else {
+        var c = part.getValueSets().get(0); acronym = vsCollectionAcronym(c.getVsCollection());
+        st = retrievalStore(acronym, c.getVersion()); rows = st.childrenDetailed(decodeIri(c.getUri()));
+      }
+      return pagedSearchResults(rows, acronym, page, pageSize, st, null, "");
+    } catch (SQLException e) { throw new IOException(e); }
   }
 
   @Override

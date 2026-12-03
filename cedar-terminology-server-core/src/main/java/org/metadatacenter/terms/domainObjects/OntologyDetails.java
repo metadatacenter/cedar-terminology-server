@@ -1,5 +1,7 @@
 package org.metadatacenter.terms.domainObjects;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 
 import java.io.Serializable;
@@ -7,17 +9,27 @@ import java.util.List;
 
 @JsonPropertyOrder({"description", "numberOfClasses", "categories", "hasOntologyLanguage", "released",
     "creationDate", "homepage", "publication", "documentation", "version", "metricsAvailable", "hasSubmissions"})
+@Schema(nullable = true)
 public class OntologyDetails implements Serializable {
 
+  @Schema(nullable = true)
   private String description;
   private int numberOfClasses;
+  @ArraySchema(arraySchema = @Schema(nullable = true))
   private List<String> categories;
+  @Schema(nullable = true)
   private String hasOntologyLanguage;
+  @Schema(nullable = true)
   private String released;
+  @Schema(nullable = true)
   private String creationDate;
+  @Schema(nullable = true)
   private String homepage;
+  @ArraySchema(arraySchema = @Schema(nullable = true))
   private List<String> publication;
+  @Schema(nullable = true)
   private String documentation;
+  @Schema(nullable = true)
   private String version;
   private boolean metricsAvailable;
   private boolean hasSubmissions;

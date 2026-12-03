@@ -1313,6 +1313,11 @@ public class SnapshotStore implements AutoCloseable {
     return labelSearch(null, query, prefixOnly, limit, 0);
   }
 
+  /** Matching branches only; apply child eligibility before the bounded result window. */
+  public List<Concept> searchBranchesByLabel(String query, boolean prefixOnly, int limit) throws SQLException {
+    return labelSearch(null, query, prefixOnly, limit, 0, true);
+  }
+
   /** As {@link #searchByLabel}, but restricted to the strict descendants of {@code rootIri}; the
    * branch root itself is excluded, matching BioPortal's branch semantics. */
   public List<Concept> searchByLabelUnderRoot(String rootIri, String query, boolean prefixOnly, int limit)
@@ -1336,6 +1341,11 @@ public class SnapshotStore implements AutoCloseable {
 
   private List<Concept> labelSearch(String rootIri, String query, boolean prefixOnly, int limit, int maxDepth)
       throws SQLException {
+    return labelSearch(rootIri, query, prefixOnly, limit, maxDepth, false);
+  }
+
+  private List<Concept> labelSearch(String rootIri, String query, boolean prefixOnly, int limit, int maxDepth,
+                                   boolean branchesOnly) throws SQLException {
     String escaped = escapeLike(query == null ? "" : query);
     String pattern = prefixOnly ? escaped + "%" : "%" + escaped + "%";
     // A non-empty query also matches any captured name — a label in any language, or a synonym — so a
@@ -1384,6 +1394,7 @@ public class SnapshotStore implements AutoCloseable {
     } else {
       sql.append("WHERE ").append(match).append('\n');
     }
+    if (branchesOnly) sql.append(" AND EXISTS(SELECT 1 FROM edge e2 WHERE e2.parent_id = c.id)\n");
     sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
     if (limit > 0) {
       sql.append(" LIMIT ").append(limit);
@@ -1570,6 +1581,10 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Closes the store. A store opened to serve refuses every later read with an
+   * {@link IllegalStateException} rather than opening a connection nothing would close.
+   */
   @Override
   public void close() throws SQLException {
     if (reads != null) {

@@ -12,6 +12,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import org.sqlite.SQLiteOpenMode;
+
 /**
  * The global catalog: a small SQLite database that knows which ontology versions have been
  * ingested, where each snapshot file lives, and which version a movable tag such as {@code latest}
@@ -157,12 +159,20 @@ public class CatalogStore implements AutoCloseable {
    *
    * The store this returns writes nothing. An ingest opens the same file with {@link #openFile},
    * keeping the single connection its transactions need.
+   *
+   * Every connection opens the file read-only, as a served snapshot's and the index's do, so a
+   * write through this store fails rather than changing the catalog. {@link #initSchema} still
+   * succeeds on a catalog that needs no migration, because it then writes nothing; a catalog that
+   * needs one has to be opened with {@link #openFile}. SQLite creates no file it opens read-only,
+   * so a mistyped path fails to open, where a read-write open would leave an empty catalog there
+   * that the server would then serve.
    */
   public static CatalogStore openForRead(String path) throws SQLException {
     Path parent = Paths.get(path).toAbsolutePath().getParent();
-    Connection first = DriverManager.getConnection("jdbc:sqlite:" + path);
+    String readOnly = path + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
+    Connection first = DriverManager.getConnection("jdbc:sqlite:" + readOnly);
     return new CatalogStore(first, parent,
-        ReadConnections.single(path, first, c -> { }, READ_CONNECTION_LIMIT));
+        ReadConnections.single(readOnly, first, c -> { }, READ_CONNECTION_LIMIT));
   }
 
   /** How long a write waits for a lock held by another connection (e.g. a live server reading the
@@ -1227,6 +1237,10 @@ public class CatalogStore implements AutoCloseable {
     return rs.wasNull() ? null : v;
   }
 
+  /**
+   * Closes the store. A store opened to serve refuses every later read with an
+   * {@link IllegalStateException} rather than opening a connection nothing would close.
+   */
   @Override
   public void close() throws SQLException {
     if (reads != null) {

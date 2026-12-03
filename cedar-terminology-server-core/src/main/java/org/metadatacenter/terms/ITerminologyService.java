@@ -120,6 +120,14 @@ public interface ITerminologyService {
    *  The remote (BioPortal) path uses BioPortal's own default regardless. */
   OntologyClass findClass(String id, String ontology, String apiKey, String lang) throws IOException;
 
+  /** Resolve an exact release; a latest-only backend must never silently answer a pin. */
+  default OntologyClass findClassAtVersion(String id, String ontology, String version, String apiKey, String lang)
+      throws IOException {
+    if (RetrievalSources.pinned(version))
+      throw new PinnedVersionUnavailableException("This backend cannot read a class at a pinned release.");
+    return findClass(id, ontology, apiKey, lang);
+  }
+
   default OntologyClass findClass(String id, String ontology, String apiKey) throws IOException {
     return findClass(id, ontology, apiKey, null);
   }

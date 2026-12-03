@@ -92,4 +92,73 @@ public class RelationHierarchyExtractorTest {
       assertTrue(labels.contains(new SnapshotStore.LabelEntry("rdfs:label", "", "Eau")));
     }
   }
+
+  private static HierarchyConfig skosConfig() {
+    return new HierarchyConfig(Set.of(IRI.create("http://www.w3.org/2004/02/skos/core#broader")), Set.of(),
+        IRI.create(PREF_LABEL), "subsumption", false);
+  }
+
+  @Test
+  public void aPlainLabelDisplacesAListInOneLiteralWhicheverIsReadFirst() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(EX + "lists"));
+    OWLAnnotationProperty prefP = df.getOWLAnnotationProperty(IRI.create(PREF_LABEL));
+    // One concept asserts the list first and one asserts it second; English and untagged literals
+    // take the two language preferences through the same rule.
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(prefP, IRI.create(EX + "flu"),
+        df.getOWLLiteral("Influenza A\nInfluenza B", "en")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(prefP, IRI.create(EX + "flu"),
+        df.getOWLLiteral("Influenza", "en")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(prefP, IRI.create(EX + "cold"),
+        df.getOWLLiteral("Common cold")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(prefP, IRI.create(EX + "cold"),
+        df.getOWLLiteral("Rhinitis\nNasopharyngitis")));
+
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new RelationHierarchyExtractor(skosConfig()).extract(o, s);
+      assertEquals("Influenza", s.prefLabel(EX + "flu").orElseThrow());
+      assertEquals("Common cold", s.prefLabel(EX + "cold").orElseThrow());
+    }
+  }
+
+  @Test
+  public void aConceptLabelledOnlyInAnotherLanguageIsNamedByThatLabel() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(EX + "french"));
+    OWLAnnotationProperty prefP = df.getOWLAnnotationProperty(IRI.create(PREF_LABEL));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(prefP, IRI.create(EX + "c42"), df.getOWLLiteral("chat", "fr")));
+
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new RelationHierarchyExtractor(skosConfig()).extract(o, s);
+      assertEquals("chat", s.prefLabel(EX + "c42").orElseThrow());
+    }
+  }
+
+  @Test
+  public void extractionCountsConceptsAndEdgesAndKeepsDefinitions() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(EX + "counts"));
+    OWLAnnotationProperty broaderP =
+        df.getOWLAnnotationProperty(IRI.create("http://www.w3.org/2004/02/skos/core#broader"));
+    OWLAnnotationProperty definitionP =
+        df.getOWLAnnotationProperty(IRI.create("http://www.w3.org/2004/02/skos/core#definition"));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(broaderP, IRI.create(EX + "cat"), IRI.create(EX + "animal")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(broaderP, IRI.create(EX + "dog"), IRI.create(EX + "animal")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(definitionP, IRI.create(EX + "cat"),
+        df.getOWLLiteral(" A small domesticated feline. ", "en")));
+
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      HierarchyExtractor.Result result = new RelationHierarchyExtractor(skosConfig()).extract(o, s);
+      assertEquals(3, result.classCount());
+      assertEquals(2, result.edgeCount());
+      assertEquals(List.of(new SnapshotStore.DefinitionRow(EX + "cat", "skos:definition", "en",
+          "A small domesticated feline.")), s.allDefinitions());
+    }
+  }
 }

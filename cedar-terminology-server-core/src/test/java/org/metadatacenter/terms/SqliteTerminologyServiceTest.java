@@ -17,6 +17,7 @@ import org.metadatacenter.terms.util.ValueSetIds;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -539,5 +540,154 @@ public class SqliteTerminologyServiceTest {
   public void integratedSearch_multiOntologyNotServedLocally() {
     assertThrows(UnsupportedOperationException.class,
         () -> integrated(Optional.of("x"), "{\"ontologies\":[{\"acronym\":\"EX\"},{\"acronym\":\"OTHER\"}]}"));
+  }
+
+  /* Paging by page number, which every local read serves to the offset paging above it. */
+
+  @Test
+  public void searchPagesOfTwoHoldTwoAndTheLastPageSaysItIsTheLast() throws Exception {
+    PagedResults<SearchResult> p1 = classSearch("a", 1, 2);
+    assertEquals(List.of(iri("cat"), iri("animal")), ldIds(p1.getCollection()));
+    assertEquals(Integer.valueOf(3), p1.getTotalCount());
+    assertTrue(p1.hasNextPage());
+
+    PagedResults<SearchResult> p2 = classSearch("a", 2, 2);
+    assertEquals(List.of(iri("mammal")), ldIds(p2.getCollection()));
+    assertFalse(p2.hasNextPage());
+  }
+
+  @Test
+  public void aSearchWithNoPageSizeIsOnePageOfEveryMatch() throws Exception {
+    PagedResults<SearchResult> all = classSearch("a", 1, 0);
+    assertEquals(List.of(iri("cat"), iri("animal"), iri("mammal")), ldIds(all.getCollection()));
+    assertFalse(all.hasNextPage());
+  }
+
+  @Test
+  public void descendantPagesOfTwoHoldTwoAndTheLastPageSaysItIsTheLast() throws Exception {
+    // thing has five descendants: animal, cat, dog, mammal, pet.
+    PagedResults<OntologyClass> p1 = service.getClassDescendants(iri("thing"), EX, 1, 2, null);
+    PagedResults<OntologyClass> p2 = service.getClassDescendants(iri("thing"), EX, 2, 2, null);
+    PagedResults<OntologyClass> p3 = service.getClassDescendants(iri("thing"), EX, 3, 2, null);
+    assertEquals(Integer.valueOf(5), p1.getTotalCount());
+    assertEquals(2, p1.getCollection().size());
+    assertEquals(2, p2.getCollection().size());
+    assertEquals(1, p3.getCollection().size());
+    assertTrue(p1.hasNextPage());
+    assertTrue(p2.hasNextPage());
+    assertFalse(p3.hasNextPage());
+    List<String> walked = new java.util.ArrayList<>();
+    for (PagedResults<OntologyClass> page : List.of(p1, p2, p3)) {
+      walked.addAll(ids(page.getCollection()));
+    }
+    assertEquals(List.of("animal", "cat", "dog", "mammal", "pet"), walked.stream().sorted().toList());
+    assertEquals(5, Set.copyOf(walked).size(), "each descendant is on exactly one page");
+  }
+
+  @Test
+  public void descendantsWithNoPageSizeAreOnePageOfAll() throws Exception {
+    PagedResults<OntologyClass> all = service.getClassDescendants(iri("thing"), EX, 1, 0, null);
+    assertEquals(5, all.getCollection().size());
+    assertFalse(all.hasNextPage());
+  }
+
+  @Test
+  public void enumeratedClassPagesOfTwoHoldTwoAndTheLastPageSaysItIsTheLast() throws Exception {
+    String json = "{\"classes\":["
+        + "{\"uri\":\"" + iri("c") + "\",\"prefLabel\":\"Cobra\",\"type\":\"OntologyClass\",\"source\":\"EX\"},"
+        + "{\"uri\":\"" + iri("b") + "\",\"prefLabel\":\"Boa\",\"type\":\"OntologyClass\",\"source\":\"EX\"},"
+        + "{\"uri\":\"" + iri("a") + "\",\"prefLabel\":\"Adder\",\"type\":\"OntologyClass\",\"source\":\"EX\"}]}";
+    ValueConstraints constraints = VC_MAPPER.readValue(json, ValueConstraints.class);
+    PagedResults<SearchResult> p1 = service.integratedSearch(Optional.empty(), constraints, 1, 2, null);
+    PagedResults<SearchResult> p2 = service.integratedSearch(Optional.empty(), constraints, 2, 2, null);
+    assertEquals(List.of(iri("a"), iri("b")), ldIds(p1.getCollection()));
+    assertTrue(p1.hasNextPage());
+    assertEquals(List.of(iri("c")), ldIds(p2.getCollection()));
+    assertFalse(p2.hasNextPage());
+    assertEquals(Integer.valueOf(3), p2.getTotalCount());
+  }
+
+  @Test
+  public void valueSetValuesAreOrderedByLabelIgnoringCase() throws Exception {
+    store.addConcept(iri("zz-aardvark"), "aardvark");
+    store.addEdge(iri("zz-aardvark"), iri("mammal"), "rdfs:subClassOf");
+    store.materialize();
+    PagedResults<SearchResult> values = integrated(Optional.empty(),
+        "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + iri("mammal") + "\"}]}");
+    assertEquals(List.of(iri("zz-aardvark"), iri("cat"), iri("dog")), ldIds(values.getCollection()));
+  }
+
+  @Test
+  public void aValueSetCollectionNamedByItsRegistryUrlIsReadFromTheSnapshotOfItsAcronym() throws Exception {
+    PagedResults<SearchResult> values = integrated(Optional.empty(),
+        "{\"valueSets\":[{\"vsCollection\":\"http://data.bioontology.org/ontologies/EX\",\"uri\":\""
+            + iri("mammal") + "\"}]}");
+    assertEquals(List.of(iri("cat"), iri("dog")), ldIds(values.getCollection()));
+  }
+
+  @Test
+  public void anUnservedOntologyAtLatestOrBlankFallsBackRatherThanFailingAsAPin() {
+    for (String version : List.of("\"latest\"", "\"LATEST\"")) {
+      String json = "{\"ontologies\":[{\"acronym\":\"NOPE\",\"version\":" + version + "}]}";
+      RuntimeException refused = assertThrows(RuntimeException.class, () -> integrated(Optional.empty(), json));
+      assertTrue(refused instanceof UnsupportedOperationException,
+          "an unpinned request may fall back to the remote service: " + version + " gave " + refused);
+    }
+    RuntimeException pinned = assertThrows(RuntimeException.class, () -> integrated(Optional.empty(),
+        "{\"ontologies\":[{\"acronym\":\"NOPE\",\"version\":{\"id\":\"abc\"}}]}"));
+    assertTrue(pinned instanceof PinnedVersionUnavailableException, "a pin fails loud: " + pinned);
+  }
+
+  @Test
+  public void classDetailListsSynonymsOnlyWhereTheConceptHasThem() throws Exception {
+    store.addLabels(List.of(new SnapshotStore.LabelRow(iri("cat"), "skos:altLabel", "en", "Feline")));
+    assertEquals(List.of("Feline"), service.findClass(iri("cat"), EX, null).getSynonyms());
+    assertNull(service.findClass(iri("dog"), EX, null).getSynonyms());
+  }
+
+  /** Three cats, so a page of two from the index has a page after it. */
+  private SearchIndexStore catIndex() throws Exception {
+    SearchIndexStore index = SearchIndexStore.openInMemory();
+    index.initSchema();
+    index.replaceOntology(EX, "v1", "2026-08-26T00:00:00Z",
+        List.of(new SearchIndexStore.IndexedTerm(EX, iri("cat"), "Cat", false, null, false, 0),
+            new SearchIndexStore.IndexedTerm(EX, iri("catfish"), "Cat fish", false, null, false, 0),
+            new SearchIndexStore.IndexedTerm(EX, iri("cattoy"), "Cat toy", false, null, false, 0)),
+        Map.of());
+    index.rebuildFullText();
+    return index;
+  }
+
+  private static final String WHOLE_EX = "{\"ontologies\":[{\"acronym\":\"EX\"}],\"branches\":[],"
+      + "\"valueSets\":[],\"classes\":[]}";
+
+  @Test
+  public void anOntologyExactlyAtTheRoutingSizeIsAnsweredFromTheIndex() throws Exception {
+    try (SearchIndexStore index = indexOf(EX, "v1")) {
+      SqliteTerminologyService routed = routing(index, "v1", 2);
+      PagedResults<SearchResult> mammal = routed.integratedSearch(Optional.of("Mammal"),
+          VC_MAPPER.readValue(WHOLE_EX, ValueConstraints.class), 1, 50, null);
+      assertEquals(0, mammal.getCollection().size(), "the index holds two terms, and it answered");
+    }
+  }
+
+  @Test
+  public void indexPagesHoldWhatWasAskedForAndTheLastPageSaysItIsTheLast() throws Exception {
+    try (SearchIndexStore index = catIndex()) {
+      SqliteTerminologyService routed = routing(index, "v1", 1);
+      ValueConstraints constraints = VC_MAPPER.readValue(WHOLE_EX, ValueConstraints.class);
+      PagedResults<SearchResult> p1 = routed.integratedSearch(Optional.of("cat"), constraints, 1, 2, null);
+      PagedResults<SearchResult> p2 = routed.integratedSearch(Optional.of("cat"), constraints, 2, 2, null);
+      assertEquals(2, p1.getCollection().size());
+      assertTrue(p1.hasNextPage());
+      assertEquals(Integer.valueOf(3), p1.getTotalCount());
+      assertEquals(1, p2.getCollection().size());
+      assertFalse(p2.hasNextPage());
+      assertEquals(List.of(), p1.getCollection().get(0).getMatchedSynonyms(),
+          "a term found by its own label reports no synonym");
+      PagedResults<SearchResult> none = routed.integratedSearch(Optional.of("zebra"), constraints, 1, 2, null);
+      assertEquals(Integer.valueOf(0), none.getTotalCount());
+      assertFalse(none.hasNextPage());
+    }
   }
 }

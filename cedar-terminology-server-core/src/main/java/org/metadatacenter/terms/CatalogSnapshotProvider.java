@@ -65,8 +65,16 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
         return Optional.empty();
       }
       String file = info.get().filePath();
-      SnapshotStore store = openByFile.computeIfAbsent(file, this::open);
-      lastUsed.put(file, System.nanoTime());
+      // Handing out a store and recording its use happen as one step, under the same lock the
+      // closing below takes for that file. Done apart, a store could be closed between the two and
+      // handed out closed.
+      SnapshotStore store = openByFile.compute(file, (key, current) -> {
+        SnapshotStore served = current != null ? current : open(key);
+        if (served != null) {
+          lastUsed.put(key, System.nanoTime());
+        }
+        return served;
+      });
       closeStoresGoneQuiet(file);
       return Optional.ofNullable(store);
     } catch (SQLException e) {
@@ -323,13 +331,23 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
       if (openByFile.size() <= maxOpenSnapshots) {
         return;
       }
-      SnapshotStore going = openByFile.remove(file);
-      lastUsed.remove(file);
-      if (going == null) {
+      // Whether the store is still quiet is decided again under the lock that hands it out. A
+      // request may have asked for it since the list was drawn up, and that request holds it now.
+      SnapshotStore[] going = new SnapshotStore[1];
+      openByFile.computeIfPresent(file, (key, store) -> {
+        Long used = lastUsed.get(key);
+        if (used != null && System.nanoTime() - used <= quietNanos) {
+          return store;
+        }
+        lastUsed.remove(key);
+        going[0] = store;
+        return null;
+      });
+      if (going[0] == null) {
         continue;
       }
       try {
-        going.close();
+        going[0].close();
       } catch (SQLException e) {
         log.warn("Error closing quiet snapshot store {}", file, e);
       }
