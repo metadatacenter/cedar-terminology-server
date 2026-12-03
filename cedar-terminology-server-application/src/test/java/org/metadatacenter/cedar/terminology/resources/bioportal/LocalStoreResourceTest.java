@@ -936,4 +936,36 @@ public class LocalStoreResourceTest {
     }
   }
 
+  @Test
+  public void movedSearchTermsCannotEscapeTheirPinnedRelease() throws Exception {
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    for (String version : List.of("v1", "v2")) {
+      var constraints = mapper.createObjectNode();
+      for (String key : List.of("ontologies", "valueSets", "classes")) constraints.putArray(key);
+      constraints.putArray("branches").addObject().put("acronym", ONT).put("uri", BASE + "disease").put("version", version);
+      var actions = constraints.putArray("actions");
+      actions.addObject().put("action", "move").put("termUri", BASE + "infection").put("source", ONT).put("type", "OntologyClass").put("to", 0);
+      actions.addObject().put("action", "move").put("termUri", BASE + "cancer").put("source", ONT).put("type", "OntologyClass").put("to", 1);
+      var body = mapper.createObjectNode().put("limit", 10);
+      var parameters = body.putObject("parameterObject").put("inputText", "no label matches this");
+      parameters.set("valueConstraints", constraints);
+      String base = "http://127.0.0.1:" + RULE.getLocalPort() + "/bioportal/";
+      try (Response response = clientBuilder.build().target(base + "integrated-search").request().post(Entity.json(body))) {
+        Assertions.assertEquals(200, response.getStatus());
+        JsonNode result = response.readEntity(JsonNode.class);
+        var ids = new java.util.ArrayList<String>();
+        result.path("collection").forEach(term -> ids.add(term.path("@id").asText()));
+        Assertions.assertEquals(version.equals("v1") ? List.of(BASE + "cancer") : List.of(BASE + "infection", BASE + "cancer"), ids);
+        Assertions.assertEquals(ids.size(), result.path("totalCount").asInt());
+        for (String iri : ids) {
+          var verification = mapper.createObjectNode().put("termIri", iri); verification.set("valueConstraints", constraints);
+          try (Response verdict = clientBuilder.build().target(base + "validate-term").request().post(Entity.json(verification))) {
+            Assertions.assertEquals(200, verdict.getStatus());
+            Assertions.assertEquals("passed", verdict.readEntity(JsonNode.class).path("status").asText());
+          }
+        }
+      }
+    }
+  }
+
 }

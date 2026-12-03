@@ -452,6 +452,16 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   @Override
+  public OntologyClass findClassAtVersion(String id, String ontology, String version, String apiKey, String lang)
+      throws IOException {
+    try {
+      SnapshotStore st = retrievalStore(ontology, version);
+      var concept = st.get(decodeIri(id));
+      return concept.isPresent() ? toClass(st, concept.get(), ontology, lang) : null;
+    } catch (SQLException e) { throw new IOException(e); }
+  }
+
+  @Override
   public OntologyClass findRegularClass(String id, String ontology, String apiKey) throws IOException {
     // All classes in a snapshot are "regular" (non-provisional).
     return findClass(id, ontology, apiKey);

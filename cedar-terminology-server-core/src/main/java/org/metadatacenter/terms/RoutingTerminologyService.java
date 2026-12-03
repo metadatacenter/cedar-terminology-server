@@ -316,7 +316,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(List.of(
         (p, size) -> local.integratedSearch(q, valueConstraints, p, size, apiKey, lang)));
     List<SearchResult> arranged =
-        ResultActions.apply(window.results(), valueConstraints, action -> localTerm(action, apiKey, lang));
+        ResultActions.apply(window.results(), valueConstraints, action -> localTerm(action, valueConstraints, apiKey, lang));
     PagedResults<SearchResult> results = Util.generatePaginatedResults(arranged, page, pageSize, Optional.empty());
     if (window.truncated()) {
       results.setCountCapped(true);
@@ -328,7 +328,7 @@ public class RoutingTerminologyService implements ITerminologyService {
    * A moved term that is not among the local results, looked up in the local store, or null when the
    * store does not hold it. A value lives in its collection's snapshot, so it is looked up there.
    */
-  private SearchResult localTerm(Action action, String apiKey, String lang) throws IOException {
+  private SearchResult localTerm(Action action, ValueConstraints constraints, String apiKey, String lang) throws IOException {
     String source = action.getSource();
     if (source == null || action.getTermUri() == null) {
       return null;
@@ -336,11 +336,34 @@ public class RoutingTerminologyService implements ITerminologyService {
     String acronym = BP_TYPE_VALUE.equals(action.getType())
         ? vsCollectionAcronym(source) : Util.getShortIdentifier(source);
     try {
-      OntologyClass found = local.findClass(action.getTermUri(), acronym, apiKey, lang);
+      String version = actionVersion(acronym, constraints);
+      OntologyClass found = isVersionPin(version)
+          ? local.findClassAtVersion(action.getTermUri(), acronym, version, apiKey, lang)
+          : local.findClass(action.getTermUri(), acronym, apiKey, lang);
       return found == null ? null : ObjectConverter.toSearchResult(found);
     } catch (UnsupportedOperationException notServedLocally) {
       return null;
     }
+  }
+
+  /** A fallback move inherits its source's constraint release, as exact membership does. */
+  private static String actionVersion(String acronym, ValueConstraints constraints) {
+    List<String> versions = new ArrayList<>();
+    for (var part : RetrievalSources.parts(constraints)) {
+      if (part.getOntologies() != null) for (var c : part.getOntologies())
+        if (java.util.Objects.equals(acronym, c.getAcronym())) versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
+      if (part.getBranches() != null) for (var c : part.getBranches())
+        if (java.util.Objects.equals(acronym, c.getAcronym())) versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
+      if (part.getValueSets() != null) for (var c : part.getValueSets())
+        if (java.util.Objects.equals(acronym, vsCollectionAcronym(c.getVsCollection()))) versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
+      if (part.getClasses() != null) for (var c : part.getClasses())
+        if (java.util.Objects.equals(acronym, c.getSource() == null ? null : Util.getShortIdentifier(c.getSource())))
+          versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
+    }
+    List<String> distinct = versions.stream().distinct().toList();
+    if (distinct.size() > 1)
+      throw new PinnedVersionUnavailableException("The moved term's source names multiple releases; no fallback release can be chosen.");
+    return distinct.isEmpty() ? null : distinct.get(0);
   }
 
   /**
