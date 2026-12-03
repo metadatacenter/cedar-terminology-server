@@ -8,9 +8,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.CatalogStore.OntologyInfo;
 import org.metadatacenter.terms.store.CatalogStore.SnapshotInfo;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -701,6 +704,68 @@ public class CatalogStoreTest {
     } finally {
       dir.toFile().setWritable(true, true);
       catalogFile.toFile().setWritable(true, true);
+    }
+  }
+
+  @Test
+  public void aWriteThroughAReadOpenFailsAndLeavesTheCatalogUnchanged(@TempDir Path dir) throws Exception {
+    Path catalogFile = dir.resolve("catalog.sqlite");
+    try (CatalogStore fileCatalog = CatalogStore.openFile(catalogFile.toString())) {
+      fileCatalog.initSchema();
+      fileCatalog.upsertOntology(new OntologyInfo("DOID", "Human Disease Ontology", null, "OWL"));
+      fileCatalog.addSnapshot(new SnapshotInfo("v1", "DOID", "release/1", "2025-01-01",
+          "2026-01-01T00:00:00Z", "OWL", "subsumption", 1, 1,
+          "snapshots/DOID/v1.sqlite", "v1", "open"));
+      fileCatalog.addSnapshot(new SnapshotInfo("v2", "DOID", "release/2", "2025-06-01",
+          "2026-01-02T00:00:00Z", "OWL", "subsumption", 1, 1,
+          "snapshots/DOID/v2.sqlite", "v2", "open"));
+      fileCatalog.setTag("DOID", CatalogStore.TAG_LATEST, "v1");
+    }
+    try (CatalogStore served = CatalogStore.openForRead(catalogFile.toString())) {
+      assertThrows(SQLException.class, () -> served.setTag("DOID", CatalogStore.TAG_LATEST, "v2"));
+      assertThrows(SQLException.class,
+          () -> served.upsertOntology(new OntologyInfo("GO", "Gene Ontology", null, "OWL")));
+      // A thread other than the opener's reads on a connection of its own, opened read-only too.
+      AtomicReference<Throwable> other = new AtomicReference<>();
+      Thread writer = new Thread(() -> other.set(assertThrows(SQLException.class,
+          () -> served.setTag("DOID", CatalogStore.TAG_LATEST, "v2"))));
+      writer.start();
+      writer.join();
+      assertTrue(other.get() instanceof SQLException);
+      assertEquals("v1", served.resolveLatest("DOID").orElseThrow().versionId());
+    }
+    try (CatalogStore reopened = CatalogStore.openFile(catalogFile.toString())) {
+      assertEquals("v1", reopened.resolveLatest("DOID").orElseThrow().versionId());
+      assertEquals(List.of("DOID"),
+          reopened.listOntologies().stream().map(OntologyInfo::acronym).toList());
+    }
+  }
+
+  @Test
+  public void aReadOpenOfAMissingCatalogFailsAndCreatesNoFile(@TempDir Path dir) {
+    Path missing = dir.resolve("mistyped.sqlite");
+    assertThrows(SQLException.class, () -> CatalogStore.openForRead(missing.toString()));
+    assertFalse(Files.exists(missing));
+  }
+
+  @Test
+  public void aCatalogThatNeedsAMigrationIsNotMigratedThroughAReadOpen(@TempDir Path dir) throws Exception {
+    // The migration writes, so it has to go through openFile, as the server's start does.
+    Path dbFile = dir.resolve("prekey.sqlite");
+    try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbFile);
+         var s = conn.createStatement()) {
+      s.executeUpdate("CREATE TABLE ontology (acronym TEXT PRIMARY KEY, name TEXT NOT NULL, "
+          + "source_iri TEXT, default_format TEXT, iri TEXT, raw_namespace TEXT, "
+          + "kind TEXT NOT NULL DEFAULT 'ontology')");
+      s.executeUpdate("INSERT INTO ontology VALUES ('DOID','Disease Ontology',null,'OWL',"
+          + "'http://purl.obolibrary.org/obo/doid','http://purl.obolibrary.org/obo/DOID_','ontology')");
+    }
+    try (CatalogStore served = CatalogStore.openForRead(dbFile.toString())) {
+      assertThrows(SQLException.class, served::initSchema);
+    }
+    try (CatalogStore migrated = CatalogStore.openFile(dbFile.toString())) {
+      migrated.initSchema();
+      assertEquals("http://purl.obolibrary.org/obo/doid", migrated.ontologyIri("DOID").orElseThrow());
     }
   }
 }

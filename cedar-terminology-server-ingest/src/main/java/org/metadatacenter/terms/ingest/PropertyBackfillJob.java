@@ -117,7 +117,15 @@ public final class PropertyBackfillJob {
     only.remove("--apply");
     Path catalogPath = Path.of(args[0]).toAbsolutePath();
     int found = 0, missing = 0, done = 0, skipped = 0, failed = 0;
-    try (CatalogStore catalog = CatalogStore.openForRead(catalogPath.toString())) {
+    if (!Files.isRegularFile(catalogPath))
+      throw new IllegalArgumentException("Catalog missing: " + catalogPath);
+    // An applying run registers snapshots, moves tags and records events, so it needs the writing
+    // open. A report reads only.
+    try (CatalogStore catalog =
+        apply
+            ? CatalogStore.openFile(catalogPath.toString())
+            : CatalogStore.openForRead(catalogPath.toString())) {
+      if (apply) catalog.setBusyTimeoutMillis(60_000); // wait out a live server's brief read locks
       for (CatalogStore.OntologyInfo ontology : catalog.listOntologies()) {
         String acronym = ontology.acronym();
         if (!only.isEmpty() && !only.contains(acronym)) continue;
