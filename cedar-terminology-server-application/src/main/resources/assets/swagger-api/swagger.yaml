@@ -3124,10 +3124,7 @@ components:
       properties:
         entities:
           type: object
-          additionalProperties:
-            type: object
-            description: Named domain entities associated with exception-mapped errors.
-            nullable: true
+          additionalProperties: true
           description: Named domain entities associated with exception-mapped errors.
           nullable: true
         errorId:
@@ -3267,6 +3264,7 @@ components:
           - rateLimitExceeded
           - rateLimitUnavailable
           - internalError
+          - null
           nullable: true
         errorReasonKey:
           type: string
@@ -3279,6 +3277,7 @@ components:
           - templateReferencedInInstances
           - validationError
           - continuationExpired
+          - null
           nullable: true
         errorType:
           type: string
@@ -3290,6 +3289,7 @@ components:
           - permission
           - server
           - validationError
+          - null
           nullable: true
         message:
           type: string
@@ -3297,9 +3297,7 @@ components:
           nullable: true
         objects:
           type: object
-          additionalProperties:
-            type: object
-            description: Named structured values associated with the error.
+          additionalProperties: true
           description: Named structured values associated with the error.
         operation:
           type: object
@@ -3307,9 +3305,7 @@ components:
           nullable: true
         parameters:
           type: object
-          additionalProperties:
-            type: object
-            description: Named scalar values associated with the error.
+          additionalProperties: true
           description: Named scalar values associated with the error.
         status:
           type: string
@@ -3332,6 +3328,7 @@ components:
           - logoutImmediately
           - provideAuthorizationHeader
           - refreshToken
+          - null
           nullable: true
       required:
       - status
@@ -4102,23 +4099,30 @@ components:
           type: string
     OntologyDetails:
       type: object
+      nullable: true
       properties:
         categories:
           type: array
           items:
             type: string
+          nullable: true
         creationDate:
           type: string
+          nullable: true
         description:
           type: string
+          nullable: true
         documentation:
           type: string
+          nullable: true
         hasOntologyLanguage:
           type: string
+          nullable: true
         hasSubmissions:
           type: boolean
         homepage:
           type: string
+          nullable: true
         metricsAvailable:
           type: boolean
         numberOfClasses:
@@ -4128,10 +4132,13 @@ components:
           type: array
           items:
             type: string
+          nullable: true
         released:
           type: string
+          nullable: true
         version:
           type: string
+          nullable: true
     OntologyHit:
       type: object
       properties:
@@ -4758,12 +4765,15 @@ components:
           type: string
         created:
           type: string
+          nullable: true
         creator:
           type: string
+          nullable: true
         definitions:
           type: array
           items:
             type: string
+          nullable: true
         id:
           type: string
         prefLabel:
@@ -4774,10 +4784,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Relation"
+          nullable: true
         synonyms:
           type: array
           items:
             type: string
+          nullable: true
         type:
           type: string
         vsCollection:
@@ -4799,6 +4811,7 @@ components:
           type: string
     ValueSetCollectionDetails:
       type: object
+      nullable: true
       properties:
         categories:
           type: array
