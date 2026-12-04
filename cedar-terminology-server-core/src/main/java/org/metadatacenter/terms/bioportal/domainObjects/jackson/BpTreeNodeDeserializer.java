@@ -2,7 +2,6 @@ package org.metadatacenter.terms.bioportal.domainObjects.jackson;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -25,14 +24,12 @@ public class BpTreeNodeDeserializer extends JsonDeserializer<BpTreeNode> {
     boolean hasChildren = node.has("hasChildren")? node.get("hasChildren").asBoolean() : false;
     List<BpTreeNode> children = new ArrayList<>();
     if (node.get("children")!=null) {
-      children =
-          jsonParser.getCodec().readValue(jsonParser.getCodec().treeAsTokens(node.get("children")),
-              new TypeReference<List<BpTreeNode>>() {
-              });
+      children = ctx.readTreeAsValue(node.get("children"),
+          ctx.getTypeFactory().constructCollectionType(List.class, BpTreeNode.class));
     }
     BpLinks links = null;
     if (node.get("links")!=null) {
-      links = jsonParser.getCodec().treeToValue(node.get("links"), BpLinks.class);
+      links = ctx.readTreeAsValue(node.get("links"), BpLinks.class);
     }
     boolean obsolete = node.has("obsolete")? node.get("obsolete").asBoolean() : false;
 

@@ -535,7 +535,9 @@ public final class FakeBioPortal implements AutoCloseable {
     if (term.definition() != null) {
       definition.add(term.definition());
     }
-    node.set("links", links(term, "properties"));
+    // BioPortal may extend links without changing its property API contract.
+    node.set("links", links(term, "properties")
+        .put("submission", base() + "ontologies/" + term.ontology() + "/submissions/1"));
     return node;
   }
 
