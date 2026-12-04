@@ -1429,7 +1429,7 @@ public class SnapshotStore implements AutoCloseable {
         sql.append("              WHEN ").append(allLike(wordForm, rankWords, "% ", "%", params)).append(" THEN 3\n");
       }
       sql.append("              WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
-          .append("              ELSE 5 END,\n")
+          .append("              ELSE 5 END, c.obsolete,\n")
           .append("         length(c.pref_label), c.pref_label, c.iri");
     } else {
       sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
@@ -1455,7 +1455,7 @@ public class SnapshotStore implements AutoCloseable {
   private static final String WORD_SEPARATORS = ",-()/;:.'[]";
 
   /** The words of a query, split as {@link #wordForm} splits a name. */
-  private static List<String> searchWords(String query) {
+  static List<String> searchWords(String query) {
     List<String> out = new ArrayList<>();
     for (String w : query.toLowerCase(java.util.Locale.ROOT)
         .split("[\\s" + java.util.regex.Pattern.quote(WORD_SEPARATORS) + "]+")) {
@@ -1471,7 +1471,7 @@ public class SnapshotStore implements AutoCloseable {
    * holds exactly when {@code w} is a whole word of it. Other white space stays, which only costs a
    * multi-line label a whole-word match.
    */
-  private static String wordForm(String column) {
+  static String wordForm(String column) {
     String expr = "lower(COALESCE(" + column + ", ''))";
     for (char ch : WORD_SEPARATORS.toCharArray()) {
       expr = "replace(" + expr + ", '" + (ch == '\'' ? "''" : String.valueOf(ch)) + "', ' ')";

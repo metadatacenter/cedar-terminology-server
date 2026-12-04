@@ -350,6 +350,55 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void wholeWordsOutrankPrefixesInSearchAndLabelPagesWithoutChangingCounts() throws Exception {
+    index.replaceOntology("MESH", "m1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("MESH", "asthma", "Asthma", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("MESH", "drug", "asthmalgine", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("MESH", "occupational", "Asthma, Occupational", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("MESH", "cough", "Cough-Variant Asthma", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("MESH", "retired", "Old asthma", true, null, true, 1),
+        new SearchIndexStore.IndexedTerm("MESH", "synonym", "Other condition", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("MESH", "hidden", "Typo", false, null, true, 1)),
+        Map.of("synonym", List.of(new SearchIndexStore.IndexedName("synonym", "en", "Occupational asthma")),
+            "hidden", List.of(new SearchIndexStore.IndexedName("skos:hiddenLabel", "en", "asthma"))));
+    index.rebuildFullText();
+
+    var scope = List.of("MESH");
+    var expected = List.of("asthma", "occupational", "cough", "retired", "synonym", "drug", "hidden");
+    for (boolean branchesOnly : List.of(false, true)) {
+      assertEquals(expected, orderedIris(index.search("ASTHMA", scope, branchesOnly, 20)));
+      assertEquals(expected, orderedIris(index.searchByLabelRange("asthma", scope, branchesOnly, 0, 20)));
+      assertEquals(expected.subList(0, 2), orderedIris(index.search("asthma", scope, branchesOnly, 2)));
+      for (int offset = 0; offset < expected.size(); offset += 2) {
+        assertEquals(expected.subList(offset, Math.min(offset + 2, expected.size())),
+            orderedIris(index.searchByLabelPage("asthma", scope, branchesOnly, offset / 2 + 1, 2)));
+      }
+      assertTrue(index.searchByLabelRange("asthma", scope, branchesOnly, 7, 2).isEmpty());
+      assertEquals(7, index.matchCount("asthma", scope, false, branchesOnly, 100));
+      assertEquals(7, index.matchCount("asthma", scope, true, branchesOnly, 100));
+    }
+  }
+
+  @Test
+  public void wholeWordRankingMatchesEveryQueryWordAcrossPunctuation() throws Exception {
+    index.replaceOntology("TEST", "t1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("TEST", "prefix", "Breast carcinomatosis", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("TEST", "whole", "Breast (ductal) carcinoma", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("TEST", "exact", "Breast carcinoma", false, null, false, 0)), Map.of());
+    index.rebuildFullText();
+    for (String query : List.of("breast carcinoma", "breast-carcinoma", " carcinoma   breast ")) {
+      var expected = List.of("exact", "whole", "prefix");
+      assertEquals(expected, orderedIris(index.search(query, List.of("TEST"), 20)));
+      assertEquals(expected, orderedIris(index.searchByLabelRange(query, List.of("TEST"), false, 0, 20)));
+      assertEquals(3, index.matchCount(query, List.of("TEST"), false, 100));
+    }
+  }
+
+  private static List<String> orderedIris(List<SearchIndexStore.IndexHit> hits) {
+    return hits.stream().map(hit -> hit.term().iri()).toList();
+  }
+
+  @Test
   public void anExactNameOutranksALongerOneThatMerelyContainsIt() throws Exception {
     // The cap truncates before a caller can reorder, so this ranking decides which candidates a
     // caller ever sees. Ordering by label length alone would lead with a coded vocabulary's "49".

@@ -613,7 +613,7 @@ public class SearchIndexStore implements AutoCloseable {
       return List.of();
     }
     match = scopedMatch(match, acronyms);
-    String needle = query.trim().toLowerCase(Locale.ROOT);
+    MatchRank ranking = matchRank(query);
     StringBuilder sql = new StringBuilder("""
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
@@ -639,7 +639,7 @@ public class SearchIndexStore implements AutoCloseable {
     // Obsolete after the match rank rather than before it: a deprecated term is shown and marked,
     // and demoted below the live terms that answer as well — not below every live term that answers
     // worse. It ranks second so an exact hit on a retired label still beats a distant live one.
-    sql.append(" ORDER BY ").append(MATCH_RANK)
+    sql.append(" ORDER BY ").append(ranking.sql())
         .append(", t.obsolete, LENGTH(n.value), n.value, t.iri LIMIT ?");
 
     Map<Long, IndexHit> byTerm = new LinkedHashMap<>();
@@ -654,8 +654,8 @@ public class SearchIndexStore implements AutoCloseable {
           ps.setString(p++, acronym);
         }
       }
-      for (int i = 0; i < MATCH_RANK_PARAMS; i++) {
-        ps.setString(p++, needle);
+      for (String parameter : ranking.parameters()) {
+        ps.setString(p++, parameter);
       }
       // Names, not terms: one term can match several of its names, so ask for enough rows to fill
       // the requested number of terms.
@@ -709,7 +709,7 @@ public class SearchIndexStore implements AutoCloseable {
     match = scopedMatch(match, acronyms);
     String residualFilter = residualFilter(plan);
     String heldTokens = String.join(" ", plan.residual());
-    String needle = query.trim().toLowerCase(Locale.ROOT);
+    MatchRank ranking = matchRank(query);
     String acronymFilter = acronyms == null || acronyms.isEmpty() ? ""
         : " AND t.acronym IN (" + String.join(",", java.util.Collections.nCopies(acronyms.size(), "?")) + ")";
     String branchFilter = branchesOnly ? " AND t.has_children = 1" : "";
@@ -725,15 +725,15 @@ public class SearchIndexStore implements AutoCloseable {
     String labelOrder = branchesOnly
         ? "ORDER BY rank, beneath DESC, obsolete, label"
         : "ORDER BY rank, obsolete, len, label";
-    String labelSql = "SELECT LOWER(t.pref_label) label, MIN(" + MATCH_RANK + ") rank,"
+    String labelSql = "SELECT LOWER(t.pref_label) label, MIN(" + ranking.sql() + ") rank,"
         + " MIN(t.obsolete) obsolete, MIN(LENGTH(n.value)) len, MAX(t.descendant_count) beneath"
         + " FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN term t ON t.term_id = n.term_id"
         + " WHERE name_fts MATCH ?" + branchFilter + acronymFilter + residualFilter
         + " GROUP BY LOWER(t.pref_label) " + labelOrder + " LIMIT ? OFFSET ?";
     try (PreparedStatement ps = connection().prepareStatement(labelSql)) {
       int p = 1;
-      for (int i = 0; i < MATCH_RANK_PARAMS; i++) {
-        ps.setString(p++, needle);
+      for (String parameter : ranking.parameters()) {
+        ps.setString(p++, parameter);
       }
       ps.setString(p++, match);
       if (acronyms != null) {
@@ -814,7 +814,7 @@ public class SearchIndexStore implements AutoCloseable {
    *
    * The field half of BioPortal's model, which is the half that can be reproduced without a usage
    * signal: what matched matters as much as how much of it matched. An exact hit on the served
-   * label beats an exact hit on a synonym, which beats a label that merely starts with the query,
+   * label beats an exact hit on a synonym, then whole-word matches beat word prefixes,
    * and a hidden label — a vocabulary's record of a misspelling — comes last among the names worth
    * matching at all.
    *
@@ -824,22 +824,46 @@ public class SearchIndexStore implements AutoCloseable {
    * page visits — that CEDAR does not have. This orders equally-good matches by length and then
    * deterministically, and says nothing about which vocabulary deserves the top of the page.
    *
-   * `?1` is the lower-cased query, bound twice.
+   * Whole-word predicates and their bindings are built together by {@link #matchRank}.
    */
   private static final String MATCH_RANK = """
       CASE
+        WHEN n.property = 'skos:hiddenLabel'                          THEN 9
         WHEN n.property = 'prefLabel' AND LOWER(n.value) = ?          THEN 0
         WHEN LOWER(n.value) = ? AND n.property LIKE '%ExactSynonym'   THEN 1
         WHEN LOWER(n.value) = ?                                       THEN 2
-        WHEN n.property = 'prefLabel' AND LOWER(n.value) LIKE ? || '%' THEN 3
-        WHEN LOWER(n.value) LIKE ? || '%'                             THEN 4
-        WHEN n.property = 'prefLabel'                                 THEN 5
-        WHEN n.property IN ('skos:hiddenLabel')                       THEN 7
-        ELSE 6
+        WHEN n.property = 'prefLabel' AND {wholeWords}                 THEN 3
+        WHEN {wholeWords}                                            THEN 4
+        WHEN n.property = 'prefLabel' AND LOWER(n.value) LIKE ? ESCAPE '\\' THEN 5
+        WHEN LOWER(n.value) LIKE ? ESCAPE '\\'                         THEN 6
+        WHEN n.property = 'prefLabel'                                 THEN 7
+        ELSE 8
       END""";
 
-  /** How many times {@link #MATCH_RANK} needs the query bound. */
-  private static final int MATCH_RANK_PARAMS = 5;
+  private record MatchRank(String sql, List<String> parameters) {}
+
+  /** Match every complete query word in one name, including nonadjacent words and punctuation. */
+  private static MatchRank matchRank(String query) {
+    String needle = query.trim().toLowerCase(Locale.ROOT);
+    List<String> words = SnapshotStore.searchWords(needle);
+    String wordPredicate = SnapshotStore.wordForm("n.value") + " LIKE ? ESCAPE '\\'";
+    String wholeWords = words.isEmpty() ? "0" : "(" + String.join(" AND ",
+        java.util.Collections.nCopies(words.size(), wordPredicate)) + ")";
+    List<String> parameters = new ArrayList<>(List.of(needle, needle, needle));
+    for (int tier = 0; tier < 2; tier++) {
+      for (String word : words) {
+        parameters.add("% " + escapeRankLike(word) + " %");
+      }
+    }
+    String prefix = escapeRankLike(needle) + "%";
+    parameters.add(prefix);
+    parameters.add(prefix);
+    return new MatchRank(MATCH_RANK.replace("{wholeWords}", wholeWords), List.copyOf(parameters));
+  }
+
+  private static String escapeRankLike(String value) {
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+  }
 
   /** How many terms of one vocabulary a query matched. */
   public record VocabularyMatch(String acronym, int matchCount) {}
