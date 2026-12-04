@@ -2,7 +2,7 @@ openapi: 3.0.1
 info:
   description: CEDAR Terminology Server API
   title: CEDAR Terminology Server API
-  version: 3.0.1-SNAPSHOT
+  version: 3.0.2-SNAPSHOT
 paths:
   /:
     get:
