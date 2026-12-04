@@ -1296,18 +1296,21 @@ public class SnapshotStore implements AutoCloseable {
   /* --------------------------------------------------------------------------------------------
    * Label search — the primitive behind the picker's class search and type-ahead autocomplete.
    *
-   * This is a plain, case-insensitive match on the preferred label. It deliberately does NOT
-   * reproduce BioPortal's Solr behaviour (tokenization, stemming, synonym expansion, edge n-grams):
-   * a substring/prefix match will both miss some Solr hits and over-match others. The equivalence
+   * This is a case-insensitive match of the query's words against a concept's names. It deliberately
+   * does NOT reproduce BioPortal's Solr behaviour (stemming, synonym expansion, edge n-grams, scoring
+   * over definitions): a word match will both miss some Solr hits and over-match others. The equivalence
    * harness measures that divergence rather than assuming it away.
    * ------------------------------------------------------------------------------------------ */
 
   /**
    * Concepts whose preferred label matches {@code query}. When {@code prefixOnly} is true the label
    * must start with the query (type-ahead style); otherwise the query may occur anywhere in it.
-   * Matching is case-insensitive (SQLite {@code LIKE} folds ASCII case). Results lead with the
-   * shortest labels (a "closest match first" heuristic), then label, then IRI, capped at
-   * {@code limit} ({@code <= 0} means no cap).
+   * Matching is case-insensitive (SQLite {@code LIKE} folds ASCII case). Outside type-ahead, a
+   * query of several words matches a name holding each word anywhere. Results are ranked by how the
+   * preferred label matches: equal to the query, then holding every query word as a whole word, then
+   * starting with the query, then holding every word at the start of a word, then holding them
+   * anywhere, and last a concept matched only through another name. Within a rank the shortest label leads, then label, then IRI. The result is capped
+   * at {@code limit} ({@code <= 0} means no cap).
    */
   public List<Concept> searchByLabel(String query, boolean prefixOnly, int limit) throws SQLException {
     return labelSearch(null, query, prefixOnly, limit, 0);
@@ -1347,16 +1350,17 @@ public class SnapshotStore implements AutoCloseable {
   private List<Concept> labelSearch(String rootIri, String query, boolean prefixOnly, int limit, int maxDepth,
                                    boolean branchesOnly) throws SQLException {
     String escaped = escapeLike(query == null ? "" : query);
+    // A search finds a name holding every word of the query, as BioPortal does: "breast carcinoma" finds
+    // "Breast Ductal Carcinoma". Type-ahead keeps the query whole, since its last word is still being typed.
+    List<String> words = prefixOnly || query == null ? List.of() : searchWords(query);
+    boolean byWords = words.size() > 1;
+    List<Object> params = new ArrayList<>();
     String pattern = prefixOnly ? escaped + "%" : "%" + escaped + "%";
     // A non-empty query also matches any captured name — a label in any language, or a synonym — so a
     // French term or an exact synonym finds the concept, not only its served pref_label. An empty query
     // is a browse: pref_label already matches every concept, so the label join is skipped (and its per-row
-    // cost avoided). The match column, factored so it is used identically in the rooted and unrooted forms.
+    // cost avoided).
     boolean searchNames = query != null && !query.isEmpty() && hasLabelTable();
-    String match = searchNames
-        ? "(COALESCE(c.pref_label, '') LIKE ? ESCAPE '\\'"
-            + " OR EXISTS(SELECT 1 FROM label l WHERE l.concept_id = c.id AND l.value LIKE ? ESCAPE '\\'))"
-        : "COALESCE(c.pref_label, '') LIKE ? ESCAPE '\\'";
     boolean bounded = rootIri != null && maxDepth > 0;
     StringBuilder sql = new StringBuilder();
     if (bounded) {
@@ -1368,6 +1372,8 @@ public class SnapshotStore implements AutoCloseable {
                  "  UNION\n" +
                  "    SELECT e.child_id, d.depth + 1 FROM down d JOIN edge e ON e.parent_id = d.id\n" +
                  "    WHERE d.depth < ? AND ").append(DIRECT_EDGE).append(")\n");
+      params.add(rootIri);
+      params.add(maxDepth);
     }
     sql.append(
         "SELECT c.iri, c.pref_label, c.obsolete,\n" +
@@ -1389,29 +1395,51 @@ public class SnapshotStore implements AutoCloseable {
               : "WHERE c.id IN (\n" +
                 "        SELECT cl.descendant_id FROM closure cl\n" +
                 "        JOIN concept a ON a.id = cl.ancestor_id WHERE a.iri = ?)\n")
-          .append("  AND c.iri <> ?\n" +
-                  "  AND ").append(match).append('\n');
+          .append("  AND c.iri <> ?\n  AND ");
+      if (!bounded) {
+        params.add(rootIri);
+      }
+      params.add(rootIri);
     } else {
-      sql.append("WHERE ").append(match).append('\n');
+      sql.append("WHERE ");
     }
+    // The match, used identically in the rooted and unrooted forms.
+    sql.append('(').append(allLike("COALESCE(c.pref_label, '')", words, pattern, params));
+    if (searchNames) {
+      sql.append(" OR EXISTS(SELECT 1 FROM label l WHERE l.concept_id = c.id AND ")
+          .append(allLike("l.value", words, pattern, params)).append(')');
+    }
+    sql.append(")\n");
     if (branchesOnly) sql.append(" AND EXISTS(SELECT 1 FROM edge e2 WHERE e2.parent_id = c.id)\n");
-    sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
+    // Ranked by how the concept's own label matches. A concept matched only through a synonym comes last:
+    // shortest first alone put MESH's Tylophora, matched through "Tylophora asthmatica", above "Asthma,
+    // Occupational", and the drug "asthmalgine" above both. A browse has no query to rank against, so it
+    // keeps the plain order.
+    if (query != null && !query.isEmpty()) {
+      List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
+      String wordForm = wordForm("c.pref_label");
+      sql.append("ORDER BY CASE WHEN lower(c.pref_label) = lower(?) THEN 0\n");
+      params.add(query);
+      if (!rankWords.isEmpty()) {
+        sql.append("              WHEN ").append(allLike(wordForm, rankWords, "% ", " %", params)).append(" THEN 1\n");
+      }
+      sql.append("              WHEN c.pref_label LIKE ? ESCAPE '\\' THEN 2\n");
+      params.add(escaped + "%");
+      if (!rankWords.isEmpty()) {
+        sql.append("              WHEN ").append(allLike(wordForm, rankWords, "% ", "%", params)).append(" THEN 3\n");
+      }
+      sql.append("              WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
+          .append("              ELSE 5 END,\n")
+          .append("         length(c.pref_label), c.pref_label, c.iri");
+    } else {
+      sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
+    }
     if (limit > 0) {
       sql.append(" LIMIT ").append(limit);
     }
     try (PreparedStatement ps = connection().prepareStatement(sql.toString())) {
-      int i = 1;
-      if (bounded) {
-        ps.setString(i++, rootIri);
-        ps.setInt(i++, maxDepth);
-        ps.setString(i++, rootIri);
-      } else if (rootIri != null) {
-        ps.setString(i++, rootIri);
-        ps.setString(i++, rootIri);
-      }
-      ps.setString(i++, pattern);
-      if (searchNames) {
-        ps.setString(i, pattern); // the label-table match reuses the same pattern
+      for (int i = 0; i < params.size(); i++) {
+        ps.setObject(i + 1, params.get(i));
       }
       try (ResultSet rs = ps.executeQuery()) {
         List<Concept> out = new ArrayList<>();
@@ -1421,6 +1449,57 @@ public class SnapshotStore implements AutoCloseable {
         return out;
       }
     }
+  }
+
+  /** Characters that separate the words of a name, besides white space. */
+  private static final String WORD_SEPARATORS = ",-()/;:.'[]";
+
+  /** The words of a query, split as {@link #wordForm} splits a name. */
+  private static List<String> searchWords(String query) {
+    List<String> out = new ArrayList<>();
+    for (String w : query.toLowerCase(java.util.Locale.ROOT)
+        .split("[\\s" + java.util.regex.Pattern.quote(WORD_SEPARATORS) + "]+")) {
+      if (!w.isEmpty()) {
+        out.add(w);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * A column as lower-case words between single spaces, with a space at each end, so {@code LIKE '% w %'}
+   * holds exactly when {@code w} is a whole word of it. Other white space stays, which only costs a
+   * multi-line label a whole-word match.
+   */
+  private static String wordForm(String column) {
+    String expr = "lower(COALESCE(" + column + ", ''))";
+    for (char ch : WORD_SEPARATORS.toCharArray()) {
+      expr = "replace(" + expr + ", '" + (ch == '\'' ? "''" : String.valueOf(ch)) + "', ' ')";
+    }
+    return "(' ' || " + expr + " || ' ')";
+  }
+
+  /** {@code column LIKE pattern}, or with several words, the column holding each of them. */
+  private static String allLike(String column, List<String> words, String pattern, List<Object> params) {
+    if (words.size() <= 1) {
+      params.add(pattern);
+      return column + " LIKE ? ESCAPE '\\'";
+    }
+    return allLike(column, words, "%", "%", params);
+  }
+
+  /** {@code column} holding every word, each between {@code before} and {@code after}. */
+  private static String allLike(String column, List<String> words, String before, String after,
+                                List<Object> params) {
+    StringBuilder out = new StringBuilder("(");
+    for (String w : words) {
+      if (out.length() > 1) {
+        out.append(" AND ");
+      }
+      out.append(column).append(" LIKE ? ESCAPE '\\'");
+      params.add(before + escapeLike(w) + after);
+    }
+    return out.append(')').toString();
   }
 
   /** Escapes the SQL {@code LIKE} metacharacters so a query is matched literally. */
