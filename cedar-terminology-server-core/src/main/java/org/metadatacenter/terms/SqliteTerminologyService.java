@@ -246,11 +246,10 @@ public class SqliteTerminologyService implements ITerminologyService {
    * current version before the index catches up, and answering from the stale one would attribute
    * terms to a release that did not produce them.
    *
-   * Matching differs, visibly. A snapshot matches a substring anywhere in a label and leads with
-   * the shortest; the index matches tokens by prefix and leads with the best match. Searching
-   * NCBITAXON for "Escherichia" the snapshot returns "Muvirus mu" and "Inovirus M13" first, short
-   * labels carrying the word in a synonym, where the index returns Escherichia, Escherichia sp.,
-   * Escherichia coli. Better, but not the same answer, which is the exchange this makes.
+   * Matching differs: a snapshot finds every query word anywhere in one label or captured name;
+   * the index matches tokens by prefix. Both rank exact and whole-word matches before word parts
+   * and demote obsolete terms within a match tier. The index also ranks by the matched name's
+   * property, while a snapshot ranks by the preferred label and puts synonym-only matches last.
    */
   private PagedResults<SearchResult> indexAnswer(OntologyValueConstraint ont, String query,
                                                 int page, int pageSize, String lang)
@@ -607,9 +606,10 @@ public class SqliteTerminologyService implements ITerminologyService {
    * non-class scopes (value sets, values, properties), multi-source searches, and the {@code all}
    * scope (which would also need value sets).
    *
-   * <p>Limitations, deliberately left to the equivalence harness to quantify: matching is a plain
-   * case-insensitive substring on the preferred label, not BioPortal's Solr behaviour, so
-   * {@code suggest} is treated the same as a normal search; and {@code maxDepth} is not honoured —
+   * <p>Matching finds every query word, case-insensitively, anywhere in one preferred label or
+   * captured name. Exact labels and whole words rank ahead of word parts, with synonym-only
+   * matches last and obsolete terms demoted within each tier. This is not BioPortal's Solr behaviour:
+   * {@code suggest} is treated the same as a normal search, and {@code maxDepth} is not honoured —
    * a branch search returns the whole subtree. The route defaults it to 1, so honouring it here would
    * narrow every caller that leaves it out; integrated search honours the depth a constraint states.
    */

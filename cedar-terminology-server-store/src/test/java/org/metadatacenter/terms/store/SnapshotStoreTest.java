@@ -761,10 +761,84 @@ public class SnapshotStoreTest {
   }
 
   @Test
-  public void searchByLabel_containsMatchIsCaseInsensitiveAndShortestFirst() throws Exception {
-    // Labels containing "a": Animal, Mammal, Cat -> ordered shortest-label first (Cat), then by label.
-    assertEquals(List.of("cat", "animal", "mammal"), iris(store.searchByLabel("a", false, 0)));
-    assertEquals(List.of("cat", "animal", "mammal"), iris(store.searchByLabel("A", false, 0)));
+  public void searchByLabel_containsMatchIsCaseInsensitiveAndRanked() throws Exception {
+    // Labels containing "a": Animal starts with it, so it leads. Cat and Mammal contain it inside a word,
+    // and among them the shorter label comes first.
+    assertEquals(List.of("animal", "cat", "mammal"), iris(store.searchByLabel("a", false, 0)));
+    assertEquals(List.of("animal", "cat", "mammal"), iris(store.searchByLabel("A", false, 0)));
+  }
+
+  @Test
+  public void searchByLabel_ranksWholeWordsAboveWordPartsAndSynonymsLast() throws Exception {
+    // Modelled on MESH "asthma": ranking by length alone put the drug asthmalgine and the plant
+    // Tylophora, matched only through its synonym "Tylophora asthmatica", above "Asthma, Occupational".
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      s.addConcept("tylophora", "Tylophora");
+      s.addConcept("cough", "Cough-Variant Asthma");
+      s.addConcept("occupational", "Asthma, Occupational");
+      s.addConcept("asthma", "Asthma");
+      s.addConcept("status", "Status Asthmaticus");
+      s.addConcept("asthmalgine", "asthmalgine");
+      s.addConcept("antiasthmatic", "Antiasthmatic");
+      s.addLabels(List.of(
+          new SnapshotStore.LabelRow("tylophora", "skos:altLabel", "en", "Tylophora asthmatica")));
+      s.materialize();
+
+      // Equal to the query; holding it as a whole word, shorter first; starting with it; holding it at
+      // the start of a word; holding it anywhere; matched only through another name.
+      assertEquals(List.of("asthma", "occupational", "cough", "asthmalgine", "status", "antiasthmatic",
+              "tylophora"),
+          iris(s.searchByLabel("asthma", false, 0)));
+      // The cap takes the head of that order.
+      assertEquals(List.of("asthma", "occupational"), iris(s.searchByLabel("asthma", false, 2)));
+    }
+  }
+
+  @Test
+  public void searchByLabel_demotesObsoleteTermsOnlyWithinTheirMatchTier() throws Exception {
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      s.addConcept("root", "Root");
+      s.addConcept("a-obsolete", "Diabetes", true, null);
+      s.addConcept("z-live", "Diabetes");
+      s.addConcept("short-obsolete", "Old diabetes", true, null);
+      s.addConcept("long-live", "Gestational diabetes mellitus");
+      s.addConcept("prefix", "Diabeteslike");
+      for (String iri : List.of("a-obsolete", "z-live", "short-obsolete", "long-live", "prefix")) {
+        s.addEdge(iri, "root", "rdfs:subClassOf");
+      }
+      s.materialize();
+
+      var expected = List.of("z-live", "a-obsolete", "long-live", "short-obsolete", "prefix");
+      assertEquals(expected, iris(s.searchByLabel("diabetes", false, 0)));
+      assertEquals(expected, iris(s.searchByLabelUnderRoot("root", "diabetes", false, 0)));
+      assertEquals(List.of("z-live"), iris(s.searchByLabel("diabetes", false, 1)));
+      assertEquals(List.of("z-live", "a-obsolete", "prefix"), iris(s.searchByLabel("diabetes", true, 0)));
+      assertTrue(s.searchByLabel("diabetes", false, 0).get(1).obsolete());
+    }
+  }
+
+  @Test
+  public void searchByLabel_findsEveryWordOfTheQueryApartInOneName() throws Exception {
+    // BioPortal finds "Breast Ductal Carcinoma" for "breast carcinoma"; the words need not be adjacent.
+    // They must all be in one name, though: a label with one word and a synonym with the other is no match.
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      s.addConcept("bc", "Breast Carcinoma");
+      s.addConcept("ductal", "Breast Ductal Carcinoma");
+      s.addConcept("grade", "Breast Carcinoma Grade G1");
+      s.addConcept("pain", "Breast Pain");
+      s.addConcept("split", "Breast Lump");
+      s.addConcept("partial", "Breastfeeding Carcinomatosis");
+      s.addLabels(List.of(new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "Carcinoma")));
+      s.materialize();
+
+      assertEquals(List.of("bc", "ductal", "grade", "partial"),
+          iris(s.searchByLabel("breast carcinoma", false, 0)));
+      // Type-ahead keeps the query whole.
+      assertEquals(List.of("bc", "grade"), iris(s.searchByLabel("breast carcinoma", true, 0)));
+    }
   }
 
   @Test

@@ -37,7 +37,7 @@ public class BpPropertyDeserializer extends JsonDeserializer<BpProperty> {
     }
     BpLinks links = null;
     if (node.get("links")!=null) {
-      links = jsonParser.getCodec().treeToValue(node.get("links"), BpLinks.class);
+      links = ctx.readTreeAsValue(node.get("links"), BpLinks.class);
     }
     boolean hasChildren = node.has("hasChildren")? node.get("hasChildren").asBoolean() : false;
 

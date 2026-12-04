@@ -154,25 +154,26 @@ public class SqliteTerminologyServiceTest {
   }
 
   @Test
-  public void search_matchesLabelsInOntologyShortestFirst() throws Exception {
-    // Labels containing "a": Cat (shortest), then Animal, Mammal. Results carry the class IRI as @id.
-    assertEquals(List.of(iri("cat"), iri("animal"), iri("mammal")), ldIds(classSearch("a", 1, 50).getCollection()));
+  public void search_matchesLabelsInOntologyRanked() throws Exception {
+    // Labels containing "a": Animal starts with it, then Cat and Mammal, shorter first. Results carry the
+    // class IRI as @id.
+    assertEquals(List.of(iri("animal"), iri("cat"), iri("mammal")), ldIds(classSearch("a", 1, 50).getCollection()));
     // Result fields match the BioPortal SearchResult shaping.
     SearchResult first = classSearch("a", 1, 50).getCollection().get(0);
-    assertEquals("cat", first.getId());
-    assertEquals("Cat", first.getPrefLabel());
+    assertEquals("animal", first.getId());
+    assertEquals("Animal", first.getPrefLabel());
     assertEquals("OntologyClass", first.getType());
   }
 
   @Test
   public void search_paginatesWithBioPortalSemantics() throws Exception {
     PagedResults<SearchResult> p1 = classSearch("a", 1, 1);
-    assertEquals(List.of(iri("cat")), ldIds(p1.getCollection()));
+    assertEquals(List.of(iri("animal")), ldIds(p1.getCollection()));
     assertEquals(Integer.valueOf(3), p1.getTotalCount());
     assertTrue(p1.hasNextPage());
 
     PagedResults<SearchResult> p2 = classSearch("a", 2, 1);
-    assertEquals(List.of(iri("animal")), ldIds(p2.getCollection()));
+    assertEquals(List.of(iri("cat")), ldIds(p2.getCollection()));
     assertTrue(p2.hasNextPage());
 
     PagedResults<SearchResult> p3 = classSearch("a", 3, 1);
@@ -380,7 +381,7 @@ public class SqliteTerminologyServiceTest {
   @Test
   public void integratedSearch_singleOntologyWithTextSearches() throws Exception {
     PagedResults<SearchResult> r = integrated(Optional.of("a"), "{\"ontologies\":[{\"acronym\":\"EX\"}]}");
-    assertEquals(List.of(iri("cat"), iri("animal"), iri("mammal")), ldIds(r.getCollection()));
+    assertEquals(List.of(iri("animal"), iri("cat"), iri("mammal")), ldIds(r.getCollection()));
   }
 
   @Test
@@ -547,7 +548,7 @@ public class SqliteTerminologyServiceTest {
   @Test
   public void searchPagesOfTwoHoldTwoAndTheLastPageSaysItIsTheLast() throws Exception {
     PagedResults<SearchResult> p1 = classSearch("a", 1, 2);
-    assertEquals(List.of(iri("cat"), iri("animal")), ldIds(p1.getCollection()));
+    assertEquals(List.of(iri("animal"), iri("cat")), ldIds(p1.getCollection()));
     assertEquals(Integer.valueOf(3), p1.getTotalCount());
     assertTrue(p1.hasNextPage());
 
@@ -559,7 +560,7 @@ public class SqliteTerminologyServiceTest {
   @Test
   public void aSearchWithNoPageSizeIsOnePageOfEveryMatch() throws Exception {
     PagedResults<SearchResult> all = classSearch("a", 1, 0);
-    assertEquals(List.of(iri("cat"), iri("animal"), iri("mammal")), ldIds(all.getCollection()));
+    assertEquals(List.of(iri("animal"), iri("cat"), iri("mammal")), ldIds(all.getCollection()));
     assertFalse(all.hasNextPage());
   }
 
