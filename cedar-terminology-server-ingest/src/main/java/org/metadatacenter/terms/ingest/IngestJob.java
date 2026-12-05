@@ -224,6 +224,19 @@ public class IngestJob {
         : OntologyHeaderTitle.fromFile(prep.loadable()).filter(t -> !t.isBlank()).orElse(acronym);
     try {
       catalog.inSnapshotTransaction(() -> {
+        var current = catalog.resolveLatest(acronym);
+        String incomingIri = ownNamespaceFinal != null ? OntologyIri.canonical(ownNamespaceFinal)
+            : headerIri == null ? null : OntologyIri.canonical(headerIri);
+        if (setAsLatest && current.isPresent() && !current.get().versionId().equals(versionId)) {
+          var previousIdentity = catalog.snapshotIdentity(acronym, current.get().versionId());
+          var previousSource = catalog.snapshotProvenance(current.get().versionId(), acronym);
+          if (previousSource.isPresent() && !source.backendId().equals(previousSource.get().backend())
+              && previousIdentity.isPresent() && previousIdentity.get().iri() != null && incomingIri != null
+              && !previousIdentity.get().iri().equals(incomingIri)) {
+            throw new IOException("Cross-provider ontology identity collision for " + acronym
+                + "; ingest an explicit submission for review and preserve historical identities before promotion");
+          }
+        }
         var existing = catalog.resolveVersion(acronym, versionId);
         if (existing.isPresent()) {
           publishedFile[0] = Path.of(existing.get().filePath());
@@ -232,7 +245,9 @@ public class IngestJob {
         } else {
           Files.move(tempFile, snapshotFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         }
-        catalog.upsertOntology(new CatalogStore.OntologyInfo(acronym, displayName, null, sub.format()));
+        if (setAsLatest || catalog.ontologyName(acronym) == null) {
+          catalog.upsertOntology(new CatalogStore.OntologyInfo(acronym, displayName, null, sub.format()));
+        }
         catalog.addSnapshot(new CatalogStore.SnapshotInfo(
             versionId, acronym, sub.version(), sub.released(), Instant.now().toString(),
             sub.format(), "subsumption", extracted.classCount(), extracted.edgeCount(),

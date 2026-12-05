@@ -129,6 +129,40 @@ public class IngestJobTest {
     };
   }
 
+  @Test
+  public void explicitCandidateCannotRenameTheCurrentlyServedOntology() throws Exception {
+    var old = new IngestJob(namedSource("Original ontology")).ingestLatest(catalog, "EX", tempDir.resolve("snapshots"));
+    Files.writeString(sourceOwl, Files.readString(sourceOwl).replace(BASE, "http://different/"));
+    new IngestJob(namedSource("Different ontology")).ingestSubmission(catalog, "EX", submission(),
+        tempDir.resolve("snapshots"), false);
+    assertEquals("Original ontology", catalog.ontologyName("EX"));
+    assertEquals(old.versionId(), catalog.resolveLatest("EX").orElseThrow().versionId());
+    assertEquals(2, catalog.listSnapshots("EX").size());
+  }
+
+  @Test
+  public void crossProviderIdentityCollisionRequiresExplicitReviewBeforeMovingLatest() throws Exception {
+    var old = new IngestJob(namedSource("Original ontology")).ingestLatest(catalog, "EX", tempDir.resolve("snapshots"));
+    assertTrue(catalog.ontologyIri("EX").isPresent());
+    byte[] original = Files.readAllBytes(old.snapshotFile());
+    Files.writeString(sourceOwl, Files.readString(sourceOwl).replace(BASE, "http://different/"));
+    SubmissionSource delegate = namedSource("Different ontology");
+    SubmissionSource other = new SubmissionSource() {
+      public String backendId() { return "ols"; }
+      public OntologyAccess accessInfo(String acronym) throws IOException, InterruptedException { return delegate.accessInfo(acronym); }
+      public List<Submission> listSubmissions(String acronym) { return List.of(submission()); }
+      public Submission latestSubmission(String acronym) { return submission(); }
+      public Path download(String acronym, int id, Path directory) throws IOException, InterruptedException {
+        return delegate.download(acronym, id, directory);
+      }
+    };
+    assertThrows(IOException.class, () -> new IngestJob(other).ingestLatest(catalog, "EX", tempDir.resolve("snapshots")));
+    assertEquals(old.versionId(), catalog.resolveLatest("EX").orElseThrow().versionId());
+    assertEquals("Original ontology", catalog.ontologyName("EX"));
+    assertEquals(1, catalog.listSnapshots("EX").size());
+    org.junit.jupiter.api.Assertions.assertArrayEquals(original, Files.readAllBytes(old.snapshotFile()));
+  }
+
   private String displayNameOf(String acronym) throws Exception {
     return catalog.listOntologies().stream()
         .filter(o -> acronym.equals(o.acronym()))
