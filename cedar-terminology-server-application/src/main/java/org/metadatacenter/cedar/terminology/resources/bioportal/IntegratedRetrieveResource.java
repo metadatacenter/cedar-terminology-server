@@ -1,5 +1,7 @@
 package org.metadatacenter.cedar.terminology.resources.bioportal;
 
+import org.metadatacenter.util.http.CedarResponse;
+
 import org.metadatacenter.cedar.util.dw.AnonymousAccess;
 import org.metadatacenter.terms.util.HTTPException;
 import org.metadatacenter.terms.paging.PageLimits;
@@ -100,6 +102,8 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
     } catch (org.metadatacenter.terms.PinnedVersionUnavailableException e) {
       return org.metadatacenter.util.http.CedarResponse.status(org.metadatacenter.http.CedarResponseStatus.UNPROCESSABLE_ENTITY)
           .errorKey(org.metadatacenter.error.CedarErrorKey.PINNED_VERSION_UNAVAILABLE).message(e.getMessage()).build();
+    } catch (org.metadatacenter.terms.UnresolvedConstraintException e) {
+      return CedarResponse.notFound().message(e.getMessage()).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
     } catch (IOException e) {

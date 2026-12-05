@@ -143,6 +143,8 @@ public class SearchResource extends AbstractTerminologyServerResource {
           maxDepth, p, s, false, true, apiKey, Cache::getValueSetIds)), paging);
       JsonNode output = JsonMapper.STRICT_MAPPER.valueToTree(results);
       return Response.ok().entity(output).build();
+    } catch (org.metadatacenter.terms.UnresolvedConstraintException e) {
+      return CedarResponse.notFound().message(e.getMessage()).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
     } catch (IOException e) {
@@ -197,6 +199,8 @@ public class SearchResource extends AbstractTerminologyServerResource {
           p, s, false, true, apiKey)), paging);
       JsonNode output = JsonMapper.STRICT_MAPPER.valueToTree(results);
       return Response.ok().entity(output).build();
+    } catch (org.metadatacenter.terms.UnresolvedConstraintException e) {
+      return CedarResponse.notFound().message(e.getMessage()).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
     } catch (IOException e) {

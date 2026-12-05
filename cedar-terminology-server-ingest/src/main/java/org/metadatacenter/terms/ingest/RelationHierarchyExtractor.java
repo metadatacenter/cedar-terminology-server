@@ -165,6 +165,10 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       }
     }
 
+    if (config.conceptScheme() != null) {
+      concepts.retainAll(madsMembers(ont, config.conceptScheme()));
+    }
+
     int classCount = 0;
     for (String iri : concepts) {
       String label = en.getOrDefault(iri, any.get(iri));
@@ -173,11 +177,12 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     }
     // Insert after the concepts exist; addLabels joins on concept IRI, so name literals of a subject
     // that did not become a concept are dropped, exactly as its edges/relations would be.
-    store.addLabels(labelRows);
+    LabelProperties.storeLabels(store, labelRows);
     store.addDefinitions(definitionRows);
     int edgeCount = 0;
     for (String edge : edges) {
       int tab = edge.indexOf('\t');
+      if (!concepts.contains(edge.substring(0, tab)) || !concepts.contains(edge.substring(tab + 1))) continue;
       store.addEdge(edge.substring(0, tab), edge.substring(tab + 1), "hierarchy");
       edgeCount++;
     }
@@ -202,6 +207,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
   @Override
   public Result extractFromFile(File file, SnapshotStore store) throws Exception {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
+    OntologyArchive.configure(manager, file.toPath());
     // Ignore unresolvable owl:imports (see OwlHierarchyExtractor) — we extract only
     // this ontology's own relation-based hierarchy.
     OWLOntologyLoaderConfiguration config = new OWLOntologyLoaderConfiguration()
@@ -215,6 +221,28 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     edges.add(child + '\t' + parent);
     concepts.add(child);
     concepts.add(parent);
+  }
+
+  /** Scheme membership selects vocabulary terms; a labeled publishing authority is not a term. */
+  static Set<String> madsMembers(OWLOntology ont, IRI scheme) {
+    IRI hasMember = IRI.create("http://www.loc.gov/mads/rdf/v1#hasMADSSchemeMember");
+    IRI memberOf = IRI.create("http://www.loc.gov/mads/rdf/v1#isMemberOfMADSScheme");
+    Set<String> members = new HashSet<>();
+    for (var ax : ont.getAxioms(AxiomType.ANNOTATION_ASSERTION)) {
+      if (ax.getSubject() instanceof IRI subject && ax.getValue() instanceof IRI object) {
+        if (ax.getProperty().getIRI().equals(hasMember) && subject.equals(scheme)) members.add(object.toString());
+        if (ax.getProperty().getIRI().equals(memberOf) && object.equals(scheme)) members.add(subject.toString());
+      }
+    }
+    for (var ax : ont.getAxioms(AxiomType.OBJECT_PROPERTY_ASSERTION)) {
+      if (ax.getProperty().isAnonymous() || !ax.getSubject().isNamed() || !ax.getObject().isNamed()) continue;
+      IRI subject = ax.getSubject().asOWLNamedIndividual().getIRI();
+      IRI object = ax.getObject().asOWLNamedIndividual().getIRI();
+      IRI property = ax.getProperty().asOWLObjectProperty().getIRI();
+      if (property.equals(hasMember) && subject.equals(scheme)) members.add(object.toString());
+      if (property.equals(memberOf) && object.equals(scheme)) members.add(subject.toString());
+    }
+    return members;
   }
 
   private static void recordLabel(Labels any, Labels en, String concept, OWLLiteral literal,

@@ -734,10 +734,10 @@ public class IngestJobTest {
 
   /**
    * BioPortal serves some submissions as a zip that also holds a catalog or a readme. The
-   * ontology is the largest entry, and a zip with no file in it is refused rather than parsed.
+   * single ontology document is selected, and an archive with no ontology is refused.
    */
   @Test
-  public void decompress_takesTheLargestEntryOfAZipAndRefusesOneWithNoFile() throws Exception {
+  public void decompress_selectsTheOnlyOntologyAndRefusesOneWithNoFile() throws Exception {
     Path zip = tempDir.resolve("submission.zip");
     try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
       zipEntry(out, "README.txt", "Read me first.".getBytes());

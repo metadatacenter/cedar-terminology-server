@@ -20,7 +20,13 @@ public record HierarchyConfig(
     Set<IRI> narrowerPredicates,
     IRI labelPredicate,
     String hierarchyStatus,
-    boolean retainRelations) {
+    boolean retainRelations,
+    IRI conceptScheme) {
+
+  public HierarchyConfig(Set<IRI> broaderPredicates, Set<IRI> narrowerPredicates,
+                         IRI labelPredicate, String hierarchyStatus, boolean retainRelations) {
+    this(broaderPredicates, narrowerPredicates, labelPredicate, hierarchyStatus, retainRelations, null);
+  }
 
   private static final String SKOS = "http://www.w3.org/2004/02/skos/core#";
 

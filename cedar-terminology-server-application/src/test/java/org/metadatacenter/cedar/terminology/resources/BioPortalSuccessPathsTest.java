@@ -136,6 +136,16 @@ public class BioPortalSuccessPathsTest {
   }
 
   @Test
+  void bareEmptyDescendantsRemainASuccessfulEmptyBranch() {
+    JsonNode descendants = get("/bioportal/ontologies/" + ONTOLOGY + "/classes/" + enc(HEART) + "/descendants");
+    assertEquals(0, descendants.path("totalCount").asInt(-1));
+    assertTrue(descendants.path("collection").isEmpty());
+    ObjectNode leaf = JSON.createObjectNode().put("acronym", ONTOLOGY).put("source", ONTOLOGY)
+        .put("uri", HEART).put("name", "Heart").put("maxDepth", 0);
+    assertTrue(integrated("integrated-retrieve", null, constraints("branches", leaf)).isEmpty());
+  }
+
+  @Test
   void provisionalClassesAndRelationsAreRead() {
     JsonNode all = get("/bioportal/classes/provisional");
     assertEquals(List.of("Provisional Heart", "Provisional Lung"), labels(all.get("collection")));

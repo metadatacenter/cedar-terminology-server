@@ -32,12 +32,15 @@ final class DefinitionProperties {
 
   /** Property IRI -> CURIE, for every literal-valued definition property captured. */
   private static final Map<IRI, String> CURIES = Map.ofEntries(
+      Map.entry(IRI.create("http://www.loc.gov/mads/rdf/v1#definitionNote"), "mads:definitionNote"),
       // The OBO definition annotation, and what obo2owl renders a flat file's `def:` as.
       Map.entry(IRI.create(OBO + "IAO_0000115"), "IAO:0000115"),
       Map.entry(IRI.create(SKOS + "definition"), "skos:definition"),
       Map.entry(IRI.create(DCTERMS + "description"), "dcterms:description"),
       Map.entry(IRI.create(DC + "description"), "dc:description"),
       // NCIT's own, which no standard property covers.
+      Map.entry(IRI.create(NCIT + "P97"), "NCIT:P97"),
+      Map.entry(IRI.create(NCIT + "P325"), "NCIT:P325"),
       Map.entry(IRI.create(NCIT + "DEFINITION"), "NCIT:DEFINITION"),
       Map.entry(IRI.create(NCIT + "ALT_DEFINITION"), "NCIT:ALT_DEFINITION"));
 

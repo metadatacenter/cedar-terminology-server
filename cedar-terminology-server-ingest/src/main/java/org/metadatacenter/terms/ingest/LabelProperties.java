@@ -3,6 +3,9 @@ package org.metadatacenter.terms.ingest;
 import org.semanticweb.owlapi.model.IRI;
 
 import java.util.Map;
+import java.util.List;
+import java.sql.SQLException;
+import org.metadatacenter.terms.store.SnapshotStore;
 
 /**
  * The annotation properties whose literal values are a concept's names: its labels and its
@@ -25,6 +28,9 @@ final class LabelProperties {
 
   /** Property IRI -> CURIE, for every literal-valued name property captured into the label table. */
   private static final Map<IRI, String> CURIES = Map.ofEntries(
+      Map.entry(IRI.create("http://www.loc.gov/mads/rdf/v1#authoritativeLabel"), "mads:authoritativeLabel"),
+      Map.entry(IRI.create("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#FULL_SYN"), "ncit:FULL_SYN"),
+      Map.entry(IRI.create("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#P90"), "ncit:P90"),
       Map.entry(IRI.create(RDFS + "label"), "rdfs:label"),
       Map.entry(IRI.create(SKOS + "prefLabel"), "skos:prefLabel"),
       Map.entry(IRI.create(SKOS + "altLabel"), "skos:altLabel"),
@@ -36,6 +42,14 @@ final class LabelProperties {
       Map.entry(IRI.create(OBO_IN_OWL + "hasSynonym"), "oboInOwl:hasSynonym"));
 
   private LabelProperties() { }
+
+  /** NCIT's newly captured names must mint a new snapshot, preserving existing release pins. */
+  static void storeLabels(SnapshotStore store, List<SnapshotStore.LabelRow> labels) throws SQLException {
+    store.addLabels(labels);
+    if (labels.stream().anyMatch(row -> row.property().startsWith("ncit:"))) {
+      store.setMeta(SnapshotStore.HASH_ALL_NAMES, "true");
+    }
+  }
 
   /** The CURIE for a captured name property, or {@code null} if this property is not one. */
   static String curieFor(IRI property) {

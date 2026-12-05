@@ -123,6 +123,8 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
           .errorKey(CedarErrorKey.PINNED_VERSION_UNAVAILABLE)
           .message(e.getMessage())
           .build();
+    } catch (org.metadatacenter.terms.UnresolvedConstraintException e) {
+      return CedarResponse.notFound().message(e.getMessage()).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
     } catch (IOException e) {

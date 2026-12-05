@@ -365,8 +365,9 @@ public final class FakeBioPortal implements AutoCloseable {
     }
     return switch (rest.get(1)) {
       case "children" -> paged(childrenOf(CLASSES, term.iri()).stream().map(t -> bpClass(t, query)).toList(), query);
-      case "descendants" -> paged(descendantsOf(CLASSES, term.iri()).stream().map(t -> bpClass(t, query)).toList(),
-          query);
+      // Match BioPortal's observed empty-array response for a known leaf, alongside normal pages.
+      case "descendants" -> HEART.equals(term.iri()) ? array(List.of())
+          : paged(descendantsOf(CLASSES, term.iri()).stream().map(t -> bpClass(t, query)).toList(), query);
       case "parents" -> array(term.parent() == null ? List.of()
           : List.of(bpClass(find(CLASSES, term.parent()), query)));
       case "tree" -> tree(CLASSES, term);

@@ -40,9 +40,8 @@ import java.util.Optional;
  * serves it (typically its {@code latest} snapshot, resolved via the catalog). An ontology with no
  * provider entry is not served locally.
  *
- * Fidelity note: the snapshot store currently holds hierarchy plus preferred labels, so the
- * {@link OntologyClass} objects produced here carry id, IRI, prefLabel, ontology, and hasChildren;
- * definitions, synonyms, and relations are left null until the extractor captures them.
+ * Legacy class responses include the hierarchy, preferred labels, synonyms and definitions
+ * captured by the snapshot. Their completeness depends on the source and extractor.
  */
 public class SqliteTerminologyService implements ITerminologyService {
 
@@ -216,7 +215,8 @@ public class SqliteTerminologyService implements ITerminologyService {
     List<String> synonyms = st.synonyms(c.iri());
     String label = st.labelInLang(c.iri(), lang).orElse(c.prefLabel());
     return new OntologyClass(Util.getShortIdentifier(c.iri()), c.iri(), label, null, ontology,
-        null, synonyms.isEmpty() ? null : synonyms, null, null, false, null, c.hasChildren());
+        st.definitions(c.iri()).stream().map(SnapshotStore.DefinitionEntry::value).distinct().toList(),
+        synonyms.isEmpty() ? null : synonyms, null, null, false, null, c.hasChildren());
   }
 
   private PagedResults<OntologyClass> paginate(List<SnapshotStore.Concept> rows, String ontology,
@@ -254,7 +254,8 @@ public class SqliteTerminologyService implements ITerminologyService {
   private PagedResults<SearchResult> indexAnswer(OntologyValueConstraint ont, String query,
                                                 int page, int pageSize, String lang)
       throws SQLException {
-    if (index == null || query.isEmpty() || isPinned(ont.getVersion())) {
+    if (index == null || query.isEmpty() || isPinned(ont.getVersion())
+        || query.contains(":") || query.matches("[A-Za-z]+[_]?[0-9]+")) {
       return null;
     }
     // A request naming a language is answered from the snapshot, which is where the languages are.
@@ -291,6 +292,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       SearchIndexStore.IndexedTerm t = hit.term();
       SearchResult result = ObjectConverter.toSearchResult(toClass(
           new SnapshotStore.Concept(t.iri(), t.prefLabel(), t.obsolete(), t.hasChildren()), acronym));
+      result.setDefinition(t.definition());
       result.setMatchedSynonyms(hit.matched().stream().map(SearchIndexStore.IndexedName::value)
           .filter(name -> !name.equalsIgnoreCase(t.prefLabel())).distinct().toList());
       slice.add(result);
@@ -349,7 +351,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         String label = st.labelInLang(c.iri(), lang).orElse(c.prefLabel());
         c = new SnapshotStore.Concept(c.iri(), label, c.obsolete(), c.hasChildren());
       }
-      SearchResult result = ObjectConverter.toSearchResult(toClass(c, ontology));
+      SearchResult result = ObjectConverter.toSearchResult(st == null ? toClass(c, ontology) : toClass(st, c, ontology, lang));
       if (st != null && query != null && !query.isBlank()) {
         String displayedLabel = c.prefLabel();
         result.setMatchedSynonyms(st.matchingLabels(c.iri(), query).stream()
@@ -359,6 +361,10 @@ public class SqliteTerminologyService implements ITerminologyService {
       slice.add(result);
     }
     return new PagedResults<>(total, page < pageCount, slice);
+  }
+
+  private static void requireRoot(SnapshotStore snapshot, String ontology, String iri) throws SQLException {
+    if (snapshot.get(iri).isEmpty()) throw new UnresolvedConstraintException(ontology, iri);
   }
 
   private static UnsupportedOperationException unsupported(String op) {
@@ -623,13 +629,15 @@ public class SqliteTerminologyService implements ITerminologyService {
     if (!classOnly) {
       throw unsupported("search (only class-scoped search is served locally)");
     }
-    String query = q == null ? "" : q.trim();
+    String query = normalizeSearchText(q);
     try {
       List<SnapshotStore.Concept> rows;
       String ontology;
       if (subtreeRootId != null && !subtreeRootId.isEmpty()) {
         ontology = source;
-        rows = store(ontology).searchByLabelUnderRoot(subtreeRootId, query, false, 0);
+        SnapshotStore snapshot = store(ontology);
+        requireRoot(snapshot, ontology, decodeIri(subtreeRootId));
+        rows = snapshot.searchByLabelUnderRoot(decodeIri(subtreeRootId), query, false, 0);
       } else {
         if (sources == null || sources.size() != 1) {
           throw unsupported("search (expects a single ontology source)");
@@ -637,7 +645,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         ontology = sources.get(0);
         rows = store(ontology).searchByLabel(query, false, 0);
       }
-      return pagedSearchResults(rows, ontology, page, pageSize);
+      return pagedSearchResults(rows, ontology, page, pageSize, store(ontology), null, query);
     } catch (SQLException e) {
       throw new IOException(e);
     }
@@ -688,7 +696,8 @@ public class SqliteTerminologyService implements ITerminologyService {
       String acronym = vsCollectionAcronym(vs.getVsCollection());
       try {
         SnapshotStore st = store(acronym, vs.getVersion());
-        String query = q.map(String::trim).orElse("");
+        requireRoot(st, acronym, decodeIri(vs.getUri()));
+        String query = normalizeSearchText(q.orElse(""));
         List<SnapshotStore.Concept> values = new ArrayList<>(query.isEmpty()
             ? st.childrenDetailed(decodeIri(vs.getUri()))
             : st.searchByLabelUnderRoot(decodeIri(vs.getUri()), query, false, 0, 1));
@@ -708,7 +717,7 @@ public class SqliteTerminologyService implements ITerminologyService {
     // can be honored; the picker's live search() stays latest.
     if (hasOntologies && ontologies.size() == 1 && !hasBranches && !hasClasses && !hasValueSets) {
       OntologyValueConstraint ont = ontologies.get(0);
-      String query = q.map(String::trim).orElse("");
+      String query = normalizeSearchText(q.orElse(""));
       try {
         PagedResults<SearchResult> fromIndex = indexAnswer(ont, query, page, pageSize, lang);
         if (fromIndex != null) {
@@ -727,9 +736,10 @@ public class SqliteTerminologyService implements ITerminologyService {
     // matching; a normal IRI has nothing to decode.
     if (hasBranches && branches.size() == 1 && !hasOntologies && !hasClasses && !hasValueSets) {
       BranchValueConstraint branch = branches.get(0);
-      String query = q.map(String::trim).orElse("");
+      String query = normalizeSearchText(q.orElse(""));
       try {
         SnapshotStore st = store(branch.getAcronym(), branch.getVersion());
+        requireRoot(st, branch.getAcronym(), decodeIri(branch.getUri()));
         List<SnapshotStore.Concept> rows = st.searchByLabelUnderRoot(decodeIri(branch.getUri()), query, false, 0,
             branch.getMaxDepth() == null ? 0 : branch.getMaxDepth());
         return pagedSearchResults(rows, branch.getAcronym(), page, pageSize, st, lang, query);
@@ -780,7 +790,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       once.putIfAbsent(result.getLdId() != null ? result.getLdId() : result.getId(), result);
     }
     List<SearchResult> ordered = new ArrayList<>(once.values());
-    String query = q.map(String::trim).orElse("");
+    String query = normalizeSearchText(q.orElse(""));
     if (query.isEmpty()) {
       ordered.sort(Comparator.comparing(r -> r.getPrefLabel() == null ? "" : r.getPrefLabel(),
           String.CASE_INSENSITIVE_ORDER));
@@ -806,13 +816,36 @@ public class SqliteTerminologyService implements ITerminologyService {
   private PagedResults<SearchResult> integratedSearchEnumeratedClasses(Optional<String> q,
                                                                        List<ClassValueConstraint> classes,
                                                                        int page, int pageSize) {
-    String query = q.map(String::trim).map(String::toLowerCase).orElse("");
+    String query = normalizeSearchText(q.orElse("")).toLowerCase(Locale.ROOT);
     List<SearchResult> all = new ArrayList<>();
     classes.stream()
         .filter(c -> c.getPrefLabel() != null && c.getPrefLabel().toLowerCase(Locale.ROOT).contains(query))
         .sorted(Comparator.comparing(ClassValueConstraint::getPrefLabel, String.CASE_INSENSITIVE_ORDER))
         .forEach(c -> all.add(ObjectConverter.toSearchResult(c)));
     return pageOf(all, page, pageSize);
+  }
+
+  /**
+   * Some BioPortal preferred labels retain a JSON-style escaped quote (notably CHEBI). Accept
+   * that spelling as text without rewriting the stored label or interpreting other escape syntax.
+   * URI/CURIE queries retain their exact bytes; they are identifiers rather than label text.
+   */
+  static String normalizeSearchText(String text) {
+    String query = text == null ? "" : text.trim();
+    if (query.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*")) {
+      return query;
+    }
+    StringBuilder normalized = new StringBuilder(query.length());
+    for (int i = 0; i < query.length(); i++) {
+      if (query.charAt(i) == '\\' && i + 1 < query.length() && query.charAt(i + 1) == '"'
+          && (i == 0 || query.charAt(i - 1) != '\\')) {
+        normalized.append('"');
+        i++;
+      } else {
+        normalized.append(query.charAt(i));
+      }
+    }
+    return normalized.toString();
   }
 
   /** Paginates an already-built, ordered result list using BioPortal's single-source contract. */
@@ -870,12 +903,15 @@ public class SqliteTerminologyService implements ITerminologyService {
         var c = part.getBranches().get(0); acronym = c.getAcronym();
         st = retrievalStore(acronym, c.getVersion());
         String root = decodeIri(c.getUri());
+        requireRoot(st, acronym, root);
         rows = new ArrayList<>(st.searchByLabelUnderRoot(root, "", false, 0, c.getMaxDepth() == null ? 0 : c.getMaxDepth()));
         rows.removeIf(term -> root.equals(term.iri()));
         rows.sort(Comparator.comparing(SnapshotStore.Concept::iri));
       } else {
         var c = part.getValueSets().get(0); acronym = vsCollectionAcronym(c.getVsCollection());
-        st = retrievalStore(acronym, c.getVersion()); rows = st.childrenDetailed(decodeIri(c.getUri()));
+        st = retrievalStore(acronym, c.getVersion());
+        requireRoot(st, acronym, decodeIri(c.getUri()));
+        rows = st.childrenDetailed(decodeIri(c.getUri()));
       }
       return pagedSearchResults(rows, acronym, page, pageSize, st, null, "");
     } catch (SQLException e) { throw new IOException(e); }

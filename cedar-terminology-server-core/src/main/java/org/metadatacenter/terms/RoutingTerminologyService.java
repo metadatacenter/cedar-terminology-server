@@ -30,9 +30,8 @@ import static org.metadatacenter.cedar.terminology.util.Constants.BP_TYPE_VALUE;
  * with {@link UnsupportedOperationException} falls through to the remote backend, so local coverage
  * can grow one operation at a time without breaking any request.
  *
- * Only the ontology-scoped hierarchy and lookup operations ("Bucket A") are eligible for local
- * routing. Search operations ("Bucket B") and provisional write operations ("Bucket C") are always
- * sent to the remote backend for now; both are migration decisions deferred to later work.
+ * Supported ontology-scoped searches, hierarchy and lookups can be served locally. Unsupported
+ * search shapes and provisional writes use the remote backend.
  */
 public class RoutingTerminologyService implements ITerminologyService {
 
@@ -59,7 +58,7 @@ public class RoutingTerminologyService implements ITerminologyService {
   public TermVerification verifyTerm(String iri, ValueConstraints constraints, String apiKey) {
     SqliteTerminologyService.SnapshotProvider provider = local instanceof SqliteTerminologyService sqlite
         ? sqlite.snapshotProvider() : null;
-    return new TermMembershipVerifier(provider, localOnly ? null : remote).verify(iri, constraints, apiKey);
+    return new TermMembershipVerifier(provider, localOnly ? null : remote, availability::isLocal).verify(iri, constraints, apiKey);
   }
 
   /**
@@ -158,8 +157,30 @@ public class RoutingTerminologyService implements ITerminologyService {
         // Fall through to remote.
       }
     }
-    return remote.search(q, scope, sources, suggest, source, subtreeRootId, maxDepth, page, pageSize, displayContext,
+    PagedResults<SearchResult> answer = remote.search(q, scope, sources, suggest, source, subtreeRootId, maxDepth, page, pageSize, displayContext,
         displayLinks, apiKey, valueSetIds);
+    // The legacy Values picker requests classes AND values. Keep BioPortal's answer whenever it
+    // has matches (including an empty page beyond the last result), but do not hide locally served
+    // classes when its search index has no matches at all, as happens for LC-MEDIA.
+    if (local != null && localOntology != null && sources != null && sources.size() == 1
+        && (subtreeRootId == null || subtreeRootId.isEmpty()) && classesAndValues(scope)
+        && answer != null && Integer.valueOf(0).equals(answer.getTotalCount())
+        && answer.getCollection() != null && answer.getCollection().isEmpty()
+        && !answer.hasNextPage() && !Boolean.TRUE.equals(answer.getCountCapped())) {
+      try {
+        return local.search(q, List.of("classes"), sources, suggest, source, subtreeRootId, maxDepth,
+            page, pageSize, displayContext, displayLinks, apiKey, valueSetIds);
+      } catch (UnsupportedOperationException notImplementedLocally) {
+        // Preserve the remote answer if this backend cannot serve the class search either.
+      }
+    }
+    return answer;
+  }
+
+  private static boolean classesAndValues(List<String> scope) {
+    return scope != null && scope.size() == 2
+        && scope.stream().anyMatch("classes"::equalsIgnoreCase)
+        && scope.stream().anyMatch("values"::equalsIgnoreCase);
   }
 
   /**

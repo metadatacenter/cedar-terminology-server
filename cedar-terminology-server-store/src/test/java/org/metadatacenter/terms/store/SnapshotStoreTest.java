@@ -61,6 +61,23 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void exactIdentifiersAndSynonymsLeadPartialLabelsWithinTheRequestedBranch() throws Exception {
+    String heart = "http://purl.obolibrary.org/obo/UBERON_0000948";
+    store.addConcept(heart, "heart");
+    store.addConcept("http://ex/epicardium", "epicardium");
+    store.addConcept("http://ex/other", "cardium unrelated");
+    store.addLabels(List.of(new SnapshotStore.LabelRow(heart, "oboInOwl:hasExactSynonym", "en", "cardium")));
+    store.addEdge(heart, "animal", "rdfs:subClassOf");
+    store.materialize();
+    for (String query : List.of(heart, "UBERON:0000948", "UBERON_0000948", "cardium")) {
+      assertEquals(heart, store.searchByLabel(query, false, 1).get(0).iri(), query);
+    }
+    assertEquals(heart, store.searchByLabelUnderRoot("animal", "cardium", false, 1).get(0).iri());
+    assertTrue(store.searchByLabelUnderRoot("dog", "UBERON:0000948", false, 0).isEmpty());
+    assertTrue(store.searchByLabel("UBERON:000094", false, 0).isEmpty());
+  }
+
+  @Test
   public void childrenByLabel_ordersBeforeItLimits() throws Exception {
     // A parent with more children than a caller will ask for. The IRIs run counter to the labels, so
     // a query that limited by IRI order and left the caller to sort what came back would return the

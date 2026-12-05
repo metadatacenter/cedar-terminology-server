@@ -6,4 +6,8 @@ package org.metadatacenter.terms.ingest;
  * {@code format} is BioPortal's {@code hasOntologyLanguage} (e.g. {@code OWL}, {@code OBO},
  * {@code SKOS}, {@code UMLS}); it selects the extraction rule.
  */
-public record Submission(int submissionId, String version, String released, String format) {}
+public record Submission(int submissionId, String version, String released, String format, String masterFileName) {
+  public Submission(int submissionId, String version, String released, String format) {
+    this(submissionId, version, released, format, null);
+  }
+}

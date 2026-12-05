@@ -446,7 +446,7 @@ public class SnapshotStore implements AutoCloseable {
    *  proper. Kept in sync with the ingest-side capture (LabelProperties); the label table stores CURIEs. */
   private static final String SYNONYM_PROPERTY_LIST =
       "'skos:altLabel','skos:hiddenLabel','oboInOwl:hasExactSynonym','oboInOwl:hasRelatedSynonym',"
-          + "'oboInOwl:hasBroadSynonym','oboInOwl:hasNarrowSynonym','oboInOwl:hasSynonym'";
+          + "'oboInOwl:hasBroadSynonym','oboInOwl:hasNarrowSynonym','oboInOwl:hasSynonym','ncit:FULL_SYN','ncit:P90'";
 
   /** Whether this snapshot has a {@code label} table. A snapshot ingested before multilingual capture
    *  (and never backfilled) has none; the read paths that consult labels must tolerate its absence rather
@@ -1404,7 +1404,9 @@ public class SnapshotStore implements AutoCloseable {
       sql.append("WHERE ");
     }
     // The match, used identically in the rooted and unrooted forms.
-    sql.append('(').append(allLike("COALESCE(c.pref_label, '')", words, pattern, params));
+    sql.append('(');
+    if (query != null && !query.isBlank()) sql.append(identifierMatch(query, params)).append(" OR ");
+    sql.append(allLike("COALESCE(c.pref_label, '')", words, pattern, params));
     if (searchNames) {
       sql.append(" OR EXISTS(SELECT 1 FROM label l WHERE l.concept_id = c.id AND ")
           .append(allLike("l.value", words, pattern, params)).append(')');
@@ -1418,8 +1420,13 @@ public class SnapshotStore implements AutoCloseable {
     if (query != null && !query.isEmpty()) {
       List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
       String wordForm = wordForm("c.pref_label");
-      sql.append("ORDER BY CASE WHEN lower(c.pref_label) = lower(?) THEN 0\n");
+      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params)).append(" THEN -2\n")
+          .append(" WHEN lower(c.pref_label) = lower(?) THEN -1\n");
       params.add(query);
+      if (searchNames) {
+        sql.append(" WHEN EXISTS(SELECT 1 FROM label exact_name WHERE exact_name.concept_id=c.id AND lower(exact_name.value)=lower(?)) THEN 0\n");
+        params.add(query);
+      }
       if (!rankWords.isEmpty()) {
         sql.append("              WHEN ").append(allLike(wordForm, rankWords, "% ", " %", params)).append(" THEN 1\n");
       }
@@ -1449,6 +1456,15 @@ public class SnapshotStore implements AutoCloseable {
         return out;
       }
     }
+  }
+
+  /** Exact raw IRI or boundary-delimited local identifier. CURIEs use the OBO underscore form. */
+  private static String identifierMatch(String query, List<Object> params) {
+    params.add(query);
+    String local = query.matches("[A-Za-z][A-Za-z0-9]*:[^/\\s]+") ? query.replace(':', '_') : query;
+    params.add("%/" + escapeLike(local));
+    params.add("%#" + escapeLike(local));
+    return "(c.iri = ? OR c.iri LIKE ? ESCAPE '\\' OR c.iri LIKE ? ESCAPE '\\')";
   }
 
   /** Characters that separate the words of a name, besides white space. */

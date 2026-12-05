@@ -130,6 +130,11 @@ public class BpClassDAO
     // The class was successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
+      // BioPortal serves a bare empty array for leaf descendants (for example UBERON heart).
+      // Only that empty shape is interchangeable with a page; malformed/nonempty arrays still fail.
+      if (bpResult != null && bpResult.isArray() && bpResult.isEmpty()) {
+        return new BpPagedResults<>(page, 0, 0, null, null, List.of());
+      }
       return TOLERANT_MAPPER.readValue(STRICT_MAPPER.treeAsTokens(bpResult),
           new TypeReference<BpPagedResults<BpClass>>() {});
     } else {

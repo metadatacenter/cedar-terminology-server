@@ -86,7 +86,7 @@ public class BioPortalDownloader implements SubmissionSource {
   @Override
   public List<Submission> listSubmissions(String acronym) throws IOException, InterruptedException {
     String url = baseUrl + "/ontologies/" + acronym
-        + "/submissions?display=submissionId,version,released,hasOntologyLanguage";
+        + "/submissions?display=submissionId,version,released,hasOntologyLanguage,masterFileName";
     HttpRequest req = request(url).timeout(Duration.ofSeconds(60)).GET().build();
     HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
     if (resp.statusCode() / 100 != 2) {
@@ -138,7 +138,7 @@ public class BioPortalDownloader implements SubmissionSource {
             n.path("submissionId").asInt(),
             textOrNull(n, "version"),
             textOrNull(n, "released"),
-            textOrNull(n, "hasOntologyLanguage")));
+            textOrNull(n, "hasOntologyLanguage"), textOrNull(n, "masterFileName")));
       }
     }
     return out;

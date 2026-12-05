@@ -84,6 +84,35 @@ public class OwlHierarchyExtractorTest {
   }
 
   @Test
+  public void capturesNcitSynonymPropertiesWithoutReplacingPreferredLabel() throws Exception {
+    var manager = ont.getOWLOntologyManager();
+    var df = manager.getOWLDataFactory();
+    String oldHash;
+    try (var previous = SnapshotStore.openInMemory()) {
+      previous.initSchema();
+      new OwlHierarchyExtractor().extract(ont, previous);
+      oldHash = previous.normalizedContentHash(true);
+    }
+    for (String property : List.of("FULL_SYN", "P90")) {
+      manager.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(
+          df.getOWLAnnotationProperty(IRI.create("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#" + property)),
+          iri("dog"), df.getOWLLiteral("canine")));
+    }
+    manager.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(
+        df.getOWLAnnotationProperty(IRI.create("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#P97")),
+        iri("dog"), df.getOWLLiteral("A domesticated canine.")));
+    new OwlHierarchyExtractor().extract(ont, store);
+    org.junit.jupiter.api.Assertions.assertNotEquals(oldHash, store.normalizedContentHash(true));
+    assertEquals(List.of("A domesticated canine."), store.definitions(BASE + "dog").stream().map(SnapshotStore.DefinitionEntry::value).toList());
+    assertEquals("Dog", store.get(BASE + "dog").orElseThrow().prefLabel());
+    assertEquals(List.of("canine"), store.synonyms(BASE + "dog"));
+    assertEquals(BASE + "dog", store.searchByLabel("canine", false, 1).get(0).iri());
+    String enrichedHash = store.normalizedContentHash(true);
+    store.addLabels(List.of(new SnapshotStore.LabelRow(BASE + "dog", "ncit:P90", "", "domestic canine")));
+    org.junit.jupiter.api.Assertions.assertNotEquals(enrichedHash, store.normalizedContentHash(true));
+  }
+
+  @Test
   public void extract_countsClassesAndNamedEdgesOnly() throws Exception {
     OwlHierarchyExtractor.Result r = new OwlHierarchyExtractor().extract(ont, store);
     assertEquals(5, r.classCount());  // animal, mammal, cat, dog, pet (part_of is a property, not a class)

@@ -44,6 +44,24 @@ class TermMembershipVerifierTest {
     return verifier.verify(BASE + term, new ObjectMapper().readValue(constraints, ValueConstraints.class), "key");
   }
 
+  @Test void searchExcludedSourcesCannotBeVerifiedAgainstBrowseOnlySnapshots() throws Exception {
+    int[] remoteCalls = {0};
+    ITerminologyService remote = (ITerminologyService) java.lang.reflect.Proxy.newProxyInstance(
+        ITerminologyService.class.getClassLoader(), new Class[]{ITerminologyService.class}, (proxy, method, args) -> {
+          remoteCalls[0]++;
+          if (method.getName().equals("findClass")) return concept((String) args[0]);
+          throw new AssertionError(method.getName());
+        });
+    var local = new SqliteTerminologyService(source -> Optional.of(current));
+    var router = new RoutingTerminologyService(remote, local, source -> false, source -> true, false);
+    var vc = new ObjectMapper().readValue("{\"ontologies\":[{\"acronym\":\"EX\"}]}", ValueConstraints.class);
+    assertEquals("passed", router.verifyTerm(BASE + "remote-only", vc, "key").status());
+    assertEquals(1, remoteCalls[0]);
+    var pinned = new ObjectMapper().readValue("{\"ontologies\":[{\"acronym\":\"EX\",\"version\":\"old\"}]}", ValueConstraints.class);
+    assertEquals("unavailable", router.verifyTerm(BASE + "remote-only", pinned, "key").status());
+    assertEquals(1, remoteCalls[0], "a pin must not fall back to current BioPortal");
+  }
+
   @Test void exactIdentifiersNeverUseLabelsOrDecodePercentEscapes() throws Exception {
     String classes = "{\"classes\":[{\"uri\":\"" + BASE + "a+b\",\"prefLabel\":\"stale label\",\"source\":\"EX\",\"type\":\"OntologyClass\"}]}";
     assertEquals("passed", check("a+b", classes).status());

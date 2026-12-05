@@ -186,6 +186,30 @@ public class LocalStoreResourceTest {
   }
 
   @Test
+  public void missingBranchIsNotASuccessfulEmptyConstraint() throws Exception {
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    for (String root : List.of("missing", "melanoma")) {
+      for (String route : List.of("integrated-search", "integrated-retrieve")) {
+        var vc = mapper.createObjectNode();
+        for (String key : List.of("ontologies", "classes", "valueSets")) vc.putArray(key);
+        vc.putArray("branches").addObject().put("acronym", ONT).put("source", ONT)
+            .put("uri", BASE + root).put("version", "v2");
+        var body = mapper.createObjectNode().put("limit", 10);
+        if (route.equals("integrated-search")) body.putObject("parameterObject").put("inputText", "").set("valueConstraints", vc);
+        else body.set("valueConstraints", vc);
+        try (var client = clientBuilder.build(); Response response = client.target(
+            "http://127.0.0.1:" + RULE.getLocalPort() + "/bioportal/" + route).request()
+            .header(HTTP_HEADER_AUTHORIZATION, authHeader).post(Entity.json(body))) {
+          var result = response.readEntity(JsonNode.class);
+          Assertions.assertEquals(root.equals("missing") ? 404 : 200, response.getStatus(), result.toString());
+          if (root.equals("missing")) Assertions.assertTrue(result.path("message").asText().contains("constraint root"));
+          else Assertions.assertEquals(0, result.path("totalCount").asInt());
+        }
+      }
+    }
+  }
+
+  @Test
   public void classLookupDistinguishesPresentAndMissingEncodedIris() {
     for (String term : List.of("cancer", "missing#term/with?query=value")) {
       String iri = BASE + term;

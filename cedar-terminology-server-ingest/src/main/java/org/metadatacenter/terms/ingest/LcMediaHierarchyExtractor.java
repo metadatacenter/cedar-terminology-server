@@ -1,0 +1,27 @@
+package org.metadatacenter.terms.ingest;
+
+import java.sql.SQLException;
+import java.util.Set;
+import org.metadatacenter.terms.store.SnapshotStore;
+import org.semanticweb.owlapi.model.IRI;
+import org.semanticweb.owlapi.model.OWLOntology;
+
+/** LC-MEDIA moved from SKOS to MADS without changing BioPortal's format declaration. */
+final class LcMediaHierarchyExtractor extends RelationHierarchyExtractor {
+  private static final String MADS = "http://www.loc.gov/mads/rdf/v1#";
+  private static final IRI SCHEME = IRI.create("http://id.loc.gov/vocabulary/mediaTypes");
+
+  LcMediaHierarchyExtractor() {
+    super(new HierarchyConfig(Set.of(IRI.create(MADS + "hasBroaderAuthority")),
+        Set.of(IRI.create(MADS + "hasNarrowerAuthority")), IRI.create(MADS + "authoritativeLabel"),
+        "subsumption", false, SCHEME));
+  }
+
+  @Override
+  public Result extract(OWLOntology ontology, SourceOrder order, SnapshotStore store) throws SQLException {
+    // Preserve extraction of earlier SKOS releases. Existing pinned snapshots are never rewritten.
+    return madsMembers(ontology, SCHEME).isEmpty()
+        ? new SkosHierarchyExtractor().extract(ontology, order, store)
+        : super.extract(ontology, order, store);
+  }
+}
