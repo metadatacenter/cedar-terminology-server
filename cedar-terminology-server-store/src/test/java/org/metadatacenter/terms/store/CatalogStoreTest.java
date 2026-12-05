@@ -90,6 +90,31 @@ public class CatalogStoreTest {
   }
 
   @Test
+  public void reviewedIdentityPromotionRequiresCompleteHistoryAndKeepsPins() throws Exception {
+    var original = new CatalogStore.SnapshotIdentity("Original", "http://original", "http://original/");
+    var replacement = new CatalogStore.SnapshotIdentity("Replacement", "http://replacement", "http://replacement/");
+    var identities = java.util.Map.of("hashV1", original, "hashV2", replacement);
+    catalog.setTag("DOID", "latest", "hashV1");
+    catalog.setTag("DOID", "historic", "hashV1");
+    var history = catalog.listSnapshots("DOID");
+    assertThrows(SQLException.class, () -> catalog.promoteReviewedIdentity("DOID", "hashV1", "hashV2",
+        java.util.Map.of("hashV2", replacement)));
+    assertThrows(SQLException.class, () -> catalog.promoteReviewedIdentity("DOID", "stale", "hashV2", identities));
+    catalog.promoteReviewedIdentity("DOID", "hashV1", "hashV2", identities);
+    assertEquals(history, catalog.listSnapshots("DOID"));
+    assertEquals("hashV1", catalog.resolve("DOID", "historic").orElseThrow().versionId());
+    assertEquals("hashV2", catalog.resolveLatest("DOID").orElseThrow().versionId());
+    assertEquals(original, catalog.snapshotIdentity("DOID", "hashV1").orElseThrow());
+    assertEquals(replacement, catalog.snapshotIdentity("DOID", "hashV2").orElseThrow());
+    assertEquals("Replacement", catalog.ontologyName("DOID"));
+    assertEquals("http://replacement", catalog.ontologyIri("DOID").orElseThrow());
+    assertThrows(SQLException.class, () -> catalog.promoteReviewedIdentity("DOID", "hashV2", "hashV1",
+        java.util.Map.of("hashV1", replacement, "hashV2", original)));
+    assertEquals("hashV2", catalog.resolveLatest("DOID").orElseThrow().versionId());
+    assertEquals(replacement, catalog.snapshotIdentity("DOID", "hashV2").orElseThrow());
+  }
+
+  @Test
   public void tagFlipIsAtomicAndRepeatable() throws Exception {
     catalog.setTag("DOID", CatalogStore.TAG_LATEST, "hashV1");
     assertEquals("hashV1", catalog.resolveLatest("DOID").orElseThrow().versionId());

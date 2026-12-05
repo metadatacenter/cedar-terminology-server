@@ -644,6 +644,37 @@ public class CatalogStore implements AutoCloseable {
 
   public record SnapshotIdentity(String name, String iri, String rawNamespace) {}
 
+  /**
+   * Explicit reviewed repair for a reused acronym. Every historical version must be identified;
+   * never infer that all old versions belong to either provider. Keeps snapshot rows and all
+   * non-latest tags intact, and commits identities, current metadata and latest atomically.
+   */
+  public void promoteReviewedIdentity(String acronym, String expectedCurrent, String targetVersion,
+      java.util.Map<String, SnapshotIdentity> identities) throws SQLException, java.io.IOException {
+    inSnapshotTransaction(() -> {
+      var held = listSnapshots(acronym).stream().map(SnapshotInfo::versionId)
+          .collect(java.util.stream.Collectors.toSet());
+      if (!held.equals(identities.keySet()) || !held.contains(targetVersion))
+        throw new SQLException("Identity review must cover every held version: " + acronym);
+      if (!resolveLatest(acronym).map(SnapshotInfo::versionId).filter(expectedCurrent::equals).isPresent())
+        throw new SQLException("Latest changed since identity review: " + acronym);
+      for (var entry : identities.entrySet()) {
+        var identity = entry.getValue();
+        if (identity == null || identity.name() == null || identity.name().isBlank()
+            || identity.iri() == null || identity.iri().isBlank()
+            || !identity.iri().equals(OntologyIri.canonical(identity.rawNamespace())))
+          throw new SQLException("Incomplete or inconsistent reviewed identity: " + acronym);
+        recordSnapshotIdentity(acronym, entry.getKey(), identity);
+      }
+      var target = identities.get(targetVersion);
+      try (PreparedStatement p = connection().prepareStatement("UPDATE ontology_source SET name=? WHERE acronym=?")) {
+        p.setString(1, target.name()); p.setString(2, acronym); p.executeUpdate();
+      }
+      setOntologyIri(acronym, target.iri(), target.rawNamespace());
+      setTag(acronym, TAG_LATEST, targetVersion);
+    });
+  }
+
   /** Record reviewed version-specific identity without rewriting the snapshot or earlier evidence. */
   public void recordSnapshotIdentity(String acronym, String versionId, SnapshotIdentity identity)
       throws SQLException {
