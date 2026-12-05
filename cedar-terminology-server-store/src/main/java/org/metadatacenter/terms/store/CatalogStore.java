@@ -272,6 +272,18 @@ public class CatalogStore implements AutoCloseable {
           )""");
       s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_snapshot_acronym ON snapshot(acronym, released_at)");
       s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_snapshot_version ON snapshot(version_id)");
+      // Explicitly retained identity when one addressing acronym has named different ontologies.
+      // Snapshot bytes and existing pins remain immutable; identity belongs to the selected version.
+      s.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS snapshot_identity (
+            acronym TEXT NOT NULL,
+            version_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            iri TEXT,
+            raw_namespace TEXT,
+            PRIMARY KEY (acronym, version_id),
+            FOREIGN KEY (version_id, acronym) REFERENCES snapshot(version_id, acronym)
+          )""");
       s.executeUpdate("""
           CREATE TABLE IF NOT EXISTS version_tag (
             acronym    TEXT NOT NULL REFERENCES ontology_source(acronym),
@@ -626,6 +638,49 @@ public class CatalogStore implements AutoCloseable {
         ps.setString(1, iri);
         ps.setString(2, acronym);
         ps.executeUpdate();
+      }
+    }
+  }
+
+  public record SnapshotIdentity(String name, String iri, String rawNamespace) {}
+
+  /** Record reviewed version-specific identity without rewriting the snapshot or earlier evidence. */
+  public void recordSnapshotIdentity(String acronym, String versionId, SnapshotIdentity identity)
+      throws SQLException {
+    if (resolveVersion(acronym, versionId).isEmpty())
+      throw new SQLException("Cannot identify an unknown snapshot: " + acronym + "@" + versionId);
+    try (PreparedStatement p = connection().prepareStatement("""
+        INSERT OR IGNORE INTO snapshot_identity(acronym,version_id,name,iri,raw_namespace)
+        VALUES(?,?,?,?,?)""")) {
+      p.setString(1, acronym); p.setString(2, versionId); p.setString(3, identity.name());
+      p.setString(4, identity.iri()); p.setString(5, identity.rawNamespace()); p.executeUpdate();
+    }
+    if (!snapshotIdentity(acronym, versionId).filter(identity::equals).isPresent())
+      throw new SQLException("Snapshot identity is already recorded differently: " + acronym + "@" + versionId);
+  }
+
+  /** Resolve identity for an exact held version. Older read-only catalogs need no migration. */
+  public Optional<SnapshotIdentity> snapshotIdentity(String acronym, String versionId) throws SQLException {
+    if (resolveVersion(acronym, versionId).isEmpty()) return Optional.empty();
+    boolean hasIdentity;
+    try (Statement s = connection().createStatement();
+         ResultSet r = s.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_identity'")) {
+      hasIdentity = r.next();
+    }
+    if (hasIdentity) {
+      try (PreparedStatement p = connection().prepareStatement(
+          "SELECT name,iri,raw_namespace FROM snapshot_identity WHERE acronym=? AND version_id=?")) {
+        p.setString(1, acronym); p.setString(2, versionId);
+        try (ResultSet r = p.executeQuery()) {
+          if (r.next()) return Optional.of(new SnapshotIdentity(r.getString(1), r.getString(2), r.getString(3)));
+        }
+      }
+    }
+    try (PreparedStatement p = connection().prepareStatement(
+        "SELECT name,iri,raw_namespace FROM ontology_source WHERE acronym=?")) {
+      p.setString(1, acronym);
+      try (ResultSet r = p.executeQuery()) {
+        return r.next() ? Optional.of(new SnapshotIdentity(r.getString(1), r.getString(2), r.getString(3))) : Optional.empty();
       }
     }
   }

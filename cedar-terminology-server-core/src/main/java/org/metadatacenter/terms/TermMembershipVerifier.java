@@ -126,7 +126,8 @@ public final class TermMembershipVerifier {
       // Canonical identity is additive, but when present it must match; acronym coincidence is
       // insufficient. A provider that cannot establish that identity must say so.
       if (!(provider instanceof CatalogSnapshotProvider catalog)
-          || !catalog.catalog().ontologyIri(scope.acronym()).filter(scope.iri()::equals).isPresent()) {
+          || !catalog.sourceIdentity(scope.acronym(), scope.version())
+              .map(org.metadatacenter.terms.store.CatalogStore.SnapshotIdentity::iri).filter(scope.iri()::equals).isPresent()) {
         throw new UnsupportedOperationException("The requested vocabulary identity is not available: " + scope.acronym());
       }
     } else if (nonBioPortal(scope.sourceSystem())) {

@@ -55,6 +55,41 @@ public class CatalogStoreTest {
   }
 
   @Test
+  public void recordedIdentitySurvivesAnAcronymChangingOntologyAndCannotBeOverwritten() throws Exception {
+    var old = new CatalogStore.SnapshotIdentity("Original", "urn:original", "urn:original:");
+    catalog.recordSnapshotIdentity("DOID", "hashV1", old);
+    catalog.upsertOntology(new OntologyInfo("DOID", "Replacement", null, "OWL"));
+    catalog.setOntologyIri("DOID", "urn:replacement", "urn:replacement:");
+    assertEquals(old, catalog.snapshotIdentity("DOID", "hashV1").orElseThrow());
+    assertEquals("urn:replacement", catalog.snapshotIdentity("DOID", "hashV2").orElseThrow().iri());
+    catalog.recordSnapshotIdentity("DOID", "hashV1", old);
+    assertThrows(SQLException.class, () -> catalog.recordSnapshotIdentity("DOID", "hashV1",
+        new CatalogStore.SnapshotIdentity("Wrong", "urn:wrong", null)));
+    assertEquals(old, catalog.snapshotIdentity("DOID", "hashV1").orElseThrow());
+    assertTrue(catalog.snapshotIdentity("DOID", "missing").isEmpty());
+    assertThrows(SQLException.class, () -> catalog.recordSnapshotIdentity("DOID", "missing", old));
+  }
+
+  @Test
+  public void preIdentityCatalogStillResolvesWithoutWritingAMigration(@TempDir Path directory) throws Exception {
+    Path file = directory.resolve("legacy.sqlite");
+    try (var writer = CatalogStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.upsertOntology(new OntologyInfo("DOID", "Human Disease Ontology", null, "OWL"));
+      writer.addSnapshot(doidSnapshot("hashV1", "2025-01-01"));
+    }
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+         var statement = connection.createStatement()) {
+      statement.executeUpdate("DROP TABLE snapshot_identity");
+    }
+    byte[] before = Files.readAllBytes(file);
+    try (var reader = CatalogStore.openForRead(file.toString())) {
+      assertEquals("Human Disease Ontology", reader.snapshotIdentity("DOID", "hashV1").orElseThrow().name());
+    }
+    assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(file)));
+  }
+
+  @Test
   public void tagFlipIsAtomicAndRepeatable() throws Exception {
     catalog.setTag("DOID", CatalogStore.TAG_LATEST, "hashV1");
     assertEquals("hashV1", catalog.resolveLatest("DOID").orElseThrow().versionId());

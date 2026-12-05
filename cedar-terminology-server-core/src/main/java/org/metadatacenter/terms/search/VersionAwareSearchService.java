@@ -348,6 +348,11 @@ public class VersionAwareSearchService {
     }
 
     CatalogStore.SnapshotInfo snapshot = info.get();
+    var identity = catalog.snapshotIdentity(acronym, snapshot.versionId());
+    if (identity.isPresent()) {
+      name = identity.get().name();
+      iri = identity.get().iri();
+    }
     // Only asked of a pinned version: without a pin the answer is the current extraction by
     // construction, and asking would be a query a search runs once an ontology.
     Boolean superseded = pinned == null || !provider.catalog().isSuperseded(snapshot.versionId(), acronym)
@@ -398,7 +403,9 @@ public class VersionAwareSearchService {
         continue;
       }
       String acronym = ontology.acronym() == null ? "" : ontology.acronym();
-      String name = ontology.name() == null ? "" : ontology.name();
+      String name = resolved.stream().filter(r -> r.acronym().equals(acronym))
+          .map(r -> r.block().sourceName()).filter(java.util.Objects::nonNull).findFirst()
+          .orElse(ontology.name() == null ? "" : ontology.name());
       boolean byAcronym = acronym.toLowerCase(Locale.ROOT).contains(needle);
       boolean byName = name.toLowerCase(Locale.ROOT).contains(needle);
       if (!byAcronym && !byName) {
