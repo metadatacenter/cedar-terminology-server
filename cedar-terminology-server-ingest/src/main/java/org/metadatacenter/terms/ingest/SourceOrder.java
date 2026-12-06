@@ -1,6 +1,7 @@
 package org.metadatacenter.terms.ingest;
 
 import org.obolibrary.obo2owl.OWLAPIObo2Owl;
+import java.nio.charset.StandardCharsets;
 import org.obolibrary.oboformat.model.Clause;
 import org.obolibrary.oboformat.model.Frame;
 import org.obolibrary.oboformat.model.OBODoc;
@@ -568,7 +569,7 @@ public final class SourceOrder {
       try {
         OBODoc obodoc = new OBOFormatParser().parse(new BufferedReader(documentSource.isReaderAvailable()
             ? documentSource.getReader()
-            : new InputStreamReader(documentSource.getInputStream())));
+            : new InputStreamReader(documentSource.getInputStream(), StandardCharsets.UTF_8)));
         new RecordingObo2Owl(ontology.getOWLOntologyManager(), into).convert(obodoc, ontology);
         parsed = true;
         return new OBODocumentFormat();
