@@ -272,18 +272,6 @@ public class CatalogStore implements AutoCloseable {
           )""");
       s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_snapshot_acronym ON snapshot(acronym, released_at)");
       s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_snapshot_version ON snapshot(version_id)");
-      // Explicitly retained identity when one addressing acronym has named different ontologies.
-      // Snapshot bytes and existing pins remain immutable; identity belongs to the selected version.
-      s.executeUpdate("""
-          CREATE TABLE IF NOT EXISTS snapshot_identity (
-            acronym TEXT NOT NULL,
-            version_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            iri TEXT,
-            raw_namespace TEXT,
-            PRIMARY KEY (acronym, version_id),
-            FOREIGN KEY (version_id, acronym) REFERENCES snapshot(version_id, acronym)
-          )""");
       s.executeUpdate("""
           CREATE TABLE IF NOT EXISTS version_tag (
             acronym    TEXT NOT NULL REFERENCES ontology_source(acronym),
@@ -680,6 +668,7 @@ public class CatalogStore implements AutoCloseable {
       throws SQLException {
     if (resolveVersion(acronym, versionId).isEmpty())
       throw new SQLException("Cannot identify an unknown snapshot: " + acronym + "@" + versionId);
+    createSnapshotIdentityTable();
     try (PreparedStatement p = connection().prepareStatement("""
         INSERT OR IGNORE INTO snapshot_identity(acronym,version_id,name,iri,raw_namespace)
         VALUES(?,?,?,?,?)""")) {
@@ -688,6 +677,29 @@ public class CatalogStore implements AutoCloseable {
     }
     if (!snapshotIdentity(acronym, versionId).filter(identity::equals).isPresent())
       throw new SQLException("Snapshot identity is already recorded differently: " + acronym + "@" + versionId);
+  }
+
+  /**
+   * Explicitly retained identity when one addressing acronym has named different ontologies.
+   * Snapshot bytes and existing pins remain immutable; identity belongs to the selected version.
+   * Only recording an identity creates the table. {@link #initSchema} leaves it out, because the
+   * server runs initSchema on a catalog it may hold on a read-only mount, and an older catalog
+   * without the table must still open there; {@link #snapshotIdentity} reads such a catalog as
+   * holding no recorded identity.
+   */
+  private void createSnapshotIdentityTable() throws SQLException {
+    try (Statement s = connection().createStatement()) {
+      s.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS snapshot_identity (
+            acronym TEXT NOT NULL,
+            version_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            iri TEXT,
+            raw_namespace TEXT,
+            PRIMARY KEY (acronym, version_id),
+            FOREIGN KEY (version_id, acronym) REFERENCES snapshot(version_id, acronym)
+          )""");
+    }
   }
 
   /** Resolve identity for an exact held version. Older read-only catalogs need no migration. */

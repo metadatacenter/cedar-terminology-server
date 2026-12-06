@@ -80,11 +80,46 @@ public class CatalogStoreTest {
     }
     try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
          var statement = connection.createStatement()) {
-      statement.executeUpdate("DROP TABLE snapshot_identity");
+      statement.executeUpdate("DROP TABLE IF EXISTS snapshot_identity");
     }
     byte[] before = Files.readAllBytes(file);
     try (var reader = CatalogStore.openForRead(file.toString())) {
       assertEquals("Human Disease Ontology", reader.snapshotIdentity("DOID", "hashV1").orElseThrow().name());
+    }
+    assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(file)));
+  }
+
+  @Test
+  public void schemaSetupWritesNothingToAPreIdentityCatalogOnAReadOnlyMount(@TempDir Path directory)
+      throws Exception {
+    Path store = directory.resolve("store");
+    Files.createDirectories(store);
+    Path file = store.resolve("catalog.sqlite");
+    try (var writer = CatalogStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.upsertOntology(new OntologyInfo("DOID", "Human Disease Ontology", null, "OWL"));
+      writer.addSnapshot(doidSnapshot("hashV1", "2025-01-01"));
+    }
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+         var statement = connection.createStatement()) {
+      // A catalog written before identities were recorded holds no identity table.
+      statement.executeUpdate("DROP TABLE IF EXISTS snapshot_identity");
+    }
+    byte[] before = Files.readAllBytes(file);
+    Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("r--r--r--"));
+    Files.setPosixFilePermissions(store, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+    try {
+      // The terminology server's startup: schema setup through a writing open, then a read-only open.
+      try (var schema = CatalogStore.openFile(file.toString())) {
+        schema.initSchema();
+      }
+      try (var reader = CatalogStore.openForRead(file.toString())) {
+        assertEquals(1, reader.listSnapshots("DOID").size());
+        assertEquals("Human Disease Ontology", reader.snapshotIdentity("DOID", "hashV1").orElseThrow().name());
+      }
+    } finally {
+      Files.setPosixFilePermissions(store, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+      Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
     }
     assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(file)));
   }
