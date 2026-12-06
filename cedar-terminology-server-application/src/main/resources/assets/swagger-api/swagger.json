@@ -5428,7 +5428,8 @@
             "type" : "string"
           },
           "created" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "creator" : {
             "type" : "string"
@@ -5440,7 +5441,8 @@
             }
           },
           "hasChildren" : {
-            "type" : "boolean"
+            "type" : "boolean",
+            "nullable" : true
           },
           "id" : {
             "type" : "string"
@@ -5461,7 +5463,8 @@
             }
           },
           "subclassOf" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "synonyms" : {
             "type" : "array",
@@ -5576,7 +5579,8 @@
             }
           },
           "hasChildren" : {
-            "type" : "boolean"
+            "type" : "boolean",
+            "nullable" : true
           },
           "id" : {
             "type" : "string"
@@ -5588,7 +5592,8 @@
             }
           },
           "ontology" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "prefLabel" : {
             "type" : "string"
@@ -6070,13 +6075,15 @@
             "type" : "string"
           },
           "definition" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "id" : {
             "type" : "string"
           },
           "matchType" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "matchedSynonyms" : {
             "type" : "array",
@@ -6085,7 +6092,8 @@
             }
           },
           "notation" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "prefLabel" : {
             "type" : "string"
@@ -6273,7 +6281,8 @@
             "type" : "boolean"
           },
           "ontology" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "prefLabel" : {
             "type" : "string"
@@ -6508,22 +6517,28 @@
             "type" : "array",
             "items" : {
               "type" : "string"
-            }
+            },
+            "nullable" : true
           },
           "creationDate" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "description" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "documentation" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "hasOntologyLanguage" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "homepage" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "numberOfClasses" : {
             "type" : "integer",
@@ -6533,13 +6548,16 @@
             "type" : "array",
             "items" : {
               "type" : "string"
-            }
+            },
+            "nullable" : true
           },
           "released" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "version" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           }
         }
       },

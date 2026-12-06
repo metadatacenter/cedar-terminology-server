@@ -2,6 +2,7 @@ package org.metadatacenter.terms.domainObjects;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
 
@@ -23,10 +24,13 @@ public class OntologyClass {
   private String ontology;
   private List<String> definitions;
   private List<String> synonyms;
+  @Schema(nullable = true)
   private String subclassOf;
   private List<Relation> relations;
   private boolean provisional;
+  @Schema(nullable = true)
   private String created;
+  @Schema(nullable = true)
   private Boolean hasChildren;
 
   // The default constructor is used by Jackson for deserialization

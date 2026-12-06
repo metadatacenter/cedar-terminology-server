@@ -4097,6 +4097,7 @@ components:
           type: string
         created:
           type: string
+          nullable: true
         creator:
           type: string
         definitions:
@@ -4105,6 +4106,7 @@ components:
             type: string
         hasChildren:
           type: boolean
+          nullable: true
         id:
           type: string
         ontology:
@@ -4119,6 +4121,7 @@ components:
             $ref: "#/components/schemas/Relation"
         subclassOf:
           type: string
+          nullable: true
         synonyms:
           type: array
           items:
@@ -4199,6 +4202,7 @@ components:
             type: string
         hasChildren:
           type: boolean
+          nullable: true
         id:
           type: string
         labels:
@@ -4207,6 +4211,7 @@ components:
             type: string
         ontology:
           type: string
+          nullable: true
         prefLabel:
           type: string
         type:
@@ -4550,16 +4555,19 @@ components:
           type: string
         definition:
           type: string
+          nullable: true
         id:
           type: string
         matchType:
           type: string
+          nullable: true
         matchedSynonyms:
           type: array
           items:
             type: string
         notation:
           type: string
+          nullable: true
         prefLabel:
           type: string
         source:
@@ -4686,6 +4694,7 @@ components:
           type: boolean
         ontology:
           type: string
+          nullable: true
         prefLabel:
           type: string
         type:
@@ -4848,16 +4857,22 @@ components:
           type: array
           items:
             type: string
+          nullable: true
         creationDate:
           type: string
+          nullable: true
         description:
           type: string
+          nullable: true
         documentation:
           type: string
+          nullable: true
         hasOntologyLanguage:
           type: string
+          nullable: true
         homepage:
           type: string
+          nullable: true
         numberOfClasses:
           type: integer
           format: int32
@@ -4865,10 +4880,13 @@ components:
           type: array
           items:
             type: string
+          nullable: true
         released:
           type: string
+          nullable: true
         version:
           type: string
+          nullable: true
     ValueSetHit:
       type: object
       properties:

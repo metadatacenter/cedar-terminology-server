@@ -982,6 +982,10 @@ public class TerminologyService implements ITerminologyService {
   public ValueSet findValueSetByValue(String id, String vsCollection, String apiKey) throws IOException {
     if (Util.isProvisionalClass(id)) {
       Value v = findProvisionalValue(id, apiKey);
+      if (v.getVsId() == null || v.getVsId().isBlank()) {
+        // A provisional value with no parent belongs to no value set.
+        throw new HTTPException(CedarResponseStatus.NOT_FOUND.getStatusCode());
+      }
       return findValueSet(v.getVsId(), vsCollection, apiKey);
     }
     List<BpClass> bpParents = bpService.getClassParents(id, vsCollection, apiKey);

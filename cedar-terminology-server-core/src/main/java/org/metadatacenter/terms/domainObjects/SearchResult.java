@@ -2,6 +2,7 @@ package org.metadatacenter.terms.domainObjects;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import io.swagger.v3.oas.annotations.media.Schema;
 //import com.wordnik.swagger.annotations.ApiModel;
 //import com.wordnik.swagger.annotations.ApiModelProperty;
 
@@ -17,9 +18,12 @@ public class SearchResult {
   private String ldType;
   private String type;
   private String prefLabel;
+  @Schema(nullable = true)
   private String notation;
+  @Schema(nullable = true)
   private String definition;
   private String source;
+  @Schema(nullable = true)
   private String matchType;
   private List<String> matchedSynonyms;
 

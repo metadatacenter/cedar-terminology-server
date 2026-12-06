@@ -41,7 +41,7 @@ public class BpClassDAO
   }
 
   public BpClass find(String id, String ontology, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "?include=prefLabel,hasChildren,created,synonym,definition,properties";
+    String url = BP_API_BASE + BP_ONTOLOGIES + Util.encodePathSegment(ontology) + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "?include=prefLabel,hasChildren,created,synonym,definition,properties";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -52,6 +52,9 @@ public class BpClassDAO
     // The class was successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
+      if (bpResult == null || !bpResult.isObject()) {
+        throw new HTTPException(Status.BAD_GATEWAY.getStatusCode());
+      }
       return TOLERANT_MAPPER.convertValue(bpResult, BpClass.class);
     } else {
       throw BioPortalFailure.relay(statusCode, url);

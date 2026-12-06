@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.domainObjects;
 
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 //import com.wordnik.swagger.annotations.ApiModel;
@@ -12,15 +13,24 @@ import java.util.List;
 @Schema(nullable = true)
 public class ValueSetCollectionDetails {
 
+  @Schema(nullable = true)
   private String description;
   private int numberOfClasses;
+  @ArraySchema(arraySchema = @Schema(nullable = true))
   private List<String> categories;
+  @Schema(nullable = true)
   private String hasOntologyLanguage;
+  @Schema(nullable = true)
   private String released;
+  @Schema(nullable = true)
   private String creationDate;
+  @Schema(nullable = true)
   private String homepage;
+  @ArraySchema(arraySchema = @Schema(nullable = true))
   private List<String> publication;
+  @Schema(nullable = true)
   private String documentation;
+  @Schema(nullable = true)
   private String version;
 
   public ValueSetCollectionDetails() {
