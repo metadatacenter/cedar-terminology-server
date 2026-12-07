@@ -11,5 +11,3 @@ server:
     port: 0
 logging:
   level: INFO
-  loggers:
-    org.metadatacenter: DEBUG
