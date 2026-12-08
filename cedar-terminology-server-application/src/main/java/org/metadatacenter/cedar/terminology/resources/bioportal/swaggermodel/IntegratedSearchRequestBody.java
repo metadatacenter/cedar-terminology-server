@@ -6,59 +6,45 @@ import org.metadatacenter.terms.paging.PageLimits;
 import java.util.List;
 
 /**
- * Documentation-only model for the request body of the integrated-search endpoint.
- *
- * <p>This thin bean exists purely to reproduce the {@code IntegratedSearchRequestBody} schema that
- * the hand-authored spec exposed. It mirrors that schema's structure: a required
- * {@code parameterObject} (which itself wraps the CEDAR value constraints and the user-supplied
- * input text) plus optional pagination fields.</p>
+ * Documentation-only model for the request body of the integrated-search endpoint:
+ * required {@code valueConstraints}, optional {@code inputText}, and optional {@code limit}/{@code offset}.
  */
 @Schema(name = "IntegratedSearchRequestBody", description = "Object that encapsulates the information needed to " +
     "run the integrated-search query.",
     additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
 public class IntegratedSearchRequestBody {
 
-  @Schema(description = "Object that encapsulates the value constraints and the input text used to run the " +
-      "search query.", requiredMode = Schema.RequiredMode.REQUIRED)
-  private ParameterObject parameterObject;
+  @Schema(description = "The value constraints field specification. Based on CEDAR's '_valueConstraints' " +
+      "field.", requiredMode = Schema.RequiredMode.REQUIRED)
+  private ValueConstraints valueConstraints;
 
-  @Schema(deprecated = true, description = "Withdrawn. Accepted only as 1, which is ignored; any other value is "
-      + "refused with 400. Send limit and offset instead.")
-  private Integer page;
-
-  @Schema(deprecated = true, description = "Withdrawn and ignored. Send limit instead.")
-  private Integer pageSize;
+  @Schema(description = "The user-supplied initial characters used to filter the conforming values.")
+  private String inputText;
 
   @Schema(description = "How many results to return, from 1 to " + PageLimits.MAX_LIMIT + ". Defaults to "
-      + PageLimits.DEFAULT_LIMIT + ". A larger limit is refused with 400.")
+      + PageLimits.DEFAULT_LIMIT + ". A larger limit is refused with 400.",
+      minimum = "1", maximum = "500", defaultValue = "100")
   private Integer limit;
 
   @Schema(description = "How many results to skip. Defaults to 0. The answer carries no paging links: ask for "
-      + "the next page by sending the next offset.")
+      + "the next page by sending the next offset.",
+      minimum = "0", defaultValue = "0")
   private Integer offset;
 
-  public ParameterObject getParameterObject() {
-    return parameterObject;
+  public ValueConstraints getValueConstraints() {
+    return valueConstraints;
   }
 
-  public void setParameterObject(ParameterObject parameterObject) {
-    this.parameterObject = parameterObject;
+  public void setValueConstraints(ValueConstraints valueConstraints) {
+    this.valueConstraints = valueConstraints;
   }
 
-  public Integer getPage() {
-    return page;
+  public String getInputText() {
+    return inputText;
   }
 
-  public void setPage(Integer page) {
-    this.page = page;
-  }
-
-  public Integer getPageSize() {
-    return pageSize;
-  }
-
-  public void setPageSize(Integer pageSize) {
-    this.pageSize = pageSize;
+  public void setInputText(String inputText) {
+    this.inputText = inputText;
   }
 
   public Integer getLimit() {
@@ -75,33 +61,6 @@ public class IntegratedSearchRequestBody {
 
   public void setOffset(Integer offset) {
     this.offset = offset;
-  }
-
-  @Schema(name = "IntegratedSearchParameterObject")
-  public static class ParameterObject {
-
-    @Schema(description = "The value constraints field specification. Based on CEDAR's '_valueConstraints' " +
-        "field.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private ValueConstraints valueConstraints;
-
-    @Schema(description = "The user-supplied initial characters used to filter the conforming values.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String inputText;
-
-    public ValueConstraints getValueConstraints() {
-      return valueConstraints;
-    }
-
-    public void setValueConstraints(ValueConstraints valueConstraints) {
-      this.valueConstraints = valueConstraints;
-    }
-
-    public String getInputText() {
-      return inputText;
-    }
-
-    public void setInputText(String inputText) {
-      this.inputText = inputText;
-    }
   }
 
   @Schema(name = "IntegratedSearchValueConstraints")

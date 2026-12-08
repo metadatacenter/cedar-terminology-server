@@ -214,11 +214,11 @@ public class TerminologyPagingResourceTest {
     String constraint = "{\"ontologies\":[{\"uri\":\"https://data.bioontology.org/ontologies/" + ONT
         + "\",\"acronym\":\"" + ONT + "\",\"name\":\"" + ONT + "\"}],\"branches\":[],\"valueSets\":[],"
         + "\"classes\":[]}";
-    JsonNode whole = post("/bioportal/integrated-search", "{\"parameterObject\":{\"valueConstraints\":" + constraint
-        + ",\"inputText\":\"child\"},\"limit\":100}");
+    JsonNode whole = post("/bioportal/integrated-search", "{\"valueConstraints\":" + constraint
+        + ",\"inputText\":\"child\",\"limit\":100}");
 
-    JsonNode page = post("/bioportal/integrated-search", "{\"parameterObject\":{\"valueConstraints\":" + constraint
-        + ",\"inputText\":\"child\"},\"limit\":4,\"offset\":9}");
+    JsonNode page = post("/bioportal/integrated-search", "{\"valueConstraints\":" + constraint
+        + ",\"inputText\":\"child\",\"limit\":4,\"offset\":9}");
 
     assertEquals(labels(whole).subList(9, 13), labels(page));
     assertEquals(9, page.get("currentOffset").asLong());
@@ -228,30 +228,26 @@ public class TerminologyPagingResourceTest {
   }
 
   @Test
-  public void integratedSearchServesThePublishedEditorsBodyAtTheDefaultLimit() throws Exception {
-    String body = "{\"parameterObject\":{\"valueConstraints\":" + localConstraint() + ",\"inputText\":\"child\"}";
+  public void integratedSearchDefaultsToLimitOneHundredAndRefusesLegacyBodyFields() throws Exception {
+    String body = "{\"valueConstraints\":" + localConstraint() + ",\"inputText\":\"child\"";
 
-    JsonNode legacy = post("/bioportal/integrated-search", body + ",\"page\":1,\"pageSize\":50}");
-    JsonNode sizeOnly = post("/bioportal/integrated-search", body + ",\"pageSize\":5}");
     JsonNode bare = post("/bioportal/integrated-search", body + "}");
 
-    assertEquals(100, legacy.get("request").get("limit").asInt(), "pageSize is ignored");
-    assertEquals(0, legacy.get("currentOffset").asLong());
-    assertEquals(CHILDREN, legacy.get("collection").size());
-    assertEquals(100, sizeOnly.get("request").get("limit").asInt(), "pageSize without page is page 1");
     assertEquals(100, bare.get("request").get("limit").asInt());
-    assertNoPageNumberFields(legacy);
+    assertEquals(0, bare.get("currentOffset").asLong());
+    assertEquals(CHILDREN, bare.get("collection").size());
+    assertNoPageNumberFields(bare);
+    assertEquals(400, postStatus("/bioportal/integrated-search", body + ",\"page\":1,\"pageSize\":50}"));
+    assertEquals(400, postStatus("/bioportal/integrated-search", body + ",\"pageSize\":5}"));
+    assertEquals(400, postStatus("/bioportal/integrated-search",
+        "{\"parameterObject\":{\"valueConstraints\":" + localConstraint() + ",\"inputText\":\"child\"}}"));
   }
 
   @Test
-  public void integratedSearchRefusesAnyOtherPageAndALimitAboveFiveHundred() throws Exception {
-    String body = "{\"parameterObject\":{\"valueConstraints\":" + localConstraint() + ",\"inputText\":\"child\"}";
+  public void integratedSearchRefusesAnyPageFieldAndALimitAboveFiveHundred() throws Exception {
+    String body = "{\"valueConstraints\":" + localConstraint() + ",\"inputText\":\"child\"";
 
-    HttpResponse<String> second = send(HttpRequest.newBuilder(uri("/bioportal/integrated-search"))
-        .header("Content-Type", "application/json")
-        .POST(HttpRequest.BodyPublishers.ofString(body + ",\"page\":2,\"pageSize\":50}")));
-    assertEquals(400, second.statusCode(), second.body());
-    assertTrue(second.body().contains("limit") && second.body().contains("offset"), second.body());
+    assertEquals(400, postStatus("/bioportal/integrated-search", body + ",\"page\":2,\"pageSize\":50}"));
     assertEquals(400, postStatus("/bioportal/integrated-search", body + ",\"page\":2,\"limit\":4}"));
     assertEquals(500, post("/bioportal/integrated-search", body + ",\"limit\":500}").get("request").get("limit")
         .asInt());
@@ -269,8 +265,8 @@ public class TerminologyPagingResourceTest {
     String ontology = "{\"uri\":\"https://data.bioontology.org/ontologies/" + ONT + "\",\"acronym\":\"" + ONT
         + "\",\"name\":\"" + ONT + "\"}";
     String plain = "{\"ontologies\":[" + ontology + "],\"branches\":[],\"valueSets\":[],\"classes\":[]}";
-    List<String> before = labels(post("/bioportal/integrated-search", "{\"parameterObject\":{\"valueConstraints\":"
-        + plain + ",\"inputText\":\"child\"},\"limit\":100}"));
+    List<String> before = labels(post("/bioportal/integrated-search", "{\"valueConstraints\":"
+        + plain + ",\"inputText\":\"child\",\"limit\":100}"));
     String first = before.get(0);
     String second = before.get(1);
     String firstIri = BASE + "c" + Integer.parseInt(first.substring(first.length() - 3));
@@ -282,8 +278,8 @@ public class TerminologyPagingResourceTest {
 
     List<String> walked = new ArrayList<>();
     for (int offset = 0; offset < CHILDREN; offset += 5) {
-      walked.addAll(labels(post("/bioportal/integrated-search", "{\"parameterObject\":{\"valueConstraints\":"
-          + arranged + ",\"inputText\":\"child\"},\"limit\":5,\"offset\":" + offset + "}")));
+      walked.addAll(labels(post("/bioportal/integrated-search", "{\"valueConstraints\":"
+          + arranged + ",\"inputText\":\"child\",\"limit\":5,\"offset\":" + offset + "}")));
     }
 
     assertEquals(CHILDREN - 1, walked.size(), "the deleted term is gone and nothing else is");
@@ -307,15 +303,11 @@ public class TerminologyPagingResourceTest {
   }
 
   @Test
-  public void theVersionedSearchIgnoresPageOneRefusesTheRestAndBoundsItsLimit() throws Exception {
+  public void theVersionedSearchRefusesPageNumberFieldsAndBoundsItsLimit() throws Exception {
     String body = "{\"query\":\"child\",\"types\":[\"class\"],\"sources\":[{\"sourceAcronym\":\"" + ONT + "\"}]";
 
-    JsonNode legacy = post("/search", body + ",\"page\":1,\"pageSize\":50}").get("results").get("class");
-
-    assertEquals(100, legacy.get("request").get("limit").asInt(), "pageSize is ignored");
-    assertEquals(0, legacy.get("currentOffset").asLong());
-    assertEquals(3, post("/search", body + ",\"page\":1,\"limit\":3}").get("results").get("class")
-        .get("request").get("limit").asInt());
+    assertEquals(400, postStatus("/search", body + ",\"page\":1,\"pageSize\":50}"));
+    assertEquals(400, postStatus("/search", body + ",\"page\":1,\"limit\":3}"));
     assertEquals(400, postStatus("/search", body + ",\"page\":2}"));
     assertEquals(500, post("/search", body + ",\"limit\":500}").get("results").get("class").get("request")
         .get("limit").asInt());

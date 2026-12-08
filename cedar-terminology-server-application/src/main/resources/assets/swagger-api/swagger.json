@@ -35,7 +35,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -43,7 +46,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -117,7 +122,7 @@
     },
     "/bioportal/integrated-retrieve" : {
       "post" : {
-        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. Branch maxDepth limits descendants before counting and paging; the root is excluded, and omitted or zero depth is unlimited. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. A body with a page other than 1 is refused with 400. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024.",
+        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. Branch maxDepth limits descendants before counting and paging; the root is excluded, and omitted or zero depth is unlimited. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024.",
         "operationId" : "cedarIntegratedRetrieve",
         "requestBody" : {
           "content" : {
@@ -161,6 +166,16 @@
             },
             "description" : "Not found"
           },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The request Content-Type is not application/json"
+          },
           "422" : {
             "content" : {
               "application/json" : {
@@ -191,7 +206,7 @@
     },
     "/bioportal/integrated-search" : {
       "post" : {
-        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. Moved terms looked up outside the matching results use their source constraint's release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. A body's page and pageSize are ignored when page is absent or 1, and a body with any other page is refused with 400. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send.",
+        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. Moved terms looked up outside the matching results use their source constraint's release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send.",
         "operationId" : "cedarIntegratedSearch",
         "parameters" : [ {
           "description" : "Optional BCP-47 language for result labels (e.g. fr). Honored for locally-served, single-source constraints; ignored for BioPortal-proxied ones.",
@@ -242,6 +257,16 @@
               }
             },
             "description" : "Not found"
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The request Content-Type is not application/json"
           },
           "422" : {
             "content" : {
@@ -447,7 +472,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -455,7 +483,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -545,7 +575,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -553,7 +586,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -833,7 +868,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -841,7 +879,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -939,7 +979,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -947,7 +990,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -2001,7 +2046,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -2009,7 +2057,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -2228,7 +2278,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -2236,7 +2289,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -2322,6 +2377,16 @@
               }
             },
             "description" : "Malformed identifier or value-constraint shape"
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Unsupported media type"
           }
         },
         "summary" : "Verify an exact term identifier against complete field value constraints"
@@ -2506,7 +2571,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -2514,7 +2582,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -2792,7 +2862,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -2800,7 +2873,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -2988,7 +3063,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
           "description" : "How many results to skip. Defaults to 0.",
@@ -2996,7 +3074,9 @@
           "name" : "offset",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 0,
+            "minimum" : 0
           }
         } ],
         "responses" : {
@@ -3599,7 +3679,7 @@
                 }
               }
             },
-            "description" : "sourceAcronym, propertyIri or kind is missing, or kind is unknown. The message names the problem."
+            "description" : "source_acronym, property_iri or kind is missing, or kind is unknown. The message names the problem."
           },
           "404" : {
             "content" : {
@@ -3680,7 +3760,8 @@
           "schema" : {
             "type" : "integer",
             "format" : "int32",
-            "default" : 0
+            "default" : 0,
+            "minimum" : 0
           }
         }, {
           "description" : "How many children to return, from 1 to 500. Defaults to 100. A larger limit is refused with 400.",
@@ -3688,7 +3769,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         } ],
         "responses" : {
@@ -3710,7 +3794,7 @@
                 }
               }
             },
-            "description" : "sourceAcronym, propertyIri or kind is missing, kind is unknown, limit is outside 1 to 500, offset is negative, or the request carries page, pageSize or page_size. The message names the problem. A limit or offset that is not a 32-bit integer is refused with a message that identifies the parameter and says what form it takes."
+            "description" : "source_acronym, property_iri or kind is missing, kind is unknown, limit is outside 1 to 500, offset is negative, or the request carries page, pageSize or page_size. The message names the problem. A limit or offset that is not a 32-bit integer is refused with a message that identifies the parameter and says what form it takes."
           },
           "404" : {
             "content" : {
@@ -3785,7 +3869,8 @@
           "schema" : {
             "type" : "integer",
             "format" : "int32",
-            "default" : 0
+            "default" : 0,
+            "minimum" : 0
           }
         }, {
           "description" : "How many roots to return, from 1 to 500. Defaults to 100. A larger limit is refused with 400.",
@@ -3793,7 +3878,10 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         } ],
         "responses" : {
@@ -3815,7 +3903,7 @@
                 }
               }
             },
-            "description" : "sourceAcronym or kind is missing, kind is unknown, limit is outside 1 to 500, offset is negative, or the request carries page, pageSize or page_size. The message names the problem. A limit or offset that is not a 32-bit integer is refused with a message that identifies the parameter and says what form it takes."
+            "description" : "source_acronym or kind is missing, kind is unknown, limit is outside 1 to 500, offset is negative, or the request carries page, pageSize or page_size. The message names the problem. A limit or offset that is not a 32-bit integer is refused with a message that identifies the parameter and says what form it takes."
           },
           "404" : {
             "content" : {
@@ -3893,7 +3981,7 @@
                 }
               }
             },
-            "description" : "The body is missing or is not JSON (malformedJsonRequestBody), or the search is refused: the query is empty, longer than 500 characters or holds no letter or number, a kind is unknown, the limit or offset is out of range, the body sends a page other than 1, more than 20 sources are named, or a source names no sourceAcronym. The message names the problem."
+            "description" : "The body is missing or is not JSON (malformedJsonRequestBody), or the search is refused: the query is empty, longer than 500 characters or holds no letter or number, a kind is unknown, the limit or offset is out of range, more than 20 sources are named, or a source names no sourceAcronym. The message names the problem."
           },
           "404" : {
             "content" : {
@@ -3981,7 +4069,7 @@
                 }
               }
             },
-            "description" : "No sourceAcronym is given, or the ontology is not served locally"
+            "description" : "No source_acronym is given, or the ontology is not served locally"
           },
           "406" : {
             "content" : {
@@ -4060,6 +4148,16 @@
               }
             },
             "description" : "Source, resource or exact version unavailable"
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Unsupported media type"
           }
         },
         "summary" : "Resolve public links for a CEDAR constraint reference"
@@ -4086,7 +4184,7 @@
     },
     "/search" : {
       "post" : {
-        "description" : "Search the local terminology store at a named version or the current one, across the constraint types a controlled-term field can carry: ontology, branch, class and valueSet. Returns per-type counts and each type's first page, and describes every source it searched — the version that answered, and whether a constraint on it can be pinned. Each type's block is paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, and carries totalCount, countCapped, request and currentOffset. A POST has no URL to link to, so a block carries no paging links: ask for the next page by sending the next offset. A body with a page other than 1 is refused with 400. Snapshot branch searches retain at most 1,000 matching branches per named source; leaves do not consume that budget. Their countCapped is true only when at least one source has additional matching branches beyond that window. An empty or omitted query browses explicitly named sources through their snapshots, including indexed current sources. Empty corpus-wide searches are refused.",
+        "description" : "Search the local terminology store at a named version or the current one, across the constraint types a controlled-term field can carry: ontology, branch, class and valueSet. Returns per-type counts and each type's first page, and describes every source it searched — the version that answered, and whether a constraint on it can be pinned. Each type's block is paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, and carries totalCount, countCapped, request and currentOffset. A POST has no URL to link to, so a block carries no paging links: ask for the next page by sending the next offset. Snapshot branch searches retain at most 1,000 matching branches per named source; leaves do not consume that budget. Their countCapped is true only when at least one source has additional matching branches beyond that window. An empty or omitted query browses explicitly named sources through their snapshots, including indexed current sources. Empty corpus-wide searches are refused.",
         "operationId" : "versionAwareSearch",
         "requestBody" : {
           "content" : {
@@ -4120,6 +4218,16 @@
             },
             "description" : "A request the server will not answer"
           },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The request Content-Type is not application/json"
+          },
           "503" : {
             "content" : {
               "application/json" : {
@@ -4137,7 +4245,7 @@
     },
     "/search/hierarchy" : {
       "get" : {
-        "description" : "The chain of ancestors above a term, root first, and what hangs directly below it. A search result names a term; whether it is the right term is a question about its neighbourhood, and two concepts with one label are told apart by nothing else. Always answered from one release's snapshot, because a hierarchy belongs to a release and a term's parent can move between two of them. With versionId, the release is that one. Without it, the release is the one an unpinned search of the source reads. Children are alphabetical and paged by limit and offset; the answer carries totalCount, request, currentOffset and paging, which holds links to the first, previous, next and last pages of children. With type=valueSet, the term is a value set and the children are its values. The source must be a value-set collection, and a release holds the value set only where values hang below it.",
+        "description" : "The chain of ancestors above a term, root first, and what hangs directly below it. A search result names a term; whether it is the right term is a question about its neighbourhood, and two concepts with one label are told apart by nothing else. Always answered from one release's snapshot, because a hierarchy belongs to a release and a term's parent can move between two of them. With version_id, the release is that one. Without it, the release is the one an unpinned search of the source reads. Children are alphabetical and paged by limit and offset; the answer carries totalCount, request, currentOffset and paging, which holds links to the first, previous, next and last pages of children. With kind=valueSet, the term is a value set and the children are its values. The source must be a value-set collection, and a release holds the value set only where values hang below it.",
         "operationId" : "versionAwareSearchHierarchy",
         "parameters" : [ {
           "in" : "query",
@@ -4164,7 +4272,8 @@
           "schema" : {
             "type" : "integer",
             "format" : "int32",
-            "default" : 0
+            "default" : 0,
+            "minimum" : 0
           }
         }, {
           "description" : "How many children to return, from 1 to 500. Defaults to 100. A larger limit is refused with 400.",
@@ -4172,14 +4281,18 @@
           "name" : "limit",
           "schema" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 500,
+            "minimum" : 1
           }
         }, {
-          "description" : "The constraint type the term is asked about: class, branch or valueSet. Defaults to a class or branch, which read the same tree.",
+          "description" : "The constraint kind the term is asked about: class, branch or valueSet. Defaults to a class or branch, which read the same tree.",
           "in" : "query",
-          "name" : "type",
+          "name" : "kind",
           "schema" : {
-            "type" : "string"
+            "type" : "string",
+            "enum" : [ "class", "branch", "valueSet" ]
           }
         } ],
         "responses" : {
@@ -4201,7 +4314,7 @@
                 }
               }
             },
-            "description" : "A request naming no term, or a type other than class, branch or valueSet"
+            "description" : "A request naming no term, or a kind other than class, branch or valueSet"
           },
           "404" : {
             "content" : {
@@ -4740,10 +4853,6 @@
             "type" : "integer",
             "format" : "int64"
           },
-          "offset" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
           "paging" : {
             "type" : "object",
             "additionalProperties" : {
@@ -4765,10 +4874,6 @@
       "HierarchyResponse" : {
         "type" : "object",
         "properties" : {
-          "childCount" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
           "children" : {
             "type" : "array",
             "items" : {
@@ -4788,10 +4893,6 @@
           },
           "links" : {
             "$ref" : "#/components/schemas/ConstraintLinks"
-          },
-          "offset" : {
-            "type" : "integer",
-            "format" : "int32"
           },
           "paging" : {
             "type" : "object",
@@ -4825,7 +4926,7 @@
           },
           "totalCount" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int64"
           }
         }
       },
@@ -4851,14 +4952,6 @@
             "format" : "int32"
           },
           "offset" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "page" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "pageSize" : {
             "type" : "integer",
             "format" : "int32"
           },
@@ -4960,31 +5053,20 @@
         "additionalProperties" : false,
         "description" : "Object that encapsulates the information needed to run the integrated-retrieve query.",
         "properties" : {
-          "inputText" : {
-            "type" : "string",
-            "description" : "The user-supplied initial characters used to filter the conforming values."
-          },
           "limit" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "How many results to return, from 1 to 500. Defaults to 100. A larger limit is refused with 400."
+            "default" : 100,
+            "description" : "How many results to return, from 1 to 500. Defaults to 100. A larger limit is refused with 400.",
+            "maximum" : 500,
+            "minimum" : 1
           },
           "offset" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "How many results to skip. Defaults to 0. The answer carries no paging links: ask for the next page by sending the next offset."
-          },
-          "page" : {
-            "type" : "integer",
-            "format" : "int32",
-            "deprecated" : true,
-            "description" : "Withdrawn. Accepted only as 1, which is ignored; any other value is refused with 400. Send limit and offset instead."
-          },
-          "pageSize" : {
-            "type" : "integer",
-            "format" : "int32",
-            "deprecated" : true,
-            "description" : "Withdrawn and ignored. Send limit instead."
+            "default" : 0,
+            "description" : "How many results to skip. Defaults to 0. The answer carries no paging links: ask for the next page by sending the next offset.",
+            "minimum" : 0
           },
           "valueConstraints" : {
             "$ref" : "#/components/schemas/IntegratedRetrieveValueConstraints"
@@ -5103,6 +5185,9 @@
       "IntegratedSearchBody" : {
         "type" : "object",
         "properties" : {
+          "inputText" : {
+            "type" : "string"
+          },
           "limit" : {
             "type" : "integer",
             "format" : "int32"
@@ -5111,19 +5196,11 @@
             "type" : "integer",
             "format" : "int32"
           },
-          "page" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "pageSize" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "parameterObject" : {
-            "$ref" : "#/components/schemas/ParameterObject"
+          "valueConstraints" : {
+            "$ref" : "#/components/schemas/ValueConstraints"
           }
         },
-        "required" : [ "parameterObject" ]
+        "required" : [ "valueConstraints" ]
       },
       "IntegratedSearchConstraintAction" : {
         "type" : "object",
@@ -5212,52 +5289,35 @@
         },
         "required" : [ "uri", "vsCollection" ]
       },
-      "IntegratedSearchParameterObject" : {
-        "type" : "object",
-        "description" : "Object that encapsulates the value constraints and the input text used to run the search query.",
-        "properties" : {
-          "inputText" : {
-            "type" : "string",
-            "description" : "The user-supplied initial characters used to filter the conforming values."
-          },
-          "valueConstraints" : {
-            "$ref" : "#/components/schemas/IntegratedSearchValueConstraints"
-          }
-        },
-        "required" : [ "inputText", "valueConstraints" ]
-      },
       "IntegratedSearchRequestBody" : {
         "type" : "object",
         "additionalProperties" : false,
         "description" : "Object that encapsulates the information needed to run the integrated-search query.",
         "properties" : {
+          "inputText" : {
+            "type" : "string",
+            "description" : "The user-supplied initial characters used to filter the conforming values."
+          },
           "limit" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "How many results to return, from 1 to 500. Defaults to 100. A larger limit is refused with 400."
+            "default" : 100,
+            "description" : "How many results to return, from 1 to 500. Defaults to 100. A larger limit is refused with 400.",
+            "maximum" : 500,
+            "minimum" : 1
           },
           "offset" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "How many results to skip. Defaults to 0. The answer carries no paging links: ask for the next page by sending the next offset."
+            "default" : 0,
+            "description" : "How many results to skip. Defaults to 0. The answer carries no paging links: ask for the next page by sending the next offset.",
+            "minimum" : 0
           },
-          "page" : {
-            "type" : "integer",
-            "format" : "int32",
-            "deprecated" : true,
-            "description" : "Withdrawn. Accepted only as 1, which is ignored; any other value is refused with 400. Send limit and offset instead."
-          },
-          "pageSize" : {
-            "type" : "integer",
-            "format" : "int32",
-            "deprecated" : true,
-            "description" : "Withdrawn and ignored. Send limit instead."
-          },
-          "parameterObject" : {
-            "$ref" : "#/components/schemas/IntegratedSearchParameterObject"
+          "valueConstraints" : {
+            "$ref" : "#/components/schemas/IntegratedSearchValueConstraints"
           }
         },
-        "required" : [ "parameterObject" ]
+        "required" : [ "valueConstraints" ]
       },
       "IntegratedSearchResult" : {
         "type" : "object",
@@ -5798,18 +5858,6 @@
           }
         }
       },
-      "ParameterObject" : {
-        "type" : "object",
-        "properties" : {
-          "inputText" : {
-            "type" : "string"
-          },
-          "valueConstraints" : {
-            "$ref" : "#/components/schemas/ValueConstraints"
-          }
-        },
-        "required" : [ "valueConstraints" ]
-      },
       "Property" : {
         "type" : "object",
         "properties" : {
@@ -5887,24 +5935,17 @@
           "limit" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "How many properties to return, from 1 to 500. Defaults to 100; a larger limit is refused with 400."
+            "default" : 100,
+            "description" : "How many properties to return, from 1 to 500. Defaults to 100; a larger limit is refused with 400.",
+            "maximum" : 500,
+            "minimum" : 1
           },
           "offset" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "How many properties to skip. Defaults to 0. A page must end within the first 20,000 properties. The response carries no paging links: ask for the next page by sending the offset."
-          },
-          "page" : {
-            "type" : "integer",
-            "format" : "int32",
-            "deprecated" : true,
-            "description" : "Withdrawn. Accepted only as 1, which is ignored; any other value is refused with 400. Send limit and offset instead."
-          },
-          "pageSize" : {
-            "type" : "integer",
-            "format" : "int32",
-            "deprecated" : true,
-            "description" : "Withdrawn and ignored. Send limit instead."
+            "default" : 0,
+            "description" : "How many properties to skip. Defaults to 0. A page must end within the first 20,000 properties. The response carries no paging links: ask for the next page by sending the offset.",
+            "minimum" : 0
           },
           "query" : {
             "type" : "string"
@@ -5967,10 +6008,6 @@
               "$ref" : "#/components/schemas/Summary"
             }
           },
-          "offset" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
           "paging" : {
             "type" : "object",
             "additionalProperties" : {
@@ -6005,27 +6042,20 @@
           "limit" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "How many results a block returns, from 1 to 500. Defaults to 100; a larger limit is refused with 400."
+            "default" : 100,
+            "description" : "How many results a block returns, from 1 to 500. Defaults to 100; a larger limit is refused with 400.",
+            "maximum" : 500,
+            "minimum" : 1
           },
           "offset" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "How many results a block skips. Defaults to 0. The response carries no paging links: ask for the next page by sending the offset."
+            "default" : 0,
+            "description" : "How many results a block skips. Defaults to 0. The response carries no paging links: ask for the next page by sending the offset.",
+            "minimum" : 0
           },
           "ontologyOrder" : {
             "type" : "string"
-          },
-          "page" : {
-            "type" : "integer",
-            "format" : "int32",
-            "deprecated" : true,
-            "description" : "Withdrawn. Accepted only as 1, which is ignored; any other value is refused with 400. Send limit and offset instead."
-          },
-          "pageSize" : {
-            "type" : "integer",
-            "format" : "int32",
-            "deprecated" : true,
-            "description" : "Withdrawn and ignored. Send limit instead."
           },
           "query" : {
             "type" : "string",
@@ -6320,7 +6350,7 @@
           },
           "totalCount" : {
             "type" : "integer",
-            "format" : "int32"
+            "format" : "int64"
           }
         }
       },

@@ -98,9 +98,9 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
   public Response findValueSetsByVsCollection(
       @Parameter(description = "Value set collection. Example: CEDARVS.", required = true)
       @PathParam(PP_VS_COLLECTION) String vsCollection,
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);

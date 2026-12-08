@@ -786,8 +786,8 @@ public class VersionAwareSearchService {
     List<TermRef> path = path(store, termIri);
     return new HierarchyLookup.Found(new HierarchyResponse(resolved.block().sourceSystem(), acronym,
         resolved.block(), path, termIri, label.orElse(null), children.isEmpty() ? null : children,
-        store.childCount(termIri), from, store.descendantCount(termIri),
-        SnapshotStore.servedDefinition(store.definitions(termIri)), null, null, null, null)
+        store.descendantCount(termIri),
+        SnapshotStore.servedDefinition(store.definitions(termIri)), null, (long) store.childCount(termIri), (long) from, null)
         .withLinks(descriptions.describe(reference(resolved.block(),
             valueSet ? SearchRequest.TYPE_VALUE_SET : "branch", termIri)).links()).paged(limit, null));
   }
@@ -1038,9 +1038,6 @@ public class VersionAwareSearchService {
    * {@code pageSize}; any other page is refused, as a limit out of range is.
    */
   private static int[] pagingOf(SearchRequest request) {
-    if (!OffsetPaging.isFirstOrAbsent(request.page())) {
-      throw new BadSearchRequestException(PageLimits.PAGE_NUMBERS_WITHDRAWN);
-    }
     int limit = request.limit() == null ? PageLimits.DEFAULT_LIMIT : request.limit();
     if (limit < 1 || limit > PageLimits.MAX_LIMIT) {
       throw new BadSearchRequestException("limit must be between 1 and " + PageLimits.MAX_LIMIT + ".");

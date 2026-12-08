@@ -117,7 +117,7 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
    */
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record TypeResults(
-      int totalCount,
+      long totalCount,
       boolean countCapped,
       Integer distinctLabelCount,
       Boolean distinctLabelCountCapped,
@@ -135,14 +135,14 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
       long currentOffset) {
 
     /** A block for the page at {@code offset} with {@code limit}. */
-    public static TypeResults at(int totalCount, boolean countCapped, Integer distinctLabelCount,
+    public static TypeResults at(long totalCount, boolean countCapped, Integer distinctLabelCount,
                                  Boolean distinctLabelCountCapped, int offset, int limit,
                                  List<? extends Hit> collection) {
       return new TypeResults(totalCount, countCapped, distinctLabelCount, distinctLabelCountCapped,
           collection, new PagedListResponse.PageRequest(limit, offset), offset);
     }
 
-    public static TypeResults at(int totalCount, boolean countCapped, int offset, int limit,
+    public static TypeResults at(long totalCount, boolean countCapped, int offset, int limit,
                                  List<? extends Hit> collection) {
       return at(totalCount, countCapped, null, null, offset, limit, collection);
     }

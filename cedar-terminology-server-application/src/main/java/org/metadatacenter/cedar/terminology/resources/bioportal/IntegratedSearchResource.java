@@ -71,8 +71,7 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
           "that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, " +
           "with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to " +
           PageLimits.MAX_LIMIT + ", default " + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400) and " +
-          "offset, sent in the body. A body's page and pageSize are ignored when page is absent or 1, and a body " +
-          "with any other page is refused with 400. <br /> <br />A credential is optional. The route serves " +
+          "offset, sent in the body. <br /> <br />A credential is optional. The route serves " +
           "anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted " +
           "outside CEDAR, and holds no CEDAR credential to send.", tags = {"Classes", "Value sets", "Values"})
   @RequestBody(description = "Object that encapsulates the information needed to run the " +
@@ -82,34 +81,28 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
       @ApiResponse(responseCode = "200", description = "One page of results" + PAGED_POST_ENVELOPE, content = @Content(schema = @Schema(implementation = IntegratedSearchResults.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
+      @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "The request Content-Type is not application/json"),
       @ApiResponse(responseCode = "422", description = "A constraint pins a vocabulary version that cannot be served", content = @Content(schema = @Schema(implementation = CedarError.class))),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
-  // swagger-core gives every method the class's api_key requirement. An entry with a blank name adds
-  // the empty alternative beside it, which is how OpenAPI says that a credential is optional.
-  @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
   @AnonymousAccess
+  @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
   public Response cedarIntegratedSearch(@Valid IntegratedSearchBody body,
       @Parameter(description = "Optional BCP-47 language for result labels (e.g. fr). Honored for "
           + "locally-served, single-source constraints; ignored for BioPortal-proxied ones.")
       @QueryParam(QP_LANG) String lang) throws CedarException {
 
-    // Anonymous by decision, not by omission. Third-party deployments of the embeddable editor reach
-    // this route without a CEDAR session. The price is that the BioPortal lookups it performs run on
-    // the API key this server holds, so an anonymous caller spends CEDAR's BioPortal quota. Nothing
-    // here bounds that. The anonymous context reads no credential, so an invalid one is ignored, as
-    // it was before the route built a context.
     buildAnonymousRequestContext();
 
     try {
-      OffsetPaging.Request paging = OffsetPaging.resolveBody(body.getPage(), body.getLimit(), body.getOffset());
+      OffsetPaging.Request paging = OffsetPaging.resolve(body.getLimit(), body.getOffset());
       String inputText = extractInputText(body);
       Optional<String> q = inputText != null? Optional.of(inputText) : Optional.empty();
 
       // A POST has no URL to link to, so the envelope carries no links: the next page is asked for by
       // sending the offset.
       PagedResults<?> results = OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.integratedSearch(q, body.getParameterObject().getValueConstraints(),
+          terminologyService.integratedSearch(q, body.getValueConstraints(),
               p, s, apiKey, lang)).envelope(paging.limit(), paging.offset(), null);
 
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(results)).build();
@@ -138,7 +131,7 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
 
 
   public String extractInputText(IntegratedSearchBody body) {
-    String inputText = body.getParameterObject().getInputText();
+    String inputText = body.getInputText();
     if (inputText != null && inputText.trim().length() > 0) {
       return inputText;
     } else {

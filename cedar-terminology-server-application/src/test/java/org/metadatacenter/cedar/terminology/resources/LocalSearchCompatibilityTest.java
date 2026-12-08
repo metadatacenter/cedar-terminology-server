@@ -108,9 +108,8 @@ class LocalSearchCompatibilityTest {
         assertEquals("4\"-O-methyl", result.path("prefLabel").asText());
       }
       var body = JSON.createObjectNode();
-      var parameters = body.putObject("parameterObject");
-      parameters.put("inputText", query);
-      var constraints = parameters.putObject("valueConstraints");
+      body.put("inputText", query);
+      var constraints = body.putObject("valueConstraints");
       for (String part : List.of("ontologies", "branches", "classes", "valueSets")) constraints.putArray(part);
       constraints.withArray("ontologies").addObject().put("acronym", FakeBioPortal.SUMMARY_ONLY);
       body.put("limit", 10).put("offset", 0);

@@ -149,10 +149,10 @@ public class BioPortalAnswerMatrixTest {
       Map.entry("GET /bioportal/vs-collections/{vs_collection}/values/{id}/all-values",
           COLLECTION + "/values/" + CLASS + "/all-values"),
       Map.entry("GET /bioportal/vs-collections/{vs_collection}/values/{id}/tree", COLLECTION + "/values/" + CLASS + "/tree"),
-      Map.entry("POST /bioportal/integrated-search", "/bioportal/integrated-search {\"parameterObject\":{\"inputText\":"
-          + "\"cancer\",\"valueConstraints\":" + CONSTRAINTS + "},\"page\":1,\"pageSize\":50}"),
+      Map.entry("POST /bioportal/integrated-search", "/bioportal/integrated-search {\"inputText\":"
+          + "\"cancer\",\"valueConstraints\":" + CONSTRAINTS + ",\"limit\":50}"),
       Map.entry("POST /bioportal/integrated-retrieve",
-          "/bioportal/integrated-retrieve {\"valueConstraints\":" + CONSTRAINTS + ",\"page\":1,\"pageSize\":50}"));
+          "/bioportal/integrated-retrieve {\"valueConstraints\":" + CONSTRAINTS + ",\"limit\":50}"));
 
   /** The routes under {@code /bioportal} that read the local catalog alone and never ask BioPortal. */
   private static final Set<String> LOCAL_ROUTES = Set.of(

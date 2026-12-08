@@ -311,11 +311,9 @@ public class EquivalenceTest {
     valueConstraints.set("branches", MAPPER.createArrayNode());
     valueConstraints.set("valueSets", MAPPER.createArrayNode());
     valueConstraints.set("classes", enumerated);
-    ObjectNode parameterObject = MAPPER.createObjectNode();
-    parameterObject.set("valueConstraints", valueConstraints);
-    parameterObject.put("inputText", "");
     ObjectNode body = MAPPER.createObjectNode();
-    body.set("parameterObject", parameterObject);
+    body.set("valueConstraints", valueConstraints);
+    body.put("inputText", "");
     body.put("limit", 50);
 
     Response r = clientBuilder.build().target(URI.create(baseBp + "/integrated-search")).request()
@@ -352,14 +350,12 @@ public class EquivalenceTest {
     valueConstraints.set("branches", MAPPER.createArrayNode());
     valueConstraints.set("valueSets", MAPPER.createArrayNode());
     valueConstraints.set("classes", MAPPER.createArrayNode());
-    ObjectNode parameterObject = MAPPER.createObjectNode();
-    parameterObject.set("valueConstraints", valueConstraints);
-    parameterObject.put("inputText", "assay");
     // Read every page, a page holding at most PageLimits.MAX_LIMIT results.
     Set<String> local = new java.util.HashSet<>();
     for (Integer offset = 0; offset != null; ) {
       ObjectNode body = MAPPER.createObjectNode();
-      body.set("parameterObject", parameterObject);
+      body.set("valueConstraints", valueConstraints);
+      body.put("inputText", "assay");
       body.put("offset", offset);
       body.put("limit", PageLimits.MAX_LIMIT);
       Response r = clientBuilder.build().target(URI.create(baseBp + "/integrated-search")).request()
@@ -405,11 +401,9 @@ public class EquivalenceTest {
   }
 
   private PagedResults<SearchResult> integratedSearch(ObjectNode valueConstraints, String inputText, int limit) {
-    ObjectNode parameterObject = MAPPER.createObjectNode();
-    parameterObject.set("valueConstraints", valueConstraints);
-    parameterObject.put("inputText", inputText);
     ObjectNode body = MAPPER.createObjectNode();
-    body.set("parameterObject", parameterObject);
+    body.set("valueConstraints", valueConstraints);
+    body.put("inputText", inputText);
     body.put("limit", limit);
     Response r = clientBuilder.build().target(URI.create(baseBp + "/integrated-search")).request()
         .post(Entity.json(body));

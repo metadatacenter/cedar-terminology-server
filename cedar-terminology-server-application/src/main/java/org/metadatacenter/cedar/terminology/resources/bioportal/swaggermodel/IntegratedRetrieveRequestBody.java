@@ -20,22 +20,14 @@ public class IntegratedRetrieveRequestBody {
   @Schema(description = "The value constraints field specification. Based on CEDAR's '_valueConstraints' field.", requiredMode = Schema.RequiredMode.REQUIRED)
   private ValueConstraints valueConstraints;
 
-  @Schema(description = "The user-supplied initial characters used to filter the conforming values.")
-  private String inputText;
-
-  @Schema(deprecated = true, description = "Withdrawn. Accepted only as 1, which is ignored; any other value is "
-      + "refused with 400. Send limit and offset instead.")
-  private Integer page;
-
-  @Schema(deprecated = true, description = "Withdrawn and ignored. Send limit instead.")
-  private Integer pageSize;
-
   @Schema(description = "How many results to return, from 1 to " + PageLimits.MAX_LIMIT + ". Defaults to "
-      + PageLimits.DEFAULT_LIMIT + ". A larger limit is refused with 400.")
+      + PageLimits.DEFAULT_LIMIT + ". A larger limit is refused with 400.",
+      minimum = "1", maximum = "500", defaultValue = "100")
   private Integer limit;
 
   @Schema(description = "How many results to skip. Defaults to 0. The answer carries no paging links: ask for "
-      + "the next page by sending the next offset.")
+      + "the next page by sending the next offset.",
+      minimum = "0", defaultValue = "0")
   private Integer offset;
 
   public ValueConstraints getValueConstraints() {
@@ -44,30 +36,6 @@ public class IntegratedRetrieveRequestBody {
 
   public void setValueConstraints(ValueConstraints valueConstraints) {
     this.valueConstraints = valueConstraints;
-  }
-
-  public String getInputText() {
-    return inputText;
-  }
-
-  public void setInputText(String inputText) {
-    this.inputText = inputText;
-  }
-
-  public Integer getPage() {
-    return page;
-  }
-
-  public void setPage(Integer page) {
-    this.page = page;
-  }
-
-  public Integer getPageSize() {
-    return pageSize;
-  }
-
-  public void setPageSize(Integer pageSize) {
-    this.pageSize = pageSize;
   }
 
   public Integer getLimit() {

@@ -164,7 +164,7 @@ public class AnonymousBioPortalRoutesTest {
     }
     if (method.equals("POST")) {
       String body = path.endsWith("integrated-search")
-          ? "{\"parameterObject\":{\"valueConstraints\":" + CONSTRAINTS + ",\"inputText\":\"cancer\"},\"limit\":10}"
+          ? "{\"valueConstraints\":" + CONSTRAINTS + ",\"inputText\":\"cancer\",\"limit\":10}"
           : "{\"valueConstraints\":" + CONSTRAINTS + ",\"limit\":10}";
       request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
     } else {

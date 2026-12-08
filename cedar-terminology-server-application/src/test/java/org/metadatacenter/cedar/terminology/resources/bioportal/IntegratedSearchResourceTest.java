@@ -54,18 +54,16 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
   }
 
   @Test
-  public void searchEmptyParamObject() {
+  public void searchLegacyParamObjectRejected() {
     ObjectNode requestBody = mapper.createObjectNode();
     requestBody.set(BP_INTEGRATED_SEARCH_PARAMS_FIELD, mapper.createObjectNode());
-    Assertions.assertEquals(STATUS_CODE_UNPROCESSABLE_ENTITY, statusOfPost(baseUrlBpIntegratedSearch, requestBody));
+    Assertions.assertEquals(BAD_REQUEST, statusOfPost(baseUrlBpIntegratedSearch, requestBody));
   }
 
   @Test
   public void searchEmptyConstraints() {
     ObjectNode requestBody = mapper.createObjectNode();
-    ObjectNode parameterObject = mapper.createObjectNode();
-    parameterObject.set(BP_INTEGRATED_SEARCH_PARAM_VALUE_CONSTRAINTS, mapper.createObjectNode());
-    requestBody.set(BP_INTEGRATED_SEARCH_PARAMS_FIELD, parameterObject);
+    requestBody.set(BP_INTEGRATED_SEARCH_PARAM_VALUE_CONSTRAINTS, mapper.createObjectNode());
     Assertions.assertEquals(STATUS_CODE_UNPROCESSABLE_ENTITY, statusOfPost(baseUrlBpIntegratedSearch, requestBody));
   }
 
@@ -345,15 +343,12 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     valueConstraints.set(VALUE_CONSTRAINTS_BRANCHES, branches);
     valueConstraints.set(VALUE_CONSTRAINTS_VALUE_SETS, valueSets);
     valueConstraints.set(VALUE_CONSTRAINTS_CLASSES, classes);
-    // parameterObject object
-    ObjectNode parameterObject = mapper.createObjectNode();
-    parameterObject.set(BP_INTEGRATED_SEARCH_PARAM_VALUE_CONSTRAINTS, valueConstraints);
-    if (inputText != null) {
-      parameterObject.put(BP_INTEGRATED_SEARCH_PARAM_INPUT_TEXT, inputText);
-    }
     // Request body
     ObjectNode requestBody = mapper.createObjectNode();
-    requestBody.set(BP_INTEGRATED_SEARCH_PARAMS_FIELD, parameterObject);
+    requestBody.set(BP_INTEGRATED_SEARCH_PARAM_VALUE_CONSTRAINTS, valueConstraints);
+    if (inputText != null) {
+      requestBody.put(BP_INTEGRATED_SEARCH_PARAM_INPUT_TEXT, inputText);
+    }
     offset.ifPresent(o -> requestBody.put("offset", o));
     limit.ifPresent(l -> requestBody.put("limit", l));
     return requestBody;

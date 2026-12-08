@@ -337,17 +337,11 @@ public class BioPortalSuccessPathsTest {
 
   private static JsonNode integrated(String route, String text, ObjectNode valueConstraints) {
     ObjectNode body = JSON.createObjectNode();
-    if (route.equals("integrated-retrieve")) {
-      // The retrieve lists a field's terms unsearched, so it takes the constraints alone.
-      body.set("valueConstraints", valueConstraints);
-    } else {
-      ObjectNode parameters = body.putObject("parameterObject");
-      if (text != null) {
-        parameters.put("inputText", text);
-      }
-      parameters.set("valueConstraints", valueConstraints);
+    body.set("valueConstraints", valueConstraints);
+    if (!route.equals("integrated-retrieve") && text != null) {
+      body.put("inputText", text);
     }
-    body.put("page", 1).put("pageSize", 50);
+    body.put("limit", 50);
     return post("/bioportal/" + route, body).get("collection");
   }
 

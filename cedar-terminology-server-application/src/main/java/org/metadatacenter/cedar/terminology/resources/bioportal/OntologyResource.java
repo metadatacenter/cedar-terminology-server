@@ -43,12 +43,10 @@ import java.util.concurrent.ExecutionException;
 
 import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
 import static org.metadatacenter.constant.CedarPathParameters.PP_ID;
-import static org.metadatacenter.constant.CedarPathParameters.PP_ONTOLOGY;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_FROM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_FROM_VERSION;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TO;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TO_VERSION;
-import static org.metadatacenter.constant.CedarQueryParameters.QP_URI;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)

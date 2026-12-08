@@ -1,7 +1,6 @@
 package org.metadatacenter.terms.util;
 
 import org.metadatacenter.exception.CedarException;
-import org.metadatacenter.rest.exception.CedarAssertionException;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.util.http.PagedQuery;
@@ -17,9 +16,7 @@ import java.util.Optional;
  * from sources that page by number.
  *
  * <p>A {@code limit} defaults to {@link PageLimits#DEFAULT_LIMIT} and is refused above
- * {@link PageLimits#MAX_LIMIT}. Paging by page number is withdrawn. A JSON body may still carry
- * {@code page} 1, which older clients send with every request, and is then served by its
- * {@code limit} and {@code offset}; any other page is refused.
+ * {@link PageLimits#MAX_LIMIT}. Paging by page number is withdrawn.
  *
  * <p>Every source behind these routes pages by number, BioPortal and the local store alike. An
  * offset on a page boundary is one page; an offset inside a page is served from the two pages it
@@ -55,22 +52,6 @@ public final class OffsetPaging {
         .limit(Optional.ofNullable(limit)).offset(Optional.ofNullable(offset)).queryParameters(queryParameters);
     query.validate();
     return new Request(query.getOffset(), query.getLimit());
-  }
-
-  /**
-   * The page a JSON body asks for. A {@code page} that is absent or 1 is ignored, and the body is
-   * served by its {@code limit} and {@code offset}; any other page is refused.
-   */
-  public static Request resolveBody(Integer page, Integer limit, Integer offset) throws CedarException {
-    if (!isFirstOrAbsent(page)) {
-      throw new CedarAssertionException(PageLimits.PAGE_NUMBERS_WITHDRAWN).parameter("page", page).badRequest();
-    }
-    return resolve(limit, offset);
-  }
-
-  /** Whether a body's {@code page} is one this server ignores rather than refuses. */
-  public static boolean isFirstOrAbsent(Integer page) {
-    return page == null || page == 1;
   }
 
   /**

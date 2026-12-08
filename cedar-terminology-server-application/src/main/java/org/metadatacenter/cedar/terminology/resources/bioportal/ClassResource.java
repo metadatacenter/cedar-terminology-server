@@ -45,7 +45,6 @@ import java.util.concurrent.ExecutionException;
 
 import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
 import static org.metadatacenter.constant.CedarPathParameters.PP_ID;
-import static org.metadatacenter.constant.CedarPathParameters.PP_ONTOLOGY;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LANG;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
@@ -53,7 +52,6 @@ import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)
 @Tag(name = "Classes")
-@SecurityRequirement(name = "api_key")
 public class ClassResource extends AbstractTerminologyServerResource {
 
   public ClassResource(CedarConfig cedarConfig) {
@@ -63,6 +61,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("ontologies/{acronym}/classes/{id}")
+  @SecurityRequirement(name = "api_key")
   @Operation(summary = "Find class", description = "Find class (either regular or provisional) by ontology and class id. "
       + "A missing class returns 404 with a CedarError, including for locally served ontologies. Upstream failures "
       + "remain distinguishable from absence.")
@@ -91,7 +90,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
     try {
       OntologyClass c = terminologyService.findClass(id, ontology, apiKey, lang);
       if (c == null) {
-        return CedarResponse.notFound().errorKey(CedarErrorKey.INVALID_INPUT)
+        return CedarResponse.notFound().errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
             .message("The ontology " + ontology + " does not contain the requested class.").build();
       }
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(c)).build();
@@ -105,6 +104,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("ontologies/{acronym}/classes")
+  @SecurityRequirement(name = "api_key")
   @Operation(summary = "Get classes", description = "Get all classes from a specific ontology (including both regular and provisional classes).")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of the ontology's classes" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
@@ -117,9 +117,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
   public Response findAllClassesForOntology(
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
       @PathParam(PP_ACRONYM) String ontology,
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
@@ -139,6 +139,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("ontologies/{acronym}/classes/{id}/tree")
+  @SecurityRequirement(name = "api_key")
   @Operation(summary = "Get class tree", description = "Get class tree (only for regular classes).")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The paths from the ontology's roots down to the class", content = @Content(array = @ArraySchema(schema = @Schema(implementation = TreeNode.class)))),
@@ -172,6 +173,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("ontologies/{acronym}/classes/{id}/children")
+  @SecurityRequirement(name = "api_key")
   @Operation(summary = "Get class children", description = "Get class children (only for regular classes).")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of the class's children" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
@@ -186,9 +188,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
       @PathParam(PP_ACRONYM) String ontology,
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
@@ -218,10 +220,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
-  // swagger-core gives every method the class's api_key requirement. An entry with a blank name adds
-  // the empty alternative beside it, which is how OpenAPI says that a credential is optional.
-  @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
   @AnonymousAccess
+  @SecurityRequirement(name = "api_key")
+  @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
   public Response findClassDescendants(
       @Parameter(description = "Full class IRI, percent-encoded once as one path segment. A literal percent sign is encoded as %25; " +
           "literal plus signs and percent escapes retain their RDF identity after transport decoding. Examples: http://data.bioontology.org/provisional_classes/" +
@@ -230,9 +231,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
       @PathParam(PP_ACRONYM) String ontology,
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset)
       throws CedarException {
     CedarRequestContext ctx = buildAnonymousRequestContext();
@@ -252,6 +253,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("ontologies/{acronym}/classes/{id}/parents")
+  @SecurityRequirement(name = "api_key")
   @Operation(summary = "Get class parents", description = "Get class parents.")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The class's parents", content = @Content(array = @ArraySchema(schema = @Schema(implementation = OntologyClass.class)))),
@@ -282,6 +284,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("classes/provisional")
+  @SecurityRequirement(name = "api_key")
   @Operation(summary = "Get provisional classes", description = "Get provisional classes (including provisional value sets and provisional values).")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of provisional classes" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
@@ -292,9 +295,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
   public Response findAllProvisionalClasses(
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
@@ -316,6 +319,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("ontologies/{acronym}/classes/provisional")
+  @SecurityRequirement(name = "api_key")
   @Operation(summary = "Get all provisional classes in a particular ontology", description = "Get all provisional classes in a particular ontology (including provisional value sets and " +
           "provisional values)")
   @ApiResponses({
@@ -329,9 +333,9 @@ public class ClassResource extends AbstractTerminologyServerResource {
   public Response findAllProvisionalClassesForOntology(
       @Parameter(description = "BioPortal ontology identifier. Examples: NCIT, FMA, OBI.", required = true)
       @PathParam(PP_ACRONYM) String ontology,
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
