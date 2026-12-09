@@ -122,7 +122,7 @@ class ResourceDescriptionServiceTest {
     for (String extra : List.of("epa", "bioportal", "capabilities", "version", "versionScope", "label")) {
       ObjectNode extended = JSON.valueToTree(page);
       extended.put(extra, "unexpected");
-      assertFalse(TerminologyLinksContract.schema("ConstraintLinks").validate(extended).isEmpty());
+      assertFalse(TerminologyLinksContract.violations("ConstraintLinks", extended).isEmpty());
       assertThrows(IllegalArgumentException.class,
           () -> org.metadatacenter.model.validation.ConstraintLinksValidation.validate(extended));
     }
@@ -191,7 +191,7 @@ class ResourceDescriptionServiceTest {
   }
 
   private static void assertValid(String type, Object value) {
-    var errors = TerminologyLinksContract.schema(type).validate(JSON.valueToTree(value));
+    var errors = TerminologyLinksContract.violations(type, JSON.valueToTree(value));
     assertTrue(errors.isEmpty(), errors.toString());
   }
 
