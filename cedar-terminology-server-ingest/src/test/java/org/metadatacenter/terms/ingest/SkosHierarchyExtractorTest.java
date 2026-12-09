@@ -109,6 +109,36 @@ public class SkosHierarchyExtractorTest {
   }
 
   @Test
+  public void aDeclaredPropertyIsNotAConceptUnlessTypedOne() throws Exception {
+    // HRAVS declares each metadata field it describes as an annotation property with a prefLabel.
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology vocabulary = m.createOntology(IRI.create(BASE + "fields"));
+    OWLAnnotationProperty prefLabel = df.getOWLAnnotationProperty(IRI.create(SKOS + "prefLabel"));
+    OWLAnnotationProperty broader = df.getOWLAnnotationProperty(IRI.create(SKOS + "broader"));
+    m.addAxiom(vocabulary, df.getOWLDeclarationAxiom(df.getOWLAnnotationProperty(c("sample_id"))));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(prefLabel, c("sample_id"), df.getOWLLiteral("sample_id")));
+    m.addAxiom(vocabulary, df.getOWLDeclarationAxiom(df.getOWLObjectProperty(c("relatedTo"))));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(broader, c("relatedTo"), c("unit")));
+    m.addAxiom(vocabulary, df.getOWLDeclarationAxiom(df.getOWLDataProperty(c("measured"))));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(prefLabel, c("measured"), df.getOWLLiteral("measured")));
+    m.addAxiom(vocabulary, df.getOWLDeclarationAxiom(df.getOWLAnnotationProperty(c("both"))));
+    m.addAxiom(vocabulary, df.getOWLClassAssertionAxiom(
+        df.getOWLClass(IRI.create(SKOS + "Concept")), df.getOWLNamedIndividual(c("both"))));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(prefLabel, c("unit"), df.getOWLLiteral("Unit", "en")));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(broader, c("mm"), c("unit")));
+
+    try (SnapshotStore fields = SnapshotStore.openInMemory()) {
+      fields.initSchema();
+      new SkosHierarchyExtractor().extract(vocabulary, fields);
+      assertEquals(List.of(BASE + "both", BASE + "mm", BASE + "unit"),
+          fields.allConceptMeta().stream().map(SnapshotStore.ConceptMeta::iri).sorted().toList());
+      assertEquals(List.of(BASE + "both", BASE + "unit"), fields.roots());
+      assertEquals(List.of(BASE + "mm"), fields.children(BASE + "unit"));
+    }
+  }
+
+  @Test
   public void capturesObsoleteAndReplacedBy() throws Exception {
     SnapshotStore.ConceptMeta a = store.allConceptMeta().stream()
         .filter(x -> x.iri().equals(BASE + "A")).findFirst().orElseThrow();

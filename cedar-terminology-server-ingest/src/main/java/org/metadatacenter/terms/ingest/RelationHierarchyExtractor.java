@@ -12,6 +12,8 @@ import org.semanticweb.owlapi.model.IRI;
 import org.semanticweb.owlapi.model.OWLAnnotationAssertionAxiom;
 import org.semanticweb.owlapi.model.OWLAnnotationValue;
 import org.semanticweb.owlapi.model.OWLClassAssertionAxiom;
+import org.semanticweb.owlapi.model.OWLDeclarationAxiom;
+import org.semanticweb.owlapi.model.OWLEntity;
 import org.semanticweb.owlapi.model.OWLLiteral;
 import org.semanticweb.owlapi.model.OWLObjectPropertyAssertionAxiom;
 import org.semanticweb.owlapi.model.OWLOntology;
@@ -38,7 +40,8 @@ import org.jspecify.annotations.Nullable;
  * an {@code isa} backbone (e.g. RxNorm) — BioPortal serializes both the same way.
  *
  * Concepts are the endpoints of those relations plus anything typed {@code skos:Concept} or
- * carrying the configured label predicate; labels prefer English. Obsolescence is
+ * carrying the configured label predicate, except a property the source declares and does not also
+ * type {@code skos:Concept}; labels prefer English. Obsolescence is
  * {@code owl:deprecated} with a successor from {@code dct:isReplacedBy}. Object-property assertions
  * of the configured predicates are also handled defensively.
  */
@@ -158,13 +161,16 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       }
     }
 
+    Set<String> typedConcepts = new HashSet<>();
     for (OWLClassAssertionAxiom ax : ont.getAxioms(AxiomType.CLASS_ASSERTION)) {
       if (!ax.getClassExpression().isAnonymous()
           && ax.getClassExpression().asOWLClass().getIRI().equals(SKOS_CONCEPT)
           && ax.getIndividual().isNamed()) {
-        concepts.add(ax.getIndividual().asOWLNamedIndividual().getIRI().toString());
+        typedConcepts.add(ax.getIndividual().asOWLNamedIndividual().getIRI().toString());
       }
     }
+    concepts.addAll(typedConcepts);
+    concepts.removeAll(declaredProperties(ont, typedConcepts));
 
     if (config.conceptScheme() != null) {
       concepts.retainAll(madsMembers(ont, config.conceptScheme()));
@@ -222,6 +228,26 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     edges.add(child + '\t' + parent);
     concepts.add(child);
     concepts.add(parent);
+  }
+
+  /**
+   * The properties the source declares, other than those it also types {@code skos:Concept}. A
+   * property is a predicate of the vocabulary rather than one of its terms, even when it carries the
+   * label predicate as a term does, and BioPortal serves none of them as a class. HRAVS, for one,
+   * declares each metadata field it describes as an {@code owl:AnnotationProperty} with a
+   * {@code skos:prefLabel}.
+   */
+  static Set<String> declaredProperties(OWLOntology ont, Set<String> typedConcepts) {
+    Set<String> properties = new HashSet<>();
+    for (OWLDeclarationAxiom ax : ont.getAxioms(AxiomType.DECLARATION)) {
+      OWLEntity entity = ax.getEntity();
+      String iri = entity.getIRI().toString();
+      if ((entity.isOWLAnnotationProperty() || entity.isOWLObjectProperty() || entity.isOWLDataProperty())
+          && !typedConcepts.contains(iri)) {
+        properties.add(iri);
+      }
+    }
+    return properties;
   }
 
   /** Scheme membership selects vocabulary terms; a labeled publishing authority is not a term. */

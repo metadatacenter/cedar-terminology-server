@@ -618,25 +618,65 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   /**
+   * Removes concepts with their names, definitions, edges and relations, and recomputes the closure.
+   * A remaining concept that loses its last parent becomes a root, unless it is obsolete. Every other
+   * root is kept as it is, including the import roots ingestion pruned, which recomputing every root
+   * would bring back. Ingestion never removes a concept. This is for a repair that takes out of a copy
+   * of a served snapshot what its source never asserted as a term, so that the copy differs from the
+   * snapshot by that alone. An IRI the snapshot does not hold is ignored.
+   */
+  public void removeConcepts(java.util.Collection<String> iris) throws SQLException {
+    Connection c = connection();
+    boolean autoCommit = c.getAutoCommit();
+    c.setAutoCommit(false);
+    try (Statement s = c.createStatement()) {
+      s.executeUpdate("CREATE TEMP TABLE removed_concept (id INTEGER PRIMARY KEY)");
+      try (PreparedStatement ps = c.prepareStatement(
+          "INSERT OR IGNORE INTO removed_concept (id) SELECT id FROM concept WHERE iri = ?")) {
+        for (String iri : iris) {
+          ps.setString(1, iri);
+          ps.addBatch();
+        }
+        ps.executeBatch();
+      }
+      s.executeUpdate("CREATE TEMP TABLE orphan_candidate (id INTEGER PRIMARY KEY)");
+      s.executeUpdate("INSERT OR IGNORE INTO orphan_candidate (id) SELECT child_id FROM edge"
+          + " WHERE parent_id IN (SELECT id FROM removed_concept)"
+          + " AND child_id NOT IN (SELECT id FROM removed_concept)");
+      s.executeUpdate("DELETE FROM label WHERE concept_id IN (SELECT id FROM removed_concept)");
+      if (hasTable("definition")) {
+        s.executeUpdate("DELETE FROM definition WHERE concept_id IN (SELECT id FROM removed_concept)");
+      }
+      s.executeUpdate("DELETE FROM edge WHERE child_id IN (SELECT id FROM removed_concept)"
+          + " OR parent_id IN (SELECT id FROM removed_concept)");
+      s.executeUpdate("DELETE FROM relation WHERE subject_id IN (SELECT id FROM removed_concept)"
+          + " OR object_id IN (SELECT id FROM removed_concept)");
+      s.executeUpdate("DELETE FROM root WHERE concept_id IN (SELECT id FROM removed_concept)");
+      s.executeUpdate("DELETE FROM concept WHERE id IN (SELECT id FROM removed_concept)");
+      s.executeUpdate("""
+          INSERT OR IGNORE INTO root (concept_id)
+          SELECT c.id FROM concept c JOIN orphan_candidate o ON o.id = c.id
+          WHERE c.obsolete = 0
+            AND NOT EXISTS (SELECT 1 FROM edge e WHERE e.child_id = c.id)""");
+      s.executeUpdate("DROP TABLE orphan_candidate");
+      s.executeUpdate("DROP TABLE removed_concept");
+      materializeClosure(s);
+      c.commit();
+    } catch (SQLException e) {
+      c.rollback();
+      throw e;
+    } finally {
+      c.setAutoCommit(autoCommit);
+    }
+  }
+
+  /**
    * Computes the transitive closure from the asserted edges and records the roots (concepts with
    * no parent). Run once after all concepts and edges are ingested. Assumes an acyclic hierarchy.
    */
   public void materialize() throws SQLException {
     try (Statement s = connection().createStatement()) {
-      s.executeUpdate("DELETE FROM closure");
-      // Cycle-safe: UNION over (ancestor, descendant) pairs terminates once no new pair appears,
-      // even if the asserted hierarchy contains a cycle (a cyclic node ends up as its own
-      // ancestor/descendant, which callers can detect). Depth is not tracked (it was never read and
-      // its ever-increasing values made the recursion non-terminating on cycles).
-      s.executeUpdate("""
-          INSERT INTO closure (ancestor_id, descendant_id)
-          WITH RECURSIVE walk(ancestor_id, descendant_id) AS (
-              SELECT parent_id, child_id FROM edge
-            UNION
-              SELECT w.ancestor_id, e.child_id
-              FROM walk w JOIN edge e ON e.parent_id = w.descendant_id
-          )
-          SELECT ancestor_id, descendant_id FROM walk""");
+      materializeClosure(s);
       s.executeUpdate("DELETE FROM root");
       // A root is a non-obsolete class with no named parent. This matches BioPortal's /classes/roots
       // for hierarchical ontologies: verified against the goldens, the parentless set reproduces
@@ -652,6 +692,24 @@ public class SnapshotStore implements AutoCloseable {
           WHERE c.obsolete = 0
             AND NOT EXISTS (SELECT 1 FROM edge e WHERE e.child_id = c.id)""");
     }
+  }
+
+  /** Replaces the closure with the one the asserted edges imply. */
+  private static void materializeClosure(Statement s) throws SQLException {
+    s.executeUpdate("DELETE FROM closure");
+    // Cycle-safe: UNION over (ancestor, descendant) pairs terminates once no new pair appears,
+    // even if the asserted hierarchy contains a cycle (a cyclic node ends up as its own
+    // ancestor/descendant, which callers can detect). Depth is not tracked (it was never read and
+    // its ever-increasing values made the recursion non-terminating on cycles).
+    s.executeUpdate("""
+        INSERT INTO closure (ancestor_id, descendant_id)
+        WITH RECURSIVE walk(ancestor_id, descendant_id) AS (
+            SELECT parent_id, child_id FROM edge
+          UNION
+            SELECT w.ancestor_id, e.child_id
+            FROM walk w JOIN edge e ON e.parent_id = w.descendant_id
+        )
+        SELECT ancestor_id, descendant_id FROM walk""");
   }
 
   /**

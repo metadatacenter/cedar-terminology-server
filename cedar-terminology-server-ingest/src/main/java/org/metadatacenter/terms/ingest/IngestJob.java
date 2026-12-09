@@ -394,6 +394,11 @@ public class IngestJob {
     return new Extraction(extracted, versionId, ownNamespace);
   }
 
+  /** Extracts a retained download into {@code store} as ingest does, and returns its version id. */
+  String extract(SnapshotStore store, String acronym, Submission sub, Path loadable) throws Exception {
+    return extractInto(store, acronym, sub, loadable).versionId();
+  }
+
   private static long exPropertyCount(Path snapshot) throws SQLException {
     try (SnapshotStore store = SnapshotStore.openForRead(snapshot.toString())) {
       return store.properties().count();
