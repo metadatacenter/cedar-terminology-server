@@ -56,6 +56,18 @@ public class CatalogStore implements AutoCloseable {
       String fileHash,
       String licenseTier) {
 
+    /**
+     * The date this snapshot's state entered circulation: the calendar-date component of the source's
+     * release timestamp, or of the ingest timestamp when the source records no release. BioPortal's
+     * timestamps are day-granular, so the time-of-day and UTC offset carry no information; truncating
+     * to the day is both faithful and offset-independent. Every response that reports a version's
+     * effective date reads it here, so no two of them disagree.
+     */
+    public String effectiveDate() {
+      String source = releasedAt != null ? releasedAt : ingestedAt;
+      return source.length() >= 10 ? source.substring(0, 10) : source;
+    }
+
     /** The snapshot's file. Every snapshot ingested to a file records one; only a legacy row lacks it. */
     public String requireFilePath() {
       if (filePath == null)
@@ -266,7 +278,7 @@ public class CatalogStore implements AutoCloseable {
             acronym          TEXT NOT NULL REFERENCES ontology_source(acronym),
             declared_version TEXT,
             released_at      TEXT,
-            ingested_at      TEXT,
+            ingested_at      TEXT NOT NULL,
             format           TEXT NOT NULL,
             hierarchy_status TEXT NOT NULL,
             class_count      INTEGER,
@@ -1317,12 +1329,19 @@ public class CatalogStore implements AutoCloseable {
   }
 
   private SnapshotInfo readSnapshot(ResultSet rs) throws SQLException {
+    // Every ingest records when it ran. A catalog created before the column was declared NOT NULL
+    // could still hold a row without one, which is refused here rather than read as a snapshot.
+    String ingestedAt = rs.getString("ingested_at");
+    if (ingestedAt == null) {
+      throw new SQLException("The snapshot " + rs.getString("acronym") + "@" + rs.getString("version_id")
+          + " records no ingest time");
+    }
     return new SnapshotInfo(
         rs.getString("version_id"),
         rs.getString("acronym"),
         rs.getString("declared_version"),
         rs.getString("released_at"),
-        rs.getString("ingested_at"),
+        ingestedAt,
         rs.getString("format"),
         rs.getString("hierarchy_status"),
         getNullableInt(rs, "class_count"),

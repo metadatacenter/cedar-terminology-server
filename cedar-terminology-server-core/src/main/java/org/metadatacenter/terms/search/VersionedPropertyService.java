@@ -217,7 +217,7 @@ public final class VersionedPropertyService {
           new Version(
               s.versionId(),
               s.declaredVersion(),
-              s.releasedAt(),
+              s.effectiveDate(),
               snapshot.isPresent() && snapshot.get().properties().available()));
     }
     return out;

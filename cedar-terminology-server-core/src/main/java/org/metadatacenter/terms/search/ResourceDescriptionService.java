@@ -63,7 +63,7 @@ public final class ResourceDescriptionService {
     if (requested.sourceIri() != null && !requested.sourceIri().equals(sourceIri))
       throw new NotFoundException("The source identity does not match");
     var info = provider.snapshotInfo(acronym, version).orElseThrow();
-    var resolved = new SearchResponse.VersionInfo(info.versionId(), info.releasedAt(), info.declaredVersion());
+    var resolved = new SearchResponse.VersionInfo(info.versionId(), info.effectiveDate(), info.declaredVersion());
     var constraint = new ResourceDescription.Reference(type,
         profile.map(SourcePresentation::sourceSystem).orElse(requested.sourceSystem()), acronym, sourceIri,
         requested.termIri(), requested.termBaseIri(), resolved);

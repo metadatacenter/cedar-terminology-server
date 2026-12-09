@@ -373,7 +373,7 @@ public class VersionAwareSearchService {
     // construction, and asking would be a query a search runs once an ontology.
     Boolean superseded = pinned == null || !provider.catalog().isSuperseded(snapshot.versionId(), acronym)
         ? null : Boolean.TRUE;
-    VersionInfo version = new VersionInfo(snapshot.versionId(), snapshot.releasedAt(),
+    VersionInfo version = new VersionInfo(snapshot.versionId(), snapshot.effectiveDate(),
         snapshot.declaredVersion(), superseded);
     List<VersionInfo> history = versionsOf(acronym);
     SourceBlock block = new SourceBlock(system, acronym, name, iri,
@@ -679,7 +679,7 @@ public class VersionAwareSearchService {
     // meaning what it meant — they are only not offered.
     List<VersionInfo> versions = new ArrayList<>();
     for (CatalogStore.SnapshotInfo snapshot : provider.catalog().listCurrentSnapshots(acronym)) {
-      versions.add(new VersionInfo(snapshot.versionId(), snapshot.releasedAt(), snapshot.declaredVersion()));
+      versions.add(new VersionInfo(snapshot.versionId(), snapshot.effectiveDate(), snapshot.declaredVersion()));
     }
     java.util.Collections.reverse(versions);
     return versions;

@@ -30,7 +30,7 @@ class ResourceDescriptionResourceTest {
     try (var catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
       catalog.initSchema();
       catalog.upsertOntology(new CatalogStore.OntologyInfo("EX", "Example", null, "OWL"));
-      catalog.addSnapshot(new CatalogStore.SnapshotInfo("v1", "EX", null, null, null,
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("v1", "EX", null, null, "2026-01-01T00:00:00Z",
           "OWL", "subsumption", 1, 0, file.toString(), "raw", "public"));
       catalog.setTag("EX", CatalogStore.TAG_LATEST, "v1");
       try (var provider = new CatalogSnapshotProvider(catalog, Set.of("EX"))) {
