@@ -25,9 +25,10 @@
 
   <properties>
     <!-- The opt-in -Pnullaway profile checks every package of the server, with JSpecify @Nullable
-         marking every value that may be absent. The artifact library's package is listed too: it is
-         annotated the same way, so the server can rely on what its declarations say. -->
-    <nullaway.annotated.packages>org.metadatacenter.terms,org.metadatacenter.cedar.terminology,org.metadatacenter.cedar.cache,org.metadatacenter.artifacts</nullaway.annotated.packages>
+         marking every value that may be absent. The packages of the artifact library and the
+         microservice libraries are listed too. They are annotated the same way, so the server can rely
+         on what their declarations say. -->
+    <nullaway.annotated.packages>org.metadatacenter.terms,org.metadatacenter.cedar.terminology,org.metadatacenter.cedar.cache,org.metadatacenter.artifacts,${nullaway.microservice.libraries.packages}</nullaway.annotated.packages>
   </properties>
 
   <modules>

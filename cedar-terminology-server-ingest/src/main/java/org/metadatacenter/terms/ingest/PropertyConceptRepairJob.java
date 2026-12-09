@@ -64,6 +64,11 @@ public final class PropertyConceptRepairJob {
     if (!Files.isRegularFile(catalogPath)) {
       throw new IllegalArgumentException("Catalog missing: " + catalogPath);
     }
+    // Snapshot paths in the catalog are relative to the directory that holds it.
+    Path catalogDirectory = catalogPath.getParent();
+    if (catalogDirectory == null) {
+      throw new IllegalArgumentException("The catalog " + catalogPath + " is in no directory");
+    }
     int stored = 0, unchanged = 0, failed = 0;
     try (CatalogStore catalog = apply ? CatalogStore.openFile(catalogPath.toString())
         : CatalogStore.openForRead(catalogPath.toString())) {
@@ -72,7 +77,7 @@ public final class PropertyConceptRepairJob {
       }
       for (String acronym : acronyms) {
         try {
-          Outcome outcome = repair(catalog, catalogPath.getParent(), acronym, apply);
+          Outcome outcome = repair(catalog, catalogDirectory, acronym, apply);
           String status = outcome.removed() == 0 ? "UNCHANGED" : apply ? "STORED" : "REPAIRABLE";
           if (outcome.removed() == 0) unchanged++;
           else stored++;
