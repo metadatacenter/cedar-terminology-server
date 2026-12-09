@@ -107,6 +107,12 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     return catalog;
   }
 
+  /** Identity of the resolved release, including historical uses of a reused acronym. */
+  public Optional<CatalogStore.SnapshotIdentity> sourceIdentity(String ontology, String version) throws SQLException {
+    var info = snapshotInfo(ontology, version);
+    return info.isEmpty() ? Optional.empty() : catalog.snapshotIdentity(ontology, info.get().versionId());
+  }
+
   /**
    * Resolves the snapshot a version request names. Precedence: {@code null}/blank/{@code "latest"} →
    * current; then, for a specific request, {@code content hash → tag → as-of date → declared

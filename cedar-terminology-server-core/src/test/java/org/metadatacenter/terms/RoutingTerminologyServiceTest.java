@@ -147,6 +147,84 @@ public class RoutingTerminologyServiceTest {
     assertEquals(REMOTE, r.getCollection().get(0).getPrefLabel());
   }
 
+
+  private RoutingTerminologyService withRemoteAnswer(PagedResults<SearchResult> answer, boolean localOnly) {
+    ITerminologyService remote = (ITerminologyService) Proxy.newProxyInstance(
+        getClass().getClassLoader(), new Class[]{ITerminologyService.class}, (proxy, method, args) -> {
+          assertEquals("search", method.getName());
+          return answer;
+        });
+    SqliteTerminologyService local = new SqliteTerminologyService(
+        ontology -> EX.equals(ontology) ? Optional.of(store) : Optional.empty());
+    return new RoutingTerminologyService(remote, local, local::isAvailable, localOnly);
+  }
+
+  private PagedResults<SearchResult> mixedSearch(RoutingTerminologyService service, int page) throws Exception {
+    return service.search("a", List.of("classes", "values"), List.of(EX), true, null, null, 0,
+        page, 1, false, false, null, () -> { throw new AssertionError("Must not fetch value-set IDs"); });
+  }
+
+  @Test
+  public void emptyRemoteValuesSearchFallsBackToLocalClassesWithPaging() throws Exception {
+    var fallback = withRemoteAnswer(new PagedResults<>(0, false, List.of()), false);
+    var first = mixedSearch(fallback, 1);
+    assertEquals(List.of(iri("cat")), ldIds(first));
+    assertEquals(2, first.getTotalCount());
+    assertTrue(first.hasNextPage());
+    assertEquals(List.of(iri("mammal")), ldIds(mixedSearch(fallback, 2)));
+    assertEquals(List.of(), ldIds(mixedSearch(fallback, 3)));
+  }
+
+  @Test
+  public void remoteValuesAndTheirOrderingRemainUnchanged() throws Exception {
+    var value = new SearchResult("value", iri("value"), null, "Value", "Remote value", null, null, EX, null, null);
+    var answer = new PagedResults<>(1, false, List.of(value));
+    org.junit.jupiter.api.Assertions.assertSame(answer, mixedSearch(withRemoteAnswer(answer, false), 1));
+    assertEquals(List.of(iri("remote")), ldIds(mixedSearch(router, 1)));
+  }
+
+  @Test
+  public void unknownPartialAndBeyondLastRemotePagesDoNotFallBack() throws Exception {
+    for (Integer total : java.util.Arrays.asList(null, 1, 20)) {
+      var answer = new PagedResults<SearchResult>(total, false, List.of());
+      org.junit.jupiter.api.Assertions.assertSame(answer, mixedSearch(withRemoteAnswer(answer, false), 2));
+    }
+    var capped = new PagedResults<SearchResult>(0, false, List.of());
+    capped.setCountCapped(true);
+    org.junit.jupiter.api.Assertions.assertSame(capped, mixedSearch(withRemoteAnswer(capped, false), 1));
+    var more = new PagedResults<SearchResult>(0, true, List.of());
+    org.junit.jupiter.api.Assertions.assertSame(more, mixedSearch(withRemoteAnswer(more, false), 1));
+  }
+
+  @Test
+  public void emptyRemoteFallbackDoesNotBroadenOtherSearchShapes() throws Exception {
+    var empty = new PagedResults<SearchResult>(0, false, List.of());
+    var fallback = withRemoteAnswer(empty, false);
+    for (List<String> scope : List.of(List.of("values"), List.of("all"), List.of("value_sets"),
+        List.of("classes", "values", "properties"))) {
+      org.junit.jupiter.api.Assertions.assertSame(empty, fallback.search("a", scope, List.of(EX), false,
+          null, null, 0, 1, 50, false, false, null, ValueSetIds.NONE));
+    }
+    for (List<String> sources : List.of(List.of(EX, "OTHER"), List.of("OTHER"), List.<String>of())) {
+      org.junit.jupiter.api.Assertions.assertSame(empty, fallback.search("a", List.of("classes", "values"),
+          sources, false, null, null, 0, 1, 50, false, false, null, ValueSetIds.NONE));
+    }
+    org.junit.jupiter.api.Assertions.assertSame(empty, fallback.search("a", List.of("classes", "values"),
+        List.of(EX), false, EX, iri("mammal"), 0, 1, 50, false, false, null, ValueSetIds.NONE));
+    assertThrows(UnsupportedOperationException.class, () -> mixedSearch(withRemoteAnswer(empty, true), 1));
+  }
+
+  @Test
+  public void remoteFailureIsNotConvertedToAnEmptySearch() {
+    ITerminologyService failed = (ITerminologyService) Proxy.newProxyInstance(
+        getClass().getClassLoader(), new Class[]{ITerminologyService.class}, (proxy, method, args) -> {
+          throw new java.io.IOException("BioPortal unavailable");
+        });
+    SqliteTerminologyService local = new SqliteTerminologyService(ontology -> Optional.of(store));
+    assertThrows(java.io.IOException.class, () -> mixedSearch(
+        new RoutingTerminologyService(failed, local, local::isAvailable), 1));
+  }
+
   /* integratedSearch routing — the CEE surface */
 
   private static final ObjectMapper VC = new ObjectMapper()

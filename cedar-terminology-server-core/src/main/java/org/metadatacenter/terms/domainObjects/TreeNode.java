@@ -2,6 +2,7 @@ package org.metadatacenter.terms.domainObjects;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 
 @JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "ontology", "hasChildren", "children", "obsolete"})
@@ -13,6 +14,7 @@ public class TreeNode {
   private String ldtype;
   private String type;
   private String prefLabel;
+  @Schema(nullable = true)
   private String ontology;
   private boolean hasChildren;
   private List<TreeNode> children;

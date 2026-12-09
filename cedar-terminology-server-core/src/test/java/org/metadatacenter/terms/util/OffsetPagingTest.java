@@ -111,22 +111,6 @@ class OffsetPagingTest {
   }
 
   @Test
-  void aBodyAtPageOneOrWithoutAPageIsServedByItsLimitAndOffset() throws Exception {
-    assertEquals(new OffsetPaging.Request(0, PageLimits.DEFAULT_LIMIT), OffsetPaging.resolveBody(1, null, null));
-    assertEquals(new OffsetPaging.Request(0, PageLimits.DEFAULT_LIMIT), OffsetPaging.resolveBody(null, null, null));
-    assertEquals(new OffsetPaging.Request(30, 10), OffsetPaging.resolveBody(1, 10, 30));
-  }
-
-  @Test
-  void aBodyAtAnyOtherPageIsRefused() {
-    CedarAssertionException refused =
-        assertThrows(CedarAssertionException.class, () -> OffsetPaging.resolveBody(2, null, null));
-    assertTrue(refused.getMessage().contains("limit"));
-    assertTrue(refused.getMessage().contains("offset"));
-    assertThrows(CedarAssertionException.class, () -> OffsetPaging.resolveBody(0, 10, 0));
-  }
-
-  @Test
   void theEnvelopeStatesThePageAndLinksWithoutAPageNumber() {
     PagedResults<Integer> page = new PagedResults<>(45, true, List.of());
 

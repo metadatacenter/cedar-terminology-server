@@ -32,6 +32,11 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.ArrayDeque;
+import java.util.TreeSet;
 
 /**
  * Extracts a subsumption hierarchy from an OWL (or OBO-in-OWL) ontology into a {@link SnapshotStore}.
@@ -77,6 +82,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
    * is {@code part_of} + {@code develops_from}, not the near-empty {@code is_a} — supplies them here.
    */
   private final Set<IRI> hierarchyProperties;
+  private final boolean expandNamedEquivalences;
 
   /** Default extractor: only {@code rdfs:subClassOf} and named genera form the hierarchy. */
   public OwlHierarchyExtractor() {
@@ -88,7 +94,13 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
    * when {@code p} is in {@code hierarchyProperties} (the named filler {@code D} becomes a parent).
    */
   public OwlHierarchyExtractor(Set<IRI> hierarchyProperties) {
+    this(hierarchyProperties, false);
+  }
+
+  /** Opt-in compatibility for sources whose browse hierarchy substitutes equivalent named classes. */
+  public OwlHierarchyExtractor(Set<IRI> hierarchyProperties, boolean expandNamedEquivalences) {
     this.hierarchyProperties = hierarchyProperties;
+    this.expandNamedEquivalences = expandNamedEquivalences;
   }
 
   /**
@@ -126,7 +138,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // Preserve every language variant of every name (labels + synonyms) alongside the single served
     // pref_label. Additive: pref_label (and thus content identity) is unchanged; this only records what
     // the single-label pick discards.
-    store.addLabels(labelRows);
+    LabelProperties.storeLabels(store, labelRows);
     // What each concept means, beside what it is called. Additive like the labels: content identity
     // is a hash over concepts, labels and edges, and admitting definitions to it would change the
     // identity of every snapshot already written.
@@ -176,9 +188,53 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
       }
     }
 
+    if (expandNamedEquivalences) {
+      expandEquivalentHierarchy(ont, store);
+      edgeCount = store.allEdges().size();
+    }
     store.materialize();
     log.info("Extracted {} classes and {} hierarchy edges", classCount, edgeCount);
     return new Result(classCount, edgeCount);
+  }
+
+  /** Share asserted parents and children across named aliases, without inventing alias-to-alias cycles. */
+  private static void expandEquivalentHierarchy(OWLOntology ont, SnapshotStore store) throws SQLException {
+    Map<String, Set<String>> adjacent = new HashMap<>();
+    for (var ax : ont.getAxioms(AxiomType.EQUIVALENT_CLASSES, Imports.INCLUDED)) {
+      Set<String> names = new TreeSet<>();
+      for (var expression : ax.getClassExpressions()) {
+        if (!expression.isAnonymous() && !expression.isOWLThing() && !expression.isOWLNothing())
+          names.add(expression.asOWLClass().getIRI().toString());
+      }
+      if (names.size() > 1) for (String name : names)
+        adjacent.computeIfAbsent(name, ignored -> new TreeSet<>()).addAll(names);
+    }
+    Map<String, Set<String>> aliases = new HashMap<>();
+    for (String name : adjacent.keySet()) {
+      if (aliases.containsKey(name)) continue;
+      Set<String> group = new TreeSet<>();
+      var pending = new ArrayDeque<String>();
+      pending.add(name);
+      while (!pending.isEmpty()) {
+        String next = pending.removeFirst();
+        if (group.add(next)) pending.addAll(adjacent.getOrDefault(next, Set.of()));
+      }
+      for (String member : group) aliases.put(member, group);
+    }
+    Set<String> existing = new HashSet<>();
+    var edges = store.allEdgesWithPredicates();
+    // An asserted derivation wins over a redundant genus derivation of the same new edge.
+    edges.sort(java.util.Comparator.comparing(edge -> SnapshotStore.GENUS_PREDICATE.equals(edge[2])));
+    for (var edge : edges) existing.add(edge[0] + "\t" + edge[1]);
+    for (var edge : edges) {
+      Set<String> children = aliases.getOrDefault(edge[0], Set.of(edge[0]));
+      Set<String> parents = aliases.getOrDefault(edge[1], Set.of(edge[1]));
+      for (String child : children) for (String parent : parents) {
+        if (!children.contains(parent) && existing.add(child + "\t" + parent))
+          store.addEdge(child, parent, SnapshotStore.GENUS_PREDICATE.equals(edge[2])
+              ? SnapshotStore.GENUS_PREDICATE : "owl:equivalentClass:substitution");
+      }
+    }
   }
 
   /** Loads an ontology from a file and extracts it into the store. */
@@ -186,6 +242,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
   public Result extractFromFile(File file, SnapshotStore store)
       throws OWLOntologyCreationException, SQLException {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
+    OntologyArchive.configure(manager, file.toPath());
     // Ignore owl:imports we can't resolve: we extract each ontology's OWN asserted
     // hierarchy, and many BioPortal ontologies import external IRIs that are
     // unreachable offline — otherwise OWLAPI throws UnloadableImportException.

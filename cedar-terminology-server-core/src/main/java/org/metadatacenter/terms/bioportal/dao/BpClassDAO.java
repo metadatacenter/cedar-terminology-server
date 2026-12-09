@@ -41,7 +41,7 @@ public class BpClassDAO
   }
 
   public BpClass find(String id, String ontology, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "?include=prefLabel,hasChildren,created,synonym,definition,properties";
+    String url = BP_API_BASE + BP_ONTOLOGIES + Util.encodePathSegment(ontology) + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "?include=prefLabel,hasChildren,created,synonym,definition,properties";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -52,6 +52,9 @@ public class BpClassDAO
     // The class was successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
+      if (bpResult == null || !bpResult.isObject()) {
+        throw new HTTPException(Status.BAD_GATEWAY.getStatusCode());
+      }
       return TOLERANT_MAPPER.convertValue(bpResult, BpClass.class);
     } else {
       throw BioPortalFailure.relay(statusCode, url);
@@ -130,6 +133,11 @@ public class BpClassDAO
     // The class was successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
+      // BioPortal serves a bare empty array for leaf descendants (for example UBERON heart).
+      // Only that empty shape is interchangeable with a page; malformed/nonempty arrays still fail.
+      if (bpResult != null && bpResult.isArray() && bpResult.isEmpty()) {
+        return new BpPagedResults<>(page, 0, 0, null, null, List.of());
+      }
       return TOLERANT_MAPPER.readValue(STRICT_MAPPER.treeAsTokens(bpResult),
           new TypeReference<BpPagedResults<BpClass>>() {});
     } else {

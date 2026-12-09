@@ -48,15 +48,12 @@ import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_Q;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_REQUIRE_DEFINITIONS;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SCOPE;
-import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCES;
-import static org.metadatacenter.constant.CedarQueryParameters.QP_SUBTREE_ROOT_ID;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SUGGEST;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)
 @Tag(name = "Classes")
-@SecurityRequirement(name = "api_key")
 public class SearchResource extends AbstractTerminologyServerResource {
 
   public SearchResource(CedarConfig cedarConfig) {
@@ -78,10 +75,9 @@ public class SearchResource extends AbstractTerminologyServerResource {
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
-  // swagger-core gives every method the class's api_key requirement. An entry with a blank name adds
-  // the empty alternative beside it, which is how OpenAPI says that a credential is optional.
-  @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
   @AnonymousAccess
+  @SecurityRequirement(name = "api_key")
+  @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
   public Response search(
       @Parameter(description = "Search query. Example: melanoma.", required = true)
       @QueryParam(QP_Q) @NotEmpty String q,
@@ -101,9 +97,9 @@ public class SearchResource extends AbstractTerminologyServerResource {
       @QueryParam(QP_TERM_IRI) String subtreeRootId,
       @Parameter(description = "Subtree depth.")
       @QueryParam(QP_MAX_DEPTH) @DefaultValue("1") int maxDepth,
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
 
     CedarRequestContext c = buildAnonymousRequestContext();
@@ -143,6 +139,8 @@ public class SearchResource extends AbstractTerminologyServerResource {
           maxDepth, p, s, false, true, apiKey, Cache::getValueSetIds)), paging);
       JsonNode output = JsonMapper.STRICT_MAPPER.valueToTree(results);
       return Response.ok().entity(output).build();
+    } catch (org.metadatacenter.terms.UnresolvedConstraintException e) {
+      return CedarResponse.notFound().message(e.getMessage()).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
     } catch (IOException e) {
@@ -156,6 +154,7 @@ public class SearchResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Path("/property-search")
+  @SecurityRequirement(name = "api_key")
   @Operation(summary = "Property search", description = "Search for properties.", tags = {"Properties"})
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of matching properties" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedSearchResults.class))),
@@ -176,9 +175,9 @@ public class SearchResource extends AbstractTerminologyServerResource {
       @QueryParam(QP_EXACT_MATCH) boolean exactMatch,
       @Parameter(description = "Filter results only to those that include definitions.")
       @QueryParam(QP_REQUIRE_DEFINITIONS) boolean requireDefinitions,
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
 
     CedarRequestContext c = buildRequestContext();
@@ -197,6 +196,8 @@ public class SearchResource extends AbstractTerminologyServerResource {
           p, s, false, true, apiKey)), paging);
       JsonNode output = JsonMapper.STRICT_MAPPER.valueToTree(results);
       return Response.ok().entity(output).build();
+    } catch (org.metadatacenter.terms.UnresolvedConstraintException e) {
+      return CedarResponse.notFound().message(e.getMessage()).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
     } catch (IOException e) {

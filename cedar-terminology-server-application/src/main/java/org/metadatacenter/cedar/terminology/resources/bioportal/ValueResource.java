@@ -33,7 +33,6 @@ import java.net.URISyntaxException;
 
 import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
 import static org.metadatacenter.constant.CedarPathParameters.PP_ID;
-import static org.metadatacenter.constant.CedarPathParameters.PP_VS;
 import static org.metadatacenter.constant.CedarPathParameters.PP_VS_COLLECTION;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
@@ -126,9 +125,9 @@ public class ValueResource extends AbstractTerminologyServerResource {
       @Parameter(description = "Value set identifier. Example: http://www.semanticweb.org/jgraybeal/ontologies/2015/7/" +
           "cedarvaluesets#Study_File_Type", required = true)
       @PathParam(PP_ID) @Encoded String vsId,
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
@@ -161,9 +160,9 @@ public class ValueResource extends AbstractTerminologyServerResource {
       @PathParam(PP_ID) @Encoded String id,
       @Parameter(description = "Value set collection. Example: CEDARVS.", required = true)
       @PathParam(PP_VS_COLLECTION) String vsCollection,
-      @Parameter(description = LIMIT_DESCRIPTION)
+      @Parameter(description = LIMIT_DESCRIPTION, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
       @QueryParam(QP_LIMIT) Integer limit,
-      @Parameter(description = OFFSET_DESCRIPTION)
+      @Parameter(description = OFFSET_DESCRIPTION, schema = @Schema(minimum = "0", defaultValue = "0"))
       @QueryParam(QP_OFFSET) Integer offset) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);

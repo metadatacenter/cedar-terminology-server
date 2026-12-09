@@ -396,10 +396,10 @@ public class VersionAwareSearchServiceTest {
   public void theOntologyResultsCanIgnoreNamesAndRankByMatchesInstead() throws Exception {
     // Browsing and narrowing want different orders. A vocabulary named after the query leads when an
     // author is looking for one, and is the wrong thing to narrow to when it holds few of the terms.
-    SearchRequest byMatches = new SearchRequest("mammal", List.of("ontology"), List.of(), null, null, null,
+    SearchRequest byMatches = new SearchRequest("mammal", List.of("ontology"), List.of(), null,
         null, SearchRequest.ORDER_BY_MATCHES, null, null);
     assertNotNull(withIndex().search(byMatches).results().get("ontology"));
-    assertTrue(new SearchRequest("x", null, null, null, null, null, null,
+    assertTrue(new SearchRequest("x", null, null, null, null,
         SearchRequest.ORDER_BY_MATCHES, null, null).ordersOntologiesByMatches());
     assertFalse(new SearchRequest("x", null, null, null).ordersOntologiesByMatches());
   }
@@ -427,7 +427,7 @@ public class VersionAwareSearchServiceTest {
       var discoveryProvider = new CatalogSnapshotProvider(catalog, allowed);
       var indexed = new VersionAwareSearchService(discoveryProvider, index);
       SearchRequest first = new SearchRequest("organ", List.of("ontology"), List.of(), null,
-          null, null, null, SearchRequest.ORDER_BY_MATCHES, 200, 0);
+          null, SearchRequest.ORDER_BY_MATCHES, 200, 0);
       TypeResults head = indexed.search(first).results().get("ontology");
       assertEquals(1002, head.totalCount());
       assertFalse(head.countCapped(), "a complete ontology count is exact even above 1000");
@@ -437,7 +437,7 @@ public class VersionAwareSearchServiceTest {
       assertEquals(10_001, leading.matchCount());
 
       SearchRequest last = new SearchRequest("organ", List.of("ontology"), List.of(), null,
-          null, null, null, SearchRequest.ORDER_BY_MATCHES, 200, 1000);
+          null, SearchRequest.ORDER_BY_MATCHES, 200, 1000);
       TypeResults tail = indexed.search(last).results().get("ontology");
       assertEquals(1002, tail.totalCount());
       assertFalse(tail.countCapped());
@@ -748,32 +748,6 @@ public class VersionAwareSearchServiceTest {
   }
 
   @Test
-  public void aBodyAtPageOneIsServedByItsLimitAndOffsetAndItsPageSizeIsIgnored() throws Exception {
-    TypeResults second = service.search(
-            new SearchRequest("a", List.of("class"), List.of(ex(null)), null, 1, 50, null, null, 1, 1))
-        .results().get("class");
-    TypeResults defaulted = service.search(
-            new SearchRequest("a", List.of("class"), List.of(ex(null)), null, 1, 50, null, null, null, null))
-        .results().get("class");
-    TypeResults sizeOnly = service.search(
-            new SearchRequest("a", List.of("class"), List.of(ex(null)), null, null, 2, null, null, null, null))
-        .results().get("class");
-
-    assertEquals(1, second.currentOffset());
-    assertEquals(new org.metadatacenter.util.http.PagedListResponse.PageRequest(1, 1), second.request());
-    assertEquals(new org.metadatacenter.util.http.PagedListResponse.PageRequest(100, 0), defaulted.request());
-    assertEquals(new org.metadatacenter.util.http.PagedListResponse.PageRequest(100, 0), sizeOnly.request());
-  }
-
-  @Test
-  public void aBodyAtAnyOtherPageIsRefused() {
-    VersionAwareSearchService.BadSearchRequestException refused =
-        assertThrows(VersionAwareSearchService.BadSearchRequestException.class, () -> service.search(
-            new SearchRequest("a", List.of("class"), List.of(ex(null)), null, 2, 1, null, null, null, null)));
-    assertTrue(refused.getMessage().contains("limit") && refused.getMessage().contains("offset"));
-  }
-
-  @Test
   public void noLimitIsTheDefaultOfAHundred() throws Exception {
     TypeResults page = service.search(request("a", List.of("class"), List.of(ex(null)))).results().get("class");
 
@@ -848,12 +822,12 @@ public class VersionAwareSearchServiceTest {
     assertEquals(List.of("Thing", "Animal"),
         first.path().stream().map(SearchResponse.TermRef::termLabel).toList());
     assertEquals(List.of("Cat", "Dog"), first.children().stream().map(HierarchyResponse.Child::termLabel).toList());
-    assertEquals(3, first.childCount(), "the count is of every child, not of the page");
+    assertEquals(3L, first.totalCount(), "the count is of every child, not of the page");
     assertEquals("hash-v2", first.source().version().id(), "the release the index holds answered");
 
     HierarchyResponse rest = treeOf(indexed.hierarchy("EX", BASE + "mammal", null, 2, 2));
     assertEquals(List.of("Wolf"), rest.children().stream().map(HierarchyResponse.Child::termLabel).toList());
-    assertEquals(2, rest.offset());
+    assertEquals(2L, rest.currentOffset());
 
     HierarchyResponse root = treeOf(indexed.hierarchy("EX", BASE + "thing", null, 0));
     assertNull(root.path(), "a root has no path above it");
@@ -970,14 +944,14 @@ public class VersionAwareSearchServiceTest {
     assertEquals("Analyte class", set.termLabel());
     assertEquals(List.of("Lipid", "Nucleic acid", "Protein"),
         set.children().stream().map(HierarchyResponse.Child::termLabel).toList());
-    assertEquals(3, set.childCount());
+    assertEquals(3L, set.totalCount());
   }
 
   @Test
   public void aValueSetIsReadAtTheCurrentReleaseWhenNoneIsNamed() throws Exception {
     HierarchyResponse set = treeOf(service.hierarchy("VSC", VS + "analyte-class", null, 0, 50, true));
     assertEquals("Analyte class", set.termLabel());
-    assertEquals(3, set.childCount());
+    assertEquals(3L, set.totalCount());
     assertEquals("hash-vs1", set.source().version().id(), "the current release");
   }
 

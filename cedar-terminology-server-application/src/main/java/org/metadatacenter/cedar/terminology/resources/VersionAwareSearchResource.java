@@ -35,11 +35,11 @@ import org.metadatacenter.util.json.JsonMapper;
 
 import java.sql.SQLException;
 
+import static org.metadatacenter.constant.CedarQueryParameters.QP_KIND;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_ACRONYM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TERM_IRI;
-import static org.metadatacenter.constant.CedarQueryParameters.QP_TYPE;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_VERSION_ID;
 
 /**
@@ -85,7 +85,7 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
           + "limit (1 to " + PageLimits.MAX_LIMIT + ", default " + PageLimits.DEFAULT_LIMIT + "; a larger limit is "
           + "refused with 400) and offset, and carries totalCount, countCapped, request and currentOffset. A POST "
           + "has no URL to link to, so a block carries no paging links: ask for the next page by sending the next "
-          + "offset. A body with a page other than 1 is refused with 400. Snapshot branch searches retain at most "
+          + "offset. Snapshot branch searches retain at most "
           + "1,000 matching branches per named source; leaves do not consume that budget. Their countCapped is true "
           + "only when at least one source has additional matching branches beyond that window. An empty or omitted "
           + "query browses explicitly named sources through their snapshots, including indexed current sources. "
@@ -98,15 +98,12 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "Results, and the sources that produced them", content = @Content(schema = @Schema(implementation = SearchResponse.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A request the server will not answer"),
+      @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "The request Content-Type is not application/json"),
       @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No local terminology store is configured")
   })
   public Response search(SearchRequest request) throws CedarException {
-    // Deliberately not authenticated, matching integrated-search: both are read paths a CEDAR
-    // frontend calls directly, and requiring a credential here would be a third answer to a question
-    // the terminology server already gives two of.
     if (searchService == null) {
       return CedarResponse.status(CedarResponseStatus.SERVICE_UNAVAILABLE)
-          .errorKey(CedarErrorKey.INVALID_INPUT)
           .message("Version-aware search needs the local terminology store, and no catalog is configured.")
           .build();
     }
@@ -139,53 +136,46 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
           + "A search result names a term; whether it is the right term is a question about its "
           + "neighbourhood, and two concepts with one label are told apart by nothing else. "
           + "Always answered from one release's snapshot, because a hierarchy belongs to a release "
-          + "and a term's parent can move between two of them. With versionId, the release is that one. "
+          + "and a term's parent can move between two of them. With version_id, the release is that one. "
           + "Without it, the release is the one an unpinned search of the source reads. "
           + "Children are alphabetical and paged by limit and offset; the answer carries totalCount, request, "
           + "currentOffset and paging, which holds links to the first, previous, next and last pages of children. "
-          + "With type=valueSet, the term is a value set and the children are its values. The source must be "
+          + "With kind=valueSet, the term is a value set and the children are its values. The source must be "
           + "a value-set collection, and a release holds the value set only where values hang below it.",
       tags = {"Search"})
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The term's ancestors and children", content = @Content(schema = @Schema(implementation = HierarchyResponse.class))),
-      @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A request naming no term, or a type other than class, branch or valueSet"),
+      @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A request naming no term, or a kind other than class, branch or valueSet"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No such release, a release without that term, a term the current release does not hold, or a value set asked of a source that is not a value-set collection"),
       @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No local terminology store is configured")
   })
   public Response hierarchy(@QueryParam(QP_SOURCE_ACRONYM) String sourceAcronym,
                             @QueryParam(QP_TERM_IRI) String termIri,
                             @QueryParam(QP_VERSION_ID) String versionId,
-                            @Parameter(description = "How many children to skip. Defaults to 0.")
+                            @Parameter(description = "How many children to skip. Defaults to 0.",
+                                schema = @Schema(minimum = "0", defaultValue = "0"))
                             @QueryParam(QP_OFFSET) @DefaultValue("0") int offset,
                             @Parameter(description = "How many children to return, from 1 to "
                                 + VersionAwareSearchService.MAX_CHILD_LIMIT + ". Defaults to "
-                                + VersionAwareSearchService.CHILD_LIMIT + ". A larger limit is refused with 400.")
+                                + VersionAwareSearchService.CHILD_LIMIT + ". A larger limit is refused with 400.",
+                                schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
                             @QueryParam(QP_LIMIT) Integer limit,
-                            @Parameter(description = "The constraint type the term is asked about: class, branch or "
-                                + "valueSet. Defaults to a class or branch, which read the same tree.")
-                            @QueryParam(QP_TYPE) String type) throws CedarException {
+                            @Parameter(description = "The constraint kind the term is asked about: class, branch or "
+                                + "valueSet. Defaults to a class or branch, which read the same tree.",
+                                schema = @Schema(allowableValues = {"class", "branch", "valueSet"}))
+                            @QueryParam(QP_KIND) String kind) throws CedarException {
     if (searchService == null) {
       return CedarResponse.status(CedarResponseStatus.SERVICE_UNAVAILABLE)
-          .errorKey(CedarErrorKey.INVALID_INPUT)
           .message("A hierarchy comes from the local terminology store, and no catalog is configured.")
           .build();
     }
     if (sourceAcronym == null || sourceAcronym.isBlank() || termIri == null || termIri.isBlank()) {
       return CedarResponse.badRequest()
           .errorKey(CedarErrorKey.INVALID_INPUT)
-          .message("A hierarchy needs sourceAcronym and termIri. An IRI addresses a term only within a source.")
+          .message("A hierarchy needs source_acronym and term_iri. An IRI addresses a term only within a source.")
           .build();
     }
     try {
-      // Each way of having no tree is reported as itself. One message covered all three, and it
-      // named the term in the case that had not looked at any term: a release identifier nothing
-      // matches was reported as the store holding no such term, which sent a reader looking for a
-      // missing ingest instead of a bad request.
-      //
-      // An `instanceof` chain rather than a switch over the sealed type: patterns in switch are a
-      // preview feature on the Java this stack is pinned to, and a preview flag is not worth one
-      // conditional. The chain covers every permitted case, and the compiler would not tell us if a
-      // fifth were added — the sealed declaration is where to look for the full list.
       refusePageNumbers();
       int childLimit = limit == null ? VersionAwareSearchService.CHILD_LIMIT : limit;
       if (childLimit < 1 || childLimit > VersionAwareSearchService.MAX_CHILD_LIMIT || offset < 0) {
@@ -195,14 +185,13 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
                 + ", and offset must not be negative.")
             .build();
       }
-      // A type the endpoint does not know is refused rather than read as a tree. Reading `valueset`
-      // as a class would answer a question the caller did not ask.
-      boolean valueSet = SearchRequest.TYPE_VALUE_SET.equals(type);
-      if (type != null && !type.isBlank() && !valueSet
-          && !SearchRequest.TYPE_CLASS.equals(type) && !SearchRequest.TYPE_BRANCH.equals(type)) {
+      boolean valueSet = SearchRequest.TYPE_VALUE_SET.equals(kind);
+      if (kind != null && !kind.isBlank() && !valueSet
+          && !SearchRequest.TYPE_CLASS.equals(kind) && !SearchRequest.TYPE_BRANCH.equals(kind)) {
         return CedarResponse.badRequest()
             .errorKey(CedarErrorKey.INVALID_INPUT)
-            .message("type must be class, branch or valueSet.")
+            .message("kind must be class, branch or valueSet.")
+            .parameter(QP_KIND, kind)
             .build();
       }
       HierarchyLookup lookup = searchService.hierarchy(sourceAcronym, termIri, versionId, offset, childLimit,
@@ -213,7 +202,7 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
       }
       if (lookup instanceof HierarchyLookup.ReleaseNotHeld unheld) {
         return CedarResponse.notFound()
-            .errorKey(CedarErrorKey.INVALID_INPUT)
+            .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
             .message("No release of " + unheld.acronym() + " held locally answers to "
                 + unheld.versionId() + ", so nothing was read. A release is named by the whole "
                 + "content hash the catalog reports, not an abbreviation of it.")
@@ -221,7 +210,7 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
       }
       if (lookup instanceof HierarchyLookup.TermNotInRelease absent) {
         return CedarResponse.notFound()
-            .errorKey(CedarErrorKey.INVALID_INPUT)
+            .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
             .message("Release " + absent.versionId() + " of " + absent.acronym()
                 + " does not contain " + absent.termIri()
                 + ". Another release of the same source may contain it.")
@@ -229,14 +218,14 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
       }
       if (lookup instanceof HierarchyLookup.TermNotHeld absent) {
         return CedarResponse.notFound()
-            .errorKey(CedarErrorKey.INVALID_INPUT)
+            .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
             .message("The store holds no term " + absent.termIri() + " in "
                 + absent.acronym() + ".")
             .build();
       }
       if (lookup instanceof HierarchyLookup.NotValueSetCollection notCollection) {
         return CedarResponse.notFound()
-            .errorKey(CedarErrorKey.INVALID_INPUT)
+            .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
             .message(notCollection.acronym() + " is not a value-set collection, so no release of it holds "
                 + "the value set " + notCollection.termIri() + ".")
             .build();

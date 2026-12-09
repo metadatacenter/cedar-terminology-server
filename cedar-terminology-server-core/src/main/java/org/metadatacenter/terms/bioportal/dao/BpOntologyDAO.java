@@ -34,7 +34,7 @@ public class BpOntologyDAO {
   }
 
   public BpOntology find(String id, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + id + "?" + BP_INCLUDE_ALL;
+    String url = BP_API_BASE + BP_ONTOLOGIES + Util.encodePathSegment(id) + "?" + BP_INCLUDE_ALL;
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -45,6 +45,9 @@ public class BpOntologyDAO {
     // The ontology was successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
+      if (bpResult == null || !bpResult.isObject()) {
+        throw new HTTPException(Status.BAD_GATEWAY.getStatusCode());
+      }
       return TOLERANT_MAPPER.convertValue(bpResult, BpOntology.class);
     } else {
       throw BioPortalFailure.relay(statusCode, url);

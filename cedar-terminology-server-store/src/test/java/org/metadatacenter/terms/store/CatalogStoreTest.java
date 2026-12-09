@@ -55,6 +55,101 @@ public class CatalogStoreTest {
   }
 
   @Test
+  public void recordedIdentitySurvivesAnAcronymChangingOntologyAndCannotBeOverwritten() throws Exception {
+    var old = new CatalogStore.SnapshotIdentity("Original", "urn:original", "urn:original:");
+    catalog.recordSnapshotIdentity("DOID", "hashV1", old);
+    catalog.upsertOntology(new OntologyInfo("DOID", "Replacement", null, "OWL"));
+    catalog.setOntologyIri("DOID", "urn:replacement", "urn:replacement:");
+    assertEquals(old, catalog.snapshotIdentity("DOID", "hashV1").orElseThrow());
+    assertEquals("urn:replacement", catalog.snapshotIdentity("DOID", "hashV2").orElseThrow().iri());
+    catalog.recordSnapshotIdentity("DOID", "hashV1", old);
+    assertThrows(SQLException.class, () -> catalog.recordSnapshotIdentity("DOID", "hashV1",
+        new CatalogStore.SnapshotIdentity("Wrong", "urn:wrong", null)));
+    assertEquals(old, catalog.snapshotIdentity("DOID", "hashV1").orElseThrow());
+    assertTrue(catalog.snapshotIdentity("DOID", "missing").isEmpty());
+    assertThrows(SQLException.class, () -> catalog.recordSnapshotIdentity("DOID", "missing", old));
+  }
+
+  @Test
+  public void preIdentityCatalogStillResolvesWithoutWritingAMigration(@TempDir Path directory) throws Exception {
+    Path file = directory.resolve("legacy.sqlite");
+    try (var writer = CatalogStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.upsertOntology(new OntologyInfo("DOID", "Human Disease Ontology", null, "OWL"));
+      writer.addSnapshot(doidSnapshot("hashV1", "2025-01-01"));
+    }
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+         var statement = connection.createStatement()) {
+      statement.executeUpdate("DROP TABLE IF EXISTS snapshot_identity");
+    }
+    byte[] before = Files.readAllBytes(file);
+    try (var reader = CatalogStore.openForRead(file.toString())) {
+      assertEquals("Human Disease Ontology", reader.snapshotIdentity("DOID", "hashV1").orElseThrow().name());
+    }
+    assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(file)));
+  }
+
+  @Test
+  public void schemaSetupWritesNothingToAPreIdentityCatalogOnAReadOnlyMount(@TempDir Path directory)
+      throws Exception {
+    Path store = directory.resolve("store");
+    Files.createDirectories(store);
+    Path file = store.resolve("catalog.sqlite");
+    try (var writer = CatalogStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.upsertOntology(new OntologyInfo("DOID", "Human Disease Ontology", null, "OWL"));
+      writer.addSnapshot(doidSnapshot("hashV1", "2025-01-01"));
+    }
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+         var statement = connection.createStatement()) {
+      // A catalog written before identities were recorded holds no identity table.
+      statement.executeUpdate("DROP TABLE IF EXISTS snapshot_identity");
+    }
+    byte[] before = Files.readAllBytes(file);
+    Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("r--r--r--"));
+    Files.setPosixFilePermissions(store, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+    try {
+      // The terminology server's startup: schema setup through a writing open, then a read-only open.
+      try (var schema = CatalogStore.openFile(file.toString())) {
+        schema.initSchema();
+      }
+      try (var reader = CatalogStore.openForRead(file.toString())) {
+        assertEquals(1, reader.listSnapshots("DOID").size());
+        assertEquals("Human Disease Ontology", reader.snapshotIdentity("DOID", "hashV1").orElseThrow().name());
+      }
+    } finally {
+      Files.setPosixFilePermissions(store, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+      Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+    }
+    assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(file)));
+  }
+
+  @Test
+  public void reviewedIdentityPromotionRequiresCompleteHistoryAndKeepsPins() throws Exception {
+    var original = new CatalogStore.SnapshotIdentity("Original", "http://original", "http://original/");
+    var replacement = new CatalogStore.SnapshotIdentity("Replacement", "http://replacement", "http://replacement/");
+    var identities = java.util.Map.of("hashV1", original, "hashV2", replacement);
+    catalog.setTag("DOID", "latest", "hashV1");
+    catalog.setTag("DOID", "historic", "hashV1");
+    var history = catalog.listSnapshots("DOID");
+    assertThrows(SQLException.class, () -> catalog.promoteReviewedIdentity("DOID", "hashV1", "hashV2",
+        java.util.Map.of("hashV2", replacement)));
+    assertThrows(SQLException.class, () -> catalog.promoteReviewedIdentity("DOID", "stale", "hashV2", identities));
+    catalog.promoteReviewedIdentity("DOID", "hashV1", "hashV2", identities);
+    assertEquals(history, catalog.listSnapshots("DOID"));
+    assertEquals("hashV1", catalog.resolve("DOID", "historic").orElseThrow().versionId());
+    assertEquals("hashV2", catalog.resolveLatest("DOID").orElseThrow().versionId());
+    assertEquals(original, catalog.snapshotIdentity("DOID", "hashV1").orElseThrow());
+    assertEquals(replacement, catalog.snapshotIdentity("DOID", "hashV2").orElseThrow());
+    assertEquals("Replacement", catalog.ontologyName("DOID"));
+    assertEquals("http://replacement", catalog.ontologyIri("DOID").orElseThrow());
+    assertThrows(SQLException.class, () -> catalog.promoteReviewedIdentity("DOID", "hashV2", "hashV1",
+        java.util.Map.of("hashV1", replacement, "hashV2", original)));
+    assertEquals("hashV2", catalog.resolveLatest("DOID").orElseThrow().versionId());
+    assertEquals(replacement, catalog.snapshotIdentity("DOID", "hashV2").orElseThrow());
+  }
+
+  @Test
   public void tagFlipIsAtomicAndRepeatable() throws Exception {
     catalog.setTag("DOID", CatalogStore.TAG_LATEST, "hashV1");
     assertEquals("hashV1", catalog.resolveLatest("DOID").orElseThrow().versionId());

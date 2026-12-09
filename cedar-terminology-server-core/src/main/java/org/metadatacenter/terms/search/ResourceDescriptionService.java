@@ -2,6 +2,7 @@ package org.metadatacenter.terms.search;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
+import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SourcePresentation;
 import org.metadatacenter.terms.store.SnapshotStore;
 
@@ -53,7 +54,7 @@ public final class ResourceDescriptionService {
     }
     SnapshotStore snapshot = store.get();
     var profile = presentation(snapshot);
-    String sourceIri = provider.catalog().ontologyIri(acronym).orElse(null);
+    String sourceIri = provider.sourceIdentity(acronym, version).map(CatalogStore.SnapshotIdentity::iri).orElse(null);
     if (requested.sourceSystem() != null && profile.isPresent()
         && !requested.sourceSystem().equals(profile.get().sourceSystem()))
       throw new NotFoundException("The source identity does not match");

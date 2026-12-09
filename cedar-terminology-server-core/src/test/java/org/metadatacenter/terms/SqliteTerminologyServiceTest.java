@@ -72,6 +72,29 @@ public class SqliteTerminologyServiceTest {
   }
 
   @Test
+  public void missingConstraintRootsFailWhileKnownLeavesStayEmpty() throws Exception {
+    for (String query : List.of("", "Dog")) {
+      assertThrows(UnresolvedConstraintException.class, () -> integrated(Optional.of(query),
+          "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/missing\"}]}"));
+      assertEquals(0, integrated(Optional.of(query),
+          "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/dog\"}]}").getTotalCount());
+    }
+  }
+
+  @Test
+  public void legacySearchKeepsSnapshotDefinitionsAndMatchingSynonyms() throws Exception {
+    store.addLabels(List.of(new SnapshotStore.LabelRow(iri("dog"), "ncit:FULL_SYN", "en", "canine")));
+    store.addDefinitions(List.of(new SnapshotStore.DefinitionRow(iri("dog"), "skos:definition", "en", "A domesticated canine.")));
+    var result = service.search("canine", List.of("classes"), List.of(EX), false, null, null, 0,
+        1, 10, false, false, null, ValueSetIds.NONE).getCollection().get(0);
+    assertEquals(iri("dog"), result.getLdId());
+    assertEquals("A domesticated canine.", result.getDefinition());
+    assertEquals(List.of("canine"), result.getMatchedSynonyms());
+    assertEquals(List.of("A domesticated canine."), service.findClass(iri("dog"), EX, null).getDefinitions());
+    assertEquals(List.of("canine"), service.findClass(iri("dog"), EX, null).getSynonyms());
+  }
+
+  @Test
   public void isAvailable_reflectsProvider() {
     assertTrue(service.isAvailable(EX));
     assertFalse(service.isAvailable("NOPE"));
@@ -232,6 +255,63 @@ public class SqliteTerminologyServiceTest {
 
   private PagedResults<SearchResult> integrated(Optional<String> q, String vcJson) throws Exception {
     return service.integratedSearch(q, VC_MAPPER.readValue(vcJson, ValueConstraints.class), 1, 50, null);
+  }
+
+
+  @Test
+  public void escapedQuoteQueriesFindReadableLabelsAcrossSnapshotSearchShapes() throws Exception {
+    String label = "11'-[2-amino-3-(4\"-O-methyl-alpha-ribopyranosyloxy)phenyl]undecanoic acid";
+    store.addConcept(iri("quoted"), label);
+    store.addEdge(iri("quoted"), iri("mammal"), "rdfs:subClassOf");
+    store.materialize();
+    String escaped = label.replace("\"", "\\\"");
+    for (String query : List.of(label, escaped)) {
+      assertEquals(List.of(iri("quoted")), ldIds(classSearch(query, 1, 50).getCollection()));
+      assertEquals(List.of(iri("quoted")), ldIds(service.search(query, List.of("classes"), null, false,
+          EX, iri("mammal"), 0, 1, 50, false, false, null, ValueSetIds.NONE).getCollection()));
+      for (String constraints : List.of(
+          "{\"ontologies\":[{\"acronym\":\"EX\"}]}",
+          "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/mammal\",\"maxDepth\":1}]}",
+          "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\"}]}")) {
+        var result = integrated(Optional.of(query), constraints).getCollection();
+        assertEquals(List.of(iri("quoted")), ldIds(result), constraints);
+        assertEquals(label, result.get(0).getPrefLabel());
+      }
+    }
+  }
+
+  @Test
+  public void escapedQuoteQueryUsesIndexAndPinnedSnapshotConsistently() throws Exception {
+    String label = "4\"-O-methyl";
+    store.addConcept(iri("quoted"), label);
+    try (SearchIndexStore index = indexOf(EX, "v1")) {
+      index.replaceOntology(EX, "v1", "2026-08-26T00:00:00Z",
+          List.of(new SearchIndexStore.IndexedTerm(EX, iri("quoted"), label, false, null, false, 0)), Map.of());
+      index.rebuildFullText();
+      var routed = routing(index, "v1", 1);
+      for (String pin : List.of("", ",\"version\":{\"id\":\"v1\"}")) {
+        var constraints = VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"" + pin + "}]}", ValueConstraints.class);
+        assertEquals(List.of(iri("quoted")), ldIds(routed.integratedSearch(Optional.of("4\\\"-O-methyl"),
+            constraints, 1, 50, null).getCollection()));
+      }
+      // This term exists only in the snapshot, proving the unpinned query really uses the index.
+      assertEquals(0, routed.integratedSearch(Optional.of("Mammal"),
+          VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}]}", ValueConstraints.class),
+          1, 50, null).getTotalCount());
+    }
+  }
+
+  @Test
+  public void quoteNormalizationPreservesIdentifiersAndOtherBackslashes() throws Exception {
+    for (String identifier : List.of("http://ex/A+B%20\\\"C", "urn:ex:A+B%20\\\"C", "CHEBI:123\\\"4")) {
+      assertEquals(identifier, SqliteTerminologyService.normalizeSearchText(identifier));
+      store.addConcept(identifier, "Identifier label");
+      assertTrue(ldIds(classSearch(identifier, 1, 50).getCollection()).contains(identifier));
+    }
+    for (String literal : List.of("a\\nb", "a\\tb", "a\\\\\"b", "A+B%20C")) {
+      assertEquals(literal, SqliteTerminologyService.normalizeSearchText(literal));
+    }
+    assertEquals("4\"-O-methyl", SqliteTerminologyService.normalizeSearchText(" 4\\\"-O-methyl "));
   }
 
   /* Answering from the index rather than the snapshot: when it happens, and what it must preserve. */

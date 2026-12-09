@@ -446,7 +446,7 @@ public class SnapshotStore implements AutoCloseable {
    *  proper. Kept in sync with the ingest-side capture (LabelProperties); the label table stores CURIEs. */
   private static final String SYNONYM_PROPERTY_LIST =
       "'skos:altLabel','skos:hiddenLabel','oboInOwl:hasExactSynonym','oboInOwl:hasRelatedSynonym',"
-          + "'oboInOwl:hasBroadSynonym','oboInOwl:hasNarrowSynonym','oboInOwl:hasSynonym'";
+          + "'oboInOwl:hasBroadSynonym','oboInOwl:hasNarrowSynonym','oboInOwl:hasSynonym','ncit:FULL_SYN','ncit:P90'";
 
   /** Whether this snapshot has a {@code label} table. A snapshot ingested before multilingual capture
    *  (and never backfilled) has none; the read paths that consult labels must tolerate its absence rather
@@ -946,19 +946,22 @@ public class SnapshotStore implements AutoCloseable {
 
   /**
    * The fallback display label for a class that carries no {@code rdfs:label}/{@code skos:prefLabel}:
-   * its IRI fragment (the substring after the last {@code #} or {@code /}), verbatim. This matches
+   * its last nonempty hash-delimited part, or slash-delimited part when there is no hash, verbatim.
+   * Trailing separators are ignored, as in BioPortal's Utils::Triples.last_iri_fragment. This matches
    * what BioPortal serves for such classes exactly — e.g. {@code …#Alcoholic_Hallucinosis} →
    * {@code "Alcoholic_Hallucinosis"} (underscores kept, no CamelCase split, no decoding) — so a term
    * chosen here matches one BioPortal filled, and label-less ontologies stay consistent whether served
-   * locally or from BioPortal. Returns null only for an empty fragment.
+   * locally or from BioPortal. Returns null only when there is no nonempty part.
    */
   public static String labelFromIri(String iri) {
     if (iri == null) {
       return null;
     }
-    int cut = Math.max(iri.lastIndexOf('#'), iri.lastIndexOf('/'));
-    String frag = cut >= 0 ? iri.substring(cut + 1) : iri;
-    return frag.isEmpty() ? null : frag;
+    // String.split drops trailing empty parts, matching Ruby's split used by BioPortal. In
+    // particular, a namespace IRI ending in '#' falls back to the entire preceding URI, whereas
+    // one ending in '/' falls back to its last path part. Never decode or rewrite the identifier.
+    String[] parts = iri.split(iri.contains("#") ? "#" : "/");
+    return parts.length == 0 || parts[parts.length - 1].isEmpty() ? null : parts[parts.length - 1];
   }
 
   /**
@@ -1404,7 +1407,9 @@ public class SnapshotStore implements AutoCloseable {
       sql.append("WHERE ");
     }
     // The match, used identically in the rooted and unrooted forms.
-    sql.append('(').append(allLike("COALESCE(c.pref_label, '')", words, pattern, params));
+    sql.append('(');
+    if (query != null && !query.isBlank()) sql.append(identifierMatch(query, params)).append(" OR ");
+    sql.append(allLike("COALESCE(c.pref_label, '')", words, pattern, params));
     if (searchNames) {
       sql.append(" OR EXISTS(SELECT 1 FROM label l WHERE l.concept_id = c.id AND ")
           .append(allLike("l.value", words, pattern, params)).append(')');
@@ -1418,8 +1423,13 @@ public class SnapshotStore implements AutoCloseable {
     if (query != null && !query.isEmpty()) {
       List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
       String wordForm = wordForm("c.pref_label");
-      sql.append("ORDER BY CASE WHEN lower(c.pref_label) = lower(?) THEN 0\n");
+      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params)).append(" THEN -2\n")
+          .append(" WHEN lower(c.pref_label) = lower(?) THEN -1\n");
       params.add(query);
+      if (searchNames) {
+        sql.append(" WHEN EXISTS(SELECT 1 FROM label exact_name WHERE exact_name.concept_id=c.id AND lower(exact_name.value)=lower(?)) THEN 0\n");
+        params.add(query);
+      }
       if (!rankWords.isEmpty()) {
         sql.append("              WHEN ").append(allLike(wordForm, rankWords, "% ", " %", params)).append(" THEN 1\n");
       }
@@ -1449,6 +1459,15 @@ public class SnapshotStore implements AutoCloseable {
         return out;
       }
     }
+  }
+
+  /** Exact raw IRI or boundary-delimited local identifier. CURIEs use the OBO underscore form. */
+  private static String identifierMatch(String query, List<Object> params) {
+    params.add(query);
+    String local = query.matches("[A-Za-z][A-Za-z0-9]*:[^/\\s]+") ? query.replace(':', '_') : query;
+    params.add("%/" + escapeLike(local));
+    params.add("%#" + escapeLike(local));
+    return "(c.iri = ? OR c.iri LIKE ? ESCAPE '\\' OR c.iri LIKE ? ESCAPE '\\')";
   }
 
   /** Characters that separate the words of a name, besides white space. */

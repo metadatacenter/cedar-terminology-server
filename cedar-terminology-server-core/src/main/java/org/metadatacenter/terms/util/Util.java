@@ -43,6 +43,10 @@ public class Util {
     return URLEncoder.encode(decodeIriIfEncoded(uri), "UTF-8");
   }
 
+  public static String encodePathSegment(String segment) {
+    return URLEncoder.encode(segment, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
+  }
+
   /**
    * Check that the value set collection is appropriate. Currently, creation is restricted to
    * the CEDARVS collection

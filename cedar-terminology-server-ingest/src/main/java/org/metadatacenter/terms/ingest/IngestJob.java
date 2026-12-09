@@ -22,8 +22,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 /**
  * Ingests ontology submissions into version-pinned SQLite snapshots and registers them in the
@@ -57,6 +55,8 @@ public class IngestJob {
    * (e.g. RxNorm's isa backbone), otherwise the format default (SKOS relations vs OWL/OBO subClassOf).
    */
   private HierarchyExtractor extractorFor(String acronym, String format) {
+    if ("LC-MEDIA".equalsIgnoreCase(acronym)) return new LcMediaHierarchyExtractor();
+    if ("KTAO".equalsIgnoreCase(acronym)) return new OwlHierarchyExtractor(Set.of(), true);
     Optional<HierarchyConfig> override = HierarchyConfigs.forOntology(acronym);
     if (override.isPresent()) {
       return new RelationHierarchyExtractor(override.get());
@@ -224,6 +224,19 @@ public class IngestJob {
         : OntologyHeaderTitle.fromFile(prep.loadable()).filter(t -> !t.isBlank()).orElse(acronym);
     try {
       catalog.inSnapshotTransaction(() -> {
+        var current = catalog.resolveLatest(acronym);
+        String incomingIri = ownNamespaceFinal != null ? OntologyIri.canonical(ownNamespaceFinal)
+            : headerIri == null ? null : OntologyIri.canonical(headerIri);
+        if (setAsLatest && current.isPresent() && !current.get().versionId().equals(versionId)) {
+          var previousIdentity = catalog.snapshotIdentity(acronym, current.get().versionId());
+          var previousSource = catalog.snapshotProvenance(current.get().versionId(), acronym);
+          if (previousSource.isPresent() && !source.backendId().equals(previousSource.get().backend())
+              && previousIdentity.isPresent() && previousIdentity.get().iri() != null && incomingIri != null
+              && !previousIdentity.get().iri().equals(incomingIri)) {
+            throw new IOException("Cross-provider ontology identity collision for " + acronym
+                + "; ingest an explicit submission for review and preserve historical identities before promotion");
+          }
+        }
         var existing = catalog.resolveVersion(acronym, versionId);
         if (existing.isPresent()) {
           publishedFile[0] = Path.of(existing.get().filePath());
@@ -232,7 +245,9 @@ public class IngestJob {
         } else {
           Files.move(tempFile, snapshotFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         }
-        catalog.upsertOntology(new CatalogStore.OntologyInfo(acronym, displayName, null, sub.format()));
+        if (setAsLatest || catalog.ontologyName(acronym) == null) {
+          catalog.upsertOntology(new CatalogStore.OntologyInfo(acronym, displayName, null, sub.format()));
+        }
         catalog.addSnapshot(new CatalogStore.SnapshotInfo(
             versionId, acronym, sub.version(), sub.released(), Instant.now().toString(),
             sub.format(), "subsumption", extracted.classCount(), extracted.edgeCount(),
@@ -334,7 +349,7 @@ public class IngestJob {
       attempt.raw = raw;
       attempt.rawHash = rawHash;
     }
-    Path loadable = decompress(raw);      // .zip/.gz submissions must be expanded before parsing
+    Path loadable = decompress(raw, sub.masterFileName()); // .zip/.gz submissions must be expanded before parsing
     loadable = stripOboImports(loadable); // OBO import: declarations must be dropped before parsing
     return new Prepared(loadable, rawHash, access);
   }
@@ -350,6 +365,9 @@ public class IngestJob {
     if (EpaPfasSource.FORMAT.equals(sub.format())) {
       HierarchyExtractor.Result extracted = EpaPfasExtractor.extract(loadable, store);
       return new Extraction(extracted, store.normalizedContentHash(true), EpaPfasSource.COLLECTION_IRI);
+    }
+    if (sub.masterFileName() != null && !sub.masterFileName().isBlank()) {
+      store.setMeta("archive_master_file", sub.masterFileName());
     }
     HierarchyExtractor.Result extracted =
         extractorFor(acronym, sub.format()).extractFromFile(loadable.toFile(), store);
@@ -524,7 +542,11 @@ public class IngestJob {
                 acronym, snap.fileHash());
             continue;
           }
-          Path loadable = stripOboImports(decompress(raw));
+          String archiveRoot;
+          try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
+            archiveRoot = existing.getMeta("archive_master_file").orElse(null);
+          }
+          Path loadable = stripOboImports(decompress(raw, archiveRoot));
           // extractInto only reads the format off the Submission; the rest is display metadata we don't need.
           Submission sub = new Submission(0, "", "", snap.format());
           Path tempFile = rawDir.resolveSibling(snap.versionId() + ".rawbackfill.tmp");
@@ -615,7 +637,11 @@ public class IngestJob {
             noRaw++;
             continue;
           }
-          Path loadable = stripOboImports(decompress(raw));
+          String archiveRoot;
+          try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
+            archiveRoot = existing.getMeta("archive_master_file").orElse(null);
+          }
+          Path loadable = stripOboImports(decompress(raw, archiveRoot));
           Submission sub = new Submission(0, "", "", snap.format());
           Path tempFile = rawDir.resolveSibling(snap.versionId() + ".defbackfill.tmp");
           Files.deleteIfExists(tempFile);
@@ -1149,10 +1175,14 @@ public class IngestJob {
    * BioPortal sometimes serves a submission as a {@code .gz} or {@code .zip} archive. OWLAPI does
    * not expand those (it feeds the archive bytes to the XML parser and fails with "Content is not
    * allowed in prolog"). Detect the archive by its magic bytes and expand the ontology to a sibling
-   * file, which is what the extractor parses. For a multi-entry zip the largest entry is taken (the
-   * ontology, not a catalog/readme). Returns the input unchanged when it is not compressed.
+   * file, which is what the extractor parses. ZIP members and import catalogs are retained;
+   * multi-document archives require the submission's declared master file.
    */
   static Path decompress(Path raw) throws IOException {
+    return decompress(raw, null);
+  }
+
+  static Path decompress(Path raw, String masterFileName) throws IOException {
     byte[] magic = new byte[4];
     try (InputStream in = Files.newInputStream(raw)) { in.read(magic); }
     boolean gz = (magic[0] & 0xff) == 0x1f && (magic[1] & 0xff) == 0x8b;
@@ -1165,28 +1195,7 @@ public class IngestJob {
       }
       return out;
     }
-    Path largest = null;
-    long largestSize = -1;
-    try (ZipInputStream zin = new ZipInputStream(Files.newInputStream(raw))) {
-      ZipEntry e;
-      int i = 0;
-      while ((e = zin.getNextEntry()) != null) {
-        if (e.isDirectory()) continue;
-        Path cand = raw.resolveSibling(raw.getFileName() + ".entry" + (i++));
-        Files.copy(zin, cand, StandardCopyOption.REPLACE_EXISTING);
-        long sz = Files.size(cand);
-        if (sz > largestSize) {
-          largestSize = sz;
-          if (largest != null) Files.deleteIfExists(largest);
-          largest = cand;
-        } else {
-          Files.deleteIfExists(cand);
-        }
-      }
-    }
-    if (largest == null) throw new IOException("empty zip archive: " + raw);
-    Files.move(largest, out, StandardCopyOption.REPLACE_EXISTING);
-    return out;
+    return OntologyArchive.expand(raw, masterFileName);
   }
 
   /**
@@ -1206,21 +1215,23 @@ public class IngestJob {
    * returned unchanged.
    */
   static Path stripOboImports(Path loadable) throws IOException {
-    List<String> lines = Files.readAllLines(loadable);
+    // Ontology downloads can exceed a gigabyte; detection must not retain every line in memory.
     boolean isObo = false;
     boolean hasImport = false;
-    for (String line : lines) {
-      if (line.startsWith("format-version:")) isObo = true;
-      else if (line.startsWith("import:")) hasImport = true;
-      if (isObo && hasImport) break;
+    try (var reader = Files.newBufferedReader(loadable)) {
+      for (String line; (line = reader.readLine()) != null;) {
+        if (line.startsWith("format-version:")) isObo = true;
+        else if (line.startsWith("import:")) hasImport = true;
+        if (isObo && hasImport) break;
+      }
     }
     if (!isObo || !hasImport) return loadable;
-    List<String> kept = new ArrayList<>(lines.size());
-    for (String line : lines) {
-      if (!line.startsWith("import:")) kept.add(line);
-    }
     Path out = loadable.resolveSibling(loadable.getFileName() + ".noimports");
-    Files.write(out, kept);
+    try (var reader = Files.newBufferedReader(loadable); var writer = Files.newBufferedWriter(out)) {
+      for (String line; (line = reader.readLine()) != null;) {
+        if (!line.startsWith("import:")) { writer.write(line); writer.newLine(); }
+      }
+    }
     return out;
   }
 

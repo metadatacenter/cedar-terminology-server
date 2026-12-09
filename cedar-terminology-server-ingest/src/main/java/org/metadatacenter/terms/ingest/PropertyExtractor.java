@@ -66,7 +66,7 @@ public final class PropertyExtractor {
           private long next;
 
           @Override
-          public org.openrdf.model.BNode createBNode() {
+          public synchronized org.openrdf.model.BNode createBNode() {
             return new org.openrdf.model.impl.BNodeImpl("generated-" + next++);
           }
 

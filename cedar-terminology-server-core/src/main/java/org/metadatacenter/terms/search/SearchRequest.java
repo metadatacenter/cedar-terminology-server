@@ -1,6 +1,7 @@
 package org.metadatacenter.terms.search;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.swagger.v3.oas.annotations.media.Schema;
 import org.metadatacenter.terms.paging.PageLimits;
@@ -15,6 +16,7 @@ import java.util.List;
  * entry without translation. The design, including what a response carries, is in
  * {@code cedar-development/ops/VERSIONING-ROADMAP.md}, "The Search API".
  */
+@JsonIgnoreProperties(ignoreUnknown = false)
 @Schema(additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
 public record SearchRequest(
     @Schema(description = "Text to match. Empty or omitted browses explicitly named sources using the snapshot "
@@ -23,16 +25,6 @@ public record SearchRequest(
     List<String> types,
     List<SourceSelector> sources,
     String lang,
-    /**
-     * Withdrawn page-number paging, still read so that older clients keep working. Absent or 1, it
-     * is ignored; any other page is refused.
-     */
-    @Schema(deprecated = true, description = "Withdrawn. Accepted only as 1, which is ignored; any other value "
-        + "is refused with 400. Send limit and offset instead.")
-    Integer page,
-    /** Withdrawn with {@code page}, and ignored. */
-    @Schema(deprecated = true, description = "Withdrawn and ignored. Send limit instead.")
-    Integer pageSize,
     Boolean includeVersions,
     /**
      * How to order the ontology results: {@code relevance} (the default) or {@code matches}.
@@ -46,22 +38,24 @@ public record SearchRequest(
     String ontologyOrder,
     /** How many results a block returns. */
     @Schema(description = "How many results a block returns, from 1 to " + PageLimits.MAX_LIMIT + ". Defaults to "
-        + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400.")
+        + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400.",
+        minimum = "1", maximum = "500", defaultValue = "100")
     Integer limit,
     /** How many results a block skips. */
     @Schema(description = "How many results a block skips. Defaults to 0. The response carries no paging links: "
-        + "ask for the next page by sending the offset.")
+        + "ask for the next page by sending the offset.",
+        minimum = "0", defaultValue = "0")
     Integer offset) {
 
   /** A request for the first page at the default limit, without version histories. */
   public SearchRequest(String query, List<String> types, List<SourceSelector> sources, String lang) {
-    this(query, types, sources, lang, null, null, null, null, null, null);
+    this(query, types, sources, lang, null, null, null, null);
   }
 
   /** A request paged by {@code limit} and {@code offset}, without version histories. */
   public static SearchRequest paged(String query, List<String> types, List<SourceSelector> sources, String lang,
                                     Integer limit, Integer offset) {
-    return new SearchRequest(query, types, sources, lang, null, null, null, null, limit, offset);
+    return new SearchRequest(query, types, sources, lang, null, null, limit, offset);
   }
 
   public static final String ORDER_BY_MATCHES = "matches";

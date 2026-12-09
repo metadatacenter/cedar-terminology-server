@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.validation.integratedsearch;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -27,7 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class IntegratedSearchBodyTest {
 
-  private static final ObjectMapper MAPPER = Jackson.newObjectMapper();
+  private static final ObjectMapper MAPPER = Jackson.newObjectMapper()
+      .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
   private static final Validator VALIDATOR = Validation.buildDefaultValidatorFactory().getValidator();
 
   private static final String CONSTRAINTS = """
@@ -55,36 +57,44 @@ class IntegratedSearchBodyTest {
   @Test
   void aSearchBodyIsReadWhole() throws Exception {
     IntegratedSearchBody body = MAPPER.readValue("""
-        {"parameterObject": {"valueConstraints": %s, "inputText": "canc"}, "page": 2, "pageSize": 50,
-         "limit": 10, "offset": 20}
+        {"valueConstraints": %s, "inputText": "canc", "limit": 10, "offset": 20}
         """.formatted(CONSTRAINTS), IntegratedSearchBody.class);
 
     assertEquals(Set.of(), violations(body));
-    assertEquals("canc", body.getParameterObject().getInputText());
-    assertEquals(2, body.getPage());
-    assertEquals(50, body.getPageSize());
+    assertEquals("canc", body.getInputText());
     assertEquals(10, body.getLimit());
     assertEquals(20, body.getOffset());
-    assertConstraintsRead(body.getParameterObject().getValueConstraints());
+    assertConstraintsRead(body.getValueConstraints());
   }
 
   @Test
   void aRetrieveBodyIsReadWhole() throws Exception {
     IntegratedRetrieveBody body = MAPPER.readValue("""
-        {"valueConstraints": %s, "page": 1, "pageSize": 500}
+        {"valueConstraints": %s, "limit": 500, "offset": 0}
         """.formatted(CONSTRAINTS), IntegratedRetrieveBody.class);
 
     assertEquals(Set.of(), violations(body));
-    assertEquals(1, body.getPage());
-    assertEquals(500, body.getPageSize());
-    assertNull(body.getLimit(), "a body that pages by number sends no limit");
-    assertNull(body.getOffset());
+    assertEquals(500, body.getLimit());
+    assertEquals(0, body.getOffset());
     assertConstraintsRead(body.getValueConstraints());
   }
 
   @Test
+  void legacyWrapperAndPageNumberFieldsAreRefused() {
+    assertThrows(JsonMappingException.class, () -> MAPPER.readValue(
+        "{\"parameterObject\": {\"valueConstraints\": " + CONSTRAINTS + ", \"inputText\": \"canc\"}}",
+        IntegratedSearchBody.class));
+    assertThrows(JsonMappingException.class, () -> MAPPER.readValue(
+        "{\"valueConstraints\": " + CONSTRAINTS + ", \"page\": 1}",
+        IntegratedSearchBody.class));
+    assertThrows(JsonMappingException.class, () -> MAPPER.readValue(
+        "{\"valueConstraints\": " + CONSTRAINTS + ", \"pageSize\": 50}",
+        IntegratedRetrieveBody.class));
+  }
+
+  @Test
   void validationNamesEachRequiredPartABodyLacks() throws Exception {
-    assertEquals(Set.of("parameterObject"), violations(MAPPER.readValue("{}", IntegratedSearchBody.class)));
+    assertEquals(Set.of("valueConstraints"), violations(MAPPER.readValue("{}", IntegratedSearchBody.class)));
     assertEquals(Set.of("valueConstraints"), violations(MAPPER.readValue("{}", IntegratedRetrieveBody.class)));
     assertEquals(Set.of("valueConstraints.ontologies", "valueConstraints.branches", "valueConstraints.valueSets",
             "valueConstraints.classes"),

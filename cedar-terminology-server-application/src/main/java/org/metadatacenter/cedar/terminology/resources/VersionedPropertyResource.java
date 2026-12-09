@@ -82,7 +82,7 @@ public class VersionedPropertyResource {
       @ApiResponse(responseCode = "400", description = "The body is missing or is not JSON "
           + "(malformedJsonRequestBody), or the search is refused: the query is empty, longer than 500 "
           + "characters or holds no letter or number, a kind is unknown, the limit or offset is out of range, "
-          + "the body sends a page other than 1, more than 20 sources are named, or a source names no "
+          + "more than 20 sources are named, or a source names no "
           + "sourceAcronym. The message names the problem.",
           content = @Content(schema = @Schema(implementation = CedarError.class))),
       @ApiResponse(responseCode = "404", description = "A named source's release, or its snapshot, is not held "
@@ -110,7 +110,7 @@ public class VersionedPropertyResource {
       @ApiResponse(responseCode = "200", description = "Ontology versions",
           content = @Content(array = @ArraySchema(
               schema = @Schema(implementation = VersionedPropertyService.Version.class)))),
-      @ApiResponse(responseCode = "404", description = "No sourceAcronym is given, or the ontology is not served "
+      @ApiResponse(responseCode = "404", description = "No source_acronym is given, or the ontology is not served "
           + "locally",
           content = @Content(schema = @Schema(implementation = CedarError.class))),
       @ApiResponse(responseCode = "406", description = NOT_ACCEPTABLE,
@@ -130,7 +130,7 @@ public class VersionedPropertyResource {
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "Local ontology property data",
           content = @Content(schema = @Schema(implementation = VersionedPropertyService.Detail.class))),
-      @ApiResponse(responseCode = "400", description = "sourceAcronym, propertyIri or kind is missing, or kind is "
+      @ApiResponse(responseCode = "400", description = "source_acronym, property_iri or kind is missing, or kind is "
           + "unknown. The message names the problem.",
           content = @Content(schema = @Schema(implementation = CedarError.class))),
       @ApiResponse(responseCode = "404", description = PROPERTY_NOT_HELD,
@@ -158,7 +158,7 @@ public class VersionedPropertyResource {
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "Local ontology property data",
           content = @Content(schema = @Schema(implementation = VersionedPropertyService.Hierarchy.class))),
-      @ApiResponse(responseCode = "400", description = "sourceAcronym, propertyIri or kind is missing, kind is "
+      @ApiResponse(responseCode = "400", description = "source_acronym, property_iri or kind is missing, kind is "
           + "unknown, " + OUT_OF_RANGE + " The message names the problem. " + NOT_A_NUMBER,
           content = @Content(schema = @Schema(implementation = CedarError.class))),
       @ApiResponse(responseCode = "404", description = PROPERTY_NOT_HELD,
@@ -175,8 +175,8 @@ public class VersionedPropertyResource {
       @QueryParam(QP_VERSION_ID) String version,
       @QueryParam(QP_PROPERTY_IRI) String iri,
       @QueryParam(QP_KIND) String kind,
-      @Parameter(description = CHILD_OFFSET) @QueryParam(QP_OFFSET) @DefaultValue("0") int offset,
-      @Parameter(description = CHILD_LIMIT) @QueryParam(QP_LIMIT) Integer limit) {
+      @Parameter(description = CHILD_OFFSET, schema = @Schema(minimum = "0", defaultValue = "0")) @QueryParam(QP_OFFSET) @DefaultValue("0") int offset,
+      @Parameter(description = CHILD_LIMIT, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100")) @QueryParam(QP_LIMIT) Integer limit) {
     return read(() -> service.hierarchy(acronym, version, iri, kind, offset, childLimit(limit, offset, uriInfo))
         .paged(uriInfo.getRequestUri().toString()));
   }
@@ -189,7 +189,7 @@ public class VersionedPropertyResource {
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "Local ontology property data",
           content = @Content(schema = @Schema(implementation = VersionedPropertyService.Roots.class))),
-      @ApiResponse(responseCode = "400", description = "sourceAcronym or kind is missing, kind is unknown, "
+      @ApiResponse(responseCode = "400", description = "source_acronym or kind is missing, kind is unknown, "
           + OUT_OF_RANGE + " The message names the problem. " + NOT_A_NUMBER,
           content = @Content(schema = @Schema(implementation = CedarError.class))),
       @ApiResponse(responseCode = "404", description = "The release, or its snapshot, is not held locally",
@@ -205,8 +205,8 @@ public class VersionedPropertyResource {
       @QueryParam(QP_SOURCE_ACRONYM) String acronym,
       @QueryParam(QP_VERSION_ID) String version,
       @QueryParam(QP_KIND) String kind,
-      @Parameter(description = ROOT_OFFSET) @QueryParam(QP_OFFSET) @DefaultValue("0") int offset,
-      @Parameter(description = ROOT_LIMIT) @QueryParam(QP_LIMIT) Integer limit) {
+      @Parameter(description = ROOT_OFFSET, schema = @Schema(minimum = "0", defaultValue = "0")) @QueryParam(QP_OFFSET) @DefaultValue("0") int offset,
+      @Parameter(description = ROOT_LIMIT, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100")) @QueryParam(QP_LIMIT) Integer limit) {
     return read(() -> service.roots(acronym, version, kind, offset, childLimit(limit, offset, uriInfo))
         .paged(uriInfo.getRequestUri().toString()));
   }

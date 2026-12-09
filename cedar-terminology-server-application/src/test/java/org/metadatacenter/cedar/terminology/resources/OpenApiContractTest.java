@@ -28,7 +28,7 @@ class OpenApiContractTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"IntegratedSearchRequestBody", "IntegratedRetrieveRequestBody"})
-  void integratedBodiesDocumentLimitAndOffsetAndMarkPageNumbersWithdrawn(String schema) throws IOException {
+  void integratedBodiesDocumentLimitAndOffsetAndOmitPageNumbers(String schema) throws IOException {
     JsonNode properties = readSpec().path("components").path("schemas").path(schema).path("properties");
     Set<String> documented = new TreeSet<>();
     properties.fieldNames().forEachRemaining(documented::add);
@@ -38,8 +38,8 @@ class OpenApiContractTest {
     }
     String limit = properties.path("limit").path("description").asText();
     assertTrue(limit.contains("from 1 to 500") && limit.contains("Defaults to 100"), limit);
-    for (String withdrawn : Set.of("page", "pageSize")) {
-      assertTrue(properties.path(withdrawn).path("deprecated").asBoolean(), withdrawn + " is not marked withdrawn");
+    for (String withdrawn : Set.of("page", "pageSize", "parameterObject")) {
+      assertFalse(properties.has(withdrawn), withdrawn + " should not appear in " + schema);
     }
   }
 

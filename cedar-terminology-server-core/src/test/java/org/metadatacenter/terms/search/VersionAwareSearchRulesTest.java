@@ -229,7 +229,7 @@ public class VersionAwareSearchRulesTest {
     VersionAwareSearchService service = service();
 
     SearchRequest asking = new SearchRequest("cat", List.of(SearchRequest.TYPE_CLASS), List.of(source("EX")),
-        null, null, null, true, null, null, null);
+        null, true, null, null, null);
     SourceBlock listed = service.search(asking).sources().get(0);
     assertEquals(List.of("hash-new", "hash-old"),
         listed.versions().stream().map(SearchResponse.VersionInfo::id).toList());
@@ -264,7 +264,7 @@ public class VersionAwareSearchRulesTest {
     // Ordering by matches ignores names. With no index no vocabulary has a match count, so the
     // acronym alone orders them.
     SearchRequest byMatches = new SearchRequest("mammal", List.of(SearchRequest.TYPE_ONTOLOGY), List.of(), null,
-        null, null, null, SearchRequest.ORDER_BY_MATCHES, null, null);
+        null, SearchRequest.ORDER_BY_MATCHES, null, null);
     List<OntologyHit> counted = hits(service.search(byMatches), SearchRequest.TYPE_ONTOLOGY);
     assertEquals(List.of("EX", "MAMMALS", "ZOO"), counted.stream().map(OntologyHit::sourceAcronym).toList());
   }

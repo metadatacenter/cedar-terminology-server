@@ -788,7 +788,7 @@ public class TerminologyService implements ITerminologyService {
           oc.setHasChildren(false);
           roots.add(oc);
         }
-        if (provClasses.getPage() == provClasses.getPageCount()) {
+        if (reachedLastPage(provClasses)) {
           finished = true;
         } else {
           page++;
@@ -861,12 +861,7 @@ public class TerminologyService implements ITerminologyService {
       apiKey) throws IOException {
     BpPagedResults<BpProvisionalClass> provClasses = bpService.findAllProvisionalClasses(ontology, page, pageSize,
         apiKey);
-    List<OntologyClass> classes = new ArrayList<>();
-    for (BpProvisionalClass pc : provClasses.getCollection()) {
-      classes.add(ObjectConverter.toOntologyClass(pc));
-    }
-    PagedResults<OntologyClass> results = ObjectConverter.toClassResultsFromProvClassResults(provClasses);
-    return results;
+    return ObjectConverter.toClassResultsFromProvClassResults(provClasses);
   }
 
   public List<OntologyClass> findAllProvisionalClasses(String ontology, String apiKey) throws IOException {
@@ -879,13 +874,19 @@ public class TerminologyService implements ITerminologyService {
           apiKey);
       PagedResults<OntologyClass> classes = ObjectConverter.toClassResultsFromProvClassResults(provClasses);
       result.addAll(classes.getCollection());
-      if (provClasses.getPage() == provClasses.getPageCount()) {
+      if (reachedLastPage(provClasses)) {
         finished = true;
       } else {
         page++;
       }
     }
     return result;
+  }
+
+  private static boolean reachedLastPage(BpPagedResults<?> results) {
+    Integer currentPage = results.getPage();
+    Integer pageCount = results.getPageCount();
+    return currentPage == null || pageCount == null || currentPage >= pageCount;
   }
 
 
@@ -981,6 +982,10 @@ public class TerminologyService implements ITerminologyService {
   public ValueSet findValueSetByValue(String id, String vsCollection, String apiKey) throws IOException {
     if (Util.isProvisionalClass(id)) {
       Value v = findProvisionalValue(id, apiKey);
+      if (v.getVsId() == null || v.getVsId().isBlank()) {
+        // A provisional value with no parent belongs to no value set.
+        throw new HTTPException(CedarResponseStatus.NOT_FOUND.getStatusCode());
+      }
       return findValueSet(v.getVsId(), vsCollection, apiKey);
     }
     List<BpClass> bpParents = bpService.getClassParents(id, vsCollection, apiKey);

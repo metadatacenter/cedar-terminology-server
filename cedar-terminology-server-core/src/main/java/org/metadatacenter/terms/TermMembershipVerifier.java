@@ -15,6 +15,7 @@ import java.util.*;
 public final class TermMembershipVerifier {
   private final SqliteTerminologyService.SnapshotProvider provider;
   private final ITerminologyService remote;
+  private final java.util.function.Predicate<String> localAvailability;
   private static final int MAX_REMOTE_PARENT_LOOKUPS = 256;
   private static final class LookupBudget {
     private int remaining = 256;
@@ -26,8 +27,14 @@ public final class TermMembershipVerifier {
   }
 
   public TermMembershipVerifier(SqliteTerminologyService.SnapshotProvider provider, ITerminologyService remote) {
+    this(provider, remote, ontology -> true);
+  }
+
+  public TermMembershipVerifier(SqliteTerminologyService.SnapshotProvider provider, ITerminologyService remote,
+                                java.util.function.Predicate<String> localAvailability) {
     this.provider = provider;
     this.remote = remote;
+    this.localAvailability = localAvailability;
   }
 
   private record Scope(String acronym, String version, String iri, String sourceSystem) {}
@@ -111,7 +118,7 @@ public final class TermMembershipVerifier {
   }
 
   private Optional<SnapshotStore> snapshot(Scope scope) throws SQLException {
-    if (provider == null) return Optional.empty();
+    if (provider == null || !localAvailability.test(scope.acronym())) return Optional.empty();
     if (pinned(scope.version()) && !provider.supportsVersionPins()) {
       throw new UnsupportedOperationException("The configured terminology store cannot verify a pinned release.");
     }
@@ -119,7 +126,8 @@ public final class TermMembershipVerifier {
       // Canonical identity is additive, but when present it must match; acronym coincidence is
       // insufficient. A provider that cannot establish that identity must say so.
       if (!(provider instanceof CatalogSnapshotProvider catalog)
-          || !catalog.catalog().ontologyIri(scope.acronym()).filter(scope.iri()::equals).isPresent()) {
+          || !catalog.sourceIdentity(scope.acronym(), scope.version())
+              .map(org.metadatacenter.terms.store.CatalogStore.SnapshotIdentity::iri).filter(scope.iri()::equals).isPresent()) {
         throw new UnsupportedOperationException("The requested vocabulary identity is not available: " + scope.acronym());
       }
     } else if (nonBioPortal(scope.sourceSystem())) {

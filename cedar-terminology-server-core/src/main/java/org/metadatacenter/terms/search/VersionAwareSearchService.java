@@ -348,6 +348,11 @@ public class VersionAwareSearchService {
     }
 
     CatalogStore.SnapshotInfo snapshot = info.get();
+    var identity = catalog.snapshotIdentity(acronym, snapshot.versionId());
+    if (identity.isPresent()) {
+      name = identity.get().name();
+      iri = identity.get().iri();
+    }
     // Only asked of a pinned version: without a pin the answer is the current extraction by
     // construction, and asking would be a query a search runs once an ontology.
     Boolean superseded = pinned == null || !provider.catalog().isSuperseded(snapshot.versionId(), acronym)
@@ -398,7 +403,9 @@ public class VersionAwareSearchService {
         continue;
       }
       String acronym = ontology.acronym() == null ? "" : ontology.acronym();
-      String name = ontology.name() == null ? "" : ontology.name();
+      String name = resolved.stream().filter(r -> r.acronym().equals(acronym))
+          .map(r -> r.block().sourceName()).filter(java.util.Objects::nonNull).findFirst()
+          .orElse(ontology.name() == null ? "" : ontology.name());
       boolean byAcronym = acronym.toLowerCase(Locale.ROOT).contains(needle);
       boolean byName = name.toLowerCase(Locale.ROOT).contains(needle);
       if (!byAcronym && !byName) {
@@ -779,8 +786,8 @@ public class VersionAwareSearchService {
     List<TermRef> path = path(store, termIri);
     return new HierarchyLookup.Found(new HierarchyResponse(resolved.block().sourceSystem(), acronym,
         resolved.block(), path, termIri, label.orElse(null), children.isEmpty() ? null : children,
-        store.childCount(termIri), from, store.descendantCount(termIri),
-        SnapshotStore.servedDefinition(store.definitions(termIri)), null, null, null, null)
+        store.descendantCount(termIri),
+        SnapshotStore.servedDefinition(store.definitions(termIri)), null, (long) store.childCount(termIri), (long) from, null)
         .withLinks(descriptions.describe(reference(resolved.block(),
             valueSet ? SearchRequest.TYPE_VALUE_SET : "branch", termIri)).links()).paged(limit, null));
   }
@@ -1031,9 +1038,6 @@ public class VersionAwareSearchService {
    * {@code pageSize}; any other page is refused, as a limit out of range is.
    */
   private static int[] pagingOf(SearchRequest request) {
-    if (!OffsetPaging.isFirstOrAbsent(request.page())) {
-      throw new BadSearchRequestException(PageLimits.PAGE_NUMBERS_WITHDRAWN);
-    }
     int limit = request.limit() == null ? PageLimits.DEFAULT_LIMIT : request.limit();
     if (limit < 1 || limit > PageLimits.MAX_LIMIT) {
       throw new BadSearchRequestException("limit must be between 1 and " + PageLimits.MAX_LIMIT + ".");

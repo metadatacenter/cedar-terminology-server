@@ -112,26 +112,6 @@ class VersionedPropertyPagingTest {
   }
 
   @Test
-  void aBodyAtPageOneIsServedByItsLimitAndOffsetAndItsPageSizeIsIgnored() throws Exception {
-    VersionedPropertyService.Result page = service.search(
-        new VersionedPropertyService.Request("prop", bothReleases(), null, 1, 5, 3, 10));
-    VersionedPropertyService.Result defaulted = service.search(
-        new VersionedPropertyService.Request("prop", bothReleases(), null, 1, 5, null, null));
-
-    assertEquals(10, page.currentOffset());
-    assertEquals(3, page.items().size());
-    assertEquals(new org.metadatacenter.util.http.PagedListResponse.PageRequest(100, 0), defaulted.request());
-    assertEquals(30, defaulted.items().size());
-  }
-
-  @Test
-  void aBodyAtAnyOtherPageIsRefused() {
-    IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> service.search(
-        new VersionedPropertyService.Request("prop", bothReleases(), null, 2, 5, null, null)));
-    assertTrue(refused.getMessage().contains("limit") && refused.getMessage().contains("offset"));
-  }
-
-  @Test
   void noLimitIsTheDefaultOfAHundredAndFiveHundredIsTheMost() throws Exception {
     assertEquals(100, service.search(VersionedPropertyService.Request.paged("prop", bothReleases(), null, null, null))
         .request().limit());

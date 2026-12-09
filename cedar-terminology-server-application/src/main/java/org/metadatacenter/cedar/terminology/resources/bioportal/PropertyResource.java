@@ -31,7 +31,6 @@ import java.util.List;
 
 import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
 import static org.metadatacenter.constant.CedarPathParameters.PP_ID;
-import static org.metadatacenter.constant.CedarPathParameters.PP_ONTOLOGY;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)

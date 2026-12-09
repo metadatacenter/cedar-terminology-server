@@ -34,6 +34,8 @@ public class ResourceDescriptionResource {
       @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Invalid constraint reference",
           content = @Content(schema = @Schema(implementation = org.metadatacenter.util.http.CedarError.class))),
       @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Source, resource or exact version unavailable",
+          content = @Content(schema = @Schema(implementation = org.metadatacenter.util.http.CedarError.class))),
+      @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "415", description = "Unsupported media type",
           content = @Content(schema = @Schema(implementation = org.metadatacenter.util.http.CedarError.class)))
   })
   public Response describe(@io.swagger.v3.oas.annotations.Parameter(hidden = true) JsonNode input) {

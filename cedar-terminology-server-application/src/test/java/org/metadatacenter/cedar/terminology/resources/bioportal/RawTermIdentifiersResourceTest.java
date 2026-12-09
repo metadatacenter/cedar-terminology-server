@@ -109,8 +109,8 @@ class RawTermIdentifiersResourceTest {
         assertEquals(1, page.path("totalCount").asInt()); assertEquals(term, page.path("collection").get(0).path("@id").asText());
         constraints.putArray("actions").addObject().put("action", "move").put("termUri", encodedInput ? encoded(term) : term)
             .put("source", "RAW").put("type", "OntologyClass").put("to", 0);
-        ObjectNode search = MAPPER.createObjectNode().put("limit", 1);
-        search.putObject("parameterObject").put("inputText", "no matching label").set("valueConstraints", constraints);
+        ObjectNode search = MAPPER.createObjectNode().put("limit", 1).put("inputText", "no matching label");
+        search.set("valueConstraints", constraints);
         page = post("integrated-search", search);
         assertEquals(1, page.path("totalCount").asInt()); assertEquals(term, page.path("collection").get(0).path("@id").asText());
         if (!encodedInput) {

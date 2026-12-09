@@ -186,6 +186,30 @@ public class LocalStoreResourceTest {
   }
 
   @Test
+  public void missingBranchIsNotASuccessfulEmptyConstraint() throws Exception {
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    for (String root : List.of("missing", "melanoma")) {
+      for (String route : List.of("integrated-search", "integrated-retrieve")) {
+        var vc = mapper.createObjectNode();
+        for (String key : List.of("ontologies", "classes", "valueSets")) vc.putArray(key);
+        vc.putArray("branches").addObject().put("acronym", ONT).put("source", ONT)
+            .put("uri", BASE + root).put("version", "v2");
+        var body = mapper.createObjectNode().put("limit", 10);
+        body.set("valueConstraints", vc);
+        if (route.equals("integrated-search")) body.put("inputText", "");
+        try (var client = clientBuilder.build(); Response response = client.target(
+            "http://127.0.0.1:" + RULE.getLocalPort() + "/bioportal/" + route).request()
+            .header(HTTP_HEADER_AUTHORIZATION, authHeader).post(Entity.json(body))) {
+          var result = response.readEntity(JsonNode.class);
+          Assertions.assertEquals(root.equals("missing") ? 404 : 200, response.getStatus(), result.toString());
+          if (root.equals("missing")) Assertions.assertTrue(result.path("message").asText().contains("constraint root"));
+          else Assertions.assertEquals(0, result.path("totalCount").asInt());
+        }
+      }
+    }
+  }
+
+  @Test
   public void classLookupDistinguishesPresentAndMissingEncodedIris() {
     for (String term : List.of("cancer", "missing#term/with?query=value")) {
       String iri = BASE + term;
@@ -201,7 +225,7 @@ public class LocalStoreResourceTest {
           Assertions.assertEquals(404, response.getStatus(), body.toString());
           Assertions.assertEquals("NOT_FOUND", body.path("status").asText());
           Assertions.assertEquals(404, body.path("statusCode").asInt());
-          Assertions.assertEquals("invalidInput", body.path("errorKey").asText());
+          Assertions.assertEquals("resourceNotFound", body.path("errorKey").asText());
           Assertions.assertFalse(body.path("message").asText().isBlank());
           Assertions.assertFalse(body.has("exception"));
         }
@@ -482,8 +506,8 @@ public class LocalStoreResourceTest {
   /** POST integrated-search with an explicit valueConstraints object (inner JSON) and return the total. */
   private static int integratedSearchCount(String valueConstraintsJson) {
     String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/integrated-search";
-    String body = "{\"parameterObject\":{\"valueConstraints\":" + valueConstraintsJson
-        + ",\"inputText\":\"\"},\"page\":1,\"pageSize\":50}";
+    String body = "{\"valueConstraints\":" + valueConstraintsJson
+        + ",\"inputText\":\"\",\"limit\":50}";
     Response response = clientBuilder.build().target(url).request().post(Entity.json(body));
     Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
     PagedResults<SearchResult> results = response.readEntity(new GenericType<PagedResults<SearchResult>>() {});
@@ -495,10 +519,10 @@ public class LocalStoreResourceTest {
    *  total result count. {@code versionSuffix} is either {@code ""} or {@code ,"version":"..."}. */
   private static int integratedSearchOntologyConceptCount(String versionSuffix) {
     String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/integrated-search";
-    String body = "{\"parameterObject\":{\"valueConstraints\":{"
+    String body = "{\"valueConstraints\":{"
         + "\"ontologies\":[{\"acronym\":\"" + ONT + "\"" + versionSuffix + "}],"
-        + "\"branches\":[],\"valueSets\":[],\"classes\":[]},\"inputText\":\"\"},"
-        + "\"page\":1,\"pageSize\":50}";
+        + "\"branches\":[],\"valueSets\":[],\"classes\":[]},\"inputText\":\"\","
+        + "\"limit\":50}";
     Response response = clientBuilder.build().target(url).request().post(Entity.json(body));
     Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
     PagedResults<SearchResult> results =
@@ -633,9 +657,7 @@ public class LocalStoreResourceTest {
       }
     }
     try (Response response = post.apply(",\"page\":1,\"pageSize\":50")) {
-      JsonNode json = response.readEntity(JsonNode.class);
-      Assertions.assertEquals(200, response.getStatus(), json.toString());
-      Assertions.assertEquals(100, json.path("request").path("limit").asInt(), json.toString());
+      Assertions.assertEquals(400, response.getStatus());
     }
     try (Response response = post.apply(",\"limit\":500")) {
       Assertions.assertEquals(200, response.getStatus());
@@ -644,10 +666,7 @@ public class LocalStoreResourceTest {
       Assertions.assertEquals(400, response.getStatus());
     }
     try (Response response = post.apply(",\"page\":2")) {
-      JsonNode json = response.readEntity(JsonNode.class);
-      Assertions.assertEquals(400, response.getStatus(), json.toString());
-      String message = json.path("message").asText();
-      Assertions.assertTrue(message.contains("limit") && message.contains("offset"), message);
+      Assertions.assertEquals(400, response.getStatus());
     }
   }
 
@@ -757,7 +776,9 @@ public class LocalStoreResourceTest {
     Assertions.assertEquals(1, json.get("path").size());
     Assertions.assertEquals(BASE + "disease", json.get("path").get(0).get("termIri").asText());
     Assertions.assertEquals(Set.of(BASE + "melanoma"), childIris(json));
-    Assertions.assertEquals(1, json.get("childCount").asInt());
+    Assertions.assertEquals(1, json.get("totalCount").asInt());
+    Assertions.assertFalse(json.has("childCount"));
+    Assertions.assertFalse(json.has("offset"));
   }
 
   @Test
@@ -771,7 +792,7 @@ public class LocalStoreResourceTest {
   public void versionAwareHierarchyOmitsTheChildrenOfALeaf() {
     JsonNode json = getHierarchy(termAt("melanoma", "v2"), Status.OK);
     Assertions.assertFalse(json.hasNonNull("children"), "Melanoma is a leaf, so it should carry no children");
-    Assertions.assertEquals(0, json.get("childCount").asInt());
+    Assertions.assertEquals(0, json.get("totalCount").asInt());
   }
 
   @Test
@@ -817,7 +838,7 @@ public class LocalStoreResourceTest {
   /** A term of the LOCALVS collection at the named release, asked about as a value set. */
   private static String valueSetAt(String term, String versionId) {
     return "source_acronym=" + VS + "&term_iri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
-        + "&version_id=" + versionId + "&type=valueSet";
+        + "&version_id=" + versionId + "&kind=valueSet";
   }
 
   @Test
@@ -844,7 +865,7 @@ public class LocalStoreResourceTest {
   /** A term of the LOCALVS collection, asked about as a value set with no release named. */
   private static String currentValueSet(String term) {
     return "source_acronym=" + VS + "&term_iri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
-        + "&type=valueSet";
+        + "&kind=valueSet";
   }
 
   @Test
@@ -864,15 +885,15 @@ public class LocalStoreResourceTest {
 
   @Test
   public void aValueSetAskedOfAnOntologyIsRefused() {
-    JsonNode json = getHierarchy(termAt("cancer", "v2") + "&type=valueSet", Status.NOT_FOUND);
+    JsonNode json = getHierarchy(termAt("cancer", "v2") + "&kind=valueSet", Status.NOT_FOUND);
     Assertions.assertTrue(json.get("message").asText().contains("not a value-set collection"), json.toString());
   }
 
   @Test
   public void aHierarchyOfATypeItDoesNotKnowIsRefused() {
-    getHierarchy(termAt("cancer", "v2") + "&type=class", Status.OK);
-    getHierarchy(termAt("cancer", "v2") + "&type=branch", Status.OK);
-    getHierarchy(termAt("cancer", "v2") + "&type=valueset", Status.BAD_REQUEST);
+    getHierarchy(termAt("cancer", "v2") + "&kind=class", Status.OK);
+    getHierarchy(termAt("cancer", "v2") + "&kind=branch", Status.OK);
+    getHierarchy(termAt("cancer", "v2") + "&kind=valueset", Status.BAD_REQUEST);
   }
 
   @Test
@@ -946,9 +967,8 @@ public class LocalStoreResourceTest {
       var actions = constraints.putArray("actions");
       actions.addObject().put("action", "move").put("termUri", BASE + "infection").put("source", ONT).put("type", "OntologyClass").put("to", 0);
       actions.addObject().put("action", "move").put("termUri", BASE + "cancer").put("source", ONT).put("type", "OntologyClass").put("to", 1);
-      var body = mapper.createObjectNode().put("limit", 10);
-      var parameters = body.putObject("parameterObject").put("inputText", "no label matches this");
-      parameters.set("valueConstraints", constraints);
+      var body = mapper.createObjectNode().put("limit", 10).put("inputText", "no label matches this");
+      body.set("valueConstraints", constraints);
       String base = "http://127.0.0.1:" + RULE.getLocalPort() + "/bioportal/";
       try (Response response = clientBuilder.build().target(base + "integrated-search").request().post(Entity.json(body))) {
         Assertions.assertEquals(200, response.getStatus());

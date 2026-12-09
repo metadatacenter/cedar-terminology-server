@@ -630,6 +630,104 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
+  public record SnapshotIdentity(String name, String iri, String rawNamespace) {}
+
+  /**
+   * Explicit reviewed repair for a reused acronym. Every historical version must be identified;
+   * never infer that all old versions belong to either provider. Keeps snapshot rows and all
+   * non-latest tags intact, and commits identities, current metadata and latest atomically.
+   */
+  public void promoteReviewedIdentity(String acronym, String expectedCurrent, String targetVersion,
+      java.util.Map<String, SnapshotIdentity> identities) throws SQLException, java.io.IOException {
+    inSnapshotTransaction(() -> {
+      var held = listSnapshots(acronym).stream().map(SnapshotInfo::versionId)
+          .collect(java.util.stream.Collectors.toSet());
+      if (!held.equals(identities.keySet()) || !held.contains(targetVersion))
+        throw new SQLException("Identity review must cover every held version: " + acronym);
+      if (!resolveLatest(acronym).map(SnapshotInfo::versionId).filter(expectedCurrent::equals).isPresent())
+        throw new SQLException("Latest changed since identity review: " + acronym);
+      for (var entry : identities.entrySet()) {
+        var identity = entry.getValue();
+        if (identity == null || identity.name() == null || identity.name().isBlank()
+            || identity.iri() == null || identity.iri().isBlank()
+            || !identity.iri().equals(OntologyIri.canonical(identity.rawNamespace())))
+          throw new SQLException("Incomplete or inconsistent reviewed identity: " + acronym);
+        recordSnapshotIdentity(acronym, entry.getKey(), identity);
+      }
+      var target = identities.get(targetVersion);
+      try (PreparedStatement p = connection().prepareStatement("UPDATE ontology_source SET name=? WHERE acronym=?")) {
+        p.setString(1, target.name()); p.setString(2, acronym); p.executeUpdate();
+      }
+      setOntologyIri(acronym, target.iri(), target.rawNamespace());
+      setTag(acronym, TAG_LATEST, targetVersion);
+    });
+  }
+
+  /** Record reviewed version-specific identity without rewriting the snapshot or earlier evidence. */
+  public void recordSnapshotIdentity(String acronym, String versionId, SnapshotIdentity identity)
+      throws SQLException {
+    if (resolveVersion(acronym, versionId).isEmpty())
+      throw new SQLException("Cannot identify an unknown snapshot: " + acronym + "@" + versionId);
+    createSnapshotIdentityTable();
+    try (PreparedStatement p = connection().prepareStatement("""
+        INSERT OR IGNORE INTO snapshot_identity(acronym,version_id,name,iri,raw_namespace)
+        VALUES(?,?,?,?,?)""")) {
+      p.setString(1, acronym); p.setString(2, versionId); p.setString(3, identity.name());
+      p.setString(4, identity.iri()); p.setString(5, identity.rawNamespace()); p.executeUpdate();
+    }
+    if (!snapshotIdentity(acronym, versionId).filter(identity::equals).isPresent())
+      throw new SQLException("Snapshot identity is already recorded differently: " + acronym + "@" + versionId);
+  }
+
+  /**
+   * Explicitly retained identity when one addressing acronym has named different ontologies.
+   * Snapshot bytes and existing pins remain immutable; identity belongs to the selected version.
+   * Only recording an identity creates the table. {@link #initSchema} leaves it out, because the
+   * server runs initSchema on a catalog it may hold on a read-only mount, and an older catalog
+   * without the table must still open there; {@link #snapshotIdentity} reads such a catalog as
+   * holding no recorded identity.
+   */
+  private void createSnapshotIdentityTable() throws SQLException {
+    try (Statement s = connection().createStatement()) {
+      s.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS snapshot_identity (
+            acronym TEXT NOT NULL,
+            version_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            iri TEXT,
+            raw_namespace TEXT,
+            PRIMARY KEY (acronym, version_id),
+            FOREIGN KEY (version_id, acronym) REFERENCES snapshot(version_id, acronym)
+          )""");
+    }
+  }
+
+  /** Resolve identity for an exact held version. Older read-only catalogs need no migration. */
+  public Optional<SnapshotIdentity> snapshotIdentity(String acronym, String versionId) throws SQLException {
+    if (resolveVersion(acronym, versionId).isEmpty()) return Optional.empty();
+    boolean hasIdentity;
+    try (Statement s = connection().createStatement();
+         ResultSet r = s.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_identity'")) {
+      hasIdentity = r.next();
+    }
+    if (hasIdentity) {
+      try (PreparedStatement p = connection().prepareStatement(
+          "SELECT name,iri,raw_namespace FROM snapshot_identity WHERE acronym=? AND version_id=?")) {
+        p.setString(1, acronym); p.setString(2, versionId);
+        try (ResultSet r = p.executeQuery()) {
+          if (r.next()) return Optional.of(new SnapshotIdentity(r.getString(1), r.getString(2), r.getString(3)));
+        }
+      }
+    }
+    try (PreparedStatement p = connection().prepareStatement(
+        "SELECT name,iri,raw_namespace FROM ontology_source WHERE acronym=?")) {
+      p.setString(1, acronym);
+      try (ResultSet r = p.executeQuery()) {
+        return r.next() ? Optional.of(new SnapshotIdentity(r.getString(1), r.getString(2), r.getString(3))) : Optional.empty();
+      }
+    }
+  }
+
   /**
    * Detaches an ontology from its canonical identity, leaving it addressable by acronym only. The
    * {@code raw_namespace} is kept as provenance. Used when a derived iri turns out not to identify

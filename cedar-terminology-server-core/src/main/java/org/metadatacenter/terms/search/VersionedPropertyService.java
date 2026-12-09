@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.search;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.metadatacenter.constant.HttpConstants;
 import io.swagger.v3.oas.annotations.media.Schema;
 import org.metadatacenter.util.http.LinkHeaderUtil;
@@ -18,29 +19,25 @@ public final class VersionedPropertyService {
   public record Source(String sourceAcronym, String versionId) {}
 
   /**
-   * A property search, paged by {@code limit} and {@code offset}. {@code page} and {@code pageSize}
-   * are the withdrawn page-number paging, still read so that older clients keep working: a page that
-   * is absent or 1 is ignored with its page size, and any other page is refused.
+   * A property search, paged by {@code limit} and {@code offset}.
    */
+  @JsonIgnoreProperties(ignoreUnknown = false)
   @Schema(additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
   public record Request(
       String query, List<Source> sources, List<String> kinds,
-      @Schema(deprecated = true, description = "Withdrawn. Accepted only as 1, which is ignored; any other "
-          + "value is refused with 400. Send limit and offset instead.")
-      Integer page,
-      @Schema(deprecated = true, description = "Withdrawn and ignored. Send limit instead.")
-      Integer pageSize,
       @Schema(description = "How many properties to return, from 1 to " + PageLimits.MAX_LIMIT + ". Defaults to "
-          + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400.")
+          + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400.",
+          minimum = "1", maximum = "500", defaultValue = "100")
       Integer limit,
       @Schema(description = "How many properties to skip. Defaults to 0. A page must end within the first "
-          + "20,000 properties. The response carries no paging links: ask for the next page by sending the offset.")
+          + "20,000 properties. The response carries no paging links: ask for the next page by sending the offset.",
+          minimum = "0", defaultValue = "0")
       Integer offset) {
 
     /** A search paged by {@code limit} and {@code offset}. */
     public static Request paged(String query, List<Source> sources, List<String> kinds, Integer limit,
                                 Integer offset) {
-      return new Request(query, sources, kinds, null, null, limit, offset);
+      return new Request(query, sources, kinds, limit, offset);
     }
   }
 
@@ -69,7 +66,6 @@ public final class VersionedPropertyService {
       Detail selected,
       List<SnapshotProperties.Property> ancestors,
       List<SnapshotProperties.Summary> children,
-      int offset,
       PagedListResponse.PageRequest request,
       long totalCount,
       long currentOffset,
@@ -77,19 +73,19 @@ public final class VersionedPropertyService {
       Map<String, String> paging) {
 
     public Hierarchy paged(String requestUrl) {
-      return new Hierarchy(selected, ancestors, children, offset, request, totalCount, currentOffset,
+      return new Hierarchy(selected, ancestors, children, request, totalCount, currentOffset,
           countCapped, links(requestUrl, totalCount, request));
     }
   }
 
   /** A page of root properties, counted as {@link Hierarchy} counts its children. */
   public record Roots(
-      String sourceAcronym, String versionId, List<SnapshotProperties.Summary> items, int offset,
+      String sourceAcronym, String versionId, List<SnapshotProperties.Summary> items,
       PagedListResponse.PageRequest request, long totalCount, long currentOffset, boolean countCapped,
       Map<String, String> paging) {
 
     public Roots paged(String requestUrl) {
-      return new Roots(sourceAcronym, versionId, items, offset, request, totalCount, currentOffset,
+      return new Roots(sourceAcronym, versionId, items, request, totalCount, currentOffset,
           countCapped, links(requestUrl, totalCount, request));
     }
   }
@@ -138,7 +134,7 @@ public final class VersionedPropertyService {
 
   private Resolved resolve(String acronym, String requested) throws SQLException {
     if (acronym == null || acronym.isBlank())
-      throw new IllegalArgumentException("sourceAcronym is required");
+      throw new IllegalArgumentException("source_acronym is required");
     var info =
         provider
             .snapshotInfo(acronym, requested)
@@ -156,8 +152,6 @@ public final class VersionedPropertyService {
   public Result search(Request request) throws SQLException {
     if (request == null) throw new IllegalArgumentException("A search needs a JSON body");
     SnapshotProperties.queryTokens(request.query());
-    if (request.page() != null && request.page() != 1)
-      throw new IllegalArgumentException(PageLimits.PAGE_NUMBERS_WITHDRAWN);
     int size = request.limit() == null ? PageLimits.DEFAULT_LIMIT : request.limit();
     int start = request.offset() == null ? 0 : request.offset();
     if (size < 1 || size > PageLimits.MAX_LIMIT || start < 0 || start + size > 20_000)
@@ -229,7 +223,7 @@ public final class VersionedPropertyService {
   }
 
   public Detail find(String acronym, String version, String iri, String kind) throws SQLException {
-    if (iri == null || iri.isBlank()) throw new IllegalArgumentException("propertyIri is required");
+    if (iri == null || iri.isBlank()) throw new IllegalArgumentException("property_iri is required");
     if (kind == null) throw new IllegalArgumentException("kind is required");
     SnapshotProperties.validateKinds(List.of(kind));
     Resolved r = resolve(acronym, version);
@@ -255,7 +249,7 @@ public final class VersionedPropertyService {
       ancestors.add(r.properties().property(parent.iri(), kind).orElseThrow());
     }
     List<SnapshotProperties.Summary> children = r.properties().children(iri, kind, offset, limit);
-    return new Hierarchy(detail, ancestors, children, offset, new PagedListResponse.PageRequest(limit, offset),
+    return new Hierarchy(detail, ancestors, children, new PagedListResponse.PageRequest(limit, offset),
         lowerBound(offset, children.size(), limit), offset, true, null);
   }
 
@@ -268,7 +262,7 @@ public final class VersionedPropertyService {
     SnapshotProperties.validateKinds(List.of(kind));
     Resolved r = resolve(acronym, version);
     List<SnapshotProperties.Summary> items = r.properties().roots(kind, offset, limit);
-    return new Roots(acronym, r.version(), items, offset, new PagedListResponse.PageRequest(limit, offset),
+    return new Roots(acronym, r.version(), items, new PagedListResponse.PageRequest(limit, offset),
         lowerBound(offset, items.size(), limit), offset, true, null);
   }
 }
