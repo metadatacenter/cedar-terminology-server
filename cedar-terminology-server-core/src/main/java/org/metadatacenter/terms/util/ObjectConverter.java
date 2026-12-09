@@ -207,7 +207,8 @@ public class ObjectConverter {
 
       String source = c.getLinks().getOntology();
       List<String> matchedSynonyms = new ArrayList<>();
-      if (query != null && c.getMatchType().equals("synonym")) {
+      // BioPortal omits matchType from some hits, such as other ontologies' copies of a class.
+      if (query != null && "synonym".equals(c.getMatchType())) {
         matchedSynonyms = calculateMatchedSynonyms(c.getPrefLabel(), c.getSynonym(), query);
       }
       SearchResult r = new SearchResult(c.getId(), c.getId(), BP_TYPE_BASE + type, type,
@@ -396,6 +397,9 @@ public class ObjectConverter {
   private static List<String> calculateMatchedSynonyms(String prefLabel, List<String> synonyms, String searchQuery) {
     searchQuery = searchQuery.trim();
     List<String> matchedSynonyms = new ArrayList<>();
+    if (synonyms == null) {
+      return matchedSynonyms;
+    }
     for (String synonym : synonyms) {
       if (!synonym.equalsIgnoreCase(prefLabel) && synonym.toLowerCase(Locale.ROOT).contains(searchQuery.toLowerCase(Locale.ROOT))) {
         matchedSynonyms.add(synonym);
