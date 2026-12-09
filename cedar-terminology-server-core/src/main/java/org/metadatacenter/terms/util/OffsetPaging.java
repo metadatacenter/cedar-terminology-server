@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Reads the {@code limit} and {@code offset} a terminology route is paged by, and serves an offset
@@ -38,7 +39,7 @@ public final class OffsetPaging {
   }
 
   /** The page a request asks for by {@code limit} and {@code offset}, either of which may be absent. */
-  public static Request resolve(Integer limit, Integer offset) throws CedarException {
+  public static Request resolve(@Nullable Integer limit, @Nullable Integer offset) throws CedarException {
     return resolve(limit, offset, null);
   }
 
@@ -46,7 +47,7 @@ public final class OffsetPaging {
    * The page a GET request asks for, refused when its query carries a withdrawn page-number
    * parameter. A null query is not checked.
    */
-  public static Request resolve(Integer limit, Integer offset, Map<String, List<String>> queryParameters)
+  public static Request resolve(@Nullable Integer limit, @Nullable Integer offset, @Nullable Map<String, List<String>> queryParameters)
       throws CedarException {
     PagedQuery query = new PagedQuery(PageLimits.DEFAULT_LIMIT, PageLimits.MAX_LIMIT)
         .limit(Optional.ofNullable(limit)).offset(Optional.ofNullable(offset)).queryParameters(queryParameters);

@@ -14,8 +14,26 @@ import java.net.URLEncoder;
 import java.util.*;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
+import org.jspecify.annotations.Nullable;
 
 public class Util {
+
+  /** A list BioPortal or a caller may leave out, read as empty. */
+  public static <T> List<T> orEmpty(@Nullable List<T> values) {
+    return values == null ? List.of() : values;
+  }
+
+  /**
+   * The ontology a BioPortal resource links to. BioPortal sends one with every class, property and
+   * tree node; a resource without it is refused with a message that names it.
+   */
+  public static String linkedOntology(org.metadatacenter.terms.bioportal.domainObjects.@Nullable BpLinks links,
+                                      @Nullable String resourceId) {
+    String ontology = links == null ? null : links.getOntology();
+    if (ontology == null)
+      throw new IllegalStateException("BioPortal returned " + resourceId + " without an ontology link");
+    return ontology;
+  }
 
   /**
    * A refusal of the request in the shared error body, with the message naming what is wrong. A
@@ -35,7 +53,7 @@ public class Util {
    * Decode only that transport form, once. A scheme followed by ':' identifies the raw form.
    */
   public static String decodeIriIfEncoded(String iri) {
-    if (iri == null || iri.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*")) return iri;
+    if (iri.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*")) return iri;
     return URLDecoder.decode(iri, java.nio.charset.StandardCharsets.UTF_8);
   }
 
@@ -70,7 +88,7 @@ public class Util {
   }
 
   // TODO: This is not a good practice. Use org.apache.commons.validator.routines.UrlValidator instead.
-  public static boolean isUrl(String url) {
+  public static boolean isUrl(@Nullable String url) {
     try {
       new URL(url);
     } catch (MalformedURLException e) {
@@ -109,7 +127,7 @@ public class Util {
   /**
    * Generates  property preferred label from a JsonNode that contains a property tree node
    */
-  public static String generatePreferredLabel(JsonNode propertyNode) {
+  public static @Nullable String generatePreferredLabel(JsonNode propertyNode) {
     final String prefLabelProperty = "prefLabel";
     final String labelsProperty = "label";
     final String idProperty = "@id";
@@ -127,7 +145,7 @@ public class Util {
 
   public static boolean isProperty(String type) {
     type = getShortType(type);
-    if (type.equals(OBJECT_PROPERTY) || type.equals(ANNOTATION_PROPERTY) || type.equals(DATATYPE_PROPERTY)) {
+    if (OBJECT_PROPERTY.equals(type) || ANNOTATION_PROPERTY.equals(type) || DATATYPE_PROPERTY.equals(type)) {
       return true;
     } else {
       return false;
@@ -135,10 +153,11 @@ public class Util {
   }
 
   // Generation of paginated results
-  public static <T> PagedResults<T> generatePaginatedResults(List<T> allResults, Integer page, Integer pageSize,
+  public static <T> PagedResults<T> generatePaginatedResults(@Nullable List<T> allResults, Integer page, Integer pageSize,
                                                              Optional<Integer> totalCount) {
     List<T> relevantResults = new ArrayList<>();
     boolean hasNextPage = false;
+    allResults = orEmpty(allResults);
     if (allResults.size() > 0) {
       int startIndex = (page * pageSize) - pageSize;
       // A page past the end is empty. It used to be reset to page 1 while keeping the end index it
@@ -171,7 +190,8 @@ public class Util {
   public static List<SearchResult> filterByQuery(String query, List<SearchResult> results) {
     List<SearchResult> selectedResults = new ArrayList<>();
     for (SearchResult result : results) {
-      if (result.getPrefLabel().toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))) { // Label contains the query
+      String label = result.getPrefLabel();
+      if (label != null && label.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))) { // Label contains the query
         selectedResults.add(result);
       }
     }
@@ -206,8 +226,10 @@ public class Util {
     }
   }
 
-  public static List<SearchResult> sortByPrefLabel(List<SearchResult> results) {
-    results.sort(Comparator.comparing(SearchResult::getPrefLabel, String.CASE_INSENSITIVE_ORDER));
+  public static List<SearchResult> sortByPrefLabel(@Nullable List<SearchResult> results) {
+    if (results == null)
+      return new ArrayList<>();
+    results.sort(Comparator.comparing(SearchResult::getPrefLabel, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
     return results;
   }
 

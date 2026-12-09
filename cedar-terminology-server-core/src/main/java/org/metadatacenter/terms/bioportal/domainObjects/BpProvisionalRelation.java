@@ -1,17 +1,18 @@
 package org.metadatacenter.terms.bioportal.domainObjects;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import org.jspecify.annotations.Nullable;
 
 public class BpProvisionalRelation
 {
   @JsonProperty("@id")
-  String id;
-  private String source;
-  private String relationType;
-  private String targetClassId;
-  private String targetClassOntology;
-  private String created;
-  private String creator;
+  @Nullable String id;
+  private @Nullable String source;
+  private @Nullable String relationType;
+  private @Nullable String targetClassId;
+  private @Nullable String targetClassOntology;
+  private @Nullable String created;
+  private @Nullable String creator;
 
   public BpProvisionalRelation() {}
 
@@ -27,14 +28,14 @@ public class BpProvisionalRelation
   }
 
   public String getId() {
-    return id;
+    return BpFields.required(id, "@id", this);
   }
 
   public void setId(String id) {
     this.id = id;
   }
 
-  public String getSource() {
+  public @Nullable String getSource() {
     return source;
   }
 
@@ -42,7 +43,7 @@ public class BpProvisionalRelation
     this.source = source;
   }
 
-  public String getRelationType() {
+  public @Nullable String getRelationType() {
     return relationType;
   }
 
@@ -50,7 +51,7 @@ public class BpProvisionalRelation
     this.relationType = relationType;
   }
 
-  public String getTargetClassId() {
+  public @Nullable String getTargetClassId() {
     return targetClassId;
   }
 
@@ -58,7 +59,7 @@ public class BpProvisionalRelation
     this.targetClassId = targetClassId;
   }
 
-  public String getTargetClassOntology() {
+  public @Nullable String getTargetClassOntology() {
     return targetClassOntology;
   }
 
@@ -66,7 +67,7 @@ public class BpProvisionalRelation
     this.targetClassOntology = targetClassOntology;
   }
 
-  public String getCreated() {
+  public @Nullable String getCreated() {
     return created;
   }
 
@@ -74,7 +75,7 @@ public class BpProvisionalRelation
     this.created = created;
   }
 
-  public String getCreator() {
+  public @Nullable String getCreator() {
     return creator;
   }
 

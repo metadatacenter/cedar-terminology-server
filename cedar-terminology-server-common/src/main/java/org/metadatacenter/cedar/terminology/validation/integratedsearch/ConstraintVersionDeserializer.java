@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.util.Iterator;
 import java.util.Optional;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /** Reads both legacy string pins and the structured version pins written at template publication. */
 public class ConstraintVersionDeserializer extends JsonDeserializer<VersionSpec> {
@@ -19,7 +20,7 @@ public class ConstraintVersionDeserializer extends JsonDeserializer<VersionSpec>
   static final Set<String> VERSION_FIELDS = Set.of("id", "effectiveDate", "declaredVersion");
 
   @Override
-  public VersionSpec deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+  public @Nullable VersionSpec deserialize(JsonParser parser, DeserializationContext context) throws IOException {
     if (parser.currentToken() == JsonToken.VALUE_STRING) {
       String value = parser.getValueAsString();
       // A blank legacy pin names no release, so the search runs at latest, as it always has. A

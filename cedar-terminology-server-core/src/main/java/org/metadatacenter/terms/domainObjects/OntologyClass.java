@@ -7,38 +7,39 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
+import org.jspecify.annotations.Nullable;
 
 @JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "creator", "ontology", "definitions",
     "synonyms", "subclassOf", "relations", "provisional", "created", "hasChildren"})
 public class OntologyClass {
 
-  private String id;
+  private @Nullable String id;
 
   @JsonProperty("@id")
-  private String ldId;
+  private @Nullable String ldId;
   @JsonProperty("@type")
   private String ldType = BP_TYPE_BASE + BP_TYPE_CLASS;
   private String type = BP_TYPE_CLASS;
-  private String prefLabel;
-  private String creator;
-  private String ontology;
-  private List<String> definitions;
-  private List<String> synonyms;
+  private @Nullable String prefLabel;
+  private @Nullable String creator;
+  private @Nullable String ontology;
+  private @Nullable List<String> definitions;
+  private @Nullable List<String> synonyms;
   @Schema(nullable = true)
-  private String subclassOf;
-  private List<Relation> relations;
+  private @Nullable String subclassOf;
+  private @Nullable List<Relation> relations;
   private boolean provisional;
   @Schema(nullable = true)
-  private String created;
+  private @Nullable String created;
   @Schema(nullable = true)
-  private Boolean hasChildren;
+  private @Nullable Boolean hasChildren;
 
   // The default constructor is used by Jackson for deserialization
   public OntologyClass() {
   }
 
-  public OntologyClass(String id, String ldId, String prefLabel, String creator, String ontology,
-                       List<String> definitions, List<String> synonyms, String subclassOf, List<Relation> relations, boolean provisional, String created, Boolean hasChildren) {
+  public OntologyClass(@Nullable String id, @Nullable String ldId, @Nullable String prefLabel, @Nullable String creator, @Nullable String ontology,
+                       @Nullable List<String> definitions, @Nullable List<String> synonyms, @Nullable String subclassOf, @Nullable List<Relation> relations, boolean provisional, @Nullable String created, @Nullable Boolean hasChildren) {
     this.id = id;
     this.ldId = ldId;
     this.prefLabel = prefLabel;
@@ -53,7 +54,7 @@ public class OntologyClass {
     this.hasChildren = hasChildren;
   }
 
-  public String getId() {
+  public @Nullable String getId() {
     return id;
   }
 
@@ -61,7 +62,7 @@ public class OntologyClass {
     this.id = id;
   }
 
-  public String getLdId() {
+  public @Nullable String getLdId() {
     return ldId;
   }
 
@@ -85,7 +86,7 @@ public class OntologyClass {
     this.type = type;
   }
 
-  public String getPrefLabel() {
+  public @Nullable String getPrefLabel() {
     return prefLabel;
   }
 
@@ -93,7 +94,7 @@ public class OntologyClass {
     this.prefLabel = prefLabel;
   }
 
-  public String getCreator() {
+  public @Nullable String getCreator() {
     return creator;
   }
 
@@ -101,7 +102,7 @@ public class OntologyClass {
     this.creator = creator;
   }
 
-  public String getOntology() {
+  public @Nullable String getOntology() {
     return ontology;
   }
 
@@ -109,7 +110,7 @@ public class OntologyClass {
     this.ontology = ontology;
   }
 
-  public List<String> getDefinitions() {
+  public @Nullable List<String> getDefinitions() {
     return definitions;
   }
 
@@ -117,7 +118,7 @@ public class OntologyClass {
     this.definitions = definitions;
   }
 
-  public List<String> getSynonyms() {
+  public @Nullable List<String> getSynonyms() {
     return synonyms;
   }
 
@@ -125,7 +126,7 @@ public class OntologyClass {
     this.synonyms = synonyms;
   }
 
-  public String getSubclassOf() {
+  public @Nullable String getSubclassOf() {
     return subclassOf;
   }
 
@@ -133,7 +134,7 @@ public class OntologyClass {
     this.subclassOf = subclassOf;
   }
 
-  public List<Relation> getRelations() {
+  public @Nullable List<Relation> getRelations() {
     return relations;
   }
 
@@ -149,7 +150,7 @@ public class OntologyClass {
     this.provisional = provisional;
   }
 
-  public String getCreated() {
+  public @Nullable String getCreated() {
     return created;
   }
 
@@ -157,7 +158,7 @@ public class OntologyClass {
     this.created = created;
   }
 
-  public Boolean getHasChildren() {
+  public @Nullable Boolean getHasChildren() {
     return hasChildren;
   }
 

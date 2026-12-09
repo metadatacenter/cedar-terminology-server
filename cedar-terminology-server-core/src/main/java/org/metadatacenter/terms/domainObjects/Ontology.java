@@ -7,25 +7,26 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 
 import java.io.Serializable;
+import org.jspecify.annotations.Nullable;
 
 //@ApiModel
 @JsonPropertyOrder({"id", "@id", "@type", "type", "name", "flat", "details"})
 public class Ontology implements Serializable {
-  private String id;
+  private @Nullable String id;
   @JsonProperty("@id")
-  private String ldId;
+  private @Nullable String ldId;
   @JsonProperty("@type")
   private String ldType = BP_TYPE_BASE + BP_TYPE_ONTOLOGY;
   private String type = BP_TYPE_ONTOLOGY;
-  private String name;
+  private @Nullable String name;
   @JsonProperty("flat")
   private boolean isFlat;
-  private OntologyDetails details;
+  private @Nullable OntologyDetails details;
 
   public Ontology() {
   }
 
-  public Ontology(String id, String ldId, String name, boolean isFlat, OntologyDetails details) {
+  public Ontology(@Nullable String id, @Nullable String ldId, @Nullable String name, boolean isFlat, @Nullable OntologyDetails details) {
     this.id = id;
     this.ldId = ldId;
     this.name = name;
@@ -33,7 +34,7 @@ public class Ontology implements Serializable {
     this.details = details;
   }
 
-  public String getId() {
+  public @Nullable String getId() {
     return id;
   }
 
@@ -41,7 +42,7 @@ public class Ontology implements Serializable {
     this.id = id;
   }
 
-  public String getLdId() {
+  public @Nullable String getLdId() {
     return ldId;
   }
 
@@ -65,7 +66,7 @@ public class Ontology implements Serializable {
     this.type = type;
   }
 
-  public String getName() {
+  public @Nullable String getName() {
     return name;
   }
 
@@ -81,11 +82,11 @@ public class Ontology implements Serializable {
     this.isFlat = isFlat;
   }
 
-  public OntologyDetails getDetails() {
+  public @Nullable OntologyDetails getDetails() {
     return details;
   }
 
-  public void setDetails(OntologyDetails details) {
+  public void setDetails(@Nullable OntologyDetails details) {
     this.details = details;
   }
 

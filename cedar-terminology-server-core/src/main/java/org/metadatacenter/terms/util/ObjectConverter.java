@@ -18,6 +18,7 @@ import java.util.Set;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import static org.metadatacenter.util.json.JsonMapper.TOLERANT_MAPPER;
+import org.jspecify.annotations.Nullable;
 
 public class ObjectConverter {
 
@@ -56,7 +57,7 @@ public class ObjectConverter {
 
   public static OntologyClass toOntologyClass(BpClass c) {
     return new OntologyClass(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(),
-        null, c.getLinks().getOntology(), toListOfString(c.getDefinition()),
+        null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()),
         c.getSynonym(), null, null, c.isProvisional(), null, c.getHasChildren());
   }
 
@@ -79,15 +80,14 @@ public class ObjectConverter {
   }
 
   public static ValueSet toValueSet(BpClass c) {
-    return new ValueSet(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(), null, c.getLinks()
-        .getOntology(), toListOfString(c.getDefinition()),
+    return new ValueSet(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(), null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()),
         c.getSynonym(), null, c.isProvisional(), null);
   }
 
   public static Value toValue(BpClass c) {
     String notation = null;
     String relatedMatch = null;
-    if (Util.getShortIdentifier(c.getLinks().getOntology()).equals(CADSR_VALUE_SETS_ONTOLOGY)) {
+    if (CADSR_VALUE_SETS_ONTOLOGY.equals(Util.getShortIdentifier(Util.linkedOntology(c.getLinks(), c.getId())))) {
       if (c.getProperties() != null) {
         if (c.getProperties().containsKey(SKOS_NOTATION_IRI) && c.getProperties().get(SKOS_NOTATION_IRI).size() > 0) {
           notation = c.getProperties().get(SKOS_NOTATION_IRI).get(0);
@@ -100,11 +100,11 @@ public class ObjectConverter {
 
     if (relatedMatch != null)
       return new Value(Util.getShortIdentifier(c.getId()), relatedMatch, c.getPrefLabel(), notation, relatedMatch, null,
-        null, c.getLinks().getOntology(), toListOfString(c.getDefinition()), c.getSynonym(), null, c.isProvisional(),
+        null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()), c.getSynonym(), null, c.isProvisional(),
         null);
     else
       return new Value(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(), notation, relatedMatch, null,
-        null, c.getLinks().getOntology(), toListOfString(c.getDefinition()), c.getSynonym(), null, c.isProvisional(),
+        null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()), c.getSynonym(), null, c.isProvisional(),
         null);
   }
 
@@ -124,7 +124,7 @@ public class ObjectConverter {
   }
 
   public static OntologyProperty toOntologyProperty(BpProperty p) {
-    String ontology = p.getLinks().getOntology();
+    String ontology = Util.linkedOntology(p.getLinks(), p.getId());
     // Note that for null lists, we return an empty list
     return new OntologyProperty(p.getId(), p.getId(), p.getType(), Util.getShortType(p.getType()),
         p.getPrefLabel(),
@@ -179,7 +179,7 @@ public class ObjectConverter {
     for (BpClass c : bpr.getCollection()) {
       // Assign information depending on the result type
       String type = null;
-      String ontology = Util.getShortIdentifier(c.getLinks().getOntology());
+      String ontology = Util.getShortIdentifier(Util.linkedOntology(c.getLinks(), c.getId()));
       // If the ontology is a value set collection
       if (Arrays.asList(BP_VS_COLLECTIONS_READ).contains(ontology)) {
         if (resolvedValueSetIds == null) {
@@ -205,7 +205,7 @@ public class ObjectConverter {
         definition = toListOfString(c.getDefinition()).get(0);
       }
 
-      String source = c.getLinks().getOntology();
+      String source = Util.linkedOntology(c.getLinks(), c.getId());
       List<String> matchedSynonyms = new ArrayList<>();
       // BioPortal omits matchType from some hits, such as other ontologies' copies of a class.
       if (query != null && "synonym".equals(c.getMatchType())) {
@@ -225,7 +225,7 @@ public class ObjectConverter {
       if (bpProperty.getDefinition() != null && bpProperty.getDefinition().size() > 0) {
         definition = bpProperty.getDefinition().get(0);
       }
-      String source = bpProperty.getLinks().getOntology();
+      String source = Util.linkedOntology(bpProperty.getLinks(), bpProperty.getId());
       SearchResult searchResult = new SearchResult(bpProperty.getId(), bpProperty.getId(), bpProperty.getType(),
           Util.getShortType(bpProperty.getType()), bpProperty.getPrefLabel(), null, definition, source, null, new ArrayList<>());
       results.add(searchResult);
@@ -245,25 +245,25 @@ public class ObjectConverter {
   public static TreeNode toTreeNode(BpTreeNode bpTreeNode) {
     List<TreeNode> children = new ArrayList<>();
     if (bpTreeNode.getHasChildren()) {
-      for (BpTreeNode child : bpTreeNode.getChildren()) {
+      for (BpTreeNode child : Util.orEmpty(bpTreeNode.getChildren())) {
         children.add(toTreeNode(child));
       }
     }
     String ldType = bpTreeNode.getType();
     String type = Util.getShortType(ldType);
-    if (type.equals("Class")) {
+    if ("Class".equals(type)) {
       type = BP_TYPE_CLASS;
     }
-    return new TreeNode(bpTreeNode.getId(), bpTreeNode.getId(), ldType, type, bpTreeNode.getPrefLabel(), bpTreeNode.getLinks().getOntology(), bpTreeNode.getHasChildren(), children, bpTreeNode.isObsolete());
+    return new TreeNode(bpTreeNode.getId(), bpTreeNode.getId(), ldType, type, bpTreeNode.getPrefLabel(), Util.linkedOntology(bpTreeNode.getLinks(), bpTreeNode.getId()), bpTreeNode.getHasChildren(), children, bpTreeNode.isObsolete());
   }
 
   // Transforms a value set and its values into a tree node
-  public static TreeNode toTreeNode(ValueSet vs, List<Value> values) {
+  public static TreeNode toTreeNode(ValueSet vs, @Nullable List<Value> values) {
     List<TreeNode> children = new ArrayList<>();
     boolean hasChildren = false;
-    if (values.size() > 0) {
+    if (!Util.orEmpty(values).isEmpty()) {
       hasChildren = true;
-      for (Value v : values) {
+      for (Value v : Util.orEmpty(values)) {
         children.add(toTreeNode(v));
       }
     }
@@ -297,7 +297,7 @@ public class ObjectConverter {
     return new ValueSetCollection(o.getId(), o.getLdId(), o.getName(), toVSCollectionDetails(o.getDetails()));
   }
 
-  public static ValueSetCollectionDetails toVSCollectionDetails(OntologyDetails d) {
+  public static @Nullable ValueSetCollectionDetails toVSCollectionDetails(@Nullable OntologyDetails d) {
     if (d == null) {
       return null;
     }
@@ -373,7 +373,7 @@ public class ObjectConverter {
    * Utils
    */
 
-  public static List<String> toListOfString(List<Object> objects) {
+  public static List<String> toListOfString(@Nullable List<Object> objects) {
     List<String> strings = new ArrayList<>();
     if (objects != null) {
       for (Object object : objects) {
@@ -394,7 +394,7 @@ public class ObjectConverter {
     }
   }
 
-  private static List<String> calculateMatchedSynonyms(String prefLabel, List<String> synonyms, String searchQuery) {
+  private static List<String> calculateMatchedSynonyms(@Nullable String prefLabel, @Nullable List<String> synonyms, String searchQuery) {
     searchQuery = searchQuery.trim();
     List<String> matchedSynonyms = new ArrayList<>();
     if (synonyms == null) {

@@ -7,6 +7,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import org.metadatacenter.terms.paging.PageLimits;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The body of {@code POST /search}: a query, the constraint types to answer, and the sources to
@@ -25,7 +26,7 @@ public record SearchRequest(
     List<String> types,
     List<SourceSelector> sources,
     String lang,
-    Boolean includeVersions,
+    @Nullable Boolean includeVersions,
     /**
      * How to order the ontology results: {@code relevance} (the default) or {@code matches}.
      *
@@ -35,17 +36,17 @@ public record SearchRequest(
      * wants — the useful thing to narrow to is where the terms are, and for "melanoma" that is NCIT
      * with 950 rather than MELO with 38, however aptly MELO is named.
      */
-    String ontologyOrder,
+    @Nullable String ontologyOrder,
     /** How many results a block returns. */
     @Schema(description = "How many results a block returns, from 1 to " + PageLimits.MAX_LIMIT + ". Defaults to "
         + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400.",
         minimum = "1", maximum = "500", defaultValue = "100")
-    Integer limit,
+    @Nullable Integer limit,
     /** How many results a block skips. */
     @Schema(description = "How many results a block skips. Defaults to 0. The response carries no paging links: "
         + "ask for the next page by sending the offset.",
         minimum = "0", defaultValue = "0")
-    Integer offset) {
+    @Nullable Integer offset) {
 
   /** A request for the first page at the default limit, without version histories. */
   public SearchRequest(String query, List<String> types, List<SourceSelector> sources, String lang) {
@@ -77,7 +78,7 @@ public record SearchRequest(
   }
 
   /** A source to search, and the version to search it at. */
-  public record SourceSelector(String sourceSystem, String sourceAcronym, VersionSelector version) {
+  public record SourceSelector(@Nullable String sourceSystem, String sourceAcronym, @Nullable VersionSelector version) {
 
     /** The system, defaulted. Absent or blank means BioPortal, as the constraint spec defines it. */
     public String systemOrDefault() {
@@ -99,7 +100,7 @@ public record SearchRequest(
   public record VersionSelector(String id) {
 
     @JsonCreator
-    public static VersionSelector of(JsonNode node) {
+    public static @Nullable VersionSelector of(JsonNode node) {
       if (node == null || node.isNull()) {
         return null;
       }
@@ -110,7 +111,7 @@ public record SearchRequest(
       return new VersionSelector(id.trim());
     }
 
-    private static String text(JsonNode node) {
+    private static @Nullable String text(JsonNode node) {
       return node == null || node.isNull() ? null : node.asText();
     }
   }

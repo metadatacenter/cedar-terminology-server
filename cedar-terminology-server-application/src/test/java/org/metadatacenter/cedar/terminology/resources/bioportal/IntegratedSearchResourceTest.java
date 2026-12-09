@@ -54,6 +54,16 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
   }
 
   @Test
+  public void searchNoBody() {
+    Assertions.assertEquals(STATUS_CODE_UNPROCESSABLE_ENTITY, statusOfPostWithoutBody(baseUrlBpIntegratedSearch));
+  }
+
+  @Test
+  public void retrieveNoBody() {
+    Assertions.assertEquals(STATUS_CODE_UNPROCESSABLE_ENTITY, statusOfPostWithoutBody(baseUrlBpIntegratedRetrieve));
+  }
+
+  @Test
   public void searchLegacyParamObjectRejected() {
     ObjectNode requestBody = mapper.createObjectNode();
     requestBody.set(BP_INTEGRATED_SEARCH_PARAMS_FIELD, mapper.createObjectNode());
@@ -325,6 +335,13 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
       }
       Assertions.assertEquals(MediaType.APPLICATION_JSON, response.getHeaderString(HttpHeaders.CONTENT_TYPE));
       return response.readEntity(new GenericType<>() {});
+    }
+  }
+
+  /** Posts a JSON request with no content at all, which Jersey hands the resource as a null body. */
+  private static int statusOfPostWithoutBody(String url) {
+    try (Response response = request(url).post(Entity.entity("", MediaType.APPLICATION_JSON))) {
+      return response.getStatus();
     }
   }
 

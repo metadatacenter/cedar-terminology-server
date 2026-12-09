@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import org.metadatacenter.terms.paging.PageLimits;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Documentation-only model for the request body of the integrated-retrieve endpoint.
@@ -18,19 +19,19 @@ import java.util.List;
 public class IntegratedRetrieveRequestBody {
 
   @Schema(description = "The value constraints field specification. Based on CEDAR's '_valueConstraints' field.", requiredMode = Schema.RequiredMode.REQUIRED)
-  private ValueConstraints valueConstraints;
+  private @Nullable ValueConstraints valueConstraints;
 
   @Schema(description = "How many results to return, from 1 to " + PageLimits.MAX_LIMIT + ". Defaults to "
       + PageLimits.DEFAULT_LIMIT + ". A larger limit is refused with 400.",
       minimum = "1", maximum = "500", defaultValue = "100")
-  private Integer limit;
+  private @Nullable Integer limit;
 
   @Schema(description = "How many results to skip. Defaults to 0. The answer carries no paging links: ask for "
       + "the next page by sending the next offset.",
       minimum = "0", defaultValue = "0")
-  private Integer offset;
+  private @Nullable Integer offset;
 
-  public ValueConstraints getValueConstraints() {
+  public @Nullable ValueConstraints getValueConstraints() {
     return valueConstraints;
   }
 
@@ -38,7 +39,7 @@ public class IntegratedRetrieveRequestBody {
     this.valueConstraints = valueConstraints;
   }
 
-  public Integer getLimit() {
+  public @Nullable Integer getLimit() {
     return limit;
   }
 
@@ -46,7 +47,7 @@ public class IntegratedRetrieveRequestBody {
     this.limit = limit;
   }
 
-  public Integer getOffset() {
+  public @Nullable Integer getOffset() {
     return offset;
   }
 
@@ -58,21 +59,21 @@ public class IntegratedRetrieveRequestBody {
   public static class ValueConstraints {
 
     @Schema(description = "List of ontology classes used to constrain the values.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private List<ConstraintClass> classes;
+    private @Nullable List<ConstraintClass> classes;
 
     @Schema(description = "List of ontologies used to constrain the values.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private List<ConstraintOntology> ontologies;
+    private @Nullable List<ConstraintOntology> ontologies;
 
     @Schema(description = "List of ontology branches used to constrain the values.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private List<ConstraintBranch> branches;
+    private @Nullable List<ConstraintBranch> branches;
 
     @Schema(description = "List of value sets used to constrain the values.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private List<ConstraintValueSet> valueSets;
+    private @Nullable List<ConstraintValueSet> valueSets;
 
     @Schema(description = "List of actions applied to the value constraints.")
-    private List<ConstraintAction> actions;
+    private @Nullable List<ConstraintAction> actions;
 
-    public List<ConstraintClass> getClasses() {
+    public @Nullable List<ConstraintClass> getClasses() {
       return classes;
     }
 
@@ -80,7 +81,7 @@ public class IntegratedRetrieveRequestBody {
       this.classes = classes;
     }
 
-    public List<ConstraintOntology> getOntologies() {
+    public @Nullable List<ConstraintOntology> getOntologies() {
       return ontologies;
     }
 
@@ -88,7 +89,7 @@ public class IntegratedRetrieveRequestBody {
       this.ontologies = ontologies;
     }
 
-    public List<ConstraintBranch> getBranches() {
+    public @Nullable List<ConstraintBranch> getBranches() {
       return branches;
     }
 
@@ -96,7 +97,7 @@ public class IntegratedRetrieveRequestBody {
       this.branches = branches;
     }
 
-    public List<ConstraintValueSet> getValueSets() {
+    public @Nullable List<ConstraintValueSet> getValueSets() {
       return valueSets;
     }
 
@@ -104,7 +105,7 @@ public class IntegratedRetrieveRequestBody {
       this.valueSets = valueSets;
     }
 
-    public List<ConstraintAction> getActions() {
+    public @Nullable List<ConstraintAction> getActions() {
       return actions;
     }
 
@@ -117,18 +118,18 @@ public class IntegratedRetrieveRequestBody {
   public static class ConstraintClass {
 
     @Schema(description = "Class URI.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String uri;
+    private @Nullable String uri;
 
     @Schema(description = "Preferred label of the class.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String prefLabel;
+    private @Nullable String prefLabel;
 
     @Schema(description = "Type of the class.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String type;
+    private @Nullable String type;
 
     @Schema(description = "Source of the class.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String source;
+    private @Nullable String source;
 
-    public String getUri() {
+    public @Nullable String getUri() {
       return uri;
     }
 
@@ -136,7 +137,7 @@ public class IntegratedRetrieveRequestBody {
       this.uri = uri;
     }
 
-    public String getPrefLabel() {
+    public @Nullable String getPrefLabel() {
       return prefLabel;
     }
 
@@ -144,7 +145,7 @@ public class IntegratedRetrieveRequestBody {
       this.prefLabel = prefLabel;
     }
 
-    public String getType() {
+    public @Nullable String getType() {
       return type;
     }
 
@@ -152,7 +153,7 @@ public class IntegratedRetrieveRequestBody {
       this.type = type;
     }
 
-    public String getSource() {
+    public @Nullable String getSource() {
       return source;
     }
 
@@ -165,9 +166,9 @@ public class IntegratedRetrieveRequestBody {
   public static class ConstraintOntology {
 
     @Schema(description = "Ontology acronym.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String acronym;
+    private @Nullable String acronym;
 
-    public String getAcronym() {
+    public @Nullable String getAcronym() {
       return acronym;
     }
 
@@ -180,12 +181,12 @@ public class IntegratedRetrieveRequestBody {
   public static class ConstraintBranch {
 
     @Schema(description = "Branch URI.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String uri;
+    private @Nullable String uri;
 
     @Schema(description = "Ontology acronym.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String acronym;
+    private @Nullable String acronym;
 
-    public String getUri() {
+    public @Nullable String getUri() {
       return uri;
     }
 
@@ -193,7 +194,7 @@ public class IntegratedRetrieveRequestBody {
       this.uri = uri;
     }
 
-    public String getAcronym() {
+    public @Nullable String getAcronym() {
       return acronym;
     }
 
@@ -206,12 +207,12 @@ public class IntegratedRetrieveRequestBody {
   public static class ConstraintValueSet {
 
     @Schema(description = "Value set URI.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String uri;
+    private @Nullable String uri;
 
     @Schema(description = "Value set collection.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String vsCollection;
+    private @Nullable String vsCollection;
 
-    public String getUri() {
+    public @Nullable String getUri() {
       return uri;
     }
 
@@ -219,7 +220,7 @@ public class IntegratedRetrieveRequestBody {
       this.uri = uri;
     }
 
-    public String getVsCollection() {
+    public @Nullable String getVsCollection() {
       return vsCollection;
     }
 
@@ -232,18 +233,18 @@ public class IntegratedRetrieveRequestBody {
   public static class ConstraintAction {
 
     @Schema(description = "Action to be applied.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String action;
+    private @Nullable String action;
 
     @Schema(description = "Term URI the action applies to.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String termUri;
+    private @Nullable String termUri;
 
     @Schema(description = "Type of the term.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String type;
+    private @Nullable String type;
 
     @Schema(description = "Source of the term.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String source;
+    private @Nullable String source;
 
-    public String getAction() {
+    public @Nullable String getAction() {
       return action;
     }
 
@@ -251,7 +252,7 @@ public class IntegratedRetrieveRequestBody {
       this.action = action;
     }
 
-    public String getTermUri() {
+    public @Nullable String getTermUri() {
       return termUri;
     }
 
@@ -259,7 +260,7 @@ public class IntegratedRetrieveRequestBody {
       this.termUri = termUri;
     }
 
-    public String getType() {
+    public @Nullable String getType() {
       return type;
     }
 
@@ -267,7 +268,7 @@ public class IntegratedRetrieveRequestBody {
       this.type = type;
     }
 
-    public String getSource() {
+    public @Nullable String getSource() {
       return source;
     }
 

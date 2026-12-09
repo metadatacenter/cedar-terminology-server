@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.CEDAR_VALUE_ARRANGEMENTS_ACTION_DELETE;
 import static org.metadatacenter.cedar.terminology.util.Constants.CEDAR_VALUE_ARRANGEMENTS_ACTION_MOVE;
@@ -31,10 +32,14 @@ final class ResultActions {
   /** Looks up a moved term that is not among the results. Null means the source no longer has it. */
   @FunctionalInterface
   interface TermResolver {
-    SearchResult resolve(Action action) throws IOException;
+    @Nullable SearchResult resolve(Action action) throws IOException;
   }
 
   private ResultActions() {
+  }
+
+  /** A 'move' action with the position it moves its term to. */
+  private record Move(Action action, int to) {
   }
 
   static boolean present(ValueConstraints valueConstraints) {
@@ -48,11 +53,15 @@ final class ResultActions {
 
     // Sort actions to apply them in the right order. First, we will apply the 'delete' actions. Then, move actions
     // must be applied in order, from highest to lowest rank
-    List<Action> moveActions = new ArrayList<>();
+    List<Move> moveActions = new ArrayList<>();
     List<String> actionTermUris = new ArrayList<>();
-    for (Action action : valueConstraints.getActions()) {
+    for (Action action : Util.orEmpty(valueConstraints.getActions())) {
       if (action.getAction().equals(CEDAR_VALUE_ARRANGEMENTS_ACTION_MOVE)) {
-        moveActions.add(action);
+        Integer to = action.getTo();
+        if (to == null) {
+          throw Util.badRequest("A move action needs a 'to' position: " + action.getTermUri());
+        }
+        moveActions.add(new Move(action, to));
       } else if (!action.getAction().equals(CEDAR_VALUE_ARRANGEMENTS_ACTION_DELETE)) {
         throw Util.badRequest("Invalid action: " + action.getAction());
       }
@@ -66,19 +75,19 @@ final class ResultActions {
       }
     }
 
-    moveActions.sort(Comparator.comparing(Action::getTo));
+    moveActions.sort(Comparator.comparingInt(Move::to));
 
     // Now, insert the classes referenced by 'move' actions into the right position, clamped to the
     // list: every action's term was removed above, so skipping an out-of-range one would drop the
     // term rather than move it.
-    for (Action action : moveActions) {
-      SearchResult moved = resolve(action, results, valueConstraints.getClasses(), resolver);
+    for (Move move : moveActions) {
+      SearchResult moved = resolve(move.action(), results, valueConstraints.getClasses(), resolver);
       // A term the source no longer serves costs its own action's effect and nothing more.
       // It was not among the results, so the removal above took nothing out of the list.
       if (moved == null) {
         continue;
       }
-      int position = Math.max(0, Math.min(action.getTo(), updatedResults.size()));
+      int position = Math.max(0, Math.min(move.to(), updatedResults.size()));
       updatedResults.add(position, moved);
     }
     return updatedResults;
@@ -88,11 +97,11 @@ final class ResultActions {
    * The term a 'move' action names: from the results when it is among them, from the field's
    * enumerated classes when it is one, and otherwise from the resolver.
    */
-  private static SearchResult resolve(Action action, List<SearchResult> results,
-                                      List<ClassValueConstraint> enumeratedClasses,
+  private static @Nullable SearchResult resolve(Action action, List<SearchResult> results,
+                                      @Nullable List<ClassValueConstraint> enumeratedClasses,
                                       TermResolver resolver) throws IOException {
     for (SearchResult result : results) {
-      if (result.getLdId().equals(action.getTermUri())) {
+      if (action.getTermUri().equals(result.getLdId())) {
         return result;
       }
     }

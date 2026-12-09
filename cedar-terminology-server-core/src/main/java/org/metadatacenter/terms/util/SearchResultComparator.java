@@ -1,6 +1,7 @@
 package org.metadatacenter.terms.util;
 
 import java.util.Locale;
+import java.util.Objects;
 
 import org.apache.commons.text.similarity.LevenshteinDistance;
 import org.metadatacenter.terms.domainObjects.SearchResult;
@@ -19,8 +20,9 @@ public class SearchResultComparator implements Comparator<SearchResult> {
 
   @Override
   public int compare(SearchResult r1, SearchResult r2) {
-    String prefLabel1 = r1.getPrefLabel().toLowerCase(Locale.ROOT);
-    String prefLabel2 = r2.getPrefLabel().toLowerCase(Locale.ROOT);
+    // A result without a label sorts as if its label were empty, so it never ranks as a match.
+    String prefLabel1 = Objects.requireNonNullElse(r1.getPrefLabel(), "").toLowerCase(Locale.ROOT);
+    String prefLabel2 = Objects.requireNonNullElse(r2.getPrefLabel(), "").toLowerCase(Locale.ROOT);
 
     if (prefLabel1.contains(query) && !prefLabel2.contains(query)) {
       return -1;

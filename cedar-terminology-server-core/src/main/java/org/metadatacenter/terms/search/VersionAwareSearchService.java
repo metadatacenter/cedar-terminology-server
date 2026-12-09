@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Searches the local terminology store at a named version or the current one, across the constraint
@@ -88,7 +89,7 @@ public class VersionAwareSearchService {
 
 
   private final CatalogSnapshotProvider provider;
-  private final SearchIndexStore index;
+  private final @Nullable SearchIndexStore index;
 
   public VersionAwareSearchService(CatalogSnapshotProvider provider) {
     this(provider, null);
@@ -98,9 +99,17 @@ public class VersionAwareSearchService {
    * @param index the cross-snapshot index, or null when none is configured. Without it a search must
    *              name its sources: the alternative is opening every snapshot in the catalog per query.
    */
-  public VersionAwareSearchService(CatalogSnapshotProvider provider, SearchIndexStore index) {
+  public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index) {
     this.provider = provider;
     this.index = index;
+  }
+
+  /** The cross-snapshot index, which a caller asks for only once {@code useIndex} has found one. */
+  private SearchIndexStore index() {
+    SearchIndexStore index = this.index;
+    if (index == null)
+      throw new IllegalStateException("No cross-snapshot index is configured");
+    return index;
   }
 
   /** A request the server will not answer, as opposed to one whose answer is empty. */
@@ -147,7 +156,7 @@ public class VersionAwareSearchService {
     if (useIndex && !scope.isEmpty()) {
       for (Resolved source : searchable) {
         String current = source.block().version() == null ? null : source.block().version().id();
-        Optional<String> indexed = index.indexedVersion(source.acronym());
+        Optional<String> indexed = index().indexedVersion(source.acronym());
         if (indexed.isEmpty() || !indexed.get().equals(current)) {
           useIndex = false;
           break;
@@ -188,8 +197,8 @@ public class VersionAwareSearchService {
         case SearchRequest.TYPE_ONTOLOGY -> ontologyHits(query, resolved, request.ordersOntologiesByMatches(), scope);
         case SearchRequest.TYPE_CLASS -> useIndex
             ? corpusHits(query, false, offset, limit, scope) : classHits(query, searchable, request.lang());
-        case SearchRequest.TYPE_BRANCH -> useIndex
-            ? corpusHits(query, true, offset, limit, scope) : branches.hits();
+        case SearchRequest.TYPE_BRANCH -> branches != null
+            ? branches.hits() : corpusHits(query, true, offset, limit, scope);
         case SearchRequest.TYPE_VALUE_SET -> valueSetHits(query, corpusWide ? collections : searchable);
         default -> List.of();
       };
@@ -261,7 +270,7 @@ public class VersionAwareSearchService {
     return new SearchResponse(response.query(), List.copyOf(sources.values()), results);
   }
 
-  private static ResourceDescription.Reference reference(SourceBlock source, String type, String iri) {
+  private static ResourceDescription.Reference reference(SourceBlock source, String type, @Nullable String iri) {
     boolean base = "branch".equals(type) || "valueSet".equals(type);
     return new ResourceDescription.Reference(type, source.sourceSystem(), source.sourceAcronym(), source.sourceIri(),
         base || "ontology".equals(type) ? null : iri, base ? iri : null, source.version());
@@ -272,9 +281,16 @@ public class VersionAwareSearchService {
    * ------------------------------------------------------------------------------------------- */
 
   /** A requested source, resolved to what will answer for it — or to why nothing will. */
-  private record Resolved(SourceBlock block, String acronym, SnapshotStore store) {
+  private record Resolved(SourceBlock block, String acronym, @Nullable SnapshotStore store) {
     boolean isLocal() {
       return store != null;
+    }
+
+    /** The snapshot of a source served here. Only a local source has one. */
+    SnapshotStore servedStore() {
+      if (store == null)
+        throw new IllegalStateException("Source " + acronym + " is not served locally");
+      return store;
     }
   }
 
@@ -366,8 +382,8 @@ public class VersionAwareSearchService {
     return new Resolved(block, acronym, store.get());
   }
 
-  private static Resolved unavailable(String system, String acronym, String name, String iri, String reason,
-                                      SearchRequest.VersionSelector requested) {
+  private static Resolved unavailable(String system, String acronym, @Nullable String name, @Nullable String iri, String reason,
+                                      SearchRequest.@Nullable VersionSelector requested) {
     // No authority on a source that was not served: it names where a release came from, and there
     // is no release here.
     SourceBlock block = new SourceBlock(system, acronym, name, iri,
@@ -477,7 +493,7 @@ public class VersionAwareSearchService {
   private List<ClassHit> classHits(String query, List<Resolved> sources, String lang) throws SQLException {
     List<ClassHit> hits = new ArrayList<>();
     for (Resolved source : sources) {
-      SnapshotStore store = source.store();
+      SnapshotStore store = source.servedStore();
       for (SnapshotStore.Concept concept : store.searchByLabel(query, false, COUNT_CAP)) {
         String label = displayLabel(store, concept, lang);
         List<MatchedLabel> matched = matchedLabels(store, concept, query, label);
@@ -505,7 +521,7 @@ public class VersionAwareSearchService {
     List<BranchHit> hits = new ArrayList<>();
     boolean capped = false;
     for (Resolved source : sources) {
-      SnapshotStore store = source.store();
+      SnapshotStore store = source.servedStore();
       // One lookahead branch distinguishes an exact cap-sized population from actual truncation.
       List<SnapshotStore.Concept> matches = store.searchBranchesByLabel(query, false, COUNT_CAP + 1);
       capped |= matches.size() > COUNT_CAP;
@@ -538,7 +554,7 @@ public class VersionAwareSearchService {
       if (!provider.catalog().isValueSetCollection(source.acronym())) {
         continue;
       }
-      SnapshotStore store = source.store();
+      SnapshotStore store = source.servedStore();
       for (SnapshotStore.Concept concept : store.searchByLabel(query, false, COUNT_CAP)) {
         if (concept.hasChildren()) {
           byIri.putIfAbsent(concept.iri(), new ValueSetHit(SearchRequest.TYPE_VALUE_SET,
@@ -594,9 +610,9 @@ public class VersionAwareSearchService {
     // repetition needs the whole group, not the part that fitted on a page of hits.
     List<Hit> hits = new ArrayList<>();
     List<SearchIndexStore.IndexHit> found =
-        index.searchByLabelRange(query, scope, branchesOnly, offset, limit);
+        index().searchByLabelRange(query, scope, branchesOnly, offset, limit);
     Map<String, List<SearchIndexStore.IndexedName>> namesByTerm =
-        index.namesOf(found.stream().map(hit -> hit.term().iri()).toList());
+        index().namesOf(found.stream().map(hit -> hit.term().iri()).toList());
     for (SearchIndexStore.IndexHit hit : found) {
       SearchIndexStore.IndexedTerm term = hit.term();
       // What matched, and only when the label on screen does not already say it — the same rule the
@@ -626,7 +642,7 @@ public class VersionAwareSearchService {
       // for the roots and no walk down from them to find where the matches are.
       List<TermRef> parent = scope.size() == 1
           ? chainOf(term)
-          : (term.parentLabel() == null
+          : (term.parentLabel() == null || term.parentIri() == null
               ? null
               : List.of(new TermRef(term.parentIri(), term.parentLabel())));
       List<MatchedLabel> names = otherNames(
@@ -691,11 +707,11 @@ public class VersionAwareSearchService {
    */
   private TypeResults facetedPage(String query, boolean branchesOnly, List<? extends Hit> hits,
                                   int offset, int limit, List<String> scope) throws SQLException {
-    int total = scope.isEmpty() ? 0 : index.matchCount(query, scope, false, branchesOnly, FACET_CAP);
+    int total = scope.isEmpty() ? 0 : index().matchCount(query, scope, false, branchesOnly, FACET_CAP);
     // Only the terms results carry a collapsed count. It is what that tab's badge shows, and each
     // facet is a second pass over the match: computing one nobody reads doubles the cost of a broad
     // query for nothing.
-    Integer labels = scope.isEmpty() ? 0 : index.matchCount(query, scope, true, branchesOnly, FACET_CAP);
+    Integer labels = scope.isEmpty() ? 0 : index().matchCount(query, scope, true, branchesOnly, FACET_CAP);
     // The terms list is already the page — it holds every hit of the page's labels, which is more
     // rows than limit on purpose. Slicing it again would cut a label in half and leave a client
     // folding a partial group.
@@ -760,7 +776,7 @@ public class VersionAwareSearchService {
       return pinned ? new HierarchyLookup.ReleaseNotHeld(acronym, versionId)
           : new HierarchyLookup.TermNotHeld(acronym, termIri);
     }
-    SnapshotStore store = resolved.store();
+    SnapshotStore store = resolved.servedStore();
     Optional<String> label = store.prefLabel(termIri);
     if (label.isEmpty() && !store.contains(termIri) || valueSet && store.childCount(termIri) == 0) {
       // The release was read and does not contain the term. A newer one may: ICO's 2020 release
@@ -812,9 +828,9 @@ public class VersionAwareSearchService {
   }
 
   /** The whole chain above an indexed term, root first, or null where it is a root itself. */
-  private List<TermRef> chainOf(SearchIndexStore.IndexedTerm term) throws SQLException {
+  private @Nullable List<TermRef> chainOf(SearchIndexStore.IndexedTerm term) throws SQLException {
     List<TermRef> chain = new ArrayList<>();
-    for (SearchIndexStore.IndexedTerm step : index.ancestors(term.acronym(), term.iri(), MAX_ANCESTOR_DEPTH)) {
+    for (SearchIndexStore.IndexedTerm step : index().ancestors(term.acronym(), term.iri(), MAX_ANCESTOR_DEPTH)) {
       chain.add(new TermRef(step.iri(), step.prefLabel()));
     }
     return chain.isEmpty() ? null : chain;
@@ -827,7 +843,7 @@ public class VersionAwareSearchService {
    */
   private List<String> servedIndexScope() throws SQLException {
     List<String> scope = new ArrayList<>();
-    for (var entry : index.indexedVersions().entrySet()) {
+    for (var entry : index().indexedVersions().entrySet()) {
       if (provider.serves(entry.getKey())
           && readableSnapshot(provider.catalog().resolveVersion(entry.getKey(), entry.getValue()))) {
         scope.add(entry.getKey());
@@ -843,7 +859,7 @@ public class VersionAwareSearchService {
 
   private SourceBlock indexedSourceBlock(String acronym) throws SQLException {
     return resolveSource(new SourceSelector(null, acronym,
-        new SearchRequest.VersionSelector(index.indexedVersion(acronym).orElseThrow()))).block();
+        new SearchRequest.VersionSelector(index().indexedVersion(acronym).orElseThrow()))).block();
   }
 
   private String sourceSystemOf(String acronym) throws SQLException {
@@ -861,7 +877,7 @@ public class VersionAwareSearchService {
    * more than one — the content hash makes those the same release, and this says which of them
    * supplied the copy being served.
    */
-  private String authorityOf(String acronym, String versionId) throws SQLException {
+  private @Nullable String authorityOf(String acronym, String versionId) throws SQLException {
     if (versionId == null) {
       return null;
     }
@@ -870,7 +886,7 @@ public class VersionAwareSearchService {
         .orElse(null);
   }
 
-  private static String blankToNull(String s) {
+  private static @Nullable String blankToNull(String s) {
     return s == null || s.isBlank() ? null : s;
   }
 
@@ -900,7 +916,7 @@ public class VersionAwareSearchService {
    * one string as both an exact and a related synonym, and that distinction is not one a picker
    * can act on.
    */
-  private static List<MatchedLabel> otherNames(List<SearchIndexStore.IndexedName> names, String shown) {
+  private static List<MatchedLabel> otherNames(@Nullable List<SearchIndexStore.IndexedName> names, String shown) {
     if (names == null) {
       return List.of();
     }
@@ -914,7 +930,7 @@ public class VersionAwareSearchService {
   }
 
   /** The same, over what a snapshot records. */
-  private static List<MatchedLabel> snapshotNames(List<SnapshotStore.LabelEntry> labels, String shown) {
+  private static @Nullable List<MatchedLabel> snapshotNames(List<SnapshotStore.LabelEntry> labels, String shown) {
     Map<String, MatchedLabel> byValue = new LinkedHashMap<>();
     for (SnapshotStore.LabelEntry entry : labels) {
       if (entry.value() != null && !entry.value().equalsIgnoreCase(shown)) {
@@ -942,7 +958,7 @@ public class VersionAwareSearchService {
     return out;
   }
 
-  private static TermRef replacedBy(SnapshotStore store, SnapshotStore.Concept concept) throws SQLException {
+  private static @Nullable TermRef replacedBy(SnapshotStore store, SnapshotStore.Concept concept) throws SQLException {
     if (!concept.obsolete()) {
       return null;
     }
@@ -955,7 +971,7 @@ public class VersionAwareSearchService {
   }
 
   /** The chain from a root down to the term, which is what separates one "disease" from another. */
-  private static List<TermRef> path(SnapshotStore store, String iri) throws SQLException {
+  private static @Nullable List<TermRef> path(SnapshotStore store, String iri) throws SQLException {
     List<TermRef> path = new ArrayList<>();
     String current = iri;
     // Bounded rather than recursive: a broader/narrower cycle, which some SKOS vocabularies carry,
@@ -977,7 +993,7 @@ public class VersionAwareSearchService {
   }
 
   /** A few of what lies beneath, so an author can see whether the subtree is the one they pictured. */
-  private static List<TermRef> examples(SnapshotStore store, String iri) throws SQLException {
+  private static @Nullable List<TermRef> examples(SnapshotStore store, String iri) throws SQLException {
     List<TermRef> examples = new ArrayList<>();
     for (String child : store.children(iri)) {
       if (examples.size() == EXAMPLE_COUNT) {

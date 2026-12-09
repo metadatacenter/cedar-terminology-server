@@ -2,6 +2,7 @@ package org.metadatacenter.terms.ingest;
 
 import java.util.Comparator;
 import java.util.Locale;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The rule that chooses the one label a concept or a property is served under.
@@ -46,7 +47,7 @@ final class LabelChoice {
   static final class Best {
     private int rank = -1;
     private long position = SourceOrder.UNKNOWN;
-    private String name;
+    private @Nullable String name;
 
     /**
      * @param position the literal's position in the source ({@link SourceOrder#position}), or
@@ -58,7 +59,11 @@ final class LabelChoice {
         return;
       }
       String offeredName = Names.nameOf(literal);
-      if (offered > rank || offered == rank && precedes(position, offeredName, this.position, name)) {
+      String held = name;
+      if (offeredName == null) {
+        return; // rank has already refused a literal that offers no name
+      }
+      if (offered > rank || offered == rank && held != null && precedes(position, offeredName, this.position, held)) {
         rank = offered;
         this.position = position;
         name = offeredName;
@@ -66,7 +71,7 @@ final class LabelChoice {
     }
 
     /** The chosen label, or {@code null} when no literal offered one. */
-    String name() {
+    @Nullable String name() {
       return name;
     }
   }

@@ -47,7 +47,7 @@ public final class DeriveOntologyIriBackfill {
           System.out.printf("%-24s SKIPPED: no latest snapshot%n", acronym);
           continue;
         }
-        try (SnapshotStore store = SnapshotStore.openFile(latest.get().filePath())) {
+        try (SnapshotStore store = SnapshotStore.openFile(latest.get().requireFilePath())) {
           Optional<String> namespace = store.dominantOwnIdspace(acronym);
           if (namespace.isEmpty()) {
             empty++;
@@ -87,7 +87,7 @@ public final class DeriveOntologyIriBackfill {
         if (latest.isEmpty()) {
           continue;
         }
-        try (SnapshotStore store = SnapshotStore.openFile(latest.get().filePath())) {
+        try (SnapshotStore store = SnapshotStore.openFile(latest.get().requireFilePath())) {
           store.initSchema();
           Optional<String> header = store.getMeta("ontology_iri");
           if (header.isPresent()) {

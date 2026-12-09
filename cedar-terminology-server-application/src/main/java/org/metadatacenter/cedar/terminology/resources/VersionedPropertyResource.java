@@ -25,6 +25,7 @@ import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_PROPERTY_IRI;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_ACRONYM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_VERSION_ID;
+import org.jspecify.annotations.Nullable;
 
 /** Read-only property API backed by the same ontology snapshots as version-aware class search. */
 @Path("/properties")
@@ -34,24 +35,25 @@ public class VersionedPropertyResource {
   /** The request being answered, whose URL a page's links are built from. */
   @Context
   UriInfo uriInfo;
-  private static VersionedPropertyService service;
+  private static @Nullable VersionedPropertyService service;
 
-  public static void injectService(VersionedPropertyService value) {
+  public static void injectService(@Nullable VersionedPropertyService value) {
     service = value;
   }
 
   @FunctionalInterface
   private interface Read {
-    Object get() throws SQLException;
+    Object get(VersionedPropertyService service) throws SQLException;
   }
 
   private Response read(Read read) {
+    VersionedPropertyService service = VersionedPropertyResource.service;
     if (service == null)
       return CedarResponse.status(503)
           .message("The local terminology store is not configured.")
           .build();
     try {
-      return Response.ok(read.get()).build();
+      return Response.ok(read.get(service)).build();
     } catch (IllegalArgumentException e) {
       return CedarResponse.status(400).message(e.getMessage()).build();
     } catch (VersionedPropertyService.NotHeld e) {
@@ -99,7 +101,7 @@ public class VersionedPropertyResource {
           content = @Content(schema = @Schema(implementation = CedarError.class)))
   })
   public Response search(VersionedPropertyService.Request request) {
-    return read(() -> service.search(request));
+    return read(service -> service.search(request));
   }
 
   @AnonymousAccess
@@ -121,7 +123,7 @@ public class VersionedPropertyResource {
           content = @Content(schema = @Schema(implementation = CedarError.class)))
   })
   public Response versions(@QueryParam(QP_SOURCE_ACRONYM) String acronym) {
-    return read(() -> service.versions(acronym));
+    return read(service -> service.versions(acronym));
   }
 
   @AnonymousAccess
@@ -147,7 +149,7 @@ public class VersionedPropertyResource {
       @QueryParam(QP_VERSION_ID) String version,
       @QueryParam(QP_PROPERTY_IRI) String iri,
       @QueryParam(QP_KIND) String kind) {
-    return read(() -> service.find(acronym, version, iri, kind));
+    return read(service -> service.find(acronym, version, iri, kind));
   }
 
   @AnonymousAccess
@@ -177,7 +179,7 @@ public class VersionedPropertyResource {
       @QueryParam(QP_KIND) String kind,
       @Parameter(description = CHILD_OFFSET, schema = @Schema(minimum = "0", defaultValue = "0")) @QueryParam(QP_OFFSET) @DefaultValue("0") int offset,
       @Parameter(description = CHILD_LIMIT, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100")) @QueryParam(QP_LIMIT) Integer limit) {
-    return read(() -> service.hierarchy(acronym, version, iri, kind, offset, childLimit(limit, offset, uriInfo))
+    return read(service -> service.hierarchy(acronym, version, iri, kind, offset, childLimit(limit, offset, uriInfo))
         .paged(uriInfo.getRequestUri().toString()));
   }
 
@@ -207,7 +209,7 @@ public class VersionedPropertyResource {
       @QueryParam(QP_KIND) String kind,
       @Parameter(description = ROOT_OFFSET, schema = @Schema(minimum = "0", defaultValue = "0")) @QueryParam(QP_OFFSET) @DefaultValue("0") int offset,
       @Parameter(description = ROOT_LIMIT, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100")) @QueryParam(QP_LIMIT) Integer limit) {
-    return read(() -> service.roots(acronym, version, kind, offset, childLimit(limit, offset, uriInfo))
+    return read(service -> service.roots(acronym, version, kind, offset, childLimit(limit, offset, uriInfo))
         .paged(uriInfo.getRequestUri().toString()));
   }
 

@@ -1,6 +1,7 @@
 package org.metadatacenter.cedar.terminology.validation.integratedsearch;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Documentation-only model for the default value a controlled-term field carries.
@@ -17,13 +18,13 @@ public class ControlledTermDefaultValue {
 
   @Schema(description = "IRI of the term to pre-select.", format = "uri",
       requiredMode = Schema.RequiredMode.REQUIRED)
-  private String termUri;
+  private @Nullable String termUri;
 
   @Schema(name = "rdfs:label", description = "Label to show for the pre-selected term.",
       requiredMode = Schema.RequiredMode.REQUIRED)
-  private String label;
+  private @Nullable String label;
 
-  public String getTermUri() {
+  public @Nullable String getTermUri() {
     return termUri;
   }
 
@@ -31,7 +32,7 @@ public class ControlledTermDefaultValue {
     this.termUri = termUri;
   }
 
-  public String getLabel() {
+  public @Nullable String getLabel() {
     return label;
   }
 

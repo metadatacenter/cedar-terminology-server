@@ -13,6 +13,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Enforces the identity invariant on the re-keyed catalog: <b>a canonical iri identifies at most one
@@ -99,7 +100,7 @@ public final class IriDeconfliction {
 
   /** Resolves every shared iri in the catalog. With {@code apply} false it classifies without
    *  mutating (a report); with it true it clears non-owners and prunes orphaned identity rows. */
-  public static Result run(CatalogStore catalog, boolean apply) throws SQLException {
+  public static Result run(CatalogStore catalog, @Nullable boolean apply) throws SQLException {
     List<Group> groups = new ArrayList<>();
     int duplicates = 0, withOwner = 0, noOwner = 0, declinedTotal = 0;
     for (String iri : catalog.sharedIris()) {

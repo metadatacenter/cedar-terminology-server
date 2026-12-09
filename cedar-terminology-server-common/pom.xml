@@ -23,6 +23,11 @@
 
   <dependencies>
 
+    <dependency>
+      <groupId>org.jspecify</groupId>
+      <artifactId>jspecify</artifactId>
+    </dependency>
+
     <!-- The integrated-search request is a compatibility view of the artifact library's
          controlled-term constraint wire shape. Keep the source model as a direct dependency so
          the drift test below cannot be bypassed by a transitive dependency change. -->

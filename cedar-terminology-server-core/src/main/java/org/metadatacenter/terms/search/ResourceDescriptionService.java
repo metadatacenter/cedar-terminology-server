@@ -12,16 +12,17 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.*;
+import org.jspecify.annotations.Nullable;
 
 /** Public presentation from CEDAR constraint identity. Never substitutes a missing pin. */
 public final class ResourceDescriptionService {
   private static final ObjectMapper JSON = new ObjectMapper();
-  private final CatalogSnapshotProvider provider;
-  private static String publicBase;
+  private final @Nullable CatalogSnapshotProvider provider;
+  private static @Nullable String publicBase;
   public static void configurePublicBase(String base) { publicBase = base == null ? null : base.replaceAll("/+$", ""); }
 
 
-  public ResourceDescriptionService(CatalogSnapshotProvider provider) { this.provider = provider; }
+  public ResourceDescriptionService(@Nullable CatalogSnapshotProvider provider) { this.provider = provider; }
 
   public static Optional<SourcePresentation> presentation(SnapshotStore store) throws SQLException {
     var encoded = store.getMeta(SourcePresentation.META_KEY);
@@ -48,8 +49,9 @@ public final class ResourceDescriptionService {
       throw new IllegalArgumentException("The constraint needs its termIri or termBaseIri");
     String version = requested.version() == null ? null : requested.version().id();
     boolean pinned = version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version.trim());
+    CatalogSnapshotProvider provider = this.provider;
     var store = provider == null ? Optional.<SnapshotStore>empty() : provider.forOntology(acronym, version);
-    if (store.isEmpty()) {
+    if (provider == null || store.isEmpty()) {
       throw new NotFoundException(pinned ? "The requested version is not held" : "The source is not served");
     }
     SnapshotStore snapshot = store.get();
@@ -80,7 +82,7 @@ public final class ResourceDescriptionService {
   }
 
   /** Optional enrichment must not turn an otherwise usable search result into a failed search. */
-  public ConstraintLinks linksFor(ResourceDescription.Reference reference) throws SQLException {
+  public @Nullable ConstraintLinks linksFor(ResourceDescription.Reference reference) throws SQLException {
     try { return describe(reference).links(); }
     catch (NotFoundException e) { return null; }
   }
@@ -89,7 +91,8 @@ public final class ResourceDescriptionService {
     public NotFoundException(String message) { super(message); }
   }
 
-  static ConstraintLinks landingPage(SourcePresentation profile, String type, String acronym, String iri, String version) {
+  static @Nullable ConstraintLinks landingPage(SourcePresentation profile, String type, String acronym, @Nullable String iri,
+                                               @Nullable String version) {
     var pattern = profile.links() == null ? null : profile.links().get(type);
     if (iri != null && profile.resourceLinks() != null && profile.resourceLinks().containsKey(iri))
       pattern = profile.resourceLinks().get(iri);
@@ -99,7 +102,8 @@ public final class ResourceDescriptionService {
     return page == null && icon == null ? null : new ConstraintLinks(page, icon);
   }
 
-  private static String expand(String pattern, String type, String acronym, String iri, String version) {
+  private static @Nullable String expand(@Nullable String pattern, String type, String acronym, @Nullable String iri,
+                                         @Nullable String version) {
     if (pattern == null || pattern.contains("{serviceBase}") && publicBase == null
         || version == null && pattern.contains("{version.id}")) return null;
     String href = pattern.replace("{sourceAcronym}", encode(acronym))
@@ -115,7 +119,7 @@ public final class ResourceDescriptionService {
     } catch (IllegalArgumentException ignored) { return null; }
   }
 
-  private static String encode(String text) {
+  private static String encode(@Nullable String text) {
     return URLEncoder.encode(text == null ? "" : text, StandardCharsets.UTF_8).replace("+", "%20");
   }
 }

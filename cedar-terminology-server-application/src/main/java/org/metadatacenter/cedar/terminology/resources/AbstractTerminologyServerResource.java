@@ -18,11 +18,13 @@ import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.util.OffsetPaging;
 import org.metadatacenter.exception.CedarException;
+import org.jspecify.annotations.Nullable;
 
 public abstract class AbstractTerminologyServerResource extends CedarMicroserviceResource {
 
-  public static ITerminologyService terminologyService;
-  protected static String apiKey;
+  /** The service the application injects at startup, before any request is served. */
+  public static @Nullable ITerminologyService terminologyService;
+  protected final String apiKey;
 
   /** The {@code limit} parameter of every offset-paged GET route. */
   protected static final String LIMIT_DESCRIPTION = "How many results to return, from 1 to " + PageLimits.MAX_LIMIT
@@ -47,6 +49,14 @@ public abstract class AbstractTerminologyServerResource extends CedarMicroservic
 
   public static void injectTerminologyService(ITerminologyService terminologyService) {
     AbstractTerminologyServerResource.terminologyService = terminologyService;
+  }
+
+  /** The injected terminology service. Asked for before the application injects one, it refuses. */
+  public static ITerminologyService terminologyService() {
+    ITerminologyService service = terminologyService;
+    if (service == null)
+      throw new IllegalStateException("No terminology service has been injected");
+    return service;
   }
 
   /**

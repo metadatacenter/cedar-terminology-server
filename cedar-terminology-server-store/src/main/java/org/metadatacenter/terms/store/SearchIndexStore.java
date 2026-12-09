@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import org.jspecify.annotations.Nullable;
 
 /**
  * One searchable index across every served snapshot, so a query need not open 1,215 SQLite files.
@@ -58,12 +59,12 @@ public class SearchIndexStore implements AutoCloseable {
       String iri,
       String prefLabel,
       boolean obsolete,
-      String replacedBy,
+      @Nullable String replacedBy,
       boolean hasChildren,
       int descendantCount,
-      String parentIri,
-      String parentLabel,
-      String definition) {
+      @Nullable String parentIri,
+      @Nullable String parentLabel,
+      @Nullable String definition) {
 
     public IndexedTerm(String acronym, String iri, String prefLabel, boolean obsolete, String replacedBy,
                        boolean hasChildren, int descendantCount) {
@@ -186,7 +187,7 @@ public class SearchIndexStore implements AutoCloseable {
    * A writer keeps the one connection it commits on. Only a store opened by {@link #openForRead}
    * hands out others, because only then is every statement a read.
    */
-  private final ReadConnections reads;
+  private final @Nullable ReadConnections reads;
 
   /**
    * Connections a serving store will open before threads start sharing one again. Every search
@@ -205,7 +206,7 @@ public class SearchIndexStore implements AutoCloseable {
     this(connection, null);
   }
 
-  private SearchIndexStore(Connection connection, String readPath) throws SQLException {
+  private SearchIndexStore(Connection connection, @Nullable String readPath) throws SQLException {
     this.connection = connection;
     registerResidualFunction(connection);
     this.reads = readPath == null ? null
@@ -497,7 +498,7 @@ public class SearchIndexStore implements AutoCloseable {
   /** Publish both search lanes and their version markers as one durable unit. */
   public void replaceOntology(String acronym, String versionId, String indexedAt,
                               Collection<IndexedTerm> terms, Map<String, List<IndexedName>> namesByIri,
-                              List<SnapshotProperties.Property> properties) throws SQLException {
+                              @Nullable List<SnapshotProperties.Property> properties) throws SQLException {
     if (!connection().getAutoCommit()) throw new SQLException("Nested ontology publication is not supported");
     connection().setAutoCommit(false);
     try {
@@ -513,7 +514,7 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
-  private static void addName(PreparedStatement insertName, long termId, String property, String lang,
+  private static void addName(PreparedStatement insertName, long termId, String property, @Nullable String lang,
                               String value, String ont) throws SQLException {
     insertName.setLong(1, termId);
     insertName.setString(2, property);
@@ -1050,7 +1051,7 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /** Cached: an index predating the scoped column filters after the match, as it always did. */
-  private Boolean scopedIndex;
+  private @Nullable Boolean scopedIndex;
 
   static String toPrefixMatch(String query) {
     return toMatchPlan(query).match();

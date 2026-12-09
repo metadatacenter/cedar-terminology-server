@@ -32,6 +32,7 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.jspecify.annotations.Nullable;
 
 public class TerminologyServerApplication extends CedarMicroserviceApplication<TerminologyServerConfiguration> {
 
@@ -56,11 +57,11 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   // must name its sources, because the alternative is opening every snapshot in the catalog.
   static final String PROP_SEARCH_INDEX_PATH = "terminologyStore.searchIndexPath";
 
-  protected static ITerminologyService terminologyService;
+  protected static @Nullable ITerminologyService terminologyService;
   // Version-aware search needs the store itself rather than the routed service: it assumes the local
   // catalog and reports unavailable without one, so it cannot be expressed as a route to BioPortal.
   // Null when no catalog is configured, which is what the endpoint reports.
-  protected static VersionAwareSearchService versionAwareSearchService;
+  protected static @Nullable VersionAwareSearchService versionAwareSearchService;
 
   public static void main(String[] args) throws Exception {
     new TerminologyServerApplication().run(args);
@@ -95,8 +96,9 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     // Route each request to a local (version-aware) backend when the ontology is served locally,
     // else BioPortal. The local backend is enabled only when a catalog path and a non-empty
     // allowlist are configured; otherwise every request is served by BioPortal (behavior unchanged).
-    terminologyService = buildTerminologyService(bioPortalService);
-    AbstractTerminologyServerResource.injectTerminologyService(terminologyService);
+    ITerminologyService service = buildTerminologyService(bioPortalService);
+    terminologyService = service;
+    AbstractTerminologyServerResource.injectTerminologyService(service);
     VersionAwareSearchResource.injectSearchService(versionAwareSearchService);
   }
 
@@ -180,7 +182,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
    * the snapshots either way, and only a corpus-wide query needs this. It is logged either way, so
    * "why does a corpus-wide search say it needs a source" has an answer in the startup log.
    */
-  private SearchIndexStore openSearchIndex() {
+  private @Nullable SearchIndexStore openSearchIndex() {
     String path = System.getProperty(PROP_SEARCH_INDEX_PATH);
     if (path == null || path.isBlank()) {
       log.info("No cross-snapshot search index configured; a version-aware search must name its sources");
@@ -198,14 +200,14 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     }
   }
 
-  private static String firstNonBlank(String a, String b) {
+  private static @Nullable String firstNonBlank(@Nullable String a, @Nullable String b) {
     if (a != null && !a.isBlank()) {
       return a;
     }
     return b;
   }
 
-  private static Set<String> parseAllowlist(String csv) {
+  private static Set<String> parseAllowlist(@Nullable String csv) {
     if (csv == null || csv.isBlank()) {
       return Set.of();
     }

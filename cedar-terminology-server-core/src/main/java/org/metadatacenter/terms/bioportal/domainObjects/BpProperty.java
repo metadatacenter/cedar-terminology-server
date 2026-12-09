@@ -4,24 +4,25 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import org.metadatacenter.terms.bioportal.domainObjects.jackson.BpPropertyDeserializer;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 @JsonDeserialize(using = BpPropertyDeserializer.class)
 public class BpProperty {
-  private String id;
-  private String type;
-  private String propertyType;
-  private String ontologyType;
-  private String prefLabel;
-  private List<String> label;
-  private List<String> definition;
-  private BpLinks links;
+  private @Nullable String id;
+  private @Nullable String type;
+  private @Nullable String propertyType;
+  private @Nullable String ontologyType;
+  private @Nullable String prefLabel;
+  private @Nullable List<String> label;
+  private @Nullable List<String> definition;
+  private @Nullable BpLinks links;
   private boolean hasChildren;
 
   public BpProperty() {
   }
 
-  public BpProperty(String id, String type, String propertyType, String ontologyType, String prefLabel, List<String>
-      label, List<String> definition, BpLinks links, boolean hasChildren) {
+  public BpProperty(@Nullable String id, @Nullable String type, @Nullable String propertyType, @Nullable String ontologyType, @Nullable String prefLabel, List<String>
+      label, List<String> definition, @Nullable BpLinks links, boolean hasChildren) {
     this.id = id;
     this.type = type;
     this.propertyType = propertyType;
@@ -34,7 +35,7 @@ public class BpProperty {
   }
 
   public String getId() {
-    return id;
+    return BpFields.required(id, "@id", this);
   }
 
   public void setId(String id) {
@@ -42,14 +43,14 @@ public class BpProperty {
   }
 
   public String getType() {
-    return type;
+    return BpFields.required(type, "@type", this);
   }
 
   public void setType(String type) {
     this.type = type;
   }
 
-  public String getPropertyType() {
+  public @Nullable String getPropertyType() {
     return propertyType;
   }
 
@@ -57,7 +58,7 @@ public class BpProperty {
     this.propertyType = propertyType;
   }
 
-  public String getOntologyType() {
+  public @Nullable String getOntologyType() {
     return ontologyType;
   }
 
@@ -65,7 +66,7 @@ public class BpProperty {
     this.ontologyType = ontologyType;
   }
 
-  public String getPrefLabel() {
+  public @Nullable String getPrefLabel() {
     return prefLabel;
   }
 
@@ -73,7 +74,7 @@ public class BpProperty {
     this.prefLabel = prefLabel;
   }
 
-  public List<String> getLabel() {
+  public @Nullable List<String> getLabel() {
     return label;
   }
 
@@ -81,15 +82,15 @@ public class BpProperty {
     this.label = label;
   }
 
-  public List<String> getDefinition() {
+  public @Nullable List<String> getDefinition() {
     return definition;
   }
 
-  public void setDefinition(List<String> definition) {
+  public void setDefinition(@Nullable List<String> definition) {
     this.definition = definition;
   }
 
-  public BpLinks getLinks() {
+  public @Nullable BpLinks getLinks() {
     return links;
   }
 

@@ -1,5 +1,7 @@
 package org.metadatacenter.terms.ingest;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * BioPortal access metadata for an ontology, used to keep restricted/licensed content out of the
  * local store.
@@ -13,13 +15,13 @@ package org.metadatacenter.terms.ingest;
  * catalog stores as the display name shown in the ontology picker. It is null when the source has
  * no title to offer (OBO Foundry, a direct URL), in which case the ingest falls back to the acronym.
  */
-public record OntologyAccess(String viewingRestriction, String license, String name) {
+public record OntologyAccess(@Nullable String viewingRestriction, @Nullable String license, @Nullable String name) {
 
   /**
    * Back-compat for sources with no per-ontology display name (OBO Foundry, direct URL, and test
    * stubs): the name is left null, and the ingest falls back to the acronym.
    */
-  public OntologyAccess(String viewingRestriction, String license) {
+  public OntologyAccess(String viewingRestriction, @Nullable String license) {
     this(viewingRestriction, license, null);
   }
 

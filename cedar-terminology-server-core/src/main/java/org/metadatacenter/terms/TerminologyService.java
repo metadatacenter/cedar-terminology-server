@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.util.*;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
+import org.jspecify.annotations.Nullable;
 
 public class TerminologyService implements ITerminologyService {
 
@@ -43,7 +44,7 @@ public class TerminologyService implements ITerminologyService {
    */
 
   public PagedResults<SearchResult> search(String q, List<String> scope, List<String> sources, boolean suggest,
-                                           String source, String subtreeRootId, int maxDepth, int page, int pageSize,
+                                           @Nullable String source, @Nullable String subtreeRootId, int maxDepth, int page, int pageSize,
                                            boolean displayContext, boolean displayLinks, String apiKey,
                                            ValueSetIds valueSetIds) throws IOException {
     BpPagedResults<BpClass> results = bpService.search(q, scope, sources, suggest, source, subtreeRootId, maxDepth,
@@ -88,7 +89,8 @@ public class TerminologyService implements ITerminologyService {
             String encSubclassOf = Util.encodeIfNeeded(c.getSubclassOf());
             String encVsId = Util.encodeIfNeeded(vsId);
             if (encSubclassOf.compareTo(encVsId) == 0) {
-              if (c.getPrefLabel().toLowerCase(Locale.ROOT).contains(q.toLowerCase(Locale.ROOT))) {
+              String label = c.getPrefLabel();
+              if (label != null && label.toLowerCase(Locale.ROOT).contains(q.toLowerCase(Locale.ROOT))) {
                 values.add(ObjectConverter.toSearchResult(c));
               }
             }
@@ -119,7 +121,7 @@ public class TerminologyService implements ITerminologyService {
    */
   // lang is honored only on the local path; BioPortal returns labels in its own default language.
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints,
-                                                     int page, int pageSize, String apiKey, String lang) throws IOException {
+                                                     int page, int pageSize, String apiKey, @Nullable String lang) throws IOException {
 
     boolean multipleSources = IntegratedSearchUtil.hasMultipleSources(valueConstraints);
     boolean hasActions = valueConstraints.getActions() != null && !valueConstraints.getActions().isEmpty();
@@ -224,10 +226,11 @@ public class TerminologyService implements ITerminologyService {
    * BioPortal's failure for that term as the answer to the whole search, so one stale arrangement cost
    * the field every value it offers rather than its own position.
    */
-  private SearchResult bioPortalTerm(Action action, String apiKey) throws IOException {
+  private @Nullable SearchResult bioPortalTerm(Action action, String apiKey) throws IOException {
     if (action.getType().equals(BP_TYPE_CLASS)) {
       try {
-        return ObjectConverter.toSearchResult(findClass(action.getTermUri(), action.getSource(), apiKey));
+        OntologyClass found = findClass(action.getTermUri(), action.getSource(), apiKey);
+        return found == null ? null : ObjectConverter.toSearchResult(found);
       } catch (HTTPException e) {
         return nullIfTermIsGone(action, e);
       }
@@ -250,7 +253,7 @@ public class TerminologyService implements ITerminologyService {
    * though a constraint had gone stale would bury it. The statuses that count as a fault
    * are the ones the resource layer already relays as one.
    */
-  private SearchResult nullIfTermIsGone(Action action, HTTPException failure) {
+  private @Nullable SearchResult nullIfTermIsGone(Action action, HTTPException failure) {
     int status = failure.getStatusCode();
     if (isFault(status)) {
       throw failure;
@@ -296,7 +299,8 @@ public class TerminologyService implements ITerminologyService {
     if (valueConstraints.getValueSets().size() > 0) {
       results = integratedSearchValueSets(q, valueConstraints.getValueSets().get(0), page, pageSize, apiKey);
     }
-    return results;
+    // Constraints that name no source admit no term.
+    return results == null ? new PagedResults<>(0, false, new ArrayList<>()) : results;
   }
 
   // The order of the following array determines the order in which the sources will be queried
@@ -340,20 +344,21 @@ public class TerminologyService implements ITerminologyService {
           totalNumberOfResults += numberOfResultsInSource;
         } else if (sourceType.equals(SourceType.ONTOLOGIES)) {
           numberOfResultsInSource = integratedSearchOntologiesEmptyQuery(
-            valueConstraints.getOntologies().get(currentSourceTypeIndex), 1, apiKey).getTotalCount();
+            valueConstraints.getOntologies().get(currentSourceTypeIndex), 1, apiKey).requireTotalCount();
           totalNumberOfResults += numberOfResultsInSource;
         } else if (sourceType.equals(SourceType.BRANCHES)) {
           BranchValueConstraint branch = valueConstraints.getBranches().get(currentSourceTypeIndex);
-          if (branch.getMaxDepth() != null && branch.getMaxDepth() > 0) {
-            depthLimited = depthLimitedBranch(branch, apiKey);
+          Integer maxDepth = branch.getMaxDepth();
+          if (maxDepth != null && maxDepth > 0) {
+            depthLimited = depthLimitedBranch(branch, maxDepth, apiKey);
             numberOfResultsInSource = depthLimited.size();
           } else {
-            numberOfResultsInSource = integratedSearchBranches(Optional.empty(), branch, 1, 1, apiKey).getTotalCount();
+            numberOfResultsInSource = integratedSearchBranches(Optional.empty(), branch, 1, 1, apiKey).requireTotalCount();
           }
           totalNumberOfResults += numberOfResultsInSource;
         } else if (sourceType.equals(SourceType.VALUE_SETS)) {
           numberOfResultsInSource = integratedSearchValueSets(Optional.empty(),
-            valueConstraints.getValueSets().get(currentSourceTypeIndex), 1, 1, apiKey).getTotalCount();
+            valueConstraints.getValueSets().get(currentSourceTypeIndex), 1, 1, apiKey).requireTotalCount();
           totalNumberOfResults += numberOfResultsInSource;
         }
 
@@ -384,6 +389,8 @@ public class TerminologyService implements ITerminologyService {
             else if (sourceType.equals(SourceType.VALUE_SETS))
               pageOfResultsForSource = integratedRetrieveValueSets(
                 valueConstraints.getValueSets().get(currentSourceTypeIndex), effectivePageForSource, pageSize, apiKey);
+            else
+              throw new IllegalStateException("Unknown source type " + sourceType);
 
             int numberOfResultsInPageForSource = pageOfResultsForSource.getCollection().size();
             int from = Math.min(skipInSourcePage, numberOfResultsInPageForSource);
@@ -497,13 +504,13 @@ public class TerminologyService implements ITerminologyService {
   }
 
   /** Collect depth-eligible identifiers, then retain the upstream descendant order before paging. */
-  private List<SearchResult> depthLimitedBranch(BranchValueConstraint branch, String apiKey) throws IOException {
+  private List<SearchResult> depthLimitedBranch(BranchValueConstraint branch, int maxDepth, String apiKey) throws IOException {
     Set<String> seen = new HashSet<>();
     seen.add(branch.getUri()); // Descendant retrieval excludes the branch root, including cycles back to it.
     Set<String> eligible = new HashSet<>();
     List<String> level = List.of(branch.getUri());
     final int batchSize = 500;
-    for (int depth = 1; depth <= branch.getMaxDepth() && !level.isEmpty(); depth++) {
+    for (int depth = 1; depth <= maxDepth && !level.isEmpty(); depth++) {
       List<String> next = new ArrayList<>();
       for (String parent : level) {
         int page = 1;
@@ -632,22 +639,22 @@ public class TerminologyService implements ITerminologyService {
   }
 
   @Override
-  public VersionTriple resolveCurrentVersion(String ontology) {
+  public @Nullable VersionTriple resolveCurrentVersion(String ontology) {
     return null; // BioPortal has no content-hash triple to freeze; only the local store can resolve one
   }
 
   @Override
-  public VersionTriple resolveCurrentVersionForClass(String classIri) {
+  public @Nullable VersionTriple resolveCurrentVersionForClass(String classIri) {
     return null; // requires the local catalog's namespace map; BioPortal cannot resolve a triple
   }
 
   @Override
-  public VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) {
+  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) {
     return null; // requires a local content-hash snapshot of the collection; BioPortal has none
   }
 
   @Override
-  public VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) {
+  public @Nullable VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) {
     return null; // diffing local content-hash versions is not a BioPortal capability
   }
 
@@ -662,7 +669,7 @@ public class TerminologyService implements ITerminologyService {
         Ontology ont = ObjectConverter.toOntology(o);
         if (includeDetails) {
           try {
-            ont.setDetails(getOntologyDetails(ont.getId(), apiKey));
+            ont.setDetails(getOntologyDetails(o.getAcronym(), apiKey));
           } catch (Exception e) {
             log.error("Error retrieving ontology details for: " + ont.getId(), e);
           }
@@ -829,7 +836,7 @@ public class TerminologyService implements ITerminologyService {
   }
 
   // lang is honored only on the local path; BioPortal returns its own default label here.
-  public OntologyClass findClass(String id, String ontology, String apiKey, String lang) throws IOException {
+  public @Nullable OntologyClass findClass(String id, String ontology, String apiKey, @Nullable String lang) throws IOException {
     OntologyClass c;
     try {
       c = findRegularClass(id, ontology, apiKey);
@@ -857,7 +864,7 @@ public class TerminologyService implements ITerminologyService {
     return ObjectConverter.toClassResults(classes);
   }
 
-  public PagedResults<OntologyClass> findAllProvisionalClasses(String ontology, int page, int pageSize, String
+  public PagedResults<OntologyClass> findAllProvisionalClasses(@Nullable String ontology, int page, int pageSize, String
       apiKey) throws IOException {
     BpPagedResults<BpProvisionalClass> provClasses = bpService.findAllProvisionalClasses(ontology, page, pageSize,
         apiKey);
@@ -1055,13 +1062,11 @@ public class TerminologyService implements ITerminologyService {
     List<ValueSetCollection> vsCollections = new ArrayList<>();
     for (BpOntology o : bpOntologies) {
       if (o.getType() != null && o.getType().compareTo(BP_API_BASE + BP_ONTOLOGY_TYPE_VS_COLLECTION) == 0) {
-        vsCollections.add(ObjectConverter.toVSCollection(ObjectConverter.toOntology(o)));
-      }
-    }
-    // Get details
-    if (includeDetails) {
-      for (ValueSetCollection c : vsCollections) {
-        c.setDetails(ObjectConverter.toVSCollectionDetails(getOntologyDetails(c.getId(), apiKey)));
+        ValueSetCollection c = ObjectConverter.toVSCollection(ObjectConverter.toOntology(o));
+        if (includeDetails) {
+          c.setDetails(ObjectConverter.toVSCollectionDetails(getOntologyDetails(o.getAcronym(), apiKey)));
+        }
+        vsCollections.add(c);
       }
     }
     return vsCollections;
@@ -1116,7 +1121,7 @@ public class TerminologyService implements ITerminologyService {
     int pageSize = LARGE_PAGE_SIZE;
     ValueSet vs = findValueSetByValue(id, vsCollection, apiKey);
     List<Value> values =
-        findValuesByValueSet(Util.encodeIfNeeded(vs.getLdId()), vsCollection, page, pageSize, apiKey).getCollection();
+        findValuesByValueSet(Util.encodeIfNeeded(valueSetIri(vs)), vsCollection, page, pageSize, apiKey).getCollection();
     return ObjectConverter.toTreeNode(vs, values);
   }
 
@@ -1125,14 +1130,22 @@ public class TerminologyService implements ITerminologyService {
     int pageSize = LARGE_PAGE_SIZE;
     ValueSet vs = findValueSet(id, vsCollection, apiKey);
     List<Value> values =
-        findValuesByValueSet(Util.encodeIfNeeded(vs.getLdId()), vsCollection, page, pageSize, apiKey).getCollection();
+        findValuesByValueSet(Util.encodeIfNeeded(valueSetIri(vs)), vsCollection, page, pageSize, apiKey).getCollection();
     return ObjectConverter.toTreeNode(vs, values);
   }
 
   public PagedResults<Value> findAllValuesInValueSetByValue(String id, String vsCollection, int page, int pageSize,
                                                             String apiKey) throws IOException {
     ValueSet vs = findValueSetByValue(id, vsCollection, apiKey);
-    return findValuesByValueSet(Util.encodeIfNeeded(vs.getLdId()), vsCollection, page, pageSize, apiKey);
+    return findValuesByValueSet(Util.encodeIfNeeded(valueSetIri(vs)), vsCollection, page, pageSize, apiKey);
+  }
+
+  /** A value set's IRI. Every value set read from BioPortal carries one, taken from the class's {@code @id}. */
+  private static String valueSetIri(ValueSet vs) {
+    String iri = vs.getLdId();
+    if (iri == null)
+      throw new IllegalStateException("Value set " + vs.getId() + " has no IRI");
+    return iri;
   }
 
   /**

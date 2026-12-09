@@ -1,5 +1,7 @@
 package org.metadatacenter.cedar.terminology.util;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Constants of general utility.
  *
@@ -12,7 +14,7 @@ public class Constants
   public static final int LARGE_PAGE_SIZE = 5000;
 
   /** BioPortal API endpoints */
-  public static String BP_API_BASE;
+  public static @Nullable String BP_API_BASE;
   //public static String BP_API_BASE_STAGING = "http://stagedata.bioontology.org/";
   public static final String BP_SEARCH = "search";
   public static final String BP_PROPERTY_SEARCH = "property_search";

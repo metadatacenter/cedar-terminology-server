@@ -1,17 +1,18 @@
 package org.metadatacenter.terms.bioportal.domainObjects;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import org.jspecify.annotations.Nullable;
 
 public class BpOntology {
 
   @JsonProperty("@id")
-  private String id;
+  private @Nullable String id;
   @JsonProperty("@type")
-  private String ldType;
+  private @Nullable String ldType;
   @JsonProperty("ontologyType")
-  private String type;
-  private String acronym;
-  private String name;
+  private @Nullable String type;
+  private @Nullable String acronym;
+  private @Nullable String name;
   @JsonProperty("flat")
   private boolean isFlat;
   // BioPortal marks metadata-only ontologies (no parsed submission, not browsable) as summaryOnly=true.
@@ -29,14 +30,14 @@ public class BpOntology {
   }
 
   public String getId() {
-    return id;
+    return BpFields.required(id, "@id", this);
   }
 
   public void setId(String id) {
     this.id = id;
   }
 
-  public String getLdType() {
+  public @Nullable String getLdType() {
     return ldType;
   }
 
@@ -44,7 +45,7 @@ public class BpOntology {
     this.ldType = ldType;
   }
 
-  public String getType() {
+  public @Nullable String getType() {
     return type;
   }
 
@@ -53,14 +54,14 @@ public class BpOntology {
   }
 
   public String getAcronym() {
-    return acronym;
+    return BpFields.required(acronym, "acronym", this);
   }
 
   public void setAcronym(String acronym) {
     this.acronym = acronym;
   }
 
-  public String getName() {
+  public @Nullable String getName() {
     return name;
   }
 

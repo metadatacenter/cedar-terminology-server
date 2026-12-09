@@ -27,6 +27,7 @@ import org.metadatacenter.util.http.CedarError;
 import org.metadatacenter.util.json.JsonMapper;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -77,7 +78,7 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
   })
   @AnonymousAccess
   @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
-  public Response cedarIntegratedRetrieve(@Valid IntegratedRetrieveBody body) throws CedarException {
+  public Response cedarIntegratedRetrieve(@NotNull @Valid IntegratedRetrieveBody body) throws CedarException {
 
     buildAnonymousRequestContext();
 
@@ -85,7 +86,7 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
       OffsetPaging.Request paging = OffsetPaging.resolve(body.getLimit(), body.getOffset());
 
       PagedResults<?> results = OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.integratedRetrieve(body.getValueConstraints(), p, s, apiKey))
+          terminologyService().integratedRetrieve(body.getValueConstraints(), p, s, apiKey))
           .envelope(paging.limit(), paging.offset(), null);
 
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(results)).build();

@@ -4,27 +4,28 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 @JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "ontology", "hasChildren", "children", "obsolete"})
 public class TreeNode {
-  private String id;
+  private @Nullable String id;
   @JsonProperty("@id")
-  private String ldId;
+  private @Nullable String ldId;
   @JsonProperty("@type")
-  private String ldtype;
-  private String type;
-  private String prefLabel;
+  private @Nullable String ldtype;
+  private @Nullable String type;
+  private @Nullable String prefLabel;
   @Schema(nullable = true)
-  private String ontology;
+  private @Nullable String ontology;
   private boolean hasChildren;
-  private List<TreeNode> children;
+  private @Nullable List<TreeNode> children;
   private boolean obsolete;
 
   // The default constructor is used by Jackson for deserialization
   public TreeNode() {
   }
 
-  public TreeNode(String id, String ldId, String ldtype, String type, String prefLabel, String ontology, boolean hasChildren,
+  public TreeNode(@Nullable String id, @Nullable String ldId, @Nullable String ldtype, @Nullable String type, @Nullable String prefLabel, @Nullable String ontology, boolean hasChildren,
                   List<TreeNode> children, boolean obsolete) {
     this.id = id;
     this.ldId = ldId;
@@ -37,7 +38,7 @@ public class TreeNode {
     this.obsolete = obsolete;
   }
 
-  public String getId() {
+  public @Nullable String getId() {
     return id;
   }
 
@@ -45,7 +46,7 @@ public class TreeNode {
     this.id = id;
   }
 
-  public String getLdId() {
+  public @Nullable String getLdId() {
     return ldId;
   }
 
@@ -53,7 +54,7 @@ public class TreeNode {
     this.ldId = ldId;
   }
 
-  public String getLdtype() {
+  public @Nullable String getLdtype() {
     return ldtype;
   }
 
@@ -61,11 +62,11 @@ public class TreeNode {
     this.ldtype = ldtype;
   }
 
-  public String getType() {
+  public @Nullable String getType() {
     return type;
   }
 
-  public String getPrefLabel() {
+  public @Nullable String getPrefLabel() {
     return prefLabel;
   }
 
@@ -73,7 +74,7 @@ public class TreeNode {
     this.prefLabel = prefLabel;
   }
 
-  public String getOntology() {
+  public @Nullable String getOntology() {
     return ontology;
   }
 
@@ -89,7 +90,7 @@ public class TreeNode {
     this.hasChildren = hasChildren;
   }
 
-  public List<TreeNode> getChildren() {
+  public @Nullable List<TreeNode> getChildren() {
     return children;
   }
 

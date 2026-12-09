@@ -11,6 +11,7 @@ import static org.metadatacenter.cedar.terminology.util.Constants.*;
 
 import java.io.Serializable;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 //@ApiModel
 @JsonPropertyOrder({"id", "@id", "@type", "type", "type", "prefLabel", "creator", "ontology", "definitions", "synonyms", "subclassOf",
@@ -18,40 +19,40 @@ import java.util.List;
 public class ValueSet implements Serializable
 {
   //@ApiModelProperty(hidden = true)
-  private String id;
+  private @Nullable String id;
   //@ApiModelProperty(hidden = true)
   @JsonProperty("@id")
-  private String ldId;
+  private @Nullable String ldId;
   @JsonProperty("@type")
   private String ldType = BP_TYPE_BASE + BP_TYPE_VS;
   private String type = BP_TYPE_VS;
   //@ApiModelProperty(required = true)
-  private String prefLabel;
+  private @Nullable String prefLabel;
   //@ApiModelProperty(required = true)
   @Schema(nullable = true)
-  private String creator;
+  private @Nullable String creator;
   //@ApiModelProperty(required = true)
-  private String vsCollection;
+  private @Nullable String vsCollection;
   //@ApiModelProperty(required = false)
   @ArraySchema(arraySchema = @Schema(nullable = true))
-  private List<String> definitions;
+  private @Nullable List<String> definitions;
   //@ApiModelProperty(required = false)
   @ArraySchema(arraySchema = @Schema(nullable = true))
-  private List<String> synonyms;
+  private @Nullable List<String> synonyms;
   //@ApiModelProperty(required = false)
   @ArraySchema(arraySchema = @Schema(nullable = true))
-  private List<Relation> relations;
+  private @Nullable List<Relation> relations;
   //@ApiModelProperty(hidden = true)
   private boolean provisional;
   //@ApiModelProperty(hidden = true)
   @Schema(nullable = true)
-  private String created;
+  private @Nullable String created;
 
   // The default constructor is used by Jackson for deserialization
   public ValueSet() {}
 
-  public ValueSet(String id, String ldId, String prefLabel, String creator, String vsCollection, List<String>
-      definitions, List<String> synonyms, List<Relation> relations, boolean provisional, String created) {
+  public ValueSet(@Nullable String id, @Nullable String ldId, @Nullable String prefLabel, @Nullable String creator, @Nullable String vsCollection, @Nullable List<String>
+      definitions, @Nullable List<String> synonyms, @Nullable List<Relation> relations, boolean provisional, @Nullable String created) {
     this.id = id;
     this.ldId = ldId;
     this.prefLabel = prefLabel;
@@ -64,7 +65,7 @@ public class ValueSet implements Serializable
     this.created = created;
   }
 
-  public String getId() {
+  public @Nullable String getId() {
     return id;
   }
 
@@ -72,7 +73,7 @@ public class ValueSet implements Serializable
     this.id = id;
   }
 
-  public String getLdId() {
+  public @Nullable String getLdId() {
     return ldId;
   }
 
@@ -96,7 +97,7 @@ public class ValueSet implements Serializable
     this.type = type;
   }
 
-  public String getPrefLabel() {
+  public @Nullable String getPrefLabel() {
     return prefLabel;
   }
 
@@ -104,7 +105,7 @@ public class ValueSet implements Serializable
     this.prefLabel = prefLabel;
   }
 
-  public String getCreator() {
+  public @Nullable String getCreator() {
     return creator;
   }
 
@@ -112,7 +113,7 @@ public class ValueSet implements Serializable
     this.creator = creator;
   }
 
-  public String getVsCollection() {
+  public @Nullable String getVsCollection() {
     return vsCollection;
   }
 
@@ -120,7 +121,7 @@ public class ValueSet implements Serializable
     this.vsCollection = vsCollection;
   }
 
-  public List<String> getDefinitions() {
+  public @Nullable List<String> getDefinitions() {
     return definitions;
   }
 
@@ -128,7 +129,7 @@ public class ValueSet implements Serializable
     this.definitions = definitions;
   }
 
-  public List<String> getSynonyms() {
+  public @Nullable List<String> getSynonyms() {
     return synonyms;
   }
 
@@ -136,7 +137,7 @@ public class ValueSet implements Serializable
     this.synonyms = synonyms;
   }
 
-  public List<Relation> getRelations() {
+  public @Nullable List<Relation> getRelations() {
     return relations;
   }
 
@@ -152,7 +153,7 @@ public class ValueSet implements Serializable
     this.provisional = provisional;
   }
 
-  public String getCreated() {
+  public @Nullable String getCreated() {
     return created;
   }
 

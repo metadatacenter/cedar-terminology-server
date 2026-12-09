@@ -87,7 +87,7 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
       ValueConstraints constraints = MAPPER.treeToValue(input, ValueConstraints.class);
       if (!VALIDATOR.validate(constraints).isEmpty()) return invalid("The value constraints are incomplete or malformed.");
       if (terminologyService == null) return Response.ok(TermVerification.unavailable(iri, "Terminology verification is not configured.")).build();
-      return Response.ok(terminologyService.verifyTerm(iri, constraints, apiKey)).build();
+      return Response.ok(terminologyService().verifyTerm(iri, constraints, apiKey)).build();
     } catch (java.io.IOException | java.net.URISyntaxException | IllegalArgumentException e) {
       return invalid("The term verification request is malformed.");
     }

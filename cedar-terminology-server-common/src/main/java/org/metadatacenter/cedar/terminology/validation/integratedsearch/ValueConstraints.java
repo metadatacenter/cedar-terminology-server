@@ -6,6 +6,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 public class ValueConstraints extends RejectUnknownFields {
 
@@ -22,7 +23,7 @@ public class ValueConstraints extends RejectUnknownFields {
   @NotNull
   private List<ClassValueConstraint> classes;
   @Valid
-  private List<Action> actions;
+  private @Nullable List<Action> actions;
   /**
    * The field's default value, kept as a tree because this server never reads it.
    *
@@ -32,7 +33,7 @@ public class ValueConstraints extends RejectUnknownFields {
    * Jackson tree introspects into an object with no properties and describes nothing.
    */
   @Schema(implementation = ControlledTermDefaultValue.class)
-  private JsonNode defaultValue;
+  private @Nullable JsonNode defaultValue;
   private boolean requiredValue;
   private boolean recommendedValue;
   private boolean multipleChoice;
@@ -65,9 +66,9 @@ public class ValueConstraints extends RejectUnknownFields {
 
   public List<ClassValueConstraint> getClasses() { return classes; }
 
-  public List<Action> getActions() { return actions; }
+  public @Nullable List<Action> getActions() { return actions; }
 
-  public JsonNode getDefaultValue() { return defaultValue; }
+  public @Nullable JsonNode getDefaultValue() { return defaultValue; }
 
   public boolean isRequiredValue() { return requiredValue; }
 

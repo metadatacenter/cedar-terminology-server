@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Optional;
 
 import org.sqlite.SQLiteOpenMode;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The global catalog: a small SQLite database that knows which ontology versions have been
@@ -38,22 +39,30 @@ import org.sqlite.SQLiteOpenMode;
 public class CatalogStore implements AutoCloseable {
 
   /** Metadata about a known ontology. */
-  public record OntologyInfo(String acronym, String name, String sourceIri, String defaultFormat) {}
+  public record OntologyInfo(String acronym, String name, @Nullable String sourceIri, @Nullable String defaultFormat) {}
 
   /** Metadata about one ingested snapshot (an ontology at a version). */
   public record SnapshotInfo(
       String versionId,
       String acronym,
-      String declaredVersion,
-      String releasedAt,
+      @Nullable String declaredVersion,
+      @Nullable String releasedAt,
       String ingestedAt,
-      String format,
+      @Nullable String format,
       String hierarchyStatus,
-      Integer classCount,
-      Integer edgeCount,
-      String filePath,
+      @Nullable Integer classCount,
+      @Nullable Integer edgeCount,
+      @Nullable String filePath,
       String fileHash,
-      String licenseTier) {}
+      String licenseTier) {
+
+    /** The snapshot's file. Every snapshot ingested to a file records one; only a legacy row lacks it. */
+    public String requireFilePath() {
+      if (filePath == null)
+        throw new IllegalStateException("Snapshot " + acronym + "@" + versionId + " records no file");
+      return filePath;
+    }
+  }
 
   /**
    * One completed attempt, separate from content identity. Times are UTC instants; retrievedAt is
@@ -61,10 +70,10 @@ public class CatalogStore implements AutoCloseable {
    * Legacy entries preserve only facts known before history was introduced. Failed attempts need
    * not have a snapshot or an archive. Error types, rather than messages/URLs, avoid retaining secrets.
    */
-  public record IngestEvent(String id, String acronym, String versionId, String kind, String status,
-      String backend, Integer submissionId, String declaredVersion, String releasedAt, String sourceDate,
-      String startedAt, String retrievedAt, String completedAt, String rawFilePath, String rawFileHash,
-      String errorType) {}
+  public record IngestEvent(String id, String acronym, @Nullable String versionId, String kind, String status,
+      @Nullable String backend, @Nullable Integer submissionId, @Nullable String declaredVersion, @Nullable String releasedAt, @Nullable String sourceDate,
+      String startedAt, @Nullable String retrievedAt, String completedAt, @Nullable String rawFilePath, @Nullable String rawFileHash,
+      @Nullable String errorType) {}
 
   /**
    * First-observation provenance for a snapshot: the {@code backend} it came from;
@@ -73,7 +82,7 @@ public class CatalogStore implements AutoCloseable {
    * source claims for itself, distinct from the upload date in {@code released_at}. None of these
    * participate in identity or resolution.
    */
-  public record SnapshotProvenance(String backend, Integer submissionId, String sourceDate) {
+  public record SnapshotProvenance(@Nullable String backend, @Nullable Integer submissionId, @Nullable String sourceDate) {
 
     private static final java.util.regex.Pattern ISO_DATE =
         java.util.regex.Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
@@ -85,7 +94,7 @@ public class CatalogStore implements AutoCloseable {
      * non-date labels ({@code "Light"}, {@code "English 051319"}, {@code "10-2024"}) yield null. This
      * is the version-string's self-date (VERSIONING-ROADMAP "The Model" §2), not the BioPortal upload date.
      */
-    public static String sourceDateFromDeclaredVersion(String declaredVersion) {
+    public static @Nullable String sourceDateFromDeclaredVersion(@Nullable String declaredVersion) {
       if (declaredVersion == null) {
         return null;
       }
@@ -123,7 +132,7 @@ public class CatalogStore implements AutoCloseable {
    * Every lookup consults the catalog to say which release answered it, so one connection here
    * serialises the whole server however many the snapshots and the index have.
    */
-  private final ReadConnections reads;
+  private final @Nullable ReadConnections reads;
 
   /** Connections a serving catalog will open before threads start sharing one again. */
   private static final int READ_CONNECTION_LIMIT = 64;
@@ -132,13 +141,13 @@ public class CatalogStore implements AutoCloseable {
    * to it. Null for an in-memory catalog, in which case relative paths are left as-is (resolved
    * against the process working directory by the opener).
    */
-  private final Path baseDir;
+  private final @Nullable Path baseDir;
 
-  private CatalogStore(Connection connection, Path baseDir) {
+  private CatalogStore(Connection connection, @Nullable Path baseDir) {
     this(connection, baseDir, null);
   }
 
-  private CatalogStore(Connection connection, Path baseDir, ReadConnections reads) {
+  private CatalogStore(Connection connection, @Nullable Path baseDir, @Nullable ReadConnections reads) {
     this.connection = connection;
     this.baseDir = baseDir;
     this.reads = reads;
@@ -202,7 +211,7 @@ public class CatalogStore implements AutoCloseable {
    * returned unchanged (backward compatibility with catalogs written before relative paths); a
    * relative one is resolved against {@link #baseDir}, or left as-is when there is no base dir.
    */
-  private String resolvePath(String stored) {
+  private @Nullable String resolvePath(String stored) {
     if (stored == null) {
       return null;
     }
@@ -539,7 +548,7 @@ public class CatalogStore implements AutoCloseable {
   }
 
   /** The display name currently stored for {@code acronym}, or null if the ontology is not registered. */
-  public String ontologyName(String acronym) throws SQLException {
+  public @Nullable String ontologyName(String acronym) throws SQLException {
     try (PreparedStatement ps =
              connection().prepareStatement("SELECT name FROM ontology_source WHERE acronym = ?")) {
       ps.setString(1, acronym);
@@ -654,7 +663,8 @@ public class CatalogStore implements AutoCloseable {
           throw new SQLException("Incomplete or inconsistent reviewed identity: " + acronym);
         recordSnapshotIdentity(acronym, entry.getKey(), identity);
       }
-      var target = identities.get(targetVersion);
+      // The review covers every held version, the target among them, and each identity was checked above.
+      var target = java.util.Objects.requireNonNull(identities.get(targetVersion));
       try (PreparedStatement p = connection().prepareStatement("UPDATE ontology_source SET name=? WHERE acronym=?")) {
         p.setString(1, target.name()); p.setString(2, acronym); p.executeUpdate();
       }
@@ -884,7 +894,7 @@ public class CatalogStore implements AutoCloseable {
    * supplies provenance to {@link #addSnapshot(SnapshotInfo, SnapshotProvenance)} so repeats cannot
    * overwrite it. A no-op when the snapshot is unknown; leaves the backend unchanged.
    */
-  public void setSnapshotProvenance(String versionId, String acronym, Integer submissionId, String sourceDate)
+  public void setSnapshotProvenance(String versionId, String acronym, @Nullable Integer submissionId, String sourceDate)
       throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
         "UPDATE snapshot SET submission_id = ?, source_date = ? WHERE version_id = ? AND acronym = ?")) {
@@ -1079,7 +1089,7 @@ public class CatalogStore implements AutoCloseable {
    * ------------------------------------------------------------------------------------------ */
 
   /** Resolves the snapshot a tag points to for an ontology. */
-  public Optional<SnapshotInfo> resolve(String acronym, String tag) throws SQLException {
+  public Optional<SnapshotInfo> resolve(@Nullable String acronym, @Nullable String tag) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement("""
         SELECT s.* FROM version_tag t
         JOIN snapshot s ON s.version_id = t.version_id AND s.acronym = t.acronym
@@ -1322,7 +1332,7 @@ public class CatalogStore implements AutoCloseable {
         rs.getString("license_tier"));
   }
 
-  private static void setNullableInt(PreparedStatement ps, int index, Integer value) throws SQLException {
+  private static void setNullableInt(PreparedStatement ps, int index, @Nullable Integer value) throws SQLException {
     if (value == null) {
       ps.setNull(index, java.sql.Types.INTEGER);
     } else {
@@ -1330,7 +1340,7 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
-  private static Integer getNullableInt(ResultSet rs, String column) throws SQLException {
+  private static @Nullable Integer getNullableInt(ResultSet rs, String column) throws SQLException {
     int v = rs.getInt(column);
     return rs.wasNull() ? null : v;
   }

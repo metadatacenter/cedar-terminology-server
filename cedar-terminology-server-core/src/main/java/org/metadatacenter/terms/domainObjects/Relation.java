@@ -6,28 +6,29 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import java.io.Serializable;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
+import org.jspecify.annotations.Nullable;
 
 @JsonPropertyOrder({"id", "@id", "@type", "type", "sourceClassId", "relationType", "targetClassId", "targetClassOntology", "created"})
 public class Relation implements Serializable
 {
-  String id;
+  @Nullable String id;
   @JsonProperty("@id")
-  private String ldId;
+  private @Nullable String ldId;
   @JsonProperty("@type")
   private String ldType = BP_TYPE_BASE + BP_TYPE_RELATION;
   private String type = BP_TYPE_RELATION;
-  private String sourceClassId;
-  private String relationType;
-  private String targetClassId;
-  private String targetClassOntology;
-  private String created;
-  private String creator;
+  private @Nullable String sourceClassId;
+  private @Nullable String relationType;
+  private @Nullable String targetClassId;
+  private @Nullable String targetClassOntology;
+  private @Nullable String created;
+  private @Nullable String creator;
 
   // The default constructor is used by Jackson for deserialization
   public Relation() {}
 
-  public Relation(String id, String ldId, String sourceClassId, String relationType,
-                  String targetClassId, String targetClassOntology, String created, String creator) {
+  public Relation(@Nullable String id, @Nullable String ldId, @Nullable String sourceClassId, @Nullable String relationType,
+                  @Nullable String targetClassId, @Nullable String targetClassOntology, @Nullable String created, @Nullable String creator) {
     this.id = id;
     this.ldId = ldId;
     this.sourceClassId = sourceClassId;
@@ -38,7 +39,7 @@ public class Relation implements Serializable
     this.creator = creator;
   }
 
-  public String getId() {
+  public @Nullable String getId() {
     return id;
   }
 
@@ -46,7 +47,7 @@ public class Relation implements Serializable
     this.id = id;
   }
 
-  public String getLdId() {
+  public @Nullable String getLdId() {
     return ldId;
   }
 
@@ -62,7 +63,7 @@ public class Relation implements Serializable
     this.type = type;
   }
 
-  public String getSourceClassId() {
+  public @Nullable String getSourceClassId() {
     return sourceClassId;
   }
 
@@ -70,7 +71,7 @@ public class Relation implements Serializable
     this.sourceClassId = sourceClassId;
   }
 
-  public String getRelationType() {
+  public @Nullable String getRelationType() {
     return relationType;
   }
 
@@ -78,7 +79,7 @@ public class Relation implements Serializable
     this.relationType = relationType;
   }
 
-  public String getTargetClassId() {
+  public @Nullable String getTargetClassId() {
     return targetClassId;
   }
 
@@ -86,7 +87,7 @@ public class Relation implements Serializable
     this.targetClassId = targetClassId;
   }
 
-  public String getTargetClassOntology() {
+  public @Nullable String getTargetClassOntology() {
     return targetClassOntology;
   }
 
@@ -94,7 +95,7 @@ public class Relation implements Serializable
     this.targetClassOntology = targetClassOntology;
   }
 
-  public String getCreated() {
+  public @Nullable String getCreated() {
     return created;
   }
 
@@ -102,7 +103,7 @@ public class Relation implements Serializable
     this.created = created;
   }
 
-  public String getCreator() {
+  public @Nullable String getCreator() {
     return creator;
   }
 

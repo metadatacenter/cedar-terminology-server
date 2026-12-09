@@ -133,7 +133,7 @@ public class OntologyResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<OntologyVersion> versions = terminologyService.getVersions(id);
+      List<OntologyVersion> versions = terminologyService().getVersions(id);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(versions)).build();
     } catch (IOException e) {
       throw bioPortalUnusable(e);
@@ -172,7 +172,7 @@ public class OntologyResource extends AbstractTerminologyServerResource {
     requireParameter(QP_FROM_VERSION, fromVersion);
     requireParameter(QP_TO_VERSION, toVersion);
     try {
-      var diff = terminologyService.diffVersions(id, fromVersion, toVersion);
+      var diff = terminologyService().diffVersions(id, fromVersion, toVersion);
       if (diff == null) {
         return CedarResponse.notFound().build();
       }
@@ -202,7 +202,7 @@ public class OntologyResource extends AbstractTerminologyServerResource {
     ctx.must(ctx.user()).be(LoggedIn);
     try {
       boolean isFlat = Cache.isFlat(ontology);
-      List<OntologyClass> roots = terminologyService.getRootClasses(ontology, isFlat, apiKey);
+      List<OntologyClass> roots = terminologyService().getRootClasses(ontology, isFlat, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(roots)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -231,7 +231,7 @@ public class OntologyResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<OntologyProperty> roots = terminologyService.getRootProperties(ontology, apiKey);
+      List<OntologyProperty> roots = terminologyService().getRootProperties(ontology, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(roots)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);

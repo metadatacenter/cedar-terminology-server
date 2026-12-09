@@ -60,7 +60,7 @@ public class ValueSetCollectionResource extends AbstractTerminologyServerResourc
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<ValueSetCollection> vsCollections = terminologyService.findAllVSCollections(includeDetails, apiKey);
+      List<ValueSetCollection> vsCollections = terminologyService().findAllVSCollections(includeDetails, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(vsCollections)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);

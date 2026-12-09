@@ -2,17 +2,18 @@ package org.metadatacenter.terms.bioportal.domainObjects;
 
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 public class BpOntologySubmission {
 
-  private String hasOntologyLanguage;
-  private String released;
-  private String creationDate;
-  private String homepage;
-  private List<String> publication;
-  private String documentation;
-  private String version;
-  private String description;
+  private @Nullable String hasOntologyLanguage;
+  private @Nullable String released;
+  private @Nullable String creationDate;
+  private @Nullable String homepage;
+  private @Nullable List<String> publication;
+  private @Nullable String documentation;
+  private @Nullable String version;
+  private @Nullable String description;
 
   public BpOntologySubmission() {
   }
@@ -29,67 +30,67 @@ public class BpOntologySubmission {
     this.description = description;
   }
 
-  public String getHasOntologyLanguage() {
+  public @Nullable String getHasOntologyLanguage() {
     return hasOntologyLanguage;
   }
 
-  public void setHasOntologyLanguage(String hasOntologyLanguage) {
+  public void setHasOntologyLanguage(@Nullable String hasOntologyLanguage) {
     this.hasOntologyLanguage = hasOntologyLanguage;
   }
 
-  public String getReleased() {
+  public @Nullable String getReleased() {
     return released;
   }
 
-  public void setReleased(String released) {
+  public void setReleased(@Nullable String released) {
     this.released = released;
   }
 
-  public String getCreationDate() {
+  public @Nullable String getCreationDate() {
     return creationDate;
   }
 
-  public void setCreationDate(String creationDate) {
+  public void setCreationDate(@Nullable String creationDate) {
     this.creationDate = creationDate;
   }
 
-  public String getHomepage() {
+  public @Nullable String getHomepage() {
     return homepage;
   }
 
-  public void setHomepage(String homepage) {
+  public void setHomepage(@Nullable String homepage) {
     this.homepage = homepage;
   }
 
-  public List<String> getPublication() {
+  public @Nullable List<String> getPublication() {
     return publication;
   }
 
-  public void setPublication(List<String> publication) {
+  public void setPublication(@Nullable List<String> publication) {
     this.publication = publication;
   }
 
-  public String getDocumentation() {
+  public @Nullable String getDocumentation() {
     return documentation;
   }
 
-  public void setDocumentation(String documentation) {
+  public void setDocumentation(@Nullable String documentation) {
     this.documentation = documentation;
   }
 
-  public String getVersion() {
+  public @Nullable String getVersion() {
     return version;
   }
 
-  public void setVersion(String version) {
+  public void setVersion(@Nullable String version) {
     this.version = version;
   }
 
-  public String getDescription() {
+  public @Nullable String getDescription() {
     return description;
   }
 
-  public void setDescription(String description) {
+  public void setDescription(@Nullable String description) {
     this.description = description;
   }
 }

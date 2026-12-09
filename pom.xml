@@ -23,6 +23,13 @@
     <tag>HEAD</tag>
   </scm>
 
+  <properties>
+    <!-- The opt-in -Pnullaway profile checks every package of the server, with JSpecify @Nullable
+         marking every value that may be absent. The artifact library's package is listed too: it is
+         annotated the same way, so the server can rely on what its declarations say. -->
+    <nullaway.annotated.packages>org.metadatacenter.terms,org.metadatacenter.cedar.terminology,org.metadatacenter.cedar.cache,org.metadatacenter.artifacts</nullaway.annotated.packages>
+  </properties>
+
   <modules>
     <module>cedar-terminology-server-core</module>
     <module>cedar-terminology-server-application</module>

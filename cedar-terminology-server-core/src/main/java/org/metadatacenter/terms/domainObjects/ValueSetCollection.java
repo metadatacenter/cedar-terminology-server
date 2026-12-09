@@ -5,30 +5,31 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 //import com.wordnik.swagger.annotations.ApiModel;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
+import org.jspecify.annotations.Nullable;
 
 //@ApiModel
 @JsonPropertyOrder({"id", "@id", "@type", "type", "name", "details"})
 public class ValueSetCollection {
-  private String id;
+  private @Nullable String id;
   @JsonProperty("@id")
-  private String ldId;
+  private @Nullable String ldId;
   @JsonProperty("@type")
   private String ldType = BP_TYPE_BASE + BP_TYPE_VS_COLLECTION;
   private String type = BP_TYPE_VS_COLLECTION;
-  private String name;
-  private ValueSetCollectionDetails details;
+  private @Nullable String name;
+  private @Nullable ValueSetCollectionDetails details;
 
   public ValueSetCollection() {
   }
 
-  public ValueSetCollection(String id, String ldId, String name, ValueSetCollectionDetails details) {
+  public ValueSetCollection(@Nullable String id, @Nullable String ldId, @Nullable String name, @Nullable ValueSetCollectionDetails details) {
     this.id = id;
     this.ldId = ldId;
     this.name = name;
     this.details = details;
   }
 
-  public String getId() {
+  public @Nullable String getId() {
     return id;
   }
 
@@ -36,7 +37,7 @@ public class ValueSetCollection {
     this.id = id;
   }
 
-  public String getLdId() {
+  public @Nullable String getLdId() {
     return ldId;
   }
 
@@ -60,7 +61,7 @@ public class ValueSetCollection {
     this.type = type;
   }
 
-  public String getName() {
+  public @Nullable String getName() {
     return name;
   }
 
@@ -68,11 +69,11 @@ public class ValueSetCollection {
     this.name = name;
   }
 
-  public ValueSetCollectionDetails getDetails() {
+  public @Nullable ValueSetCollectionDetails getDetails() {
     return details;
   }
 
-  public void setDetails(ValueSetCollectionDetails details) {
+  public void setDetails(@Nullable ValueSetCollectionDetails details) {
     this.details = details;
   }
 }

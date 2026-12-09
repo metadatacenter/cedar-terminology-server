@@ -7,32 +7,33 @@ import io.swagger.v3.oas.annotations.media.Schema;
 //import com.wordnik.swagger.annotations.ApiModelProperty;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 //@ApiModel
 @JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source"})
 public class SearchResult {
-  private String id;
+  private @Nullable String id;
   @JsonProperty("@id")
-  private String ldId;
+  private @Nullable String ldId;
   @JsonProperty("@type")
-  private String ldType;
-  private String type;
-  private String prefLabel;
+  private @Nullable String ldType;
+  private @Nullable String type;
+  private @Nullable String prefLabel;
   @Schema(nullable = true)
-  private String notation;
+  private @Nullable String notation;
   @Schema(nullable = true)
-  private String definition;
-  private String source;
+  private @Nullable String definition;
+  private @Nullable String source;
   @Schema(nullable = true)
-  private String matchType;
-  private List<String> matchedSynonyms;
+  private @Nullable String matchType;
+  private @Nullable List<String> matchedSynonyms;
 
   // The default constructor is used by Jackson for deserialization
   public SearchResult() {
   }
 
-  public SearchResult(String id, String ldId, String ldType, String type, String prefLabel, String notation,
-                      String definition, String source, String matchType, List<String> matchedSynonyms) {
+  public SearchResult(@Nullable String id, @Nullable String ldId, @Nullable String ldType, @Nullable String type, @Nullable String prefLabel, @Nullable String notation,
+                      @Nullable String definition, @Nullable String source, @Nullable String matchType, List<String> matchedSynonyms) {
     this.id = id;
     this.ldId = ldId;
     this.ldType = ldType;
@@ -45,7 +46,7 @@ public class SearchResult {
     this.matchedSynonyms = matchedSynonyms;
   }
 
-  public String getId() {
+  public @Nullable String getId() {
     return id;
   }
 
@@ -53,7 +54,7 @@ public class SearchResult {
     this.id = id;
   }
 
-  public String getLdId() {
+  public @Nullable String getLdId() {
     return ldId;
   }
 
@@ -61,7 +62,7 @@ public class SearchResult {
     this.ldId = ldId;
   }
 
-  public String getLdType() {
+  public @Nullable String getLdType() {
     return ldType;
   }
 
@@ -69,7 +70,7 @@ public class SearchResult {
     this.ldType = ldType;
   }
 
-  public String getType() {
+  public @Nullable String getType() {
     return type;
   }
 
@@ -77,7 +78,7 @@ public class SearchResult {
     this.type = type;
   }
 
-  public String getPrefLabel() {
+  public @Nullable String getPrefLabel() {
     return prefLabel;
   }
 
@@ -85,7 +86,7 @@ public class SearchResult {
     this.prefLabel = prefLabel;
   }
 
-  public String getNotation() {
+  public @Nullable String getNotation() {
     return notation;
   }
 
@@ -93,15 +94,15 @@ public class SearchResult {
     this.notation = notation;
   }
 
-  public String getDefinition() {
+  public @Nullable String getDefinition() {
     return definition;
   }
 
-  public void setDefinition(String definition) {
+  public void setDefinition(@Nullable String definition) {
     this.definition = definition;
   }
 
-  public String getSource() {
+  public @Nullable String getSource() {
     return source;
   }
 
@@ -109,11 +110,11 @@ public class SearchResult {
     this.source = source;
   }
 
-  public String getMatchType() { return matchType; }
+  public @Nullable String getMatchType() { return matchType; }
 
   public void setMatchType(String matchType) { this.matchType = matchType; }
 
-  public List<String> getMatchedSynonyms() { return matchedSynonyms; }
+  public @Nullable List<String> getMatchedSynonyms() { return matchedSynonyms; }
 
   public void setMatchedSynonyms(List<String> matchedSynonyms) { this.matchedSynonyms = matchedSynonyms; }
 }

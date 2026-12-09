@@ -3,6 +3,7 @@ package org.metadatacenter.cedar.terminology.validation.integratedsearch;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import org.jspecify.annotations.Nullable;
 
 @JsonIgnoreProperties(ignoreUnknown = false)
 public class IntegratedSearchBody {
@@ -10,11 +11,11 @@ public class IntegratedSearchBody {
   @Valid
   @NotNull
   private ValueConstraints valueConstraints;
-  private String inputText;
+  private @Nullable String inputText;
   /** How many results to return. */
-  private Integer limit;
+  private @Nullable Integer limit;
   /** How many results to skip. */
-  private Integer offset;
+  private @Nullable Integer offset;
 
   public IntegratedSearchBody() { }
 
@@ -22,15 +23,15 @@ public class IntegratedSearchBody {
     return valueConstraints;
   }
 
-  public String getInputText() {
+  public @Nullable String getInputText() {
     return inputText;
   }
 
-  public Integer getLimit() {
+  public @Nullable Integer getLimit() {
     return limit;
   }
 
-  public Integer getOffset() {
+  public @Nullable Integer getOffset() {
     return offset;
   }
 

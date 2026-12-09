@@ -1,14 +1,16 @@
 package org.metadatacenter.terms.bioportal.domainObjects;
 
+import org.jspecify.annotations.Nullable;
+
 
 public class BpOntologyCategory {
 
-  private String id;
-  private String acronym;
-  private String name;
-  private String description;
-  private String created;
-  private String parentCategory;
+  private @Nullable String id;
+  private @Nullable String acronym;
+  private @Nullable String name;
+  private @Nullable String description;
+  private @Nullable String created;
+  private @Nullable String parentCategory;
 
   public BpOntologyCategory() {}
 
@@ -23,14 +25,14 @@ public class BpOntologyCategory {
   }
 
   public String getId() {
-    return id;
+    return BpFields.required(id, "@id", this);
   }
 
   public void setId(String id) {
     this.id = id;
   }
 
-  public String getAcronym() {
+  public @Nullable String getAcronym() {
     return acronym;
   }
 
@@ -38,7 +40,7 @@ public class BpOntologyCategory {
     this.acronym = acronym;
   }
 
-  public String getName() {
+  public @Nullable String getName() {
     return name;
   }
 
@@ -46,15 +48,15 @@ public class BpOntologyCategory {
     this.name = name;
   }
 
-  public String getDescription() {
+  public @Nullable String getDescription() {
     return description;
   }
 
-  public void setDescription(String description) {
+  public void setDescription(@Nullable String description) {
     this.description = description;
   }
 
-  public String getCreated() {
+  public @Nullable String getCreated() {
     return created;
   }
 
@@ -62,7 +64,7 @@ public class BpOntologyCategory {
     this.created = created;
   }
 
-  public String getParentCategory() {
+  public @Nullable String getParentCategory() {
     return parentCategory;
   }
 

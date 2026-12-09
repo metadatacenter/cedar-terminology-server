@@ -1,5 +1,7 @@
 package org.metadatacenter.terms.domainObjects;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * A version of an ontology available in the local, version-pinned store, carrying the full version
  * triple plus display context:
@@ -18,6 +20,6 @@ package org.metadatacenter.terms.domainObjects;
  * compatibility aliases for readers that predate the triple. BioPortal has no equivalent, so the
  * remote backend reports none.
  */
-public record OntologyVersion(String versionId, String version, String released, String effectiveDate,
+public record OntologyVersion(String versionId, @Nullable String version, @Nullable String released, String effectiveDate,
                               boolean latest) {
 }

@@ -28,6 +28,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Extracts a subsumption hierarchy from a vocabulary whose hierarchy is expressed as plain RDF
@@ -95,7 +96,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       if (value instanceof OWLLiteral defLiteral) {
         String curie = DefinitionProperties.curieFor(prop);
         String text = curie == null ? null : defLiteral.getLiteral().trim();
-        if (text != null && !text.isEmpty()) {
+        if (curie != null && text != null && !text.isEmpty()) {
           definitionRows.add(new SnapshotStore.DefinitionRow(s, curie, defLiteral.getLang(), text));
         }
       }
@@ -104,7 +105,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
         String curie = LabelProperties.curieFor(prop);
         // A list packed into one literal becomes one name per entry, so each is findable on its own.
         String name = curie == null ? null : Names.nameOf(nameLiteral.getLiteral());
-        if (name != null) {
+        if (curie != null && name != null) {
           labelRows.add(new SnapshotStore.LabelRow(s, curie, nameLiteral.getLang(), name));
           for (String rest : Names.restOf(nameLiteral.getLiteral())) {
             labelRows.add(new SnapshotStore.LabelRow(s, curie, nameLiteral.getLang(), rest));
@@ -284,12 +285,12 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       }
     }
 
-    String get(String concept) {
+    @Nullable String get(@Nullable String concept) {
       Held h = held.get(concept);
       return h == null ? null : h.name();
     }
 
-    String getOrDefault(String concept, String fallback) {
+    @Nullable String getOrDefault(String concept, @Nullable String fallback) {
       Held h = held.get(concept);
       return h == null ? fallback : h.name();
     }

@@ -3,22 +3,23 @@ package org.metadatacenter.terms.bioportal.domainObjects;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 public class BpProvisionalClass
 {
   @JsonProperty("@id")
-  private String id;
+  private @Nullable String id;
   @JsonProperty("@type")
-  private String type;
-  private String label;
-  private String creator;
-  private String ontology;
-  private List<String> definition;
-  private List<String> synonym;
-  private String subclassOf;
-  private List<BpProvisionalRelation> relations;
+  private @Nullable String type;
+  private @Nullable String label;
+  private @Nullable String creator;
+  private @Nullable String ontology;
+  private @Nullable List<String> definition;
+  private @Nullable List<String> synonym;
+  private @Nullable String subclassOf;
+  private @Nullable List<BpProvisionalRelation> relations;
   private boolean provisional;
-  private String created;
+  private @Nullable String created;
 
   public BpProvisionalClass() {}
 
@@ -41,7 +42,7 @@ public class BpProvisionalClass
 
   public String getId()
   {
-    return id;
+    return BpFields.required(id, "@id", this);
   }
 
   public void setId(String id)
@@ -51,7 +52,7 @@ public class BpProvisionalClass
 
   public String getType()
   {
-    return type;
+    return BpFields.required(type, "@type", this);
   }
 
   public void setType(String type)
@@ -59,7 +60,7 @@ public class BpProvisionalClass
     this.type = type;
   }
 
-  public String getLabel()
+  public @Nullable String getLabel()
   {
     return label;
   }
@@ -69,7 +70,7 @@ public class BpProvisionalClass
     this.label = label;
   }
 
-  public String getCreator()
+  public @Nullable String getCreator()
   {
     return creator;
   }
@@ -79,7 +80,7 @@ public class BpProvisionalClass
     this.creator = creator;
   }
 
-  public String getOntology()
+  public @Nullable String getOntology()
   {
     return ontology;
   }
@@ -89,17 +90,17 @@ public class BpProvisionalClass
     this.ontology = ontology;
   }
 
-  public List<String> getDefinition()
+  public @Nullable List<String> getDefinition()
   {
     return definition;
   }
 
-  public void setDefinition(List<String> definition)
+  public void setDefinition(@Nullable List<String> definition)
   {
     this.definition = definition;
   }
 
-  public List<String> getSynonym()
+  public @Nullable List<String> getSynonym()
   {
     return synonym;
   }
@@ -109,7 +110,7 @@ public class BpProvisionalClass
     this.synonym = synonym;
   }
 
-  public String getSubclassOf()
+  public @Nullable String getSubclassOf()
   {
     return subclassOf;
   }
@@ -119,7 +120,7 @@ public class BpProvisionalClass
     this.subclassOf = subclassOf;
   }
 
-  public List<BpProvisionalRelation> getRelations()
+  public @Nullable List<BpProvisionalRelation> getRelations()
   {
     return relations;
   }
@@ -139,7 +140,7 @@ public class BpProvisionalClass
     this.provisional = provisional;
   }
 
-  public String getCreated()
+  public @Nullable String getCreated()
   {
     return created;
   }

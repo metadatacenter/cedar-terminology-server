@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import org.jspecify.annotations.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -52,7 +53,7 @@ public class DirectUrlSubmissionSource implements SubmissionSource {
    * @param backendId the authority label recorded on the snapshot as audit provenance (e.g. {@code ols},
    *                  {@code agroportal}, {@code lov}); does not affect identity
    */
-  public DirectUrlSubmissionSource(String url, String format, String backendId) {
+  public DirectUrlSubmissionSource(String url, @Nullable String format, @Nullable String backendId) {
     if (url == null || url.isBlank()) {
       throw new IllegalArgumentException("DirectUrlSubmissionSource requires a non-blank url");
     }

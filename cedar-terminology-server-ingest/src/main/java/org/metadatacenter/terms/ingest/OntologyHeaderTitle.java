@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Reads an ontology's self-declared title from its {@code owl:Ontology} header — the human-readable
@@ -80,7 +81,7 @@ public final class OntologyHeaderTitle {
 
   /** The region belonging to the {@code owl:Ontology} node: the RDF/XML element body, or the Turtle
    *  subject's statement. A self-closing {@code <owl:Ontology/>} has no body, so returns empty. */
-  private static String ontologyBlock(String head) {
+  private static @Nullable String ontologyBlock(String head) {
     Matcher open = RDFXML_OPEN.matcher(head);
     if (open.find()) {
       Matcher close = RDFXML_CLOSE.matcher(head);

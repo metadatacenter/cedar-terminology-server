@@ -29,7 +29,7 @@ public final class PruneRootsBackfill {
       System.exit(2);
     }
     Path catalogPath = Path.of(args[0]);
-    Path baseDir = catalogPath.toAbsolutePath().getParent();
+    Path baseDir = IngestFiles.directoryOf(catalogPath);
     java.util.Set<String> only = new java.util.HashSet<>(java.util.Arrays.asList(args).subList(1, args.length));
 
     int ontologies = 0;

@@ -4,21 +4,22 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import org.metadatacenter.terms.bioportal.domainObjects.jackson.BpTreeNodeDeserializer;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 @JsonDeserialize(using = BpTreeNodeDeserializer.class)
 public class BpTreeNode {
 
-  private String id;
-  private String type;
-  private String prefLabel;
+  private @Nullable String id;
+  private @Nullable String type;
+  private @Nullable String prefLabel;
   private boolean hasChildren;
-  private List<BpTreeNode> children;
-  private BpLinks links;
+  private @Nullable List<BpTreeNode> children;
+  private @Nullable BpLinks links;
   private boolean obsolete;
 
   public BpTreeNode() {}
 
-  public BpTreeNode(String id, String type, String prefLabel, boolean hasChildren, List<BpTreeNode> children, BpLinks
+  public BpTreeNode(@Nullable String id, @Nullable String type, @Nullable String prefLabel, boolean hasChildren, List<BpTreeNode> children, @Nullable BpLinks
       links, boolean obsolete) {
     this.id = id;
     this.type = type;
@@ -30,7 +31,7 @@ public class BpTreeNode {
   }
 
   public String getId() {
-    return id;
+    return BpFields.required(id, "@id", this);
   }
 
   public void setId(String id) {
@@ -38,14 +39,14 @@ public class BpTreeNode {
   }
 
   public String getType() {
-    return type;
+    return BpFields.required(type, "@type", this);
   }
 
   public void setType(String type) {
     this.type = type;
   }
 
-  public String getPrefLabel() {
+  public @Nullable String getPrefLabel() {
     return prefLabel;
   }
 
@@ -61,7 +62,7 @@ public class BpTreeNode {
     this.hasChildren = hasChildren;
   }
 
-  public List<BpTreeNode> getChildren() {
+  public @Nullable List<BpTreeNode> getChildren() {
     return children;
   }
 
@@ -69,7 +70,7 @@ public class BpTreeNode {
     this.children = children;
   }
 
-  public BpLinks getLinks() {
+  public @Nullable BpLinks getLinks() {
     return links;
   }
 

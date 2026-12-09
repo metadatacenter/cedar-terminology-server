@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Downloads ontology submissions from the BioPortal REST API.
@@ -144,7 +145,7 @@ public class BioPortalDownloader implements SubmissionSource {
     return out;
   }
 
-  private static String textOrNull(JsonNode n, String field) {
+  private static @Nullable String textOrNull(JsonNode n, String field) {
     JsonNode v = n.get(field);
     return v == null || v.isNull() ? null : v.asText();
   }

@@ -3,6 +3,7 @@ package org.metadatacenter.terms.ingest;
 import org.semanticweb.owlapi.model.IRI;
 
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Which RDF predicates encode the hierarchy for a relation-based vocabulary, and in which
@@ -21,7 +22,7 @@ public record HierarchyConfig(
     IRI labelPredicate,
     String hierarchyStatus,
     boolean retainRelations,
-    IRI conceptScheme) {
+    @Nullable IRI conceptScheme) {
 
   public HierarchyConfig(Set<IRI> broaderPredicates, Set<IRI> narrowerPredicates,
                          IRI labelPredicate, String hierarchyStatus, boolean retainRelations) {

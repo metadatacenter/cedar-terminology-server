@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A read-optimized, single-snapshot hierarchy store backed by one SQLite database.
@@ -97,7 +98,7 @@ public class SnapshotStore implements AutoCloseable {
   public SnapshotProperties properties() { return new SnapshotProperties(this::connection); }
 
   private final Connection connection;
-  private Boolean labelTablePresent; // cached: a snapshot ingested before label capture has no label table
+  private @Nullable Boolean labelTablePresent; // cached: a snapshot ingested before label capture has no label table
 
   /**
    * A connection each reading thread, or {@code null} when this store was opened to write.
@@ -105,7 +106,7 @@ public class SnapshotStore implements AutoCloseable {
    * A snapshot is served to many request threads at once and written by one ingest at a time, so
    * only the serving side hands out more than one connection.
    */
-  private final ReadConnections reads;
+  private final @Nullable ReadConnections reads;
 
   /**
    * Connections a served snapshot will open before threads start sharing one again.
@@ -121,7 +122,7 @@ public class SnapshotStore implements AutoCloseable {
     this(connection, null);
   }
 
-  private SnapshotStore(Connection connection, ReadConnections reads) {
+  private SnapshotStore(Connection connection, @Nullable ReadConnections reads) {
     this.connection = connection;
     this.reads = reads;
   }
@@ -252,7 +253,7 @@ public class SnapshotStore implements AutoCloseable {
    * ------------------------------------------------------------------------------------------ */
 
   /** Adds an active concept. Idempotent on IRI; a repeated IRI is ignored. */
-  public void addConcept(String iri, String prefLabel) throws SQLException {
+  public void addConcept(String iri, @Nullable String prefLabel) throws SQLException {
     addConcept(iri, prefLabel, false, null);
   }
 
@@ -261,7 +262,8 @@ public class SnapshotStore implements AutoCloseable {
    * concept that replaces it (from an OBO {@code term replaced by} annotation, when present).
    * Idempotent on IRI.
    */
-  public void addConcept(String iri, String prefLabel, boolean obsolete, String replacedBy) throws SQLException {
+  public void addConcept(String iri, @Nullable String prefLabel, boolean obsolete, @Nullable String replacedBy)
+      throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
         "INSERT OR IGNORE INTO concept (iri, pref_label, obsolete, replaced_by) VALUES (?, ?, ?, ?)")) {
       ps.setString(1, iri);
@@ -466,7 +468,7 @@ public class SnapshotStore implements AutoCloseable {
    *  caller falls back to the served {@code pref_label}). Matches the exact tag or a regional variant
    *  ({@code fr} matches {@code fr-CA}), preferring an exact tag and {@code rdfs:label} over
    *  {@code skos:prefLabel}. A null/blank language yields empty. */
-  public Optional<String> labelInLang(String conceptIri, String lang) throws SQLException {
+  public Optional<String> labelInLang(String conceptIri, @Nullable String lang) throws SQLException {
     if (lang == null || lang.isBlank() || !hasLabelTable()) {
       return Optional.empty();
     }
@@ -548,7 +550,7 @@ public class SnapshotStore implements AutoCloseable {
    * the property, a definition proper ahead of an alternative one — NCIT's ALT_DEFINITION is a
    * second reading for a different audience, not the primary sense.
    */
-  public static String servedDefinition(List<DefinitionEntry> entries) {
+  public static @Nullable String servedDefinition(List<DefinitionEntry> entries) {
     return entries.stream()
         .min(java.util.Comparator
             .comparingInt((DefinitionEntry e) -> languageRank(e.lang()))
@@ -893,7 +895,7 @@ public class SnapshotStore implements AutoCloseable {
    * Leaves the concept and its edges intact (still resolvable by direct lookup); only the {@code
    * root} table changes. Idempotent. Returns the number of roots pruned.
    */
-  public int pruneDeadEndImportRoots(String acronym) throws SQLException {
+  public @Nullable int pruneDeadEndImportRoots(String acronym) throws SQLException {
     java.util.Set<String> own = ownIdspaces(acronym);
     List<Long> unlabeledForeign = new ArrayList<>();
     try (Statement s = connection().createStatement();
@@ -953,7 +955,7 @@ public class SnapshotStore implements AutoCloseable {
    * chosen here matches one BioPortal filled, and label-less ontologies stay consistent whether served
    * locally or from BioPortal. Returns null only when there is no nonempty part.
    */
-  public static String labelFromIri(String iri) {
+  public static @Nullable String labelFromIri(String iri) {
     if (iri == null) {
       return null;
     }
@@ -1229,7 +1231,7 @@ public class SnapshotStore implements AutoCloseable {
    * ------------------------------------------------------------------------------------------ */
 
   /** The concept, if present, with its label and hasChildren flag. */
-  public Optional<Concept> get(String iri) throws SQLException {
+  public Optional<Concept> get(@Nullable String iri) throws SQLException {
     List<Concept> rows = queryConcepts("""
         SELECT c.iri, c.pref_label, c.obsolete,
                EXISTS(SELECT 1 FROM edge e WHERE e.parent_id = c.id) AS has_children
@@ -1251,7 +1253,7 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   /** Direct children as concept rows. */
-  public List<Concept> childrenDetailed(String parentIri) throws SQLException {
+  public List<Concept> childrenDetailed(@Nullable String parentIri) throws SQLException {
     return queryConcepts("""
         SELECT c.iri, c.pref_label, c.obsolete,
                EXISTS(SELECT 1 FROM edge e2 WHERE e2.parent_id = c.id) AS has_children
@@ -1261,7 +1263,7 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   /** Direct parents as concept rows. */
-  public List<Concept> parentsDetailed(String childIri) throws SQLException {
+  public List<Concept> parentsDetailed(@Nullable String childIri) throws SQLException {
     return queryConcepts("""
         SELECT p.iri, p.pref_label, p.obsolete,
                EXISTS(SELECT 1 FROM edge e2 WHERE e2.parent_id = p.id) AS has_children
@@ -1271,7 +1273,7 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   /** All descendants as concept rows. */
-  public List<Concept> descendantsDetailed(String ancestorIri) throws SQLException {
+  public List<Concept> descendantsDetailed(@Nullable String ancestorIri) throws SQLException {
     return queryConcepts("""
         SELECT d.iri, d.pref_label, d.obsolete,
                EXISTS(SELECT 1 FROM edge e2 WHERE e2.parent_id = d.id) AS has_children
@@ -1326,7 +1328,7 @@ public class SnapshotStore implements AutoCloseable {
 
   /** As {@link #searchByLabel}, but restricted to the strict descendants of {@code rootIri}; the
    * branch root itself is excluded, matching BioPortal's branch semantics. */
-  public List<Concept> searchByLabelUnderRoot(String rootIri, String query, boolean prefixOnly, int limit)
+  public List<Concept> searchByLabelUnderRoot(@Nullable String rootIri, String query, boolean prefixOnly, int limit)
       throws SQLException {
     return labelSearch(rootIri, query, prefixOnly, limit, 0);
   }
@@ -1340,17 +1342,17 @@ public class SnapshotStore implements AutoCloseable {
    * whole subtree offered terms the check then refused. The levels are counted over the same direct
    * edges {@link #parents} reads, so the two agree on what a level is.
    */
-  public List<Concept> searchByLabelUnderRoot(String rootIri, String query, boolean prefixOnly, int limit,
+  public List<Concept> searchByLabelUnderRoot(@Nullable String rootIri, String query, boolean prefixOnly, int limit,
                                               int maxDepth) throws SQLException {
     return labelSearch(rootIri, query, prefixOnly, limit, maxDepth);
   }
 
-  private List<Concept> labelSearch(String rootIri, String query, boolean prefixOnly, int limit, int maxDepth)
+  private List<Concept> labelSearch(@Nullable String rootIri, String query, boolean prefixOnly, int limit, int maxDepth)
       throws SQLException {
     return labelSearch(rootIri, query, prefixOnly, limit, maxDepth, false);
   }
 
-  private List<Concept> labelSearch(String rootIri, String query, boolean prefixOnly, int limit, int maxDepth,
+  private List<Concept> labelSearch(@Nullable String rootIri, String query, boolean prefixOnly, int limit, int maxDepth,
                                    boolean branchesOnly) throws SQLException {
     String escaped = escapeLike(query == null ? "" : query);
     // A search finds a name holding every word of the query, as BioPortal does: "breast carcinoma" finds
@@ -1526,7 +1528,7 @@ public class SnapshotStore implements AutoCloseable {
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
   }
 
-  private List<Concept> queryConcepts(String sql, String param) throws SQLException {
+  private List<Concept> queryConcepts(String sql, @Nullable String param) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
       if (param != null) {
         ps.setString(1, param);
