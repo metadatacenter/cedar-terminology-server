@@ -60,8 +60,8 @@ import org.jspecify.annotations.Nullable;
  * materialized, so classes with no named superclass become roots.
  *
  * Only asserted axioms are read; no reasoner is invoked (the genus is taken structurally from the
- * intersection, not inferred). Concept labels come from {@code rdfs:label}. See the
- * hierarchy-extractor design note.
+ * intersection, not inferred). Concept labels come from {@code rdfs:label}, falling back to
+ * {@code skos:prefLabel} ({@link LabelChoice}).
  */
 public class OwlHierarchyExtractor implements HierarchyExtractor {
 
@@ -140,9 +140,9 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // pref_label. Additive: pref_label (and thus content identity) is unchanged; this only records what
     // the single-label pick discards.
     LabelProperties.storeLabels(store, labelRows);
-    // What each concept means, beside what it is called. Additive like the labels: content identity
-    // is a hash over concepts, labels and edges, and admitting definitions to it would change the
-    // identity of every snapshot already written.
+    // What each concept means, beside what it is called. Additive: content identity hashes
+    // concepts (with their preferred labels), edges, relations, and properties, so admitting
+    // definitions to it would change the identity of every snapshot already written.
     store.addDefinitions(definitionRows);
 
     int edgeCount = 0;
@@ -255,9 +255,11 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
   }
 
   /**
-   * The named superclasses contributed by an expression: the class itself if it is named, or the
-   * named conjuncts (the genus) if it is an {@code owl:intersectionOf}. Anything else (a bare
-   * restriction, a union) contributes nothing. {@code owl:Thing}/{@code owl:Nothing} are excluded.
+   * The named superclasses contributed by an expression: the class itself if it is named, the named
+   * conjuncts (the genus) of an {@code owl:intersectionOf}, or the named filler of an existential
+   * restriction whose property is {@link #OBO_RELATIONSHIP_IS_A} or in {@link #hierarchyProperties}.
+   * Anything else (other restrictions, unions) contributes nothing. {@code owl:Thing} and
+   * {@code owl:Nothing} are excluded.
    */
   private List<OWLClass> namedParents(OWLClassExpression expr) {
     List<OWLClass> parents = new ArrayList<>();

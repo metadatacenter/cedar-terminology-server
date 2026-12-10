@@ -2,27 +2,21 @@ package org.metadatacenter.terms.domainObjects;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
-//import com.wordnik.swagger.annotations.ApiModel;
-//import com.wordnik.swagger.annotations.ApiModelProperty;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
-//@ApiModel
 @JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "relatedMatch", "creator", "vsId", "vsCollection", "definitions", "synonyms", "relations", "provisional", "created"})
 public class Value
 {
-  //@ApiModelProperty(hidden = true)
   private @Nullable String id;
-  //@ApiModelProperty(hidden = true)
   @JsonProperty("@id")
   private @Nullable String ldId;
   @JsonProperty("@type")
   private String ldType = BP_TYPE_BASE + BP_TYPE_VALUE;
   private String type = BP_TYPE_VALUE;
-  //@ApiModelProperty(required = true)
   private @Nullable String prefLabel;
   private @Nullable String notation; // Used when retrieving values from the CADSR value sets ontology. This attribute
   // stores the VALIDVALUE, which is the value that needs to be stored in JSON-LD, while the prefLabel is the label
@@ -30,21 +24,13 @@ public class Value
   private @Nullable String relatedMatch; // Used when retrieving value sets from the CADSR value sets ontology. This attribute
   // stores the URI of the concept associated to the value (MEANINGCONCEPTS xml property), which is the id that
   // needs to be stored in JSON-LD as @id
-  //@ApiModelProperty(required = true)
   private @Nullable String creator;
-  //@ApiModelProperty(required = true)
   private @Nullable String vsId;
-  //@ApiModelProperty(required = true)
   private @Nullable String vsCollection;
-  //@ApiModelProperty(required = false)
   private @Nullable List<String> definitions;
-  //@ApiModelProperty(required = false)
   private @Nullable List<String> synonyms;
-  //@ApiModelProperty(required = false)
   private @Nullable List<Relation> relations;
-  //@ApiModelProperty(hidden = true)
   private boolean provisional;
-  //@ApiModelProperty(hidden = true)
   private @Nullable String created;
 
   // The default constructor is used by Jackson for deserialization

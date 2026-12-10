@@ -39,7 +39,7 @@ class ResourceDescriptionResourceTest {
             "{\"type\":\"class\",\"sourceSystem\":\"bioportal\",\"sourceAcronym\":\"EX\",\"termIri\":\"urn:term:a\"}"))) {
           assertEquals(200, response.getStatus());
           var body = JSON.valueToTree(response.getEntity());
-          assertTrue(TerminologyLinksContract.schema("ResourceDescription").validate(body).isEmpty());
+          assertTrue(TerminologyLinksContract.violations("ResourceDescription", body).isEmpty());
           assertEquals("https://example.org/urn%3Aterm%3Aa", body.path("links").path("landingPage").asText());
         } finally {
           ResourceDescriptionResource.injectService(new ResourceDescriptionService(null));

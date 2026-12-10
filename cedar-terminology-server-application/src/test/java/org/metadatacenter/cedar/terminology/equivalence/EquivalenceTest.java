@@ -47,14 +47,15 @@ import static org.metadatacenter.constant.HttpConstants.HTTP_HEADER_AUTHORIZATIO
 
 /**
  * REST-level equivalence: the local snapshot backend must reproduce BioPortal's behavior for the
- * calls the CEDAR UI makes, on version-pinned snapshots committed as fixtures. The two ontologies
+ * calls the CEDAR UI makes, on version-pinned snapshots committed as fixtures. The three ontologies
  * cover the tutorial's constraint modes:
  * <ul>
  *   <li>OBI (submission 65, 2026-05-08) — the assembled-classes / assay branch;</li>
- *   <li>UBERON (submission 355, 2023-07-25) — the {@code organ} branch.</li>
+ *   <li>UBERON (submission 355, 2023-07-25) — the {@code organ} branch;</li>
+ *   <li>CL (2024-01-01) — the whole-ontology case.</li>
  * </ul>
- * The app runs in strict local-only mode ({@code terminologyStore.localOnly=true}) with both served
- * locally, so a pass proves the local backend answered rather than falling back to BioPortal.
+ * The app runs in strict local-only mode ({@code terminologyStore.localOnly=true}) with all three
+ * served locally, so a pass proves the local backend answered rather than falling back to BioPortal.
  *
  * <p>Goldens are captured from BioPortal for the same releases and committed as CEDAR-projected id
  * sets, so the comparison is offline and deterministic. These are the deterministic, exact-set cases

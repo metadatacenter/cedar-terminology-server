@@ -13,13 +13,14 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>{@code name} is the ontology's human-readable title (BioPortal's {@code name}), which the
  * catalog stores as the display name shown in the ontology picker. It is null when the source has
- * no title to offer (OBO Foundry, a direct URL), in which case the ingest falls back to the acronym.
+ * no title to offer (OBO Foundry, a direct URL), in which case the ingest falls back to the
+ * ontology's declared header title ({@link OntologyHeaderTitle}) and then to the acronym.
  */
 public record OntologyAccess(@Nullable String viewingRestriction, @Nullable String license, @Nullable String name) {
 
   /**
    * Back-compat for sources with no per-ontology display name (OBO Foundry, direct URL, and test
-   * stubs): the name is left null, and the ingest falls back to the acronym.
+   * stubs): the name is left null, and the ingest falls back to the declared header title or acronym.
    */
   public OntologyAccess(String viewingRestriction, @Nullable String license) {
     this(viewingRestriction, license, null);

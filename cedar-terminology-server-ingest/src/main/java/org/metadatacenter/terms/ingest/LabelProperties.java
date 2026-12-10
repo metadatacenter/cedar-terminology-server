@@ -16,10 +16,12 @@ import org.jspecify.annotations.Nullable;
  * default {@code prefLabel}/{@code synonym} come from these properties, and {@code lang=all} exposes
  * every language variant.
  *
- * The set is the label proper ({@code rdfs:label}, {@code skos:prefLabel}) plus the synonym
- * properties BioPortal serves: SKOS {@code altLabel}/{@code hiddenLabel} and the OBO-in-OWL synonym
- * scopes. Capturing is additive and never changes which literal becomes {@code pref_label} — that
- * selection (and therefore content identity) is unchanged.
+ * The set is the label proper ({@code rdfs:label}, {@code skos:prefLabel},
+ * {@code mads:authoritativeLabel}) plus the synonym properties BioPortal serves: SKOS
+ * {@code altLabel}/{@code hiddenLabel}, the OBO-in-OWL synonym scopes, and NCIT's
+ * {@code FULL_SYN}/{@code P90}. Capturing never changes which literal becomes {@code pref_label};
+ * existing ontology identities stay unchanged unless a snapshot opts into
+ * {@link SnapshotStore#HASH_ALL_NAMES} (as NCIT does in {@link #storeLabels}).
  */
 final class LabelProperties {
 

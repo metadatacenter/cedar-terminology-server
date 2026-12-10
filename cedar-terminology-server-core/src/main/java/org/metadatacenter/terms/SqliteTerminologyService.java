@@ -515,7 +515,7 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   /* --------------------------------------------------------------------------------------------
-   * Not yet served locally — throw so the router falls back to the remote backend.
+   * Remaining operations — unsupported ones throw so the router falls back to the remote backend.
    * ------------------------------------------------------------------------------------------ */
 
   @Override
@@ -665,6 +665,8 @@ public class SqliteTerminologyService implements ITerminologyService {
    * controlled-term field's {@code valueConstraints} and any typed text. Served locally for the
    * single-source shapes the snapshot can answer:
    * <ul>
+   *   <li>a single value set — enumerate or search the direct children of the value-set class in
+   *       its collection snapshot;</li>
    *   <li>a single ontology — enumerate on empty text, else label search;</li>
    *   <li>a single branch (class + descendants to the branch's depth) — label search within it;</li>
    *   <li>an explicit set of enumerated classes — filtered and sorted by preferred label

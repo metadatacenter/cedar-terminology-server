@@ -27,12 +27,13 @@ import org.jspecify.annotations.Nullable;
  * queries are indexed reads rather than graph traversals.
  *
  * Lifecycle: construct (opens a connection), {@link #initSchema()}, ingest concepts and edges,
- * {@link #materialize()} to compute the closure and roots, then serve reads. The store holds a
- * single JDBC connection, which matters for an in-memory database (its contents live only for the
- * life of the connection). Call {@link #close()} when done.
+ * {@link #materialize()} to compute the closure and roots, then serve reads. Writable and
+ * in-memory stores hold a single JDBC connection (an in-memory database's contents live only for
+ * the life of that connection); {@link #openForRead} opens a read-only connection per reading
+ * thread. Call {@link #close()} when done.
  *
- * Closure materialization assumes the asserted hierarchy is acyclic. Cycle handling (SCC collapse)
- * is deferred; see the hierarchy-extractor design note.
+ * Closure materialization is cycle-safe: {@code UNION} terminates even if the asserted hierarchy
+ * contains cycles (a cyclic node becomes its own ancestor/descendant).
  */
 public class SnapshotStore implements AutoCloseable {
 
@@ -671,8 +672,9 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   /**
-   * Computes the transitive closure from the asserted edges and records the roots (concepts with
-   * no parent). Run once after all concepts and edges are ingested. Assumes an acyclic hierarchy.
+   * Computes the transitive closure from the asserted edges and records the roots (non-obsolete
+   * concepts with no parent). Run once after all concepts and edges are ingested. Cycle-safe:
+   * terminates even if the asserted hierarchy contains cycles.
    */
   public void materialize() throws SQLException {
     try (Statement s = connection().createStatement()) {
@@ -1213,8 +1215,8 @@ public class SnapshotStore implements AutoCloseable {
    * {@link #searchByLabel} matches a concept through any captured name — a label in any language, a
    * synonym — so a hit's served {@code pref_label} often has no visible relation to what was typed.
    * This answers what did match, which is what lets a result say so rather than looking like a
-   * defect. Empty when the query matched the served preferred label itself, or when the snapshot
-   * carries no label table.
+   * defect. Empty when {@code query} is null or empty, when no captured label matches, or when the
+   * snapshot carries no label table.
    */
   public List<LabelEntry> matchingLabels(String conceptIri, String query) throws SQLException {
     if (query == null || query.isEmpty() || !hasLabelTable()) {
@@ -1366,14 +1368,16 @@ public class SnapshotStore implements AutoCloseable {
    * ------------------------------------------------------------------------------------------ */
 
   /**
-   * Concepts whose preferred label matches {@code query}. When {@code prefixOnly} is true the label
-   * must start with the query (type-ahead style); otherwise the query may occur anywhere in it.
-   * Matching is case-insensitive (SQLite {@code LIKE} folds ASCII case). Outside type-ahead, a
-   * query of several words matches a name holding each word anywhere. Results are ranked by how the
-   * preferred label matches: equal to the query, then holding every query word as a whole word, then
-   * starting with the query, then holding every word at the start of a word, then holding them
-   * anywhere, and last a concept matched only through another name. Within a rank the shortest label leads, then label, then IRI. The result is capped
-   * at {@code limit} ({@code <= 0} means no cap).
+   * Concepts whose identifier, preferred label, or captured name matches {@code query}. When
+   * {@code prefixOnly} is true the name must start with the query (type-ahead style); otherwise the
+   * query may occur anywhere in it. Matching is case-insensitive (SQLite {@code LIKE} folds ASCII
+   * case). Outside type-ahead, a query of several words matches a name holding each word anywhere.
+   * Results are ranked by match quality: identifier match, preferred label equal to the query,
+   * captured name equal to the query, preferred label holding every query word as a whole word,
+   * preferred label starting with the query, preferred label holding every word at the start of a
+   * word, preferred label holding them anywhere, and last a concept matched non-exactly only
+   * through another captured name. Within a rank non-obsolete concepts lead, then shortest label,
+   * label, and IRI. The result is capped at {@code limit} ({@code <= 0} means no cap).
    */
   public List<Concept> searchByLabel(String query, boolean prefixOnly, int limit) throws SQLException {
     return labelSearch(null, query, prefixOnly, limit, 0);
@@ -1476,10 +1480,10 @@ public class SnapshotStore implements AutoCloseable {
     }
     sql.append(")\n");
     if (branchesOnly) sql.append(" AND EXISTS(SELECT 1 FROM edge e2 WHERE e2.parent_id = c.id)\n");
-    // Ranked by how the concept's own label matches. A concept matched only through a synonym comes last:
-    // shortest first alone put MESH's Tylophora, matched through "Tylophora asthmatica", above "Asthma,
-    // Occupational", and the drug "asthmalgine" above both. A browse has no query to rank against, so it
-    // keeps the plain order.
+    // Ranked by how the concept's identifier, preferred label, or captured names match. A concept
+    // matched non-exactly only through another name comes last: shortest first alone put MESH's
+    // Tylophora, matched through "Tylophora asthmatica", above "Asthma, Occupational", and the drug
+    // "asthmalgine" above both. A browse has no query to rank against, so it keeps the plain order.
     if (query != null && !query.isEmpty()) {
       List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
       String wordForm = wordForm("c.pref_label");

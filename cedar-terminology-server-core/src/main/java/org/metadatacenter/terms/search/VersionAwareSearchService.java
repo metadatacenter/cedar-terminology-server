@@ -46,9 +46,9 @@ import org.jspecify.annotations.Nullable;
  *       {@code unavailable}, never quietly omitted — proxying it to BioPortal is designed but not
  *       built, and reporting it as {@code proxied} while returning none of its terms would be the
  *       silent wrong answer this endpoint exists to prevent.</li>
- *   <li>A search names its sources. Searching the whole served corpus would mean opening and
- *       querying every snapshot in the catalog, one SQLite file at a time, so it needs a
- *       cross-snapshot index rather than a loop.</li>
+ *   <li>Without a cross-snapshot index, a search must name its sources. Searching the whole served
+ *       corpus would otherwise mean opening and querying every snapshot in the catalog, one SQLite
+ *       file at a time; when an index is configured, corpus-wide queries run against it.</li>
  * </ul>
  */
 public class VersionAwareSearchService {
@@ -396,9 +396,10 @@ public class VersionAwareSearchService {
    * ------------------------------------------------------------------------------------------- */
 
   /**
-   * Ontologies whose acronym or name matches, over the catalog rather than over the class results.
-   * The tab is therefore empty for a query like "melanoma", where no vocabulary is named that —
-   * which is a true answer, and one a client has to render as such.
+   * Ontologies whose acronym or name matches in the catalog, merged with vocabularies whose terms
+   * match in the cross-snapshot index when the index is present and the search is corpus-wide.
+   * Without an index (or when narrowed to named sources), only catalog name/acronym matches are
+   * returned.
    */
   private List<OntologyHit> ontologyHits(String query, List<Resolved> resolved, boolean byMatches,
                                           List<String> indexScope)
@@ -588,10 +589,11 @@ public class VersionAwareSearchService {
   /**
    * Class or branch results from the cross-snapshot index, across every ontology it holds.
    *
-   * Two things a source-scoped search gives that this cannot, both because they need the snapshot
-   * rather than the index: a branch row carries no path or examples, and {@code lang} does not
+   * Two things a source-scoped snapshot search gives that the index cannot, because they need the
+   * snapshot rather than the index: a branch row carries no examples (and corpus-wide hits carry
+   * only a one-step parent path rather than the full ancestor chain), and {@code lang} does not
    * choose the label. Absent fields rather than wrong ones — a client can tell the difference, and
-   * an author who has narrowed to a source gets both back.
+   * an author who has narrowed to a source gets the full chain back.
    */
   private List<? extends Hit> corpusHits(String query, boolean branchesOnly, int offset, int limit,
                                          List<String> scope) throws SQLException {
@@ -601,13 +603,11 @@ public class VersionAwareSearchService {
     // Fetch the page, not a thousand rows to slice one page out of. Ranking a broad match is where
     // the time goes — "ce" cost 2.2 seconds fetching a thousand and 0.2 fetching twenty, measured
     // 2026-08-13 — and the counts come from the facets rather than from the length of this list.
-    // Terms are paged by distinct label, with every hit of the labels on the page, so a client that
-    // folds identical labels can say how many vocabularies offer one rather than how many happened to
-    // land on this page. Branches are paged by hit: their rows are already distinguished by parent.
-    // Both kinds page by distinct label, and for the same reason. A term's label repeats across
-    // ontologies; a branch's repeats within one, because a vocabulary can materialise a concept once
-    // per position in its hierarchy — RH-MESH does it 11,528 times. Either way a client folding the
-    // repetition needs the whole group, not the part that fitted on a page of hits.
+    // Both terms and branches page by distinct label, and for the same reason. A term's label
+    // repeats across ontologies; a branch's repeats within one, because a vocabulary can
+    // materialise a concept once per position in its hierarchy — RH-MESH does it 11,528 times.
+    // Either way a client folding the repetition needs the whole group, not the part that fitted on
+    // a page of hits.
     List<Hit> hits = new ArrayList<>();
     List<SearchIndexStore.IndexHit> found =
         index().searchByLabelRange(query, scope, branchesOnly, offset, limit);
@@ -708,13 +708,8 @@ public class VersionAwareSearchService {
   private TypeResults facetedPage(String query, boolean branchesOnly, List<? extends Hit> hits,
                                   int offset, int limit, List<String> scope) throws SQLException {
     int total = scope.isEmpty() ? 0 : index().matchCount(query, scope, false, branchesOnly, FACET_CAP);
-    // Only the terms results carry a collapsed count. It is what that tab's badge shows, and each
-    // facet is a second pass over the match: computing one nobody reads doubles the cost of a broad
-    // query for nothing.
+    // Count distinct labels for both terms and branches, matching the label-grouped paging.
     Integer labels = scope.isEmpty() ? 0 : index().matchCount(query, scope, true, branchesOnly, FACET_CAP);
-    // The terms list is already the page — it holds every hit of the page's labels, which is more
-    // rows than limit on purpose. Slicing it again would cut a label in half and leave a client
-    // folding a partial group.
     // Already the page: it holds every hit of the page's labels, which is more rows than limit on
     // purpose. Slicing again would cut a label in half and leave a client folding a partial group.
     return TypeResults.at(total, total >= FACET_CAP,
@@ -735,8 +730,8 @@ public class VersionAwareSearchService {
    * release, "disease of anatomical entity" has 9,161 descendants and 13 children, and the index gave
    * it none. Pinning that same release then changed the tree the author saw.
    *
-   * The three ways this can fail to produce a tree are told apart in the answer, because they are
-   * different things to tell an author and one of them is not about the term at all. See
+   * The ways this can fail to produce a tree are told apart in the answer, because they are
+   * different things to tell an author and some of them are not about the term at all. See
    * {@link HierarchyLookup}.
    */
   public HierarchyLookup hierarchy(String acronym, String termIri, String versionId,
@@ -1050,8 +1045,8 @@ public class VersionAwareSearchService {
   }
 
   /**
-   * The offset and limit a request asks for. A {@code page} that is absent or 1 is ignored, with
-   * {@code pageSize}; any other page is refused, as a limit out of range is.
+   * The offset and limit a request asks for, defaulting to {@code offset = 0} and
+   * {@link PageLimits#DEFAULT_LIMIT} and refusing out-of-range values.
    */
   private static int[] pagingOf(SearchRequest request) {
     int limit = request.limit() == null ? PageLimits.DEFAULT_LIMIT : request.limit();

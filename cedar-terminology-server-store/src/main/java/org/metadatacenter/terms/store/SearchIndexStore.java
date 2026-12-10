@@ -219,11 +219,11 @@ public class SearchIndexStore implements AutoCloseable {
     registerResidualFunction(fresh);
   }
 
+  public PropertySearchIndex properties() { return new PropertySearchIndex(this::connection); }
+
   /**
    * The connection this call should use: the caller's thread has its own when the store serves.
    */
-  public PropertySearchIndex properties() { return new PropertySearchIndex(this::connection); }
-
   private Connection connection() throws SQLException {
     return reads == null ? connection : reads.get();
   }
@@ -374,7 +374,6 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
-  /** The version of an ontology the index currently holds, if any. */
   /**
    * How many terms the index holds for an ontology, or zero where it holds none.
    *
@@ -391,6 +390,7 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
+  /** The version of an ontology the index currently holds, if any. */
   public Optional<String> indexedVersion(String acronym) throws SQLException {
     try (PreparedStatement ps =
              connection().prepareStatement("SELECT version_id FROM indexed_snapshot WHERE acronym = ?")) {
@@ -718,11 +718,10 @@ public class SearchIndexStore implements AutoCloseable {
     List<String> labels = new ArrayList<>();
     // A label ranks by the best of its names, so a term reached through an exact synonym is not
     // pushed below one reached through a long label that merely contains the query.
-    // Branches order by how much is under them, terms by how well they matched. A branch constraint
-    // is "everything under this", so what it holds is the thing being chosen between: for "disease",
-    // DOID's own disease with 12,220 beneath it is the branch an author means, and a "disease
-    // course" with three is not, however exactly it matched. Rank still breaks ties, so a broad
-    // branch that merely contains the query cannot displace an exact match of the same size.
+    // Match rank comes first for both terms and branches. Within a rank, branches order by how much
+    // is under them (descendant count) before obsolete/label — a branch constraint is "everything
+    // under this", so among equal matches the broader branch leads — while terms order by
+    // obsolete, shortest match, and label.
     String labelOrder = branchesOnly
         ? "ORDER BY rank, beneath DESC, obsolete, label"
         : "ORDER BY rank, obsolete, len, label";
@@ -982,13 +981,6 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /**
-   * Turns typed text into an FTS5 MATCH expression: every token quoted and prefix-matched.
-   *
-   * Quoting is not cosmetic. FTS5's query language reads bare {@code -}, {@code *}, {@code "},
-   * {@code (}, {@code :} and {@code OR} as syntax, and an ontology search is full of them — "type-2
-   * diabetes" would otherwise parse as a NOT.
-   */
-  /**
    * The single token standing for an ontology in the index, which is its acronym hex-encoded.
    *
    * Encoded rather than written out because the tokenizer splits on punctuation and 191 acronyms
@@ -1053,6 +1045,15 @@ public class SearchIndexStore implements AutoCloseable {
   /** Cached: an index predating the scoped column filters after the match, as it always did. */
   private @Nullable Boolean scopedIndex;
 
+  /**
+   * Turns typed text into an FTS5 MATCH expression via {@link #toMatchPlan(String)}: retained
+   * tokens are quoted and prefix-matched (short tokens may be held back when a selective token
+   * drives the query).
+   *
+   * Quoting is not cosmetic. FTS5's query language reads bare {@code -}, {@code *}, {@code "},
+   * {@code (}, {@code :} and {@code OR} as syntax, and an ontology search is full of them — "type-2
+   * diabetes" would otherwise parse as a NOT.
+   */
   static String toPrefixMatch(String query) {
     return toMatchPlan(query).match();
   }

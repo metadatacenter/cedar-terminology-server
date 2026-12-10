@@ -7,11 +7,8 @@ import java.util.List;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Documentation-only model for the request body of the integrated-retrieve endpoint.
- *
- * <p>This thin bean exists purely to reproduce the {@code IntegratedRetrieveRequestBody} schema that
- * the hand-authored spec exposed. It mirrors that schema's structure: the CEDAR value constraints
- * and the user-supplied input text, plus optional pagination fields.</p>
+ * Documentation-only model for the request body of the integrated-retrieve endpoint:
+ * required {@code valueConstraints} and optional {@code limit}/{@code offset}.
  */
 @Schema(name = "IntegratedRetrieveRequestBody", description = "Object that encapsulates the information needed to " +
     "run the integrated-retrieve query.",

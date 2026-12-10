@@ -242,7 +242,7 @@ public class CatalogSnapshotProviderTest {
 
   @Test
   public void asOfDateBeforeAllHistoryResolvesEmpty() {
-    // A pin we cannot honor fails to empty (caller falls back to remote), never silently to latest.
+    // A pin we cannot honor fails to empty (the service fails loud rather than falling back), never silently to latest.
     assertTrue(provider.forOntology("EX", "2024-01-01").isEmpty());
   }
 
@@ -324,7 +324,7 @@ public class CatalogSnapshotProviderTest {
     assertTrue(provider.currentVersionForValueSetCollection("NOPE").isEmpty());
     assertTrue(provider.currentVersionForValueSetCollection(null).isEmpty());
 
-    // End-to-end through the service: the freeze capability behind currentVersionByValueSetCollection.
+    // End-to-end through the service: the freeze capability behind GET /versions/current?collection=...
     SqliteTerminologyService service = new SqliteTerminologyService(provider);
     assertEquals("vs1", service.resolveCurrentVersionForValueSetCollection("MYVS").id());
     assertNull(service.resolveCurrentVersionForValueSetCollection("EX"));   // an ontology, not a collection

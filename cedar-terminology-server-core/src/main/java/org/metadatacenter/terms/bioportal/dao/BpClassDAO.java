@@ -131,7 +131,7 @@ public class BpClassDAO
             connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
 
     int statusCode = response.getCode();
-    // The class was successfully retrieved
+    // The descendants were successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
       // BioPortal serves a bare empty array for leaf descendants (for example UBERON heart).

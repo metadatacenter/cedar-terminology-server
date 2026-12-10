@@ -3,12 +3,10 @@ package org.metadatacenter.terms.domainObjects;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
-//import com.wordnik.swagger.annotations.ApiModel;
 
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
-//@ApiModel
 @JsonPropertyOrder({"description", "numberOfClasses", "categories", "hasOntologyLanguage", "released",
     "creationDate", "homepage", "publication", "documentation", "version"})
 @Schema(nullable = true)

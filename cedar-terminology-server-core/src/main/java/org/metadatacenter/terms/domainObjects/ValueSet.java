@@ -4,8 +4,6 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
-//import com.wordnik.swagger.annotations.ApiModel;
-//import com.wordnik.swagger.annotations.ApiModelProperty;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 
@@ -13,38 +11,27 @@ import java.io.Serializable;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
-//@ApiModel
 @JsonPropertyOrder({"id", "@id", "@type", "type", "type", "prefLabel", "creator", "ontology", "definitions", "synonyms", "subclassOf",
     "relations", "provisional", "created"})
 public class ValueSet implements Serializable
 {
-  //@ApiModelProperty(hidden = true)
   private @Nullable String id;
-  //@ApiModelProperty(hidden = true)
   @JsonProperty("@id")
   private @Nullable String ldId;
   @JsonProperty("@type")
   private String ldType = BP_TYPE_BASE + BP_TYPE_VS;
   private String type = BP_TYPE_VS;
-  //@ApiModelProperty(required = true)
   private @Nullable String prefLabel;
-  //@ApiModelProperty(required = true)
   @Schema(nullable = true)
   private @Nullable String creator;
-  //@ApiModelProperty(required = true)
   private @Nullable String vsCollection;
-  //@ApiModelProperty(required = false)
   @ArraySchema(arraySchema = @Schema(nullable = true))
   private @Nullable List<String> definitions;
-  //@ApiModelProperty(required = false)
   @ArraySchema(arraySchema = @Schema(nullable = true))
   private @Nullable List<String> synonyms;
-  //@ApiModelProperty(required = false)
   @ArraySchema(arraySchema = @Schema(nullable = true))
   private @Nullable List<Relation> relations;
-  //@ApiModelProperty(hidden = true)
   private boolean provisional;
-  //@ApiModelProperty(hidden = true)
   @Schema(nullable = true)
   private @Nullable String created;
 

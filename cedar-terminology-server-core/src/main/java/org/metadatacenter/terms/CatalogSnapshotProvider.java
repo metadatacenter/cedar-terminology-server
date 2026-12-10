@@ -24,7 +24,7 @@ import org.jspecify.annotations.Nullable;
  * snapshot in the catalog. The allowlist decouples ingestion from cutover: ingesting an ontology
  * populates the catalog but does not make the server serve it locally until it is allowlisted.
  *
- * Opened snapshot stores are cached by version id, so the {@code latest} pointer can move (a new
+ * Opened snapshot stores are cached by snapshot file path, so the {@code latest} pointer can move (a new
  * ingest) and the next resolution opens the new file while the old one stays cached — until the
  * cache exceeds its ceiling and {@link #closeStoresGoneQuiet} closes the stores nobody has asked
  * for within the quiet window, oldest first. Reads go through SQLite in its default serialized
@@ -216,10 +216,10 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
       return Optional.empty();
     }
     try {
-      // Gate on the catalog's artifact-kind, not the ontology serving allowlist: a value-set
-      // collection is not served for search/browse, so it is never allowlisted. It resolves purely on
-      // being ingested and marked a value-set collection (with the whole local store off in prod, this
-      // answers nothing there). The kind check also stops an ontology of the same acronym answering.
+      // Gate on the catalog's artifact-kind rather than requiring the ontology serving allowlist: a
+      // value-set collection resolves purely on being ingested and marked a value-set collection
+      // (with the whole local store off in prod, this answers nothing there). The kind check also
+      // stops an ontology of the same acronym answering.
       if (!catalog.isValueSetCollection(vsCollection)) {
         return Optional.empty();
       }

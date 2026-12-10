@@ -26,8 +26,8 @@ import org.jspecify.annotations.Nullable;
  *
  * The API key is sent in the {@code Authorization} header ({@code apikey token=...}), never in the
  * URL, so it does not leak into logs or query strings. Submission metadata is fetched as JSON;
- * the raw ontology file for a submission is streamed to disk (custody of the source of truth), and
- * the caller hashes it to derive a reproducible version id.
+ * the raw ontology file for a submission is streamed to disk (custody of the source of truth),
+ * where the caller hashes it for provenance and retention before extracting the snapshot.
  */
 public class BioPortalDownloader implements SubmissionSource {
 

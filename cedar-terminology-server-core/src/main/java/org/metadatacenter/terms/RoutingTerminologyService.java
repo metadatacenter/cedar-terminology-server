@@ -32,7 +32,7 @@ import org.jspecify.annotations.Nullable;
  * can grow one operation at a time without breaking any request.
  *
  * Supported ontology-scoped searches, hierarchy and lookups can be served locally. Unsupported
- * search shapes and provisional writes use the remote backend.
+ * search shapes and provisional reads use the remote backend.
  */
 public class RoutingTerminologyService implements ITerminologyService {
 
@@ -418,9 +418,9 @@ public class RoutingTerminologyService implements ITerminologyService {
 
   /**
    * Whether an integrated search can be served locally: it names at least one source and every
-   * source it names — the ontology of each ontology/branch constraint and the source ontology of
-   * each enumerated class — is locally served. Value-set constraints are never local. This is
-   * conservative on purpose: a search touching any non-local source goes wholly to BioPortal.
+   * source it names — the ontology of each ontology/branch constraint, the collection of each
+   * value-set constraint, and the source ontology of each enumerated class — is locally served.
+   * This is conservative on purpose: a search touching any non-local source goes wholly to BioPortal.
    */
   private boolean integratedSearchServedLocally(ValueConstraints vc) {
     if (vc == null) {
@@ -720,8 +720,8 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   /* ---------------------------------------------------------------------------------------------
-   * Bucket C — provisional writes and their reads. The local store is read-only, so these are
-   * always served remotely.
+   * Bucket C — provisional reads. The local store does not hold BioPortal provisional terms, so
+   * these are always served remotely.
    * ------------------------------------------------------------------------------------------- */
 
   @Override
