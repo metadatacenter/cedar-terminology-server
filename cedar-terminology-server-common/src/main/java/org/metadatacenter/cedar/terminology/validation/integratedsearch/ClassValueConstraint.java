@@ -3,12 +3,13 @@ package org.metadatacenter.cedar.terminology.validation.integratedsearch;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import org.metadatacenter.artifacts.model.core.fields.constraints.VersionSpec;
 import org.hibernate.validator.constraints.NotEmpty;
+import org.jspecify.annotations.Nullable;
 
 public class ClassValueConstraint extends RejectUnknownFields {
 
   @JsonDeserialize(using = ConstraintLinksDeserializer.class)
-  private org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links;
-  public org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks getLinks() { return links; }
+  private org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links;
+  public org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks getLinks() { return links; }
 
 
 
@@ -18,13 +19,13 @@ public class ClassValueConstraint extends RejectUnknownFields {
   private String prefLabel;
   @NotEmpty
   private String type;
-  private String label; // Optional
+  private @Nullable String label; // Optional
   @NotEmpty
   private String source;
-  private String iri;
-  private String sourceSystem;
+  private @Nullable String iri;
+  private @Nullable String sourceSystem;
   @JsonDeserialize(using = ConstraintVersionDeserializer.class)
-  private VersionSpec version;
+  private @Nullable VersionSpec version;
 
   public ClassValueConstraint() { }
 
@@ -40,7 +41,7 @@ public class ClassValueConstraint extends RejectUnknownFields {
     return type;
   }
 
-  public String getLabel() {
+  public @Nullable String getLabel() {
     return label;
   }
 
@@ -48,12 +49,12 @@ public class ClassValueConstraint extends RejectUnknownFields {
     return source;
   }
 
-  public String getIri() { return iri; }
+  public @Nullable String getIri() { return iri; }
 
-  public String getSourceSystem() { return sourceSystem; }
+  public @Nullable String getSourceSystem() { return sourceSystem; }
 
-  public String getVersion() { return version == null ? null : version.id(); }
+  public @Nullable String getVersion() { return version == null ? null : version.id(); }
 
-  public VersionSpec versionSpec() { return version; }
+  public @Nullable VersionSpec versionSpec() { return version; }
 
 }

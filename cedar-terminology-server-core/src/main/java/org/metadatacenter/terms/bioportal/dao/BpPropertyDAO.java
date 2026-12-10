@@ -23,6 +23,7 @@ import java.util.List;
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import static org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER;
 import static org.metadatacenter.util.json.JsonMapper.TOLERANT_MAPPER;
+import org.jspecify.annotations.Nullable;
 
 public class BpPropertyDAO
 {

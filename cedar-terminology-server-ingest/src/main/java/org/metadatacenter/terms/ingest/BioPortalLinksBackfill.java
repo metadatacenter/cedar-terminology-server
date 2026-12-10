@@ -15,12 +15,13 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Explicit, offline metadata migration. No ingestion, vocabulary rewrite or version registration. */
 public final class BioPortalLinksBackfill {
   private static final ObjectMapper JSON = new ObjectMapper();
   record Snapshot(String acronym, String versionId, String backend, Path file) {}
-  record Change(Snapshot snapshot, String key, String previousValue, String value, String status) {}
+  record Change(Snapshot snapshot, String key, @Nullable String previousValue, String value, String status) {}
   public record Result(int eligible, int existing, int otherProviders) {}
 
   public static void main(String[] args) throws Exception {
@@ -31,7 +32,7 @@ public final class BioPortalLinksBackfill {
   }
 
   /** A null journal means read-only planning. Applying requires a durable append-only undo journal. */
-  public static Result run(Path catalogPath, Path journal) throws SQLException, IOException {
+  public static Result run(Path catalogPath, @Nullable Path journal) throws SQLException, IOException {
     Path catalog = catalogPath.toAbsolutePath().normalize();
     if (!Files.isRegularFile(catalog)) throw new IOException("Catalog does not exist: " + catalog);
     if (journal == null) return visit(readCatalog(catalog), null);
@@ -62,7 +63,7 @@ public final class BioPortalLinksBackfill {
          var statement = connection.createStatement();
          var rows = statement.executeQuery("SELECT acronym,version_id,backend,file_path FROM snapshot ORDER BY acronym,version_id")) {
       while (rows.next()) {
-        Path file = catalog.getParent().resolve(rows.getString(4)).toRealPath();
+        Path file = IngestFiles.directoryOf(catalog).resolve(rows.getString(4)).toRealPath();
         if (!files.add(file)) throw new IOException("Multiple catalog records share a snapshot file: " + file);
         result.add(new Snapshot(rows.getString(1), rows.getString(2), rows.getString(3), file));
       }
@@ -70,7 +71,7 @@ public final class BioPortalLinksBackfill {
     return result;
   }
 
-  private static Result visit(List<Snapshot> snapshots, FileChannel journal) throws SQLException, IOException {
+  private static Result visit(List<Snapshot> snapshots, @Nullable FileChannel journal) throws SQLException, IOException {
     int eligible = 0, existing = 0, others = 0;
     String profile = JSON.writeValueAsString(BioPortalDownloader.publicLinks());
     for (var snapshot : snapshots) {

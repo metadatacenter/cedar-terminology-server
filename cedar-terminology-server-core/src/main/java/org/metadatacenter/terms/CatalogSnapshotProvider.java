@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Resolves an ontology acronym to the {@link SnapshotStore} that currently serves it, backed by a
@@ -47,7 +48,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   }
 
   @Override
-  public Optional<SnapshotStore> forOntology(String ontology) {
+  public Optional<SnapshotStore> forOntology(@Nullable String ontology) {
     return forOntology(ontology, null);
   }
 
@@ -55,7 +56,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   public boolean supportsVersionPins() { return true; }
 
   @Override
-  public Optional<SnapshotStore> forOntology(String ontology, String version) {
+  public Optional<SnapshotStore> forOntology(@Nullable String ontology, @Nullable String version) {
     if (ontology == null || !allowed.contains(ontology)) {
       return Optional.empty();
     }
@@ -95,7 +96,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
    * but not at that version" — both are an empty Optional. A caller that has to report which of the
    * two happened needs the resolution itself, which is what this returns.
    */
-  public Optional<CatalogStore.SnapshotInfo> snapshotInfo(String ontology, String version) throws SQLException {
+  public Optional<CatalogStore.SnapshotInfo> snapshotInfo(String ontology, @Nullable String version) throws SQLException {
     if (!serves(ontology)) {
       return Optional.empty();
     }
@@ -108,7 +109,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   }
 
   /** Identity of the resolved release, including historical uses of a reused acronym. */
-  public Optional<CatalogStore.SnapshotIdentity> sourceIdentity(String ontology, String version) throws SQLException {
+  public Optional<CatalogStore.SnapshotIdentity> sourceIdentity(String ontology, @Nullable String version) throws SQLException {
     var info = snapshotInfo(ontology, version);
     return info.isEmpty() ? Optional.empty() : catalog.snapshotIdentity(ontology, info.get().versionId());
   }
@@ -128,7 +129,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
    * through to the declared-version match, in case the string was a label that merely looks like a
    * date; when the label is genuinely a date, the earlier as-of resolution has already answered.
    */
-  private Optional<CatalogStore.SnapshotInfo> resolveInfo(String ontology, String version) throws SQLException {
+  private Optional<CatalogStore.SnapshotInfo> resolveInfo(String ontology, @Nullable String version) throws SQLException {
     if (version == null || version.isBlank() || CatalogStore.TAG_LATEST.equalsIgnoreCase(version)) {
       return catalog.resolveLatest(ontology);
     }
@@ -235,19 +236,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
    * as-is (may be null).
    */
   static VersionTriple toTriple(CatalogStore.SnapshotInfo s) {
-    return new VersionTriple(s.versionId(), effectiveDate(s), s.declaredVersion());
-  }
-
-  /**
-   * The date this snapshot's state entered circulation: the calendar-date component of the source's
-   * release timestamp, or of the ingest timestamp when the source records no release. BioPortal's
-   * timestamps are day-granular, so the time-of-day and UTC offset carry no information; truncating
-   * to the day is both faithful and offset-independent. Shared by the triple and the versions list
-   * so the two never disagree.
-   */
-  private static String effectiveDate(CatalogStore.SnapshotInfo s) {
-    String source = s.releasedAt() != null ? s.releasedAt() : s.ingestedAt();
-    return source != null && source.length() >= 10 ? source.substring(0, 10) : source;
+    return new VersionTriple(s.versionId(), s.effectiveDate(), s.declaredVersion());
   }
 
   @Override
@@ -263,7 +252,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
       // released twice. Superseded ones stay resolvable, they are only not listed.
       for (CatalogStore.SnapshotInfo s : catalog.listCurrentSnapshots(ontology)) {
         out.add(new OntologyVersion(
-            s.versionId(), s.declaredVersion(), s.releasedAt(), effectiveDate(s), s.versionId().equals(latest)));
+            s.versionId(), s.declaredVersion(), s.releasedAt(), s.effectiveDate(), s.versionId().equals(latest)));
       }
       return out;
     } catch (SQLException e) {
@@ -322,7 +311,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
    *
    * The one just handed out is never a candidate, whatever its age.
    */
-  private void closeStoresGoneQuiet(String justUsed) {
+  private void closeStoresGoneQuiet(@Nullable String justUsed) {
     if (openByFile.size() <= maxOpenSnapshots) {
       return;
     }
@@ -365,7 +354,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     return openByFile.size();
   }
 
-  private SnapshotStore open(String path) {
+  private @Nullable SnapshotStore open(String path) {
     try {
       return SnapshotStore.openForRead(path);
     } catch (SQLException e) {

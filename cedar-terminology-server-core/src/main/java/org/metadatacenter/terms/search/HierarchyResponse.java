@@ -6,6 +6,7 @@ import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Where a term sits in its ontology: the chain above it, and what hangs directly below.
@@ -21,12 +22,12 @@ public record HierarchyResponse(
     String sourceSystem,
     String sourceAcronym,
     SearchResponse.SourceBlock source,
-    /** Root first, ending at the term's parent. Empty where the term is a root. */
-    List<SearchResponse.TermRef> path,
+    /** Root first, ending at the term's parent. Absent where the term is a root. */
+    @Nullable List<SearchResponse.TermRef> path,
     String termIri,
-    String termLabel,
+    @Nullable String termLabel,
     /** Directly below, alphabetical, paged — {@code totalCount} says how many there are in all. */
-    List<Child> children,
+    @Nullable List<Child> children,
     int descendantCount,
     /**
      * What the source says the term itself means, where it says anything.
@@ -34,25 +35,25 @@ public record HierarchyResponse(
      * The children carry theirs, and without this the one term the response is about was the one
      * term in the tree with nothing said about it.
      */
-    String definition,
+    @Nullable String definition,
     /** The page of children asked for, as CEDAR's paging states it. */
-    PagedListResponse.PageRequest request,
+    PagedListResponse.@Nullable PageRequest request,
     /** How many children there are in all. */
     Long totalCount,
     /** Where the returned children start. */
     Long currentOffset,
     /** Links to the first, previous, next and last pages of children, keyed by relation. */
-    Map<String, String> paging, org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) {
-  public HierarchyResponse(String sourceSystem, String sourceAcronym, SearchResponse.SourceBlock source, List<SearchResponse.TermRef> path, String termIri, String termLabel, List<Child> children, int descendantCount, String definition, PagedListResponse.PageRequest request, Long totalCount, Long currentOffset, Map<String, String> paging) {
+    @Nullable Map<String, String> paging, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
+  public HierarchyResponse(String sourceSystem, String sourceAcronym, SearchResponse.SourceBlock source, @Nullable List<SearchResponse.TermRef> path, String termIri, @Nullable String termLabel, @Nullable List<Child> children, int descendantCount, @Nullable String definition, PagedListResponse.@Nullable PageRequest request, Long totalCount, Long currentOffset, @Nullable Map<String, String> paging) {
     this(sourceSystem, sourceAcronym, source, path, termIri, termLabel, children, descendantCount, definition, request, totalCount, currentOffset, paging, null);
   }
-  public HierarchyResponse withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) {
+  public HierarchyResponse withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
     return new HierarchyResponse(sourceSystem, sourceAcronym, source, path, termIri, termLabel, children, descendantCount, definition, request, totalCount, currentOffset, paging, links);
   }
 
 
   /** The response with its children's page stated as CEDAR's paging states one. */
-  public HierarchyResponse paged(int limit, String requestUrl) {
+  public HierarchyResponse paged(int limit, @Nullable String requestUrl) {
     long total = totalCount == null ? 0L : totalCount;
     int offset = currentOffset == null ? 0 : Math.toIntExact(currentOffset);
     Map<String, String> pageLinks = requestUrl == null ? null
@@ -66,11 +67,11 @@ public record HierarchyResponse(
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record Child(String termIri, String termLabel, boolean hasChildren, int descendantCount,
                       /** What the source says it means, so a tree says which term it is offering. */
-                      String definition, org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) {
-  public Child(String termIri, String termLabel, boolean hasChildren, int descendantCount, String definition) {
+                      @Nullable String definition, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
+  public Child(String termIri, String termLabel, boolean hasChildren, int descendantCount, @Nullable String definition) {
     this(termIri, termLabel, hasChildren, descendantCount, definition, null);
   }
-  public Child withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) {
+  public Child withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
     return new Child(termIri, termLabel, hasChildren, descendantCount, definition, links);
   }
 }

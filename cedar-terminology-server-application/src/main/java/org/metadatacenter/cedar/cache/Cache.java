@@ -15,6 +15,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.function.LongSupplier;
 
 import static org.metadatacenter.cedar.terminology.utils.Constants.*;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Live pass-through to the terminology service for ontology and value-set metadata.
@@ -98,7 +99,7 @@ public class Cache {
       return held.isFlat();
     }
     try {
-      Ontology o = AbstractTerminologyServerResource.terminologyService.findOntology(ontology, false, BP_PUBLIC_API_KEY);
+      Ontology o = AbstractTerminologyServerResource.terminologyService().findOntology(ontology, false, BP_PUBLIC_API_KEY);
       if (o == null) {
         return false;
       }
@@ -120,7 +121,7 @@ public class Cache {
   public static LinkedHashMap<String, Ontology> getOntologies() throws ExecutionException {
     try {
       LinkedHashMap<String, Ontology> map = new LinkedHashMap<>();
-      for (Ontology o : AbstractTerminologyServerResource.terminologyService.findAllOntologies(false, BP_PUBLIC_API_KEY)) {
+      for (Ontology o : AbstractTerminologyServerResource.terminologyService().findAllOntologies(false, BP_PUBLIC_API_KEY)) {
         // Backstop for the picker, which drops any ontology whose details are null. The BioPortal list
         // path already sets details.hasSubmissions from summaryOnly upstream; this covers the
         // locally-served (catalog) path, whose ontologies are always browsable.
@@ -136,7 +137,7 @@ public class Cache {
       // is better than handing the picker a plausible-looking but wrong list. This guards the remote
       // fetch only: a local-only backend has no BioPortal call to degrade, and its list is
       // authoritatively small (just the versioned ontologies), so the floor must not apply there.
-      if (!AbstractTerminologyServerResource.terminologyService.isLocalOnly()
+      if (!AbstractTerminologyServerResource.terminologyService().isLocalOnly()
           && map.size() < MIN_EXPECTED_ONTOLOGIES) {
         throw new ExecutionException(new IllegalStateException(
             "Ontology list came back with only " + map.size() + " entries (expected at least "
@@ -151,7 +152,7 @@ public class Cache {
   /** A single ontology by id, fetched live. Wraps {@link IOException} in {@link ExecutionException}. */
   public static Ontology getOntology(String id) throws ExecutionException {
     try {
-      return AbstractTerminologyServerResource.terminologyService.findOntology(id, true, BP_PUBLIC_API_KEY);
+      return AbstractTerminologyServerResource.terminologyService().findOntology(id, true, BP_PUBLIC_API_KEY);
     } catch (IOException e) {
       throw new ExecutionException(e);
     }
@@ -161,7 +162,7 @@ public class Cache {
   public static LinkedHashMap<String, ValueSet> getValueSets() throws ExecutionException {
     try {
       LinkedHashMap<String, ValueSet> map = new LinkedHashMap<>();
-      for (ValueSet vs : AbstractTerminologyServerResource.terminologyService.findAllValueSets(BP_PUBLIC_API_KEY)) {
+      for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(BP_PUBLIC_API_KEY)) {
         map.put(vs.getId(), vs);
       }
       return map;
@@ -180,7 +181,7 @@ public class Cache {
    */
   private static final long VALUE_SET_IDS_TTL_MS = 60 * 60 * 1000L;
 
-  private static volatile Set<String> valueSetIds;
+  private static volatile @Nullable Set<String> valueSetIds;
   private static volatile long valueSetIdsFetchedAt;
 
   /**
@@ -200,7 +201,7 @@ public class Cache {
       return held;
     }
     Set<String> fetched = new HashSet<>();
-    for (ValueSet vs : AbstractTerminologyServerResource.terminologyService.findAllValueSets(BP_PUBLIC_API_KEY)) {
+    for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(BP_PUBLIC_API_KEY)) {
       fetched.add(vs.getId());
     }
     Set<String> immutable = Set.copyOf(fetched);

@@ -75,6 +75,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Where each label literal appears in the source an ontology was read from, so that the first of
@@ -258,7 +259,7 @@ public final class SourceOrder {
      * {@link OWLRDFConsumer} builds it, so that it equals the value of the axiom the triple becomes.
      */
     private static void triple(Map<Key, Long> into, OWLDataFactory df, String subject, String predicate,
-                               String object, String language, String datatype) {
+                               String object, String language, @Nullable String datatype) {
       if (!predicate.equals(LabelChoice.RDFS_LABEL) && !predicate.equals(LabelChoice.SKOS_PREF_LABEL)
           || NodeID.isAnonymousNodeIRI(subject)) {
         return;
@@ -395,8 +396,8 @@ public final class SourceOrder {
   private static final class RecordingRioParser extends RioParserImpl {
     private static final long serialVersionUID = 1L;
     private final transient Recorder recorder;
-    private transient OWLOntology ontology;
-    private transient Map<Key, Long> into;
+    private transient @Nullable OWLOntology ontology;
+    private transient @Nullable Map<Key, Long> into;
 
     RecordingRioParser(RioTurtleDocumentFormatFactory format, Recorder recorder) {
       super(format);
@@ -424,6 +425,11 @@ public final class SourceOrder {
     protected void parseDocumentSource(OWLOntologyDocumentSource documentSource, String baseUri,
                                        RDFHandler handler)
         throws IOException, RDFParseException, RDFHandlerException {
+      // parse sets both before it hands the document to this method.
+      OWLOntology ontology = this.ontology;
+      Map<Key, Long> into = this.into;
+      if (ontology == null || into == null)
+        throw new IllegalStateException("A document is parsed only within parse");
       OWLDataFactory df = ontology.getOWLOntologyManager().getOWLDataFactory();
       super.parseDocumentSource(documentSource, baseUri, new RDFHandlerWrapper(handler) {
         @Override

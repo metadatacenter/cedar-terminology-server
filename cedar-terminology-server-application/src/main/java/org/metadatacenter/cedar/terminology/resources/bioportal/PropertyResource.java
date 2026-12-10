@@ -63,7 +63,7 @@ public class PropertyResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      OntologyProperty p = terminologyService.findProperty(id, ontology, apiKey);
+      OntologyProperty p = terminologyService().findProperty(id, ontology, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(p)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -91,7 +91,7 @@ public class PropertyResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<OntologyProperty> properties = terminologyService.findAllPropertiesInOntology(ontology, apiKey);
+      List<OntologyProperty> properties = terminologyService().findAllPropertiesInOntology(ontology, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(properties)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -121,7 +121,7 @@ public class PropertyResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<TreeNode> tree = terminologyService.getPropertyTree(id, ontology, apiKey);
+      List<TreeNode> tree = terminologyService().getPropertyTree(id, ontology, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(tree)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -151,7 +151,7 @@ public class PropertyResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<OntologyProperty> children = terminologyService.getPropertyChildren(id, ontology, apiKey);
+      List<OntologyProperty> children = terminologyService().getPropertyChildren(id, ontology, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(children)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -181,7 +181,7 @@ public class PropertyResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<OntologyProperty> descendants = terminologyService.getPropertyDescendants(id, ontology, apiKey);
+      List<OntologyProperty> descendants = terminologyService().getPropertyDescendants(id, ontology, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(descendants)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -211,7 +211,7 @@ public class PropertyResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<OntologyProperty> descendants = terminologyService.getPropertyParents(id, ontology, apiKey);
+      List<OntologyProperty> descendants = terminologyService().getPropertyParents(id, ontology, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(descendants)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);

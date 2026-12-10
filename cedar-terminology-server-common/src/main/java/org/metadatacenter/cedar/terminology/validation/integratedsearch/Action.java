@@ -5,6 +5,7 @@ import org.hibernate.validator.constraints.NotEmpty;
 import jakarta.validation.constraints.Pattern;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.CEDAR_VALUE_ARRANGEMENTS_ACTIONS_REGEX;
+import org.jspecify.annotations.Nullable;
 
 /**
  * See the validation schema at cedar-model-validation-library/schema/valueConstraintsActionsFieldItemContent.json
@@ -12,7 +13,7 @@ import static org.metadatacenter.cedar.terminology.util.Constants.CEDAR_VALUE_AR
  */
 public class Action extends RejectUnknownFields {
 
-  private Integer to; // Optional
+  private @Nullable Integer to; // Optional
   @NotEmpty
   @Pattern(regexp = CEDAR_VALUE_ARRANGEMENTS_ACTIONS_REGEX) // Checks that the action is valid
   private String action;
@@ -22,12 +23,12 @@ public class Action extends RejectUnknownFields {
   private String type;
   @NotEmpty
   private String source;
-  private String sourceUri; // Optional
+  private @Nullable String sourceUri; // Optional
 
   public Action() {
   }
 
-  public Integer getTo() {
+  public @Nullable Integer getTo() {
     return to;
   }
 
@@ -47,7 +48,7 @@ public class Action extends RejectUnknownFields {
     return source;
   }
 
-  public String getSourceUri() {
+  public @Nullable String getSourceUri() {
     return sourceUri;
   }
 }

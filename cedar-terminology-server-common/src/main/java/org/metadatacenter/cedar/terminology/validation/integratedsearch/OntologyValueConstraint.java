@@ -3,49 +3,50 @@ package org.metadatacenter.cedar.terminology.validation.integratedsearch;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import org.metadatacenter.artifacts.model.core.fields.constraints.VersionSpec;
 import org.hibernate.validator.constraints.NotEmpty;
+import org.jspecify.annotations.Nullable;
 
 public class OntologyValueConstraint extends RejectUnknownFields {
 
   @JsonDeserialize(using = ConstraintLinksDeserializer.class)
-  private org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links;
-  public org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks getLinks() { return links; }
+  private org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links;
+  public org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks getLinks() { return links; }
 
 
 
-  private String uri;
+  private @Nullable String uri;
   @NotEmpty
   private String acronym;
-  private String name;
-  private Integer numTerms;
-  private String iri;
+  private @Nullable String name;
+  private @Nullable Integer numTerms;
+  private @Nullable String iri;
   // Optional pinned version (version_id or tag); absent means the current version.
   @JsonDeserialize(using = ConstraintVersionDeserializer.class)
-  private VersionSpec version;
+  private @Nullable VersionSpec version;
   // Optional source system the terms come from; absent/blank means BioPortal. A non-BioPortal source is
   // served from the local store or not at all — it is never proxied to BioPortal.
-  private String sourceSystem;
+  private @Nullable String sourceSystem;
 
   public OntologyValueConstraint() { }
 
-  public String getVersion() {
+  public @Nullable String getVersion() {
     return version == null ? null : version.id();
   }
 
-  public VersionSpec versionSpec() { return version; }
+  public @Nullable VersionSpec versionSpec() { return version; }
 
-  public String getUri() { return uri; }
+  public @Nullable String getUri() { return uri; }
 
   public String getAcronym() {
     return acronym;
   }
 
-  public String getName() { return name; }
+  public @Nullable String getName() { return name; }
 
-  public Integer getNumTerms() { return numTerms; }
+  public @Nullable Integer getNumTerms() { return numTerms; }
 
-  public String getIri() { return iri; }
+  public @Nullable String getIri() { return iri; }
 
-  public String getSourceSystem() {
+  public @Nullable String getSourceSystem() {
     return sourceSystem;
   }
 

@@ -15,6 +15,7 @@ import org.metadatacenter.terms.search.TerminologyLinksContract;
 import org.metadatacenter.util.json.JsonMapper;
 import org.metadatacenter.util.http.CedarResponse;
 import java.sql.SQLException;
+import org.jspecify.annotations.Nullable;
 
 /** Read-only lookup using CEDAR constraint identity and the core model links schema. */
 @Path("/resources/description")

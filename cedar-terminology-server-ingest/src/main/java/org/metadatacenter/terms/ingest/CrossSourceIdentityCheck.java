@@ -9,6 +9,7 @@ import org.metadatacenter.terms.store.SnapshotStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Proves (or refutes) that a snapshot's identity is source-independent: it ingests the same ontology
@@ -96,7 +97,7 @@ public class CrossSourceIdentityCheck {
   }
 
   /** BioPortal's latest submission, or the one whose version/released names the requested date. */
-  private static Submission pickSubmission(BioPortalDownloader bp, String acronym, String requestedDate)
+  private static Submission pickSubmission(BioPortalDownloader bp, String acronym, @Nullable String requestedDate)
       throws Exception {
     if (requestedDate == null) {
       return bp.latestSubmission(acronym);
@@ -121,7 +122,7 @@ public class CrossSourceIdentityCheck {
 
   /** A release date as OBO Foundry names its release directories: the declared version if it is a
    *  bare date, else the calendar day of the released timestamp. */
-  private static String normalizeDate(String version, String released) {
+  private static @Nullable String normalizeDate(@Nullable String version, @Nullable String released) {
     if (version != null && version.matches("\\d{4}-\\d{2}-\\d{2}")) {
       return version;
     }

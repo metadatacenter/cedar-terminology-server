@@ -4,6 +4,7 @@ import org.semanticweb.owlapi.model.IRI;
 
 import java.util.Optional;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Per-ontology hierarchy overrides. Some ontologies do not express their hierarchy the way their
@@ -33,7 +34,7 @@ public final class HierarchyConfigs {
   private HierarchyConfigs() {
   }
 
-  public static Optional<HierarchyConfig> forOntology(String acronym) {
+  public static Optional<HierarchyConfig> forOntology(@Nullable String acronym) {
     if ("RXNORM".equalsIgnoreCase(acronym)) {
       // RxNorm's hierarchy is the isa relation, not subClassOf, and its labels are skos:prefLabel.
       // Ingredients and products have no isa parent, so they appear in the hierarchy only as roots.

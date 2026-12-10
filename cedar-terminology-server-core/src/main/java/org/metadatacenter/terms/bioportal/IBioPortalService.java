@@ -5,6 +5,7 @@ import org.metadatacenter.terms.bioportal.domainObjects.*;
 
 import java.io.IOException;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 public interface IBioPortalService {
 
@@ -12,8 +13,8 @@ public interface IBioPortalService {
    * Search
    **/
 
-  BpPagedResults<BpClass> search(String q, List<String> scope, List<String> sources, boolean suggest, String source,
-                                 String subtreeRootId, int maxDepth, int page, int pageSize, boolean displayContext,
+  BpPagedResults<BpClass> search(String q, List<String> scope, List<String> sources, boolean suggest, @Nullable String source,
+                                 @Nullable String subtreeRootId, int maxDepth, int page, int pageSize, boolean displayContext,
                                  boolean displayLinks, String apiKey) throws IOException;
 
   BpPagedResults<BpProperty> propertySearch(String q, List<String> sources, boolean exactMatch, boolean
@@ -26,13 +27,13 @@ public interface IBioPortalService {
 
   BpOntology findBpOntologyById(String id, String apiKey) throws IOException;
 
-  BpOntologySubmission getOntologyLatestSubmission(String id, String apiKey) throws IOException;
+  BpOntologySubmission getOntologyLatestSubmission(@Nullable String id, String apiKey) throws IOException;
 
   List<BpOntology> findAllOntologies(String apiKey) throws IOException;
 
   BpOntologyMetrics findOntologyMetrics(String id, String apiKey) throws IOException;
 
-  List<BpOntologyCategory> findOntologyCategories(String id, String apiKey) throws IOException;
+  List<BpOntologyCategory> findOntologyCategories(@Nullable String id, String apiKey) throws IOException;
 
   List<BpClass> getRootClasses(String ontologyId, String apiKey) throws IOException;
 
@@ -69,7 +70,7 @@ public interface IBioPortalService {
 
   BpProvisionalClass findBpProvisionalClassById(String id, String apiKey) throws IOException;
 
-  BpPagedResults<BpProvisionalClass> findAllProvisionalClasses(String ontology, int page, int pageSize, String
+  BpPagedResults<BpProvisionalClass> findAllProvisionalClasses(@Nullable String ontology, int page, int pageSize, String
       apiKey) throws IOException;
 
   /**

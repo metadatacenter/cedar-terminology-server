@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Ingests ontology submissions into version-pinned SQLite snapshots and registers them in the
@@ -41,20 +42,28 @@ public class IngestJob {
   /** Result of ingesting one snapshot. */
   public record IngestResult(int submissionId, String versionId, Path snapshotFile, int classCount, int edgeCount) {}
 
-  private final SubmissionSource source;
-  private org.metadatacenter.terms.store.SourcePresentation presentationOverride;
+  private final @Nullable SubmissionSource source;
+  private org.metadatacenter.terms.store.@Nullable SourcePresentation presentationOverride;
   private final OwlHierarchyExtractor owlExtractor = new OwlHierarchyExtractor();
   private final SkosHierarchyExtractor skosExtractor = new SkosHierarchyExtractor();
 
-  public IngestJob(SubmissionSource source) {
+  public IngestJob(@Nullable SubmissionSource source) {
     this.source = source;
+  }
+
+  /** The source to download from. A job built without one serves only the modes that read local files. */
+  private SubmissionSource source() {
+    SubmissionSource source = this.source;
+    if (source == null)
+      throw new IllegalStateException("This ingest mode needs a source to download from");
+    return source;
   }
 
   /**
    * Selects the extractor for an ontology: a per-ontology hierarchy override if one is registered
    * (e.g. RxNorm's isa backbone), otherwise the format default (SKOS relations vs OWL/OBO subClassOf).
    */
-  private HierarchyExtractor extractorFor(String acronym, String format) {
+  private HierarchyExtractor extractorFor(String acronym, @Nullable String format) {
     if ("LC-MEDIA".equalsIgnoreCase(acronym)) return new LcMediaHierarchyExtractor();
     if ("KTAO".equalsIgnoreCase(acronym)) return new OwlHierarchyExtractor(Set.of(), true);
     Optional<HierarchyConfig> override = HierarchyConfigs.forOntology(acronym);
@@ -74,7 +83,7 @@ public class IngestJob {
    */
   public IngestResult ingestLatest(CatalogStore catalog, String acronym, Path snapshotDir)
       throws IOException, InterruptedException, SQLException {
-    return ingestSubmission(catalog, acronym, source.latestSubmission(acronym), snapshotDir, true);
+    return ingestSubmission(catalog, acronym, source().latestSubmission(acronym), snapshotDir, true);
   }
 
   /**
@@ -114,7 +123,7 @@ public class IngestJob {
    */
   public List<IngestResult> ingestAll(CatalogStore catalog, String acronym, Path snapshotDir)
       throws IOException, InterruptedException, SQLException {
-    List<Submission> submissions = new ArrayList<>(source.listSubmissions(acronym));
+    List<Submission> submissions = new ArrayList<>(source().listSubmissions(acronym));
     submissions.sort(Comparator.comparingInt(Submission::submissionId));
     List<IngestResult> results = new ArrayList<>();
     for (Submission sub : submissions) {
@@ -149,7 +158,7 @@ public class IngestJob {
     } catch (IOException | InterruptedException | SQLException | RuntimeException | Error failure) {
       if (!attempt.recorded) {
         try {
-          catalog.recordIngestEvent(attempt.event(catalog, acronym, sub, source.backendId(), null,
+          catalog.recordIngestEvent(attempt.event(catalog, acronym, sub, source().backendId(), null,
               "failed", failure.getClass().getSimpleName()));
         } catch (SQLException auditFailure) {
           failure.addSuppressed(auditFailure);
@@ -193,7 +202,7 @@ public class IngestJob {
       store.initSchema();
       Extraction ex = extractInto(store, acronym, sub, prep.loadable());
       store.setMeta(org.metadatacenter.terms.store.SourcePresentation.META_KEY,
-          new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(presentationOverride == null ? source.presentation(acronym) : presentationOverride));
+          new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(presentationOverride == null ? source().presentation(acronym) : presentationOverride));
       if (headerIri != null) {
         store.setMeta("ontology_iri", headerIri); // record the declared IRI in the snapshot
       }
@@ -230,7 +239,7 @@ public class IngestJob {
         if (setAsLatest && current.isPresent() && !current.get().versionId().equals(versionId)) {
           var previousIdentity = catalog.snapshotIdentity(acronym, current.get().versionId());
           var previousSource = catalog.snapshotProvenance(current.get().versionId(), acronym);
-          if (previousSource.isPresent() && !source.backendId().equals(previousSource.get().backend())
+          if (previousSource.isPresent() && !source().backendId().equals(previousSource.get().backend())
               && previousIdentity.isPresent() && previousIdentity.get().iri() != null && incomingIri != null
               && !previousIdentity.get().iri().equals(incomingIri)) {
             throw new IOException("Cross-provider ontology identity collision for " + acronym
@@ -253,7 +262,7 @@ public class IngestJob {
             sub.format(), "subsumption", extracted.classCount(), extracted.edgeCount(),
             catalogRelativePath(catalog, snapshotFile), rawHash,
             access.viewingRestriction() == null ? "public" : access.viewingRestriction()),
-            new CatalogStore.SnapshotProvenance(source.backendId(), sub.submissionId(),
+            new CatalogStore.SnapshotProvenance(source().backendId(), sub.submissionId(),
                 CatalogStore.SnapshotProvenance.sourceDateFromDeclaredVersion(sub.version())));
         if (setAsLatest) {
           catalog.setTag(acronym, CatalogStore.TAG_LATEST, versionId);
@@ -284,7 +293,7 @@ public class IngestJob {
           IriDeconfliction.reconcile(catalog, headerCanonical);
           catalog.pruneOrphanIdentities();
         }
-        catalog.recordIngestEvent(attempt.event(catalog, acronym, sub, source.backendId(), versionId,
+        catalog.recordIngestEvent(attempt.event(catalog, acronym, sub, source().backendId(), versionId,
             "succeeded", null));
       });
       attempt.recorded = true;
@@ -301,13 +310,13 @@ public class IngestJob {
   private static final class Attempt {
     final String id = java.util.UUID.randomUUID().toString();
     final String startedAt = Instant.now().toString();
-    String retrievedAt;
-    Path raw;
-    String rawHash;
+    @Nullable String retrievedAt;
+    @Nullable Path raw;
+    @Nullable String rawHash;
     boolean recorded;
 
     CatalogStore.IngestEvent event(CatalogStore catalog, String acronym, Submission sub, String backend,
-        String version, String status, String errorType) {
+        @Nullable String version, String status, @Nullable String errorType) {
       return new CatalogStore.IngestEvent(id, acronym, version, "ingest", status, backend,
           sub.submissionId(), sub.version(), sub.released(),
           CatalogStore.SnapshotProvenance.sourceDateFromDeclaredVersion(sub.version()), startedAt,
@@ -321,7 +330,7 @@ public class IngestJob {
 
   /** The result of extracting a submission into a store: the counts, the content-hash version id, and
    *  the ontology's dominant own ID-space (for the canonical iri). */
-  private record Extraction(HierarchyExtractor.Result result, String versionId, String ownNamespace) {}
+  private record Extraction(HierarchyExtractor.Result result, String versionId, @Nullable String ownNamespace) {}
 
   /**
    * Applies the licensing guard, downloads the submission, and expands/normalizes it to a parse-ready
@@ -333,15 +342,15 @@ public class IngestJob {
     return prepareSubmission(acronym, sub, ontoDir, null);
   }
 
-  private Prepared prepareSubmission(String acronym, Submission sub, Path ontoDir, Attempt attempt)
+  private Prepared prepareSubmission(String acronym, Submission sub, Path ontoDir, @Nullable Attempt attempt)
       throws IOException, InterruptedException {
     // Licensing guard: never download or ingest content BioPortal marks as restricted/licensed.
-    OntologyAccess access = source.accessInfo(acronym);
+    OntologyAccess access = source().accessInfo(acronym);
     if (!access.isPublic()) {
       throw new IOException("Refusing to ingest restricted ontology " + acronym
           + " (viewingRestriction=" + access.viewingRestriction() + "); licensed content is not ingested");
     }
-    Path raw = source.download(acronym, sub.submissionId(), ontoDir.resolve("raw"));
+    Path raw = source().download(acronym, sub.submissionId(), ontoDir.resolve("raw"));
     if (attempt != null) attempt.retrievedAt = Instant.now().toString();
     String rawHash = sha256(raw);
     raw = retainByHash(raw, rawHash);     // keep every download, named by what it is
@@ -385,6 +394,11 @@ public class IngestJob {
     return new Extraction(extracted, versionId, ownNamespace);
   }
 
+  /** Extracts a retained download into {@code store} as ingest does, and returns its version id. */
+  String extract(SnapshotStore store, String acronym, Submission sub, Path loadable) throws Exception {
+    return extractInto(store, acronym, sub, loadable).versionId();
+  }
+
   private static long exPropertyCount(Path snapshot) throws SQLException {
     try (SnapshotStore store = SnapshotStore.openForRead(snapshot.toString())) {
       return store.properties().count();
@@ -411,7 +425,7 @@ public class IngestJob {
       throws SQLException {
     int filled = 0, already = 0, otherBackend = 0, noSub = 0, mismatched = 0, failed = 0;
     long labelsAdded = 0;
-    String myBackend = source.backendId();
+    String myBackend = source().backendId();
     List<String> acronyms = new ArrayList<>();
     for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
       if (only.isEmpty() || only.contains(o.acronym())) {
@@ -449,10 +463,10 @@ public class IngestJob {
           Integer submissionId = prov.map(CatalogStore.SnapshotProvenance::submissionId).orElse(null);
           Submission sub;
           if (submissionId != null) {
-            sub = source.listSubmissions(acronym).stream()
+            sub = source().listSubmissions(acronym).stream()
                 .filter(s -> s.submissionId() == submissionId).findFirst().orElse(null);
           } else {
-            sub = source.latestSubmission(acronym);
+            sub = source().latestSubmission(acronym);
           }
           if (sub == null) {
             noSub++;
@@ -718,7 +732,7 @@ public class IngestJob {
     return kept;
   }
 
-  private static boolean isCompressed(Path file) throws IOException {
+  private static @Nullable boolean isCompressed(Path file) throws IOException {
     byte[] magic = new byte[4];
     try (InputStream in = Files.newInputStream(file)) {
       if (in.read(magic) < 4) {
@@ -737,7 +751,7 @@ public class IngestJob {
    * directory for downloads retained before that was the rule — those keep working, and the
    * migration renames them.
    */
-  private static Path findRawByHash(Path rawDir, String wantHash) throws IOException {
+  private static @Nullable Path findRawByHash(Path rawDir, String wantHash) throws IOException {
     if (wantHash == null || wantHash.isBlank() || !Files.isDirectory(rawDir)) {
       return null;
     }
@@ -777,7 +791,7 @@ public class IngestJob {
                                             boolean currentOnly) throws SQLException {
     int filled = 0, already = 0, otherBackend = 0, noSub = 0, drifted = 0, failed = 0;
     long added = 0;
-    String myBackend = source.backendId();
+    String myBackend = source().backendId();
     List<String> acronyms = new ArrayList<>();
     for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
       if (only.isEmpty() || only.contains(o.acronym())) {
@@ -819,10 +833,10 @@ public class IngestJob {
           Integer submissionId = prov.map(CatalogStore.SnapshotProvenance::submissionId).orElse(null);
           Submission sub;
           if (submissionId != null) {
-            sub = source.listSubmissions(acronym).stream()
+            sub = source().listSubmissions(acronym).stream()
                 .filter(s -> s.submissionId() == submissionId).findFirst().orElse(null);
           } else {
-            sub = source.latestSubmission(acronym);
+            sub = source().latestSubmission(acronym);
           }
           if (sub == null) {
             noSub++;
@@ -1111,7 +1125,7 @@ public class IngestJob {
     for (String acronym : targets) {
       i++;
       try {
-        Submission sub = source.latestSubmission(acronym); // the header IRI is stable across versions
+        Submission sub = source().latestSubmission(acronym); // the header IRI is stable across versions
         Prepared prep = prepareSubmission(acronym, sub, snapshotDir.resolve(acronym));
         java.util.Optional<String> header = OntologyHeaderIri.fromFile(prep.loadable());
         if (header.isEmpty()) {
@@ -1182,7 +1196,7 @@ public class IngestJob {
     return decompress(raw, null);
   }
 
-  static Path decompress(Path raw, String masterFileName) throws IOException {
+  static Path decompress(Path raw, @Nullable String masterFileName) throws IOException {
     byte[] magic = new byte[4];
     try (InputStream in = Files.newInputStream(raw)) { in.read(magic); }
     boolean gz = (magic[0] & 0xff) == 0x1f && (magic[1] & 0xff) == 0x8b;
@@ -1273,7 +1287,7 @@ public class IngestJob {
    * null for the current release). Exits the process on an unknown name or a missing BioPortal key.
    * Package-visible for testing the selection without the network.
    */
-  static SubmissionSource selectSource(String sourceName, String release) {
+  static SubmissionSource selectSource(String sourceName, @Nullable String release) {
     if ("epa-pfas".equals(sourceName)) {
       return new EpaPfasSource(System.getenv("CEDAR_COMP_TOX_API_KEY"));
     }
@@ -1300,12 +1314,13 @@ public class IngestJob {
    * EcoPortal, …) instead of BioPortal — same REST API, its own {@code BIOPORTAL_API_KEY}. Any other
    * combination delegates to {@link #selectSource(String, String)}.
    */
-  static SubmissionSource selectSource(String sourceName, String release, String url, String format,
-                                       String backend, String baseUrl) {
+  static SubmissionSource selectSource(String sourceName, @Nullable String release, @Nullable String url, @Nullable String format,
+                                       @Nullable String backend, @Nullable String baseUrl) {
     if ("url".equals(sourceName)) {
       if (url == null || url.isBlank()) {
         System.err.println("--source url requires --url <URL>");
         System.exit(2);
+        throw new AssertionError("System.exit returned");
       }
       return new DirectUrlSubmissionSource(url, format, backend);
     }
@@ -1522,7 +1537,7 @@ public class IngestJob {
       for (String acronym : acronyms) {
         if (!submissionIds.isEmpty()) {
           // Ingest specific historical submissions without moving the latest tag.
-          List<Submission> subs = source.listSubmissions(acronym);
+          List<Submission> subs = job.source().listSubmissions(acronym);
           for (int id : submissionIds) {
             Submission sub = subs.stream().filter(s -> s.submissionId() == id).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("No submission " + id + " for " + acronym));

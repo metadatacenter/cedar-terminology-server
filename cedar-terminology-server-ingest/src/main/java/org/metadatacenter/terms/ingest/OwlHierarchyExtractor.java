@@ -37,6 +37,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.ArrayDeque;
 import java.util.TreeSet;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Extracts a subsumption hierarchy from an OWL (or OBO-in-OWL) ontology into a {@link SnapshotStore}.
@@ -316,7 +317,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
    * {@code xref: X "desc"} as a second {@code rdfs:label}), which must not be mistaken for the term's
    * name and would otherwise diverge from BioPortal.
    */
-  private static String label(OWLClass cls, OWLOntology ont, SourceOrder order) {
+  private static @Nullable String label(OWLClass cls, OWLOntology ont, SourceOrder order) {
     // A class can carry the label in several languages; BioPortal serves the English one. Pick the
     // best-ranked literal (English, then untagged, then any other) rather than the first encountered,
     // so a multilingual ontology (NANDO's Japanese, ONTOAD's French, ...) does not diverge from
@@ -400,7 +401,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
         // Whitespace-only is no definition, the same rule a label is held to. A definition runs to
         // several lines legitimately, though, so it is trimmed rather than cut at the first break.
         String text = curie == null ? null : literal.getLiteral().trim();
-        if (text != null && !text.isEmpty()) {
+        if (curie != null && text != null && !text.isEmpty()) {
           out.add(new SnapshotStore.DefinitionRow(iri, curie, literal.getLang(), text));
         }
       }
@@ -434,7 +435,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
    * Which of several successors is "the" replacement is not a question the annotation answers, and
    * this does not pretend to answer it either. It picks reproducibly.
    */
-  private static String replacedBy(OWLClass cls, OWLOntology ont, OWLAnnotationProperty replacedBy) {
+  private static @Nullable String replacedBy(OWLClass cls, OWLOntology ont, OWLAnnotationProperty replacedBy) {
     String smallest = null;
     for (OWLOntology o : ont.getImportsClosure()) {
       for (OWLAnnotationAssertionAxiom ax : o.getAnnotationAssertionAxioms(cls.getIRI())) {

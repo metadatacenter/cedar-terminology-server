@@ -12,6 +12,7 @@ import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A {@link SubmissionSource} that fetches an ontology directly from its OBO Foundry PURL, the
@@ -44,7 +45,7 @@ public class OboFoundrySubmissionSource implements SubmissionSource {
   /** Every OBO Foundry PURL fetch reports this synthetic submission id (display-only provenance). */
   static final int SYNTHETIC_SUBMISSION_ID = 1;
 
-  private final String releaseDate; // an ISO date targeting a dated release PURL, or null for current
+  private final @Nullable String releaseDate; // an ISO date targeting a dated release PURL, or null for current
   private final HttpClient http;
 
   /** Fetches the current release of each requested ontology. */
@@ -57,7 +58,7 @@ public class OboFoundrySubmissionSource implements SubmissionSource {
    * be matched byte-for-content against a BioPortal submission of the same release. A null or blank
    * date falls back to the current release.
    */
-  public OboFoundrySubmissionSource(String releaseDate) {
+  public OboFoundrySubmissionSource(@Nullable String releaseDate) {
     this.releaseDate = releaseDate == null || releaseDate.isBlank() ? null : releaseDate.trim();
     this.http = HttpClient.newBuilder()
         .followRedirects(HttpClient.Redirect.NORMAL) // the PURL redirects to the backing store

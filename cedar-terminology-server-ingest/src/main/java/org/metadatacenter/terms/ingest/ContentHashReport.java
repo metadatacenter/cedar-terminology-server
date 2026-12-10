@@ -58,7 +58,7 @@ public final class ContentHashReport {
         int failed = 0;
         for (CatalogStore.SnapshotInfo s : snaps) {
           raw.add(s.versionId());
-          try (SnapshotStore store = SnapshotStore.openFile(s.filePath())) {
+          try (SnapshotStore store = SnapshotStore.openFile(s.requireFilePath())) {
             byStruct.computeIfAbsent(store.normalizedContentHash(false), k -> new ArrayList<>()).add(s.versionId());
             byFull.computeIfAbsent(store.normalizedContentHash(true), k -> new ArrayList<>()).add(s.versionId());
           } catch (Exception e) {

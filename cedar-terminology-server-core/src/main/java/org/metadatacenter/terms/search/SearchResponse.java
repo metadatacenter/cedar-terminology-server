@@ -7,6 +7,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The body of a {@code POST /search} response: the sources that were searched, described once, and
@@ -26,8 +27,8 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
   public record SourceBlock(
       String sourceSystem,
       String sourceAcronym,
-      String sourceName,
-      String sourceIri,
+      @Nullable String sourceName,
+      @Nullable String sourceIri,
       String served,
       /**
        * Which repository the bytes were ingested from — {@code bioportal}, {@code obofoundry}, a
@@ -38,20 +39,20 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
        * resolves as it always did. This says where a release came from, which is a thing an author
        * choosing between two vocabularies of the same name wants to see and could not.
        */
-      String authority,
+      @Nullable String authority,
       boolean pinnable,
-      VersionInfo version,
+      @Nullable VersionInfo version,
       /** How many versions the store holds, so a client knows whether stepping back is possible. */
-      Integer versionCount,
+      @Nullable Integer versionCount,
       /** The versions themselves, newest first, when the request asked for them. */
-      List<VersionInfo> versions,
-      String reason,
-      SearchRequest.VersionSelector requestedVersion, org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links, String authorityLabel) {
-    public SourceBlock(String sourceSystem, String sourceAcronym, String sourceName, String sourceIri, String served, String authority, boolean pinnable, VersionInfo version, Integer versionCount, List<VersionInfo> versions, String reason, SearchRequest.VersionSelector requestedVersion) {
+      @Nullable List<VersionInfo> versions,
+      @Nullable String reason,
+      SearchRequest.@Nullable VersionSelector requestedVersion, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links, @Nullable String authorityLabel) {
+    public SourceBlock(String sourceSystem, String sourceAcronym, @Nullable String sourceName, @Nullable String sourceIri, String served, @Nullable String authority, boolean pinnable, @Nullable VersionInfo version, @Nullable Integer versionCount, @Nullable List<VersionInfo> versions, @Nullable String reason, SearchRequest.@Nullable VersionSelector requestedVersion) {
       this(sourceSystem, sourceAcronym, sourceName, sourceIri, served, authority, pinnable, version, versionCount, versions, reason, requestedVersion, null, authorityName(authority));
     }
 
-    public SourceBlock withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) {
+    public SourceBlock withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
       return new SourceBlock(sourceSystem, sourceAcronym, sourceName, sourceIri, served, authority, pinnable, version, versionCount, versions, reason, requestedVersion, links, authorityLabel);
     }
 
@@ -60,7 +61,7 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
       return new SourceBlock(sourceSystem, sourceAcronym, sourceName, sourceIri, served, authority, pinnable, version, versionCount, versions, reason, requestedVersion, links, label);
     }
 
-    private static String authorityName(String authority) {
+    private static @Nullable String authorityName(@Nullable String authority) {
       if (authority == null) return null;
       return switch (authority) {
         case "bioportal" -> "BioPortal";
@@ -93,7 +94,7 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
    * reproducible; the other two are human-facing labels and identify nothing.
    */
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  public record VersionInfo(String id, String effectiveDate, String declaredVersion,
+  public record VersionInfo(String id, @Nullable String effectiveDate, @Nullable String declaredVersion,
                             /**
                              * Set when a later extraction of the same source bytes exists.
                              *
@@ -103,9 +104,9 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
                              * or a published template would stop meaning what it meant — and this
                              * is how a client says so rather than leaving it to be inferred.
                              */
-                            Boolean superseded) {
+                            @Nullable Boolean superseded) {
 
-    public VersionInfo(String id, String effectiveDate, String declaredVersion) {
+    public VersionInfo(String id, @Nullable String effectiveDate, @Nullable String declaredVersion) {
       this(id, effectiveDate, declaredVersion, null);
     }
   }
@@ -119,8 +120,8 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
   public record TypeResults(
       long totalCount,
       boolean countCapped,
-      Integer distinctLabelCount,
-      Boolean distinctLabelCountCapped,
+      @Nullable Integer distinctLabelCount,
+      @Nullable Boolean distinctLabelCountCapped,
       /**
        * The page itself. Which hit shape it holds follows from the type this block answers for, so
        * the schema names all four rather than the interface they share: {@link Hit} declares only
@@ -135,8 +136,8 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
       long currentOffset) {
 
     /** A block for the page at {@code offset} with {@code limit}. */
-    public static TypeResults at(long totalCount, boolean countCapped, Integer distinctLabelCount,
-                                 Boolean distinctLabelCountCapped, int offset, int limit,
+    public static TypeResults at(long totalCount, boolean countCapped, @Nullable Integer distinctLabelCount,
+                                 @Nullable Boolean distinctLabelCountCapped, int offset, int limit,
                                  List<? extends Hit> collection) {
       return new TypeResults(totalCount, countCapped, distinctLabelCount, distinctLabelCountCapped,
           collection, new PagedListResponse.PageRequest(limit, offset), offset);
@@ -158,11 +159,11 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
   }
 
   /** A term identified and named — a path step, an example descendant, a matched value. */
-  public record TermRef(String termIri, String termLabel) {}
+  public record TermRef(String termIri, @Nullable String termLabel) {}
 
   /** A captured name that matched the query, in the language it was recorded under. */
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  public record MatchedLabel(String label, String language) {}
+  public record MatchedLabel(String label, @Nullable String language) {}
 
   /** Matched on the served preferred label. */
   public static final String MATCH_TERM_LABEL = "termLabel";
@@ -183,19 +184,19 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record ClassHit(
       String type,
-      String sourceSystem,
+      @Nullable String sourceSystem,
       String sourceAcronym,
       String termIri,
       String termType,
       String termLabel,
       String matchType,
-      List<MatchedLabel> matchedLabels,
+      @Nullable List<MatchedLabel> matchedLabels,
       boolean obsolete,
-      TermRef replacedBy,
+      @Nullable TermRef replacedBy,
       boolean hasChildren,
       int descendantCount,
-      List<TermRef> path,
-      List<MatchedLabel> names,
+      @Nullable List<TermRef> path,
+      @Nullable List<MatchedLabel> names,
       /**
        * What the source says the term means, where it says anything.
        *
@@ -203,12 +204,12 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
        * "disease" from three upstream vocabularies and a label cannot tell them apart. Absent for
        * roughly half the corpus, which asserts no definition at all.
        */
-      String definition, org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) implements Hit {
-    public ClassHit(String type, String sourceSystem, String sourceAcronym, String termIri, String termType, String termLabel, String matchType, List<MatchedLabel> matchedLabels, boolean obsolete, TermRef replacedBy, boolean hasChildren, int descendantCount, List<TermRef> path, List<MatchedLabel> names, String definition) {
+      @Nullable String definition, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) implements Hit {
+    public ClassHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termIri, String termType, String termLabel, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable TermRef replacedBy, boolean hasChildren, int descendantCount, @Nullable List<TermRef> path, @Nullable List<MatchedLabel> names, @Nullable String definition) {
       this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, null);
     }
 
-    public ClassHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) {
+    public ClassHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
       return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links);
     }
 }
@@ -217,22 +218,22 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record BranchHit(
       String type,
-      String sourceSystem,
+      @Nullable String sourceSystem,
       String sourceAcronym,
       String termBaseIri,
       String termBaseLabel,
       int descendantCount,
       String matchType,
-      List<MatchedLabel> matchedLabels,
+      @Nullable List<MatchedLabel> matchedLabels,
       boolean obsolete,
-      List<TermRef> path,
-      List<TermRef> examples,
-      List<MatchedLabel> names, org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) implements Hit {
-    public BranchHit(String type, String sourceSystem, String sourceAcronym, String termBaseIri, String termBaseLabel, int descendantCount, String matchType, List<MatchedLabel> matchedLabels, boolean obsolete, List<TermRef> path, List<TermRef> examples, List<MatchedLabel> names) {
+      @Nullable List<TermRef> path,
+      @Nullable List<TermRef> examples,
+      @Nullable List<MatchedLabel> names, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) implements Hit {
+    public BranchHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termBaseIri, String termBaseLabel, int descendantCount, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable List<TermRef> path, @Nullable List<TermRef> examples, @Nullable List<MatchedLabel> names) {
       this(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, null);
     }
 
-    public BranchHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) {
+    public BranchHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
       return new BranchHit(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, links);
     }
 }
@@ -248,16 +249,16 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record OntologyHit(
       String type,
-      String sourceSystem,
+      @Nullable String sourceSystem,
       String sourceAcronym,
-      Integer termCount,
+      @Nullable Integer termCount,
       String matchType,
-      Integer matchCount, org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) implements Hit {
-    public OntologyHit(String type, String sourceSystem, String sourceAcronym, Integer termCount, String matchType, Integer matchCount) {
+      @Nullable Integer matchCount, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) implements Hit {
+    public OntologyHit(String type, @Nullable String sourceSystem, String sourceAcronym, @Nullable Integer termCount, String matchType, @Nullable Integer matchCount) {
       this(type, sourceSystem, sourceAcronym, termCount, matchType, matchCount, null);
     }
 
-    public OntologyHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) {
+    public OntologyHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
       return new OntologyHit(type, sourceSystem, sourceAcronym, termCount, matchType, matchCount, links);
     }
 }
@@ -269,15 +270,15 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
       String sourceSystem,
       String sourceAcronym,
       String termBaseIri,
-      String termBaseLabel,
+      @Nullable String termBaseLabel,
       Integer termCount,
       String matchType,
-      List<TermRef> matchedTerms, org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) implements Hit {
-    public ValueSetHit(String type, String sourceSystem, String sourceAcronym, String termBaseIri, String termBaseLabel, Integer termCount, String matchType, List<TermRef> matchedTerms) {
+      @Nullable List<TermRef> matchedTerms, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) implements Hit {
+    public ValueSetHit(String type, String sourceSystem, String sourceAcronym, String termBaseIri, @Nullable String termBaseLabel, Integer termCount, String matchType, @Nullable List<TermRef> matchedTerms) {
       this(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, termCount, matchType, matchedTerms, null);
     }
 
-    public ValueSetHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.ConstraintLinks links) {
+    public ValueSetHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
       return new ValueSetHit(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, termCount, matchType, matchedTerms, links);
     }
 }

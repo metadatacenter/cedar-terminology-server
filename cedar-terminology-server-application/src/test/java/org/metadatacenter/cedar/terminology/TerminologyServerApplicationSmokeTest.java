@@ -98,7 +98,7 @@ public class TerminologyServerApplicationSmokeTest {
     try (var catalog = org.metadatacenter.terms.store.CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
       catalog.initSchema();
       catalog.upsertOntology(new org.metadatacenter.terms.store.CatalogStore.OntologyInfo("EX", "Example", null, "OWL"));
-      catalog.addSnapshot(new org.metadatacenter.terms.store.CatalogStore.SnapshotInfo("v1", "EX", null, null, null,
+      catalog.addSnapshot(new org.metadatacenter.terms.store.CatalogStore.SnapshotInfo("v1", "EX", null, null, "2026-01-01T00:00:00Z",
           "OWL", "subsumption", 0, 0, file.toString(), "raw", "public"));
       catalog.setTag("EX", "latest", "v1");
       try (var provider = new org.metadatacenter.terms.CatalogSnapshotProvider(catalog, Set.of("EX"))) {

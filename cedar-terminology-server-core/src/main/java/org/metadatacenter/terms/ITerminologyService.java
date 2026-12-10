@@ -8,6 +8,7 @@ import org.metadatacenter.terms.util.ValueSetIds;
 import java.io.IOException;
 import java.util.List;
 import java.util.Optional;
+import org.jspecify.annotations.Nullable;
 
 public interface ITerminologyService {
 
@@ -19,8 +20,8 @@ public interface ITerminologyService {
   /**
    * Search
    */
-  PagedResults<SearchResult> search(String q, List<String> scope, List<String> sources, boolean suggest, String
-      source, String
+  PagedResults<SearchResult> search(String q, List<String> scope, List<String> sources, boolean suggest, @Nullable String
+      source, @Nullable String
                                         subtreeRootId, int maxDepth, int page, int pageSize, boolean displayContext,
                                     boolean displayLinks, String apiKey, ValueSetIds valueSetIds) throws IOException;
 
@@ -34,7 +35,7 @@ public interface ITerminologyService {
   /** Integrated search, returning result labels in {@code lang} (BCP-47) for locally-served, single-source
    *  constraints; null/blank keeps the default label. The remote path uses BioPortal's own default. */
   PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints,
-                        int page, int pageSize, String apiKey, String lang) throws IOException;
+                        int page, int pageSize, String apiKey, @Nullable String lang) throws IOException;
 
   default PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints,
                         int page, int pageSize, String apiKey) throws IOException {
@@ -76,7 +77,7 @@ public interface ITerminologyService {
    * state. A branch, class, or value-set entry passes its ontology's acronym — the triple pins the
    * ontology snapshot the sub-entry lives in.
    */
-  VersionTriple resolveCurrentVersion(String ontology) throws IOException;
+  @Nullable VersionTriple resolveCurrentVersion(String ontology) throws IOException;
 
   /**
    * The version triple of the ontology that owns a class/term IRI — the freeze capability for a
@@ -84,7 +85,7 @@ public interface ITerminologyService {
    * namespace, then resolves that ontology's current triple. {@code null} when the ontology cannot be
    * determined unambiguously or is not served locally.
    */
-  VersionTriple resolveCurrentVersionForClass(String classIri) throws IOException;
+  @Nullable VersionTriple resolveCurrentVersionForClass(String classIri) throws IOException;
 
   /**
    * The version triple of a value-set collection's current ("latest") snapshot — the freeze capability
@@ -93,13 +94,13 @@ public interface ITerminologyService {
    * collections are versioned by the same content-hash mechanism as ontologies, so this mirrors
    * {@link #resolveCurrentVersion}, keyed by the collection acronym.
    */
-  VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) throws IOException;
+  @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) throws IOException;
 
   /**
    * The vocabulary diff between two locally-stored versions of an ontology (each a version_id or a
    * tag such as {@code latest}), or null when the ontology or a version is not available locally.
    */
-  VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) throws IOException;
+  @Nullable VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) throws IOException;
 
   Ontology findOntology(String id, boolean includeDetails, String apiKey) throws IOException;
 
@@ -113,29 +114,30 @@ public interface ITerminologyService {
 
   OntologyClass findProvisionalClass(String id, String apiKey) throws IOException;
 
-  OntologyClass findRegularClass(String id, String ontology, String apiKey) throws IOException;
+  @Nullable OntologyClass findRegularClass(String id, String ontology, String apiKey) throws IOException;
 
   /** Find a class, returning its label in {@code lang} (a BCP-47 code) when the ontology is served
    *  locally and has that language; null/blank {@code lang} keeps the default (English-preferred) label.
    *  The remote (BioPortal) path uses BioPortal's own default regardless. */
-  OntologyClass findClass(String id, String ontology, String apiKey, String lang) throws IOException;
+  @Nullable OntologyClass findClass(String id, String ontology, String apiKey, @Nullable String lang) throws IOException;
 
   /** Resolve an exact release; a latest-only backend must never silently answer a pin. */
-  default OntologyClass findClassAtVersion(String id, String ontology, String version, String apiKey, String lang)
+  default @Nullable OntologyClass findClassAtVersion(String id, String ontology, @Nullable String version, String apiKey,
+                                                     @Nullable String lang)
       throws IOException {
     if (RetrievalSources.pinned(version))
       throw new PinnedVersionUnavailableException("This backend cannot read a class at a pinned release.");
     return findClass(id, ontology, apiKey, lang);
   }
 
-  default OntologyClass findClass(String id, String ontology, String apiKey) throws IOException {
+  default @Nullable OntologyClass findClass(String id, String ontology, String apiKey) throws IOException {
     return findClass(id, ontology, apiKey, null);
   }
 
   PagedResults<OntologyClass> findAllClassesInOntology(String ontology, int page, int pageSize, String apiKey) throws
       IOException;
 
-  PagedResults<OntologyClass> findAllProvisionalClasses(String ontology, int page, int pageSize, String apiKey)
+  PagedResults<OntologyClass> findAllProvisionalClasses(@Nullable String ontology, int page, int pageSize, String apiKey)
       throws IOException;
 
   List<TreeNode> getClassTree(String id, String ontology, boolean isFlat, String apiKey) throws IOException;

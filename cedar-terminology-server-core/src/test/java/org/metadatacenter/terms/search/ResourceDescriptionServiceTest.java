@@ -97,7 +97,7 @@ class ResourceDescriptionServiceTest {
                   Map.of("branch", new SourcePresentation.LinkPattern("https://example.org/{termIri}", null)), Map.of())));
           else assertTrue(ResourceDescriptionService.presentation(store).isEmpty());
         }
-        catalog.addSnapshot(new CatalogStore.SnapshotInfo(version, "EX", null, null, null,
+        catalog.addSnapshot(new CatalogStore.SnapshotInfo(version, "EX", null, null, "2026-01-01T00:00:00Z",
             "OWL", "subsumption", 1, 0, file.toString(), version, "public"));
       }
       catalog.setTag("EX", CatalogStore.TAG_LATEST, "new");

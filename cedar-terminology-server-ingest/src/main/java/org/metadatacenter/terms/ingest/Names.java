@@ -2,6 +2,7 @@ package org.metadatacenter.terms.ingest;
 
 import java.util.ArrayList;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * What counts as a name, applied to the literals an ontology offers as one.
@@ -17,7 +18,7 @@ import java.util.List;
  */
 final class Names {
 
-  private Names() {
+  @Nullable private Names() {
   }
 
   /**
@@ -27,7 +28,7 @@ final class Names {
    * name: taking one leaves the concept unlabeled as far as everything downstream is concerned, and
    * it then draws the IRI-fragment fallback.
    */
-  static String nameOf(String literal) {
+  static @Nullable String nameOf(String literal) {
     if (literal == null) {
       return null;
     }

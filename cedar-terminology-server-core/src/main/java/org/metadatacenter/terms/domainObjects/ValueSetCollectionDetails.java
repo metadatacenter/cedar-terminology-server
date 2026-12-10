@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 //import com.wordnik.swagger.annotations.ApiModel;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 //@ApiModel
 @JsonPropertyOrder({"description", "numberOfClasses", "categories", "hasOntologyLanguage", "released",
@@ -14,31 +15,31 @@ import java.util.List;
 public class ValueSetCollectionDetails {
 
   @Schema(nullable = true)
-  private String description;
+  private @Nullable String description;
   private int numberOfClasses;
   @ArraySchema(arraySchema = @Schema(nullable = true))
-  private List<String> categories;
+  private @Nullable List<String> categories;
   @Schema(nullable = true)
-  private String hasOntologyLanguage;
+  private @Nullable String hasOntologyLanguage;
   @Schema(nullable = true)
-  private String released;
+  private @Nullable String released;
   @Schema(nullable = true)
-  private String creationDate;
+  private @Nullable String creationDate;
   @Schema(nullable = true)
-  private String homepage;
+  private @Nullable String homepage;
   @ArraySchema(arraySchema = @Schema(nullable = true))
-  private List<String> publication;
+  private @Nullable List<String> publication;
   @Schema(nullable = true)
-  private String documentation;
+  private @Nullable String documentation;
   @Schema(nullable = true)
-  private String version;
+  private @Nullable String version;
 
   public ValueSetCollectionDetails() {
   }
 
-  public ValueSetCollectionDetails(String description, int numberOfClasses, List<String> categories, String
-      hasOntologyLanguage, String released, String creationDate, String homepage, List<String> publication, String
-                                       documentation, String version) {
+  public ValueSetCollectionDetails(@Nullable String description, int numberOfClasses, @Nullable List<String> categories, @Nullable String
+      hasOntologyLanguage, @Nullable String released, @Nullable String creationDate, @Nullable String homepage, @Nullable List<String> publication, @Nullable String
+                                       documentation, @Nullable String version) {
     this.description = description;
     this.numberOfClasses = numberOfClasses;
     this.categories = categories;
@@ -51,11 +52,11 @@ public class ValueSetCollectionDetails {
     this.version = version;
   }
 
-  public String getDescription() {
+  public @Nullable String getDescription() {
     return description;
   }
 
-  public void setDescription(String description) {
+  public void setDescription(@Nullable String description) {
     this.description = description;
   }
 
@@ -67,7 +68,7 @@ public class ValueSetCollectionDetails {
     this.numberOfClasses = numberOfClasses;
   }
 
-  public List<String> getCategories() {
+  public @Nullable List<String> getCategories() {
     return categories;
   }
 
@@ -75,59 +76,59 @@ public class ValueSetCollectionDetails {
     this.categories = categories;
   }
 
-  public String getHasOntologyLanguage() {
+  public @Nullable String getHasOntologyLanguage() {
     return hasOntologyLanguage;
   }
 
-  public void setHasOntologyLanguage(String hasOntologyLanguage) {
+  public void setHasOntologyLanguage(@Nullable String hasOntologyLanguage) {
     this.hasOntologyLanguage = hasOntologyLanguage;
   }
 
-  public String getReleased() {
+  public @Nullable String getReleased() {
     return released;
   }
 
-  public void setReleased(String released) {
+  public void setReleased(@Nullable String released) {
     this.released = released;
   }
 
-  public String getCreationDate() {
+  public @Nullable String getCreationDate() {
     return creationDate;
   }
 
-  public void setCreationDate(String creationDate) {
+  public void setCreationDate(@Nullable String creationDate) {
     this.creationDate = creationDate;
   }
 
-  public String getHomepage() {
+  public @Nullable String getHomepage() {
     return homepage;
   }
 
-  public void setHomepage(String homepage) {
+  public void setHomepage(@Nullable String homepage) {
     this.homepage = homepage;
   }
 
-  public List<String> getPublication() {
+  public @Nullable List<String> getPublication() {
     return publication;
   }
 
-  public void setPublication(List<String> publication) {
+  public void setPublication(@Nullable List<String> publication) {
     this.publication = publication;
   }
 
-  public String getDocumentation() {
+  public @Nullable String getDocumentation() {
     return documentation;
   }
 
-  public void setDocumentation(String documentation) {
+  public void setDocumentation(@Nullable String documentation) {
     this.documentation = documentation;
   }
 
-  public String getVersion() {
+  public @Nullable String getVersion() {
     return version;
   }
 
-  public void setVersion(String version) {
+  public void setVersion(@Nullable String version) {
     this.version = version;
   }
 }

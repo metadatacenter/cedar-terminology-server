@@ -12,6 +12,8 @@ import org.semanticweb.owlapi.model.IRI;
 import org.semanticweb.owlapi.model.OWLAnnotationAssertionAxiom;
 import org.semanticweb.owlapi.model.OWLAnnotationValue;
 import org.semanticweb.owlapi.model.OWLClassAssertionAxiom;
+import org.semanticweb.owlapi.model.OWLDeclarationAxiom;
+import org.semanticweb.owlapi.model.OWLEntity;
 import org.semanticweb.owlapi.model.OWLLiteral;
 import org.semanticweb.owlapi.model.OWLObjectPropertyAssertionAxiom;
 import org.semanticweb.owlapi.model.OWLOntology;
@@ -28,6 +30,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Extracts a subsumption hierarchy from a vocabulary whose hierarchy is expressed as plain RDF
@@ -37,7 +40,8 @@ import java.util.Set;
  * an {@code isa} backbone (e.g. RxNorm) — BioPortal serializes both the same way.
  *
  * Concepts are the endpoints of those relations plus anything typed {@code skos:Concept} or
- * carrying the configured label predicate; labels prefer English. Obsolescence is
+ * carrying the configured label predicate, except a property the source declares and does not also
+ * type {@code skos:Concept}; labels prefer English. Obsolescence is
  * {@code owl:deprecated} with a successor from {@code dct:isReplacedBy}. Object-property assertions
  * of the configured predicates are also handled defensively.
  */
@@ -95,7 +99,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       if (value instanceof OWLLiteral defLiteral) {
         String curie = DefinitionProperties.curieFor(prop);
         String text = curie == null ? null : defLiteral.getLiteral().trim();
-        if (text != null && !text.isEmpty()) {
+        if (curie != null && text != null && !text.isEmpty()) {
           definitionRows.add(new SnapshotStore.DefinitionRow(s, curie, defLiteral.getLang(), text));
         }
       }
@@ -104,7 +108,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
         String curie = LabelProperties.curieFor(prop);
         // A list packed into one literal becomes one name per entry, so each is findable on its own.
         String name = curie == null ? null : Names.nameOf(nameLiteral.getLiteral());
-        if (name != null) {
+        if (curie != null && name != null) {
           labelRows.add(new SnapshotStore.LabelRow(s, curie, nameLiteral.getLang(), name));
           for (String rest : Names.restOf(nameLiteral.getLiteral())) {
             labelRows.add(new SnapshotStore.LabelRow(s, curie, nameLiteral.getLang(), rest));
@@ -157,13 +161,16 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       }
     }
 
+    Set<String> typedConcepts = new HashSet<>();
     for (OWLClassAssertionAxiom ax : ont.getAxioms(AxiomType.CLASS_ASSERTION)) {
       if (!ax.getClassExpression().isAnonymous()
           && ax.getClassExpression().asOWLClass().getIRI().equals(SKOS_CONCEPT)
           && ax.getIndividual().isNamed()) {
-        concepts.add(ax.getIndividual().asOWLNamedIndividual().getIRI().toString());
+        typedConcepts.add(ax.getIndividual().asOWLNamedIndividual().getIRI().toString());
       }
     }
+    concepts.addAll(typedConcepts);
+    concepts.removeAll(declaredProperties(ont, typedConcepts));
 
     if (config.conceptScheme() != null) {
       concepts.retainAll(madsMembers(ont, config.conceptScheme()));
@@ -221,6 +228,26 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     edges.add(child + '\t' + parent);
     concepts.add(child);
     concepts.add(parent);
+  }
+
+  /**
+   * The properties the source declares, other than those it also types {@code skos:Concept}. A
+   * property is a predicate of the vocabulary rather than one of its terms, even when it carries the
+   * label predicate as a term does, and BioPortal serves none of them as a class. HRAVS, for one,
+   * declares each metadata field it describes as an {@code owl:AnnotationProperty} with a
+   * {@code skos:prefLabel}.
+   */
+  static Set<String> declaredProperties(OWLOntology ont, Set<String> typedConcepts) {
+    Set<String> properties = new HashSet<>();
+    for (OWLDeclarationAxiom ax : ont.getAxioms(AxiomType.DECLARATION)) {
+      OWLEntity entity = ax.getEntity();
+      String iri = entity.getIRI().toString();
+      if ((entity.isOWLAnnotationProperty() || entity.isOWLObjectProperty() || entity.isOWLDataProperty())
+          && !typedConcepts.contains(iri)) {
+        properties.add(iri);
+      }
+    }
+    return properties;
   }
 
   /** Scheme membership selects vocabulary terms; a labeled publishing authority is not a term. */
@@ -284,12 +311,12 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       }
     }
 
-    String get(String concept) {
+    @Nullable String get(@Nullable String concept) {
       Held h = held.get(concept);
       return h == null ? null : h.name();
     }
 
-    String getOrDefault(String concept, String fallback) {
+    @Nullable String getOrDefault(String concept, @Nullable String fallback) {
       Held h = held.get(concept);
       return h == null ? fallback : h.name();
     }

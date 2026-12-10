@@ -1,20 +1,22 @@
 package org.metadatacenter.terms.bioportal.domainObjects;
 
+import org.jspecify.annotations.Nullable;
+
 
 public class BpLinks
 {
 
-  private String self;
-  private String ontology;
-  private String children;
-  private String parents;
-  private String descendants;
-  private String ancestors;
-  private String instances;
-  private String tree;
-  private String notes;
-  private String mappings;
-  private String ui;
+  private @Nullable String self;
+  private @Nullable String ontology;
+  private @Nullable String children;
+  private @Nullable String parents;
+  private @Nullable String descendants;
+  private @Nullable String ancestors;
+  private @Nullable String instances;
+  private @Nullable String tree;
+  private @Nullable String notes;
+  private @Nullable String mappings;
+  private @Nullable String ui;
 
   public BpLinks() {}
 
@@ -34,7 +36,7 @@ public class BpLinks
     this.ui = ui;
   }
 
-  public String getSelf()
+  public @Nullable String getSelf()
   {
     return self;
   }
@@ -44,7 +46,7 @@ public class BpLinks
     this.self = self;
   }
 
-  public String getOntology()
+  public @Nullable String getOntology()
   {
     return ontology;
   }
@@ -54,7 +56,7 @@ public class BpLinks
     this.ontology = ontology;
   }
 
-  public String getChildren()
+  public @Nullable String getChildren()
   {
     return children;
   }
@@ -64,7 +66,7 @@ public class BpLinks
     this.children = children;
   }
 
-  public String getParents()
+  public @Nullable String getParents()
   {
     return parents;
   }
@@ -74,7 +76,7 @@ public class BpLinks
     this.parents = parents;
   }
 
-  public String getDescendants()
+  public @Nullable String getDescendants()
   {
     return descendants;
   }
@@ -84,7 +86,7 @@ public class BpLinks
     this.descendants = descendants;
   }
 
-  public String getAncestors()
+  public @Nullable String getAncestors()
   {
     return ancestors;
   }
@@ -94,7 +96,7 @@ public class BpLinks
     this.ancestors = ancestors;
   }
 
-  public String getInstances()
+  public @Nullable String getInstances()
   {
     return instances;
   }
@@ -104,7 +106,7 @@ public class BpLinks
     this.instances = instances;
   }
 
-  public String getTree()
+  public @Nullable String getTree()
   {
     return tree;
   }
@@ -114,7 +116,7 @@ public class BpLinks
     this.tree = tree;
   }
 
-  public String getNotes()
+  public @Nullable String getNotes()
   {
     return notes;
   }
@@ -124,7 +126,7 @@ public class BpLinks
     this.notes = notes;
   }
 
-  public String getMappings()
+  public @Nullable String getMappings()
   {
     return mappings;
   }
@@ -134,7 +136,7 @@ public class BpLinks
     this.mappings = mappings;
   }
 
-  public String getUi()
+  public @Nullable String getUi()
   {
     return ui;
   }

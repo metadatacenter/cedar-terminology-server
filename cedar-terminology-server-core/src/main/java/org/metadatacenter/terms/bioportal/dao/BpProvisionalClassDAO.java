@@ -22,6 +22,7 @@ import java.util.List;
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import static org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER;
 import static org.metadatacenter.util.json.JsonMapper.TOLERANT_MAPPER;
+import org.jspecify.annotations.Nullable;
 
 public class BpProvisionalClassDAO {
   private final int connectTimeout;
@@ -53,7 +54,7 @@ public class BpProvisionalClassDAO {
     }
   }
 
-  public BpPagedResults<BpProvisionalClass> findAll(String ontology, int page, int pageSize, String apiKey) throws IOException {
+  public BpPagedResults<BpProvisionalClass> findAll(@Nullable String ontology, int page, int pageSize, String apiKey) throws IOException {
     BpPagedResults<BpProvisionalClass> results = null;
     String url = null;
     if (ontology != null) {

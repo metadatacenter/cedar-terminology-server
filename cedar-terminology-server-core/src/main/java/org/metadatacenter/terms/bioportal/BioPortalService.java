@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import static org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER;
 import static org.metadatacenter.util.json.JsonMapper.TOLERANT_MAPPER;
+import org.jspecify.annotations.Nullable;
 
 public class BioPortalService implements IBioPortalService {
   private static final Logger logger = LoggerFactory.getLogger(BioPortalService.class);
@@ -54,7 +55,7 @@ public class BioPortalService implements IBioPortalService {
    * Search for ontology classes, value sets, and value set items. Provisional classes are included.
    */
   public BpPagedResults<BpClass> search(String q, List<String> scope, List<String> sources, boolean suggest,
-                                        String source, String subtreeRootId, int maxDepth, int page, int pageSize,
+                                        @Nullable String source, @Nullable String subtreeRootId, int maxDepth, int page, int pageSize,
                                         boolean displayContext, boolean displayLinks, String apiKey) throws IOException {
     // Encode query
     q = Util.encodeIfNeeded(q);
@@ -213,7 +214,7 @@ public class BioPortalService implements IBioPortalService {
     return bpOntologyDAO.find(id, apiKey);
   }
 
-  public BpOntologySubmission getOntologyLatestSubmission(String id, String apiKey) throws IOException {
+  public BpOntologySubmission getOntologyLatestSubmission(@Nullable String id, String apiKey) throws IOException {
     return bpOntologyDAO.getLatestSubmission(id, apiKey);
   }
 
@@ -225,7 +226,7 @@ public class BioPortalService implements IBioPortalService {
     return bpOntologyDAO.getOntologyMetrics(id, apiKey);
   }
 
-  public List<BpOntologyCategory> findOntologyCategories(String id, String apiKey) throws IOException {
+  public List<BpOntologyCategory> findOntologyCategories(@Nullable String id, String apiKey) throws IOException {
     return bpOntologyDAO.getOntologyCategories(id, apiKey);
   }
 
@@ -270,7 +271,7 @@ public class BioPortalService implements IBioPortalService {
     return bpProvClassDAO.find(id, apiKey);
   }
 
-  public BpPagedResults<BpProvisionalClass> findAllProvisionalClasses(String ontology, int page, int pageSize,
+  public BpPagedResults<BpProvisionalClass> findAllProvisionalClasses(@Nullable String ontology, int page, int pageSize,
                                                                       String apiKey) throws IOException {
     return bpProvClassDAO.findAll(ontology, page, pageSize, apiKey);
   }

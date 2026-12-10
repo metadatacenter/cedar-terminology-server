@@ -8,13 +8,14 @@ import org.metadatacenter.terms.util.HTTPException;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.*;
+import org.jspecify.annotations.Nullable;
 
 /** Exact-identifier membership, independent of label search, paging, and UI save policy.
  * Every constraint is checked: a partially available union is never reported as verified.
  * An explicit pin never falls back to a current remote release. */
 public final class TermMembershipVerifier {
-  private final SqliteTerminologyService.SnapshotProvider provider;
-  private final ITerminologyService remote;
+  private final SqliteTerminologyService.@Nullable SnapshotProvider provider;
+  private final @Nullable ITerminologyService remote;
   private final java.util.function.Predicate<String> localAvailability;
   private static final int MAX_REMOTE_PARENT_LOOKUPS = 256;
   private static final class LookupBudget {
@@ -26,18 +27,18 @@ public final class TermMembershipVerifier {
     }
   }
 
-  public TermMembershipVerifier(SqliteTerminologyService.SnapshotProvider provider, ITerminologyService remote) {
+  public TermMembershipVerifier(SqliteTerminologyService.@Nullable SnapshotProvider provider, @Nullable ITerminologyService remote) {
     this(provider, remote, ontology -> true);
   }
 
-  public TermMembershipVerifier(SqliteTerminologyService.SnapshotProvider provider, ITerminologyService remote,
+  public TermMembershipVerifier(SqliteTerminologyService.@Nullable SnapshotProvider provider, @Nullable ITerminologyService remote,
                                 java.util.function.Predicate<String> localAvailability) {
     this.provider = provider;
     this.remote = remote;
     this.localAvailability = localAvailability;
   }
 
-  private record Scope(String acronym, String version, String iri, String sourceSystem) {}
+  private record Scope(String acronym, @Nullable String version, @Nullable String iri, @Nullable String sourceSystem) {}
   @FunctionalInterface private interface Check { boolean check() throws IOException, SQLException; }
 
   public TermVerification verify(String iri, ValueConstraints constraints, String apiKey) {
@@ -136,22 +137,25 @@ public final class TermMembershipVerifier {
     return provider.forOntology(scope.acronym(), scope.version());
   }
 
-  private void requireRemote(Scope scope) {
+  /** The remote service, when it may verify this scope; otherwise the reason it may not. */
+  private ITerminologyService requireRemote(Scope scope) {
     if (pinned(scope.version())) throw new UnsupportedOperationException("The pinned vocabulary release is unavailable: " + scope.acronym() + "@" + scope.version());
     if (scope.iri() != null || nonBioPortal(scope.sourceSystem())) {
       throw new UnsupportedOperationException("The requested vocabulary identity cannot be verified by the remote service.");
     }
+    ITerminologyService remote = this.remote;
     if (remote == null) throw new UnsupportedOperationException("The vocabulary is not available for verification: " + scope.acronym());
+    return remote;
   }
 
   private boolean contains(Scope scope, String iri, String apiKey, LookupBudget budget) throws SQLException, IOException {
     Optional<SnapshotStore> local = snapshot(scope);
     if (local.isPresent()) return local.get().contains(iri);
-    requireRemote(scope);
-    return remoteClass(scope, iri, apiKey, budget) != null;
+    ITerminologyService remote = requireRemote(scope);
+    return remoteClass(remote, scope, iri, apiKey, budget) != null;
   }
 
-  private OntologyClass remoteClass(Scope scope, String iri, String apiKey, LookupBudget budget) throws IOException {
+  private @Nullable OntologyClass remoteClass(ITerminologyService remote, Scope scope, String iri, String apiKey, LookupBudget budget) throws IOException {
     try {
       budget.use();
       OntologyClass found = remote.findClass(iri, scope.acronym(), apiKey);
@@ -197,7 +201,7 @@ public final class TermMembershipVerifier {
     }
   }
 
-  private boolean inBranch(Scope scope, String root, String iri, Integer maximum, String apiKey, LookupBudget budget)
+  private boolean inBranch(Scope scope, String root, String iri, @Nullable Integer maximum, String apiKey, LookupBudget budget)
       throws SQLException, IOException {
     int depth = maximum == null ? 0 : maximum;
     Optional<SnapshotStore> local = snapshot(scope);
@@ -209,9 +213,9 @@ public final class TermMembershipVerifier {
       if (depth == 0) return store.subsumes(root, iri);
       return reachesRoot(root, iri, depth, store::parents, Integer.MAX_VALUE);
     }
-    requireRemote(scope);
-    if (remoteClass(scope, root, apiKey, budget) == null) throw new UnsupportedOperationException("The constrained branch or value set cannot be resolved.");
-    if (remoteClass(scope, iri, apiKey, budget) == null) return false;
+    ITerminologyService remote = requireRemote(scope);
+    if (remoteClass(remote, scope, root, apiKey, budget) == null) throw new UnsupportedOperationException("The constrained branch or value set cannot be resolved.");
+    if (remoteClass(remote, scope, iri, apiKey, budget) == null) return false;
     if (root.equals(iri)) return true;
     return reachesRoot(root, iri, depth, term -> {
       budget.use();
@@ -256,7 +260,7 @@ public final class TermMembershipVerifier {
     int slash = source.lastIndexOf('/');
     return slash < 0 ? source : source.substring(slash + 1);
   }
-  private static boolean pinned(String version) { return version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version); }
-  private static boolean nonBioPortal(String system) { return system != null && !system.isBlank() && !"bioportal".equalsIgnoreCase(system); }
-  private static <T> List<T> list(List<T> value) { return value == null ? List.of() : value; }
+  private static boolean pinned(@Nullable String version) { return version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version); }
+  private static boolean nonBioPortal(@Nullable String system) { return system != null && !system.isBlank() && !"bioportal".equalsIgnoreCase(system); }
+  private static <T> List<T> list(@Nullable List<T> value) { return value == null ? List.of() : value; }
 }

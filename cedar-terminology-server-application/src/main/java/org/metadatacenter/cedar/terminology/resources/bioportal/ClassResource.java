@@ -48,6 +48,7 @@ import static org.metadatacenter.constant.CedarPathParameters.PP_ID;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LANG;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
+import org.jspecify.annotations.Nullable;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)
@@ -88,7 +89,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      OntologyClass c = terminologyService.findClass(id, ontology, apiKey, lang);
+      OntologyClass c = terminologyService().findClass(id, ontology, apiKey, lang);
       if (c == null) {
         return CedarResponse.notFound().errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
             .message("The ontology " + ontology + " does not contain the requested class.").build();
@@ -127,7 +128,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
     try {
       PagedResults<OntologyClass> classes =
           enveloped(OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.findAllClassesInOntology(ontology, p, s, apiKey)), paging);
+          terminologyService().findAllClassesInOntology(ontology, p, s, apiKey)), paging);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(classes)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -159,7 +160,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
     ctx.must(ctx.user()).be(LoggedIn);
     try {
       boolean isFlat = Cache.isFlat(ontology);
-      List<TreeNode> tree = terminologyService.getClassTree(id, ontology, isFlat, apiKey);
+      List<TreeNode> tree = terminologyService().getClassTree(id, ontology, isFlat, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(tree)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -197,7 +198,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
     OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<OntologyClass> children = enveloped(OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.getClassChildren(id, ontology, p,
+          terminologyService().getClassChildren(id, ontology, p,
           s, apiKey)), paging);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(children)).build();
     } catch (HTTPException e) {
@@ -240,7 +241,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
     OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<OntologyClass> descendants = enveloped(OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.getClassDescendants(id, ontology,
+          terminologyService().getClassDescendants(id, ontology,
           p, s, apiKey)), paging);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(descendants)).build();
     } catch (HTTPException e) {
@@ -272,7 +273,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<OntologyClass> descendants = terminologyService.getClassParents(id, ontology, apiKey);
+      List<OntologyClass> descendants = terminologyService().getClassParents(id, ontology, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(descendants)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -304,7 +305,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
     OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<OntologyClass> classes = enveloped(OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.findAllProvisionalClasses(null, p, s, apiKey)), paging);
+          terminologyService().findAllProvisionalClasses(null, p, s, apiKey)), paging);
       // This line ensures that @class type annotations are included for each element in the list
       //ObjectWriter writer = JsonMapper.STRICT_MAPPER.writerFor(new TypeReference<PagedResults<OntologyClass>>() {});
       //return Response.ok().entity(JsonMapper.STRICT_MAPPER.readTree(writer.writeValueAsString(classes))).build();
@@ -343,7 +344,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
     try {
       PagedResults<OntologyClass> classes =
           enveloped(OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.findAllProvisionalClasses(ontology, p, s, apiKey)), paging);
+          terminologyService().findAllProvisionalClasses(ontology, p, s, apiKey)), paging);
       // This line ensures that @class type annotations are included for each element in the list
       ObjectWriter writer = JsonMapper.STRICT_MAPPER.writerFor(new TypeReference<PagedResults<OntologyClass>>() {
       });

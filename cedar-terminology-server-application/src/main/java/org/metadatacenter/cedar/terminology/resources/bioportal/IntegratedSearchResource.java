@@ -29,6 +29,7 @@ import org.metadatacenter.util.http.CedarResponse;
 import org.metadatacenter.util.json.JsonMapper;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.QueryParam;
@@ -40,6 +41,7 @@ import java.io.IOException;
 import java.util.Optional;
 
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LANG;
+import org.jspecify.annotations.Nullable;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)
@@ -87,7 +89,7 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
   })
   @AnonymousAccess
   @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
-  public Response cedarIntegratedSearch(@Valid IntegratedSearchBody body,
+  public Response cedarIntegratedSearch(@NotNull @Valid IntegratedSearchBody body,
       @Parameter(description = "Optional BCP-47 language for result labels (e.g. fr). Honored for "
           + "locally-served, single-source constraints; ignored for BioPortal-proxied ones.")
       @QueryParam(QP_LANG) String lang) throws CedarException {
@@ -102,7 +104,7 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
       // A POST has no URL to link to, so the envelope carries no links: the next page is asked for by
       // sending the offset.
       PagedResults<?> results = OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.integratedSearch(q, body.getValueConstraints(),
+          terminologyService().integratedSearch(q, body.getValueConstraints(),
               p, s, apiKey, lang)).envelope(paging.limit(), paging.offset(), null);
 
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(results)).build();
@@ -130,7 +132,7 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
    **/
 
 
-  public String extractInputText(IntegratedSearchBody body) {
+  public @Nullable String extractInputText(IntegratedSearchBody body) {
     String inputText = body.getInputText();
     if (inputText != null && inputText.trim().length() > 0) {
       return inputText;

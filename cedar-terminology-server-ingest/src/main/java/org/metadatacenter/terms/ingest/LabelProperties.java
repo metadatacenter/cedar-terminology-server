@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.List;
 import java.sql.SQLException;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The annotation properties whose literal values are a concept's names: its labels and its
@@ -52,7 +53,7 @@ final class LabelProperties {
   }
 
   /** The CURIE for a captured name property, or {@code null} if this property is not one. */
-  static String curieFor(IRI property) {
+  static @Nullable String curieFor(IRI property) {
     return CURIES.get(property);
   }
 }

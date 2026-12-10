@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import org.jspecify.annotations.Nullable;
 
 /**
  * EPA's two drinking-water method lists, resolved to CompTox substance identities. The archive
@@ -139,7 +140,7 @@ public final class EpaPfasSource implements SubmissionSource {
       }
       if (ids.size() != 1) throw new IOException("CAS " + cas + " has " + ids.size() + " exact CompTox identities");
       String id = ids.iterator().next();
-      for (JsonNode record : srsByCas.get(cas)) {
+      for (JsonNode record : srsByCas.getOrDefault(cas, List.of())) {
         String crossReference = text(record, "dtxsid");
         if (!crossReference.isEmpty() && !crossReference.equals(id)) {
           throw new IOException("SRS and CompTox disagree on the DTXSID for CAS " + cas);
@@ -164,7 +165,7 @@ public final class EpaPfasSource implements SubmissionSource {
         throw new IOException("CompTox details do not identify CAS " + cas);
       }
       Set<String> names = new TreeSet<>(List.of(cas, id, label));
-      for (JsonNode record : srsByCas.get(cas)) {
+      for (JsonNode record : srsByCas.getOrDefault(cas, List.of())) {
         addName(names, text(record, "epaName"));
         addName(names, text(record, "systematicName"));
         for (JsonNode synonym : record.path("synonyms")) {
@@ -185,7 +186,7 @@ public final class EpaPfasSource implements SubmissionSource {
     }
     for (JsonNode set : sets) {
       ArrayNode members = ((ObjectNode) set).putArray("members");
-      membership.get(set.path("iri").asText()).stream().map(dtxsidByCas::get).sorted().forEach(members::add);
+      membership.getOrDefault(set.path("iri").asText(), Set.of()).stream().map(dtxsidByCas::get).sorted().forEach(members::add);
     }
     ObjectNode combined = sets.addObject().put("iri", COMBINED_IRI)
         .put("label", "PFAS — Drinking water, combined methods 533 and 537.1")
@@ -197,7 +198,7 @@ public final class EpaPfasSource implements SubmissionSource {
     return file;
   }
 
-  private JsonNode get(URI uri, boolean authenticated, Object payload, ArrayNode responses)
+  private JsonNode get(URI uri, boolean authenticated, @Nullable Object payload, ArrayNode responses)
       throws IOException, InterruptedException {
     HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
         .header("Accept", "application/json");
@@ -237,8 +238,8 @@ public final class EpaPfasSource implements SubmissionSource {
     return id;
   }
 
-  static String text(JsonNode node, String key) {
-    return node.path(key).isTextual() ? node.path(key).asText().trim() : "";
+  static String text(@Nullable JsonNode node, String key) {
+    return node != null && node.path(key).isTextual() ? node.path(key).asText().trim() : "";
   }
   static void requireArray(JsonNode node, String context) throws IOException {
     if (!node.isArray()) throw new IOException(context + " must return an array");

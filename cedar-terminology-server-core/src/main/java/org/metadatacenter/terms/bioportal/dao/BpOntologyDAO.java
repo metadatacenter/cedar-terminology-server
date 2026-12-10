@@ -20,6 +20,7 @@ import java.util.List;
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import static org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER;
 import static org.metadatacenter.util.json.JsonMapper.TOLERANT_MAPPER;
+import org.jspecify.annotations.Nullable;
 
 public class BpOntologyDAO {
 
@@ -54,7 +55,7 @@ public class BpOntologyDAO {
     }
   }
 
-  public BpOntologySubmission getLatestSubmission(String id, String apiKey) throws HTTPException, IOException {
+  public BpOntologySubmission getLatestSubmission(@Nullable String id, String apiKey) throws HTTPException, IOException {
     String url = BP_API_BASE + BP_ONTOLOGIES + id + "/latest_submission";
     logger.info("Url: " + url);
 
@@ -112,7 +113,7 @@ public class BpOntologyDAO {
     }
   }
 
-  public List<BpOntologyCategory> getOntologyCategories(String id, String apiKey) throws IOException {
+  public List<BpOntologyCategory> getOntologyCategories(@Nullable String id, String apiKey) throws IOException {
     String url = BP_API_BASE + BP_ONTOLOGIES + id + "/categories";
     logger.info("Url: " + url);
 

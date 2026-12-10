@@ -8,6 +8,7 @@ import org.metadatacenter.util.http.PagedListResponse;
 
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A page of results in CEDAR's body paging envelope.
@@ -24,33 +25,43 @@ import java.util.Map;
 public class PagedResults<T>
 {
 
-  private Integer totalCount;
-  private List<T> collection;
+  private @Nullable Integer totalCount;
+  private @Nullable List<T> collection;
   @JsonIgnore
   private boolean hasNextPage;
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  private Boolean countCapped;
+  private @Nullable Boolean countCapped;
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  private PagedListResponse.PageRequest request;
+  private PagedListResponse.@Nullable PageRequest request;
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  private Long currentOffset;
+  private @Nullable Long currentOffset;
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  private Map<String, String> paging;
+  private @Nullable Map<String, String> paging;
 
   public PagedResults() {}
 
-  public PagedResults(Integer totalCount, boolean hasNextPage, List<T> collection)
+  public PagedResults(@Nullable Integer totalCount, boolean hasNextPage, List<T> collection)
   {
     this.totalCount = totalCount;
     this.hasNextPage = hasNextPage;
     this.collection = collection;
   }
 
-  public Integer getTotalCount() {
+  /** Every result's count, or null where the source does not count its results. */
+  public @Nullable Integer getTotalCount() {
     return totalCount;
   }
 
-  public void setTotalCount(Integer totalCount) {
+  /** Every result's count, from a source that counts them. */
+  @JsonIgnore
+  public int requireTotalCount() {
+    Integer total = totalCount;
+    if (total == null)
+      throw new IllegalStateException("The source of this page does not count its results");
+    return total;
+  }
+
+  public void setTotalCount(@Nullable Integer totalCount) {
     this.totalCount = totalCount;
   }
 
@@ -65,9 +76,10 @@ public class PagedResults<T>
     this.hasNextPage = hasNextPage;
   }
 
+  /** The page's results; a page Jackson read without them is empty. */
   public List<T> getCollection()
   {
-    return collection;
+    return collection == null ? List.of() : collection;
   }
 
   public void setCollection(List<T> collection)
@@ -75,7 +87,7 @@ public class PagedResults<T>
     this.collection = collection;
   }
 
-  public Boolean getCountCapped() {
+  public @Nullable Boolean getCountCapped() {
     return countCapped;
   }
 
@@ -83,15 +95,15 @@ public class PagedResults<T>
     this.countCapped = countCapped;
   }
 
-  public PagedListResponse.PageRequest getRequest() {
+  public PagedListResponse.@Nullable PageRequest getRequest() {
     return request;
   }
 
-  public Long getCurrentOffset() {
+  public @Nullable Long getCurrentOffset() {
     return currentOffset;
   }
 
-  public Map<String, String> getPaging() {
+  public @Nullable Map<String, String> getPaging() {
     return paging;
   }
 
@@ -100,7 +112,7 @@ public class PagedResults<T>
    * when {@code requestUrl} is: a POST search has no URL to link to, and its client asks for the next
    * page by sending the offset.
    */
-  public PagedResults<T> envelope(int limit, int offset, String requestUrl) {
+  public PagedResults<T> envelope(int limit, int offset, @Nullable String requestUrl) {
     this.request = new PagedListResponse.PageRequest(limit, offset);
     this.currentOffset = (long) offset;
     if (requestUrl != null && totalCount != null) {

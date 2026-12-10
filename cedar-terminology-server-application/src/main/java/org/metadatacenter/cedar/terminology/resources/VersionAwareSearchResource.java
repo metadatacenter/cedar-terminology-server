@@ -41,6 +41,7 @@ import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_ACRONYM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TERM_IRI;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_VERSION_ID;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Version-aware search, at a new root path rather than under {@code /bioportal}.
@@ -57,7 +58,7 @@ import static org.metadatacenter.constant.CedarQueryParameters.QP_VERSION_ID;
 @Produces(MediaType.APPLICATION_JSON)
 public class VersionAwareSearchResource extends AbstractTerminologyServerResource {
 
-  private static VersionAwareSearchService searchService;
+  private static @Nullable VersionAwareSearchService searchService;
 
   public VersionAwareSearchResource(CedarConfig cedarConfig) {
     super(cedarConfig);
@@ -68,7 +69,7 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
    * assumes the local store and reports that it is unavailable rather than answering from BioPortal,
    * so a caller is never handed unpinnable results believing that pinning was available.
    */
-  public static void injectSearchService(VersionAwareSearchService service) {
+  public static void injectSearchService(@Nullable VersionAwareSearchService service) {
     VersionAwareSearchResource.searchService = service;
   }
 

@@ -3,6 +3,7 @@ package org.metadatacenter.cedar.terminology.resources.bioportal.swaggermodel;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Documentation-only model for the paginated results of the integrated-retrieve endpoint.
@@ -16,27 +17,27 @@ import java.util.List;
 public class IntegratedRetrieveResults {
 
   @Schema(description = "Total number of results.", requiredMode = Schema.RequiredMode.REQUIRED)
-  private Integer totalCount;
+  private @Nullable Integer totalCount;
 
   @Schema(description = "The results contained in this page.", requiredMode = Schema.RequiredMode.REQUIRED)
-  private List<Result> collection;
+  private @Nullable List<Result> collection;
 
   @Schema(description = "Present and true when totalCount counts only what could be read rather than everything that matches.")
-  private Boolean countCapped;
+  private @Nullable Boolean countCapped;
 
   @Schema(description = "The page that was served, as a limit and an offset, after defaults were applied. The "
       + "answer carries no paging links: ask for the next page by sending the next offset.")
-  private PageRequest request;
+  private @Nullable PageRequest request;
 
   @Schema(description = "The offset of the first result on this page.")
-  private Long currentOffset;
+  private @Nullable Long currentOffset;
 
   /** The limit and offset a page was served with. */
   @Schema(name = "TerminologyPageRequest")
   public record PageRequest(int limit, int offset) {
   }
 
-  public Integer getTotalCount() {
+  public @Nullable Integer getTotalCount() {
     return totalCount;
   }
 
@@ -44,19 +45,19 @@ public class IntegratedRetrieveResults {
     this.totalCount = totalCount;
   }
 
-  public List<Result> getCollection() {
+  public @Nullable List<Result> getCollection() {
     return collection;
   }
 
-  public Boolean getCountCapped() {
+  public @Nullable Boolean getCountCapped() {
     return countCapped;
   }
 
-  public PageRequest getRequest() {
+  public @Nullable PageRequest getRequest() {
     return request;
   }
 
-  public Long getCurrentOffset() {
+  public @Nullable Long getCurrentOffset() {
     return currentOffset;
   }
 
@@ -68,27 +69,27 @@ public class IntegratedRetrieveResults {
   public static class Result {
 
     @Schema(description = "Result identifier.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String id;
+    private @Nullable String id;
 
     @Schema(name = "@id", description = "Unique URL identifier of the result.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String atId;
+    private @Nullable String atId;
 
     @Schema(name = "@type", description = "Type of the result.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String atType;
+    private @Nullable String atType;
 
     @Schema(description = "Type of the result.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String type;
+    private @Nullable String type;
 
     @Schema(description = "Preferred label of the result.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String prefLabel;
+    private @Nullable String prefLabel;
 
     @Schema(description = "Notation of the result.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String notation;
+    private @Nullable String notation;
 
     @Schema(description = "Definition of the result.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private String definition;
+    private @Nullable String definition;
 
-    public String getId() {
+    public @Nullable String getId() {
       return id;
     }
 
@@ -96,7 +97,7 @@ public class IntegratedRetrieveResults {
       this.id = id;
     }
 
-    public String getAtId() {
+    public @Nullable String getAtId() {
       return atId;
     }
 
@@ -104,7 +105,7 @@ public class IntegratedRetrieveResults {
       this.atId = atId;
     }
 
-    public String getAtType() {
+    public @Nullable String getAtType() {
       return atType;
     }
 
@@ -112,7 +113,7 @@ public class IntegratedRetrieveResults {
       this.atType = atType;
     }
 
-    public String getType() {
+    public @Nullable String getType() {
       return type;
     }
 
@@ -120,7 +121,7 @@ public class IntegratedRetrieveResults {
       this.type = type;
     }
 
-    public String getPrefLabel() {
+    public @Nullable String getPrefLabel() {
       return prefLabel;
     }
 
@@ -128,7 +129,7 @@ public class IntegratedRetrieveResults {
       this.prefLabel = prefLabel;
     }
 
-    public String getNotation() {
+    public @Nullable String getNotation() {
       return notation;
     }
 
@@ -136,11 +137,11 @@ public class IntegratedRetrieveResults {
       this.notation = notation;
     }
 
-    public String getDefinition() {
+    public @Nullable String getDefinition() {
       return definition;
     }
 
-    public void setDefinition(String definition) {
+    public void setDefinition(@Nullable String definition) {
       this.definition = definition;
     }
   }

@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.*;
 import java.net.URI;
@@ -16,7 +17,7 @@ final class OntologyArchive {
   private static final Set<String> EXTENSIONS = Set.of("owl", "rdf", "obo", "ttl", "nt", "n3", "ofn", "owx", "xml", "jsonld");
   private static final long MAX_BYTES = 16L * 1024 * 1024 * 1024;
 
-  static Path expand(Path archive, String masterFile) throws IOException {
+  static Path expand(Path archive, @Nullable String masterFile) throws IOException {
     Path root = archive.toAbsolutePath().resolveSibling(archive.getFileName() + ".unpacked");
     if (Files.isSymbolicLink(root)) throw new IOException("Archive directory is a symbolic link");
     Files.createDirectories(root);
@@ -118,7 +119,7 @@ final class OntologyArchive {
           URI uri = URI.create(element.getAttribute("uri"));
           if (uri.isAbsolute() || uri.getRawAuthority() != null || uri.getQuery() != null || uri.getFragment() != null)
             throw new IOException("Catalog target must be a bundled file");
-          Path resolved = file.getParent().resolve(uri.getPath()).normalize();
+          Path resolved = IngestFiles.directoryOf(file).resolve(uri.getPath()).normalize();
           if (!resolved.startsWith(root)) throw new IOException("Catalog target escaped archive");
           Path target = member(root, root.relativize(resolved).toString());
           if (!files.contains(target)) throw new IOException("Catalog target missing from archive: " + target);

@@ -1,19 +1,21 @@
 package org.metadatacenter.terms.bioportal.domainObjects;
 
+import org.jspecify.annotations.Nullable;
+
 
 public class BpOntologyMetrics {
 
-  private String id;
-  private String created;
-  private String classes;
-  private String individuals;
-  private String properties;
-  private String maxDepth;
-  private String maxChildCount;
-  private String averageChildCount;
-  private String classesWithOneChild;
-  private String classesWithMoreThan25Children;
-  private String classesWithNoDefinition;
+  private @Nullable String id;
+  private @Nullable String created;
+  private @Nullable String classes;
+  private @Nullable String individuals;
+  private @Nullable String properties;
+  private @Nullable String maxDepth;
+  private @Nullable String maxChildCount;
+  private @Nullable String averageChildCount;
+  private @Nullable String classesWithOneChild;
+  private @Nullable String classesWithMoreThan25Children;
+  private @Nullable String classesWithNoDefinition;
 
   public BpOntologyMetrics() {
   }
@@ -34,7 +36,7 @@ public class BpOntologyMetrics {
     this.classesWithNoDefinition = classesWithNoDefinition;
   }
 
-  public String getId() {
+  public @Nullable String getId() {
     return id;
   }
 
@@ -42,7 +44,7 @@ public class BpOntologyMetrics {
     this.id = id;
   }
 
-  public String getCreated() {
+  public @Nullable String getCreated() {
     return created;
   }
 
@@ -50,7 +52,7 @@ public class BpOntologyMetrics {
     this.created = created;
   }
 
-  public String getClasses() {
+  public @Nullable String getClasses() {
     return classes;
   }
 
@@ -58,7 +60,7 @@ public class BpOntologyMetrics {
     this.classes = classes;
   }
 
-  public String getIndividuals() {
+  public @Nullable String getIndividuals() {
     return individuals;
   }
 
@@ -66,7 +68,7 @@ public class BpOntologyMetrics {
     this.individuals = individuals;
   }
 
-  public String getProperties() {
+  public @Nullable String getProperties() {
     return properties;
   }
 
@@ -74,7 +76,7 @@ public class BpOntologyMetrics {
     this.properties = properties;
   }
 
-  public String getMaxDepth() {
+  public @Nullable String getMaxDepth() {
     return maxDepth;
   }
 
@@ -82,7 +84,7 @@ public class BpOntologyMetrics {
     this.maxDepth = maxDepth;
   }
 
-  public String getMaxChildCount() {
+  public @Nullable String getMaxChildCount() {
     return maxChildCount;
   }
 
@@ -90,7 +92,7 @@ public class BpOntologyMetrics {
     this.maxChildCount = maxChildCount;
   }
 
-  public String getAverageChildCount() {
+  public @Nullable String getAverageChildCount() {
     return averageChildCount;
   }
 
@@ -98,7 +100,7 @@ public class BpOntologyMetrics {
     this.averageChildCount = averageChildCount;
   }
 
-  public String getClassesWithOneChild() {
+  public @Nullable String getClassesWithOneChild() {
     return classesWithOneChild;
   }
 
@@ -106,7 +108,7 @@ public class BpOntologyMetrics {
     this.classesWithOneChild = classesWithOneChild;
   }
 
-  public String getClassesWithMoreThan25Children() {
+  public @Nullable String getClassesWithMoreThan25Children() {
     return classesWithMoreThan25Children;
   }
 
@@ -114,7 +116,7 @@ public class BpOntologyMetrics {
     this.classesWithMoreThan25Children = classesWithMoreThan25Children;
   }
 
-  public String getClassesWithNoDefinition() {
+  public @Nullable String getClassesWithNoDefinition() {
     return classesWithNoDefinition;
   }
 

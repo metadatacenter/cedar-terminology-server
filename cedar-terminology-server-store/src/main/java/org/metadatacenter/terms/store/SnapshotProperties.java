@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.*;
 import java.util.*;
+import org.jspecify.annotations.Nullable;
 
 /** Property tables owned by an ontology's SnapshotStore; never opens a separate database. */
 public final class SnapshotProperties {
@@ -238,7 +239,7 @@ public final class SnapshotProperties {
         parents);
   }
 
-  public Optional<Property> property(String iri, String kind) throws SQLException {
+  public Optional<Property> property(@Nullable String iri, String kind) throws SQLException {
     if (!available())
       throw new IllegalStateException("Properties were not extracted for this ontology version");
     try (PreparedStatement p =

@@ -7,6 +7,7 @@ import org.metadatacenter.terms.util.OffsetPaging;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Retrieval concatenates source populations; unlike search, it neither sorts nor deduplicates the union. */
 final class RetrievalSources {
@@ -32,7 +33,7 @@ final class RetrievalSources {
         || list(constraints.getValueSets()).stream().anyMatch(c -> pinned(c.getVersion()));
   }
 
-  static boolean pinned(String version) {
+  static boolean pinned(@Nullable String version) {
     return version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version);
   }
 
@@ -43,7 +44,7 @@ final class RetrievalSources {
     List<SearchResult> result = new ArrayList<>();
     for (var source : sources) {
       var first = source.page(1, size);
-      int count = first.getTotalCount();
+      int count = first.requireTotalCount();
       long localOffset = Math.max(0, start - total);
       if (result.size() < size && localOffset < count) {
         int remaining = Math.min(size - result.size(), count - (int) localOffset);
@@ -57,5 +58,5 @@ final class RetrievalSources {
     return new PagedResults<>(total, start + result.size() < total, result);
   }
 
-  private static <T> List<T> list(List<T> values) { return values == null ? List.of() : values; }
+  private static <T> List<T> list(@Nullable List<T> values) { return values == null ? List.of() : values; }
 }

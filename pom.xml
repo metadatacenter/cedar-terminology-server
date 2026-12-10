@@ -5,12 +5,12 @@
   <parent>
     <groupId>org.metadatacenter</groupId>
     <artifactId>cedar-parent</artifactId>
-    <version>3.0.3</version>
+    <version>3.0.4</version>
   </parent>
 
   <groupId>org.metadatacenter</groupId>
   <artifactId>cedar-terminology-server</artifactId>
-  <version>3.0.3</version>
+  <version>3.0.4</version>
   <packaging>pom</packaging>
 
   <name>CEDAR Terminology Server</name>
@@ -22,6 +22,14 @@
     <url>https://github.com/metadatacenter/cedar-terminology-server</url>
     <tag>HEAD</tag>
   </scm>
+
+  <properties>
+    <!-- The opt-in -Pnullaway profile checks every package of the server, with JSpecify @Nullable
+         marking every value that may be absent. The packages of the artifact library and the
+         microservice libraries are listed too. They are annotated the same way, so the server can rely
+         on what their declarations say. -->
+    <nullaway.annotated.packages>org.metadatacenter.terms,org.metadatacenter.cedar.terminology,org.metadatacenter.cedar.cache,org.metadatacenter.artifacts,${nullaway.microservice.libraries.packages}</nullaway.annotated.packages>
+  </properties>
 
   <modules>
     <module>cedar-terminology-server-core</module>

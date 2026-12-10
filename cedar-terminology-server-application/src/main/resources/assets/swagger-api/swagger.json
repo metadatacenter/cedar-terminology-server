@@ -3,7 +3,7 @@
   "info" : {
     "description" : "CEDAR Terminology Server API",
     "title" : "CEDAR Terminology Server API",
-    "version" : "3.0.3"
+    "version" : "3.0.4"
   },
   "paths" : {
     "/" : {

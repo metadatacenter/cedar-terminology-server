@@ -5,28 +5,29 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 @JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "labels", "definitions", "ontology", "hasChildren"})
 public class OntologyProperty {
-  private String id;
+  private @Nullable String id;
   @JsonProperty("@id")
-  private String ldId;
+  private @Nullable String ldId;
   @JsonProperty("@type")
-  private String ldType;
-  private String type;
-  private String prefLabel;
-  private List<String> labels;
-  private List<String> definitions;
+  private @Nullable String ldType;
+  private @Nullable String type;
+  private @Nullable String prefLabel;
+  private @Nullable List<String> labels;
+  private @Nullable List<String> definitions;
   @Schema(nullable = true)
-  private String ontology;
+  private @Nullable String ontology;
   @Schema(nullable = true)
-  private Boolean hasChildren;
+  private @Nullable Boolean hasChildren;
 
   // The default constructor is used by Jackson for deserialization
   public OntologyProperty() {}
 
-  public OntologyProperty(String id, String ldId, String ldType, String type, String prefLabel, List<String> labels,
-                          List<String> definitions, String ontology, Boolean hasChildren) {
+  public OntologyProperty(@Nullable String id, @Nullable String ldId, @Nullable String ldType, @Nullable String type, @Nullable String prefLabel, List<String> labels,
+                          List<String> definitions, @Nullable String ontology, Boolean hasChildren) {
     this.id = id;
     this.ldId = ldId;
     this.ldType = ldType;
@@ -38,7 +39,7 @@ public class OntologyProperty {
     this.hasChildren = hasChildren;
   }
 
-  public String getId() {
+  public @Nullable String getId() {
     return id;
   }
 
@@ -46,7 +47,7 @@ public class OntologyProperty {
     this.id = id;
   }
 
-  public String getLdId() {
+  public @Nullable String getLdId() {
     return ldId;
   }
 
@@ -54,7 +55,7 @@ public class OntologyProperty {
     this.ldId = ldId;
   }
 
-  public String getLdType() {
+  public @Nullable String getLdType() {
     return ldType;
   }
 
@@ -62,7 +63,7 @@ public class OntologyProperty {
     this.ldType = ldType;
   }
 
-  public String getType() {
+  public @Nullable String getType() {
     return type;
   }
 
@@ -70,7 +71,7 @@ public class OntologyProperty {
     this.type = type;
   }
 
-  public String getPrefLabel() {
+  public @Nullable String getPrefLabel() {
     return prefLabel;
   }
 
@@ -78,7 +79,7 @@ public class OntologyProperty {
     this.prefLabel = prefLabel;
   }
 
-  public List<String> getLabels() {
+  public @Nullable List<String> getLabels() {
     return labels;
   }
 
@@ -86,7 +87,7 @@ public class OntologyProperty {
     this.labels = labels;
   }
 
-  public List<String> getDefinitions() {
+  public @Nullable List<String> getDefinitions() {
     return definitions;
   }
 
@@ -94,7 +95,7 @@ public class OntologyProperty {
     this.definitions = definitions;
   }
 
-  public String getOntology() {
+  public @Nullable String getOntology() {
     return ontology;
   }
 
@@ -102,7 +103,7 @@ public class OntologyProperty {
     this.ontology = ontology;
   }
 
-  public Boolean getHasChildren() {
+  public @Nullable Boolean getHasChildren() {
     return hasChildren;
   }
 

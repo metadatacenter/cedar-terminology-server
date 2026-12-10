@@ -10,6 +10,7 @@ import java.util.*;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.store.*;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Properties resolve through the same catalog, version identifiers and snapshot provider as
@@ -70,7 +71,7 @@ public final class VersionedPropertyService {
       long totalCount,
       long currentOffset,
       boolean countCapped,
-      Map<String, String> paging) {
+      @Nullable Map<String, String> paging) {
 
     public Hierarchy paged(String requestUrl) {
       return new Hierarchy(selected, ancestors, children, request, totalCount, currentOffset,
@@ -82,7 +83,7 @@ public final class VersionedPropertyService {
   public record Roots(
       String sourceAcronym, String versionId, List<SnapshotProperties.Summary> items,
       PagedListResponse.PageRequest request, long totalCount, long currentOffset, boolean countCapped,
-      Map<String, String> paging) {
+      @Nullable Map<String, String> paging) {
 
     public Roots paged(String requestUrl) {
       return new Roots(sourceAcronym, versionId, items, request, totalCount, currentOffset,
@@ -97,7 +98,7 @@ public final class VersionedPropertyService {
   public static final int MAX_CHILD_LIMIT = SnapshotProperties.MAX_PAGE_SIZE;
   public static final int DEFAULT_CHILD_LIMIT = PageLimits.DEFAULT_LIMIT;
 
-  private static Map<String, String> links(String requestUrl, long totalCount,
+  private static @Nullable Map<String, String> links(String requestUrl, long totalCount,
                                            PagedListResponse.PageRequest request) {
     if (requestUrl == null) {
       return null;
@@ -114,7 +115,7 @@ public final class VersionedPropertyService {
   }
 
   public record Version(
-      String id, String declaredVersion, String effectiveDate, boolean propertiesAvailable) {}
+      String id, @Nullable String declaredVersion, @Nullable String effectiveDate, boolean propertiesAvailable) {}
 
   public static class NotHeld extends RuntimeException {
     public NotHeld(String message) {
@@ -125,14 +126,14 @@ public final class VersionedPropertyService {
   private record Resolved(String acronym, String version, SnapshotProperties properties) {}
 
   private final CatalogSnapshotProvider provider;
-  private final SearchIndexStore index;
+  private final @Nullable SearchIndexStore index;
 
-  public VersionedPropertyService(CatalogSnapshotProvider provider, SearchIndexStore index) {
+  public VersionedPropertyService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index) {
     this.provider = provider;
     this.index = index;
   }
 
-  private Resolved resolve(String acronym, String requested) throws SQLException {
+  private Resolved resolve(@Nullable String acronym, @Nullable String requested) throws SQLException {
     if (acronym == null || acronym.isBlank())
       throw new IllegalArgumentException("source_acronym is required");
     var info =
@@ -216,7 +217,7 @@ public final class VersionedPropertyService {
           new Version(
               s.versionId(),
               s.declaredVersion(),
-              s.releasedAt(),
+              s.effectiveDate(),
               snapshot.isPresent() && snapshot.get().properties().available()));
     }
     return out;

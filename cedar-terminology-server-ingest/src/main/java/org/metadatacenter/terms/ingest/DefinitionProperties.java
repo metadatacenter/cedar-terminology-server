@@ -3,6 +3,7 @@ package org.metadatacenter.terms.ingest;
 import org.semanticweb.owlapi.model.IRI;
 
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The properties under which a source states what a concept means.
@@ -48,7 +49,7 @@ final class DefinitionProperties {
   }
 
   /** The CURIE for a captured definition property, or {@code null} if this property is not one. */
-  static String curieFor(IRI property) {
+  static @Nullable String curieFor(IRI property) {
     return CURIES.get(property);
   }
 }

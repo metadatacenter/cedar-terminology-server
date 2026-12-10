@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.BP_TYPE_VALUE;
+import org.jspecify.annotations.Nullable;
 
 /**
  * An {@link ITerminologyService} that dispatches each call to either a local, version-aware
@@ -48,8 +49,14 @@ public class RoutingTerminologyService implements ITerminologyService {
     T apply(ITerminologyService service) throws IOException;
   }
 
+  /** A call whose answer may be null, such as a lookup of a term the backend does not hold. */
+  @FunctionalInterface
+  private interface NullableCall<T> {
+    @Nullable T apply(ITerminologyService service) throws IOException;
+  }
+
   private final ITerminologyService remote;
-  private final ITerminologyService local;
+  private final @Nullable ITerminologyService local;
   private final LocalAvailability availability;
   private final LocalAvailability browseAvailability;
   private final boolean localOnly;
@@ -69,7 +76,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     this(remote, null, ontology -> false, ontology -> false, false);
   }
 
-  public RoutingTerminologyService(ITerminologyService remote, ITerminologyService local,
+  public RoutingTerminologyService(ITerminologyService remote, @Nullable ITerminologyService local,
                                    LocalAvailability availability) {
     this(remote, local, availability, availability, false);
   }
@@ -93,7 +100,7 @@ public class RoutingTerminologyService implements ITerminologyService {
    * back to the remote backend: a local {@link UnsupportedOperationException} propagates instead of
    * being masked by a remote result. This is the strict mode the equivalence harness runs under.
    */
-  public RoutingTerminologyService(ITerminologyService remote, ITerminologyService local,
+  public RoutingTerminologyService(ITerminologyService remote, @Nullable ITerminologyService local,
                                    LocalAvailability availability, LocalAvailability browseAvailability,
                                    boolean localOnly) {
     this.remote = remote;
@@ -109,8 +116,24 @@ public class RoutingTerminologyService implements ITerminologyService {
    * does not implement the operation. In {@code localOnly} mode a locally-served ontology does not
    * fall back — an unimplemented operation propagates.
    */
-  private <T> T dispatch(String ontology, Call<T> call) throws IOException {
+  private <T> T dispatch(@Nullable String ontology, Call<T> call) throws IOException {
     return dispatchWith(availability, ontology, call);
+  }
+
+  /** Like {@link #dispatch}, for a call whose answer may be null. */
+  private <T> @Nullable T dispatchOrNull(@Nullable String ontology, NullableCall<T> call) throws IOException {
+    ITerminologyService local = this.local;
+    if (local != null && ontology != null && availability.isLocal(ontology)) {
+      if (localOnly) {
+        return call.apply(local);
+      }
+      try {
+        return call.apply(local);
+      } catch (UnsupportedOperationException notImplementedLocally) {
+        // Fall through to remote: local coverage is partial by design.
+      }
+    }
+    return call.apply(remote);
   }
 
   /** Like {@link #dispatch}, but gated on {@link #browseAvailability} — for the tree-browse entry
@@ -119,7 +142,8 @@ public class RoutingTerminologyService implements ITerminologyService {
     return dispatchWith(browseAvailability, ontology, call);
   }
 
-  private <T> T dispatchWith(LocalAvailability avail, String ontology, Call<T> call) throws IOException {
+  private <T> T dispatchWith(LocalAvailability avail, @Nullable String ontology, Call<T> call) throws IOException {
+    ITerminologyService local = this.local;
     if (local != null && ontology != null && avail.isLocal(ontology)) {
       if (localOnly) {
         return call.apply(local);
@@ -141,7 +165,7 @@ public class RoutingTerminologyService implements ITerminologyService {
 
   @Override
   public PagedResults<SearchResult> search(String q, List<String> scope, List<String> sources, boolean suggest,
-                                           String source, String subtreeRootId, int maxDepth, int page, int pageSize,
+                                           @Nullable String source, @Nullable String subtreeRootId, int maxDepth, int page, int pageSize,
                                            boolean displayContext, boolean displayLinks, String apiKey,
                                            ValueSetIds valueSetIds) throws IOException {
     String localOntology = singleLocalSearchOntology(sources, source, subtreeRootId);
@@ -177,7 +201,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     return answer;
   }
 
-  private static boolean classesAndValues(List<String> scope) {
+  private static @Nullable boolean classesAndValues(List<String> scope) {
     return scope != null && scope.size() == 2
         && scope.stream().anyMatch("classes"::equalsIgnoreCase)
         && scope.stream().anyMatch("values"::equalsIgnoreCase);
@@ -188,7 +212,7 @@ public class RoutingTerminologyService implements ITerminologyService {
    * for local routing. A branch search names its ontology in {@code source}; an ontology-scoped
    * search names exactly one acronym in {@code sources}.
    */
-  private String singleLocalSearchOntology(List<String> sources, String source, String subtreeRootId) {
+  private @Nullable String singleLocalSearchOntology(List<String> sources, @Nullable String source, @Nullable String subtreeRootId) {
     if (subtreeRootId != null && !subtreeRootId.isEmpty()) {
       return source != null && availability.isLocal(source) ? source : null;
     }
@@ -209,13 +233,14 @@ public class RoutingTerminologyService implements ITerminologyService {
 
   @Override
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints, int page,
-                                                     int pageSize, String apiKey, String lang) throws IOException {
+                                                     int pageSize, String apiKey, @Nullable String lang) throws IOException {
+    ITerminologyService local = this.local;
     if (local != null && integratedSearchServedLocally(valueConstraints)) {
       if (localOnly) {
-        return localIntegratedSearch(q, valueConstraints, page, pageSize, apiKey, lang);
+        return localIntegratedSearch(local, q, valueConstraints, page, pageSize, apiKey, lang);
       }
       try {
-        return localIntegratedSearch(q, valueConstraints, page, pageSize, apiKey, lang);
+        return localIntegratedSearch(local, q, valueConstraints, page, pageSize, apiKey, lang);
       } catch (UnsupportedOperationException notImplementedLocally) {
         // The local backend cannot serve this search *shape* (e.g. multi-source or mixed constraints).
         // Routing to the remote adapter is fine for an unpinned request, but never for a pinned one:
@@ -277,7 +302,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     return false;
   }
 
-  private static boolean isNonBioPortalSource(String sourceSystem) {
+  private static boolean isNonBioPortalSource(@Nullable String sourceSystem) {
     return sourceSystem != null && !sourceSystem.isBlank() && !"bioportal".equalsIgnoreCase(sourceSystem);
   }
 
@@ -315,7 +340,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     return false;
   }
 
-  private static boolean isVersionPin(String version) {
+  private static boolean isVersionPin(@Nullable String version) {
     return version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version);
   }
 
@@ -328,8 +353,8 @@ public class RoutingTerminologyService implements ITerminologyService {
    * the whole of it, and the page is cut from what is left. A field without actions is paged by the
    * local store directly, as before.
    */
-  private PagedResults<SearchResult> localIntegratedSearch(Optional<String> q, ValueConstraints valueConstraints,
-                                                           int page, int pageSize, String apiKey, String lang)
+  private PagedResults<SearchResult> localIntegratedSearch(ITerminologyService local, Optional<String> q, ValueConstraints valueConstraints,
+                                                           int page, int pageSize, String apiKey, @Nullable String lang)
       throws IOException {
     if (!ResultActions.present(valueConstraints)) {
       return local.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang);
@@ -337,7 +362,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(List.of(
         (p, size) -> local.integratedSearch(q, valueConstraints, p, size, apiKey, lang)));
     List<SearchResult> arranged =
-        ResultActions.apply(window.results(), valueConstraints, action -> localTerm(action, valueConstraints, apiKey, lang));
+        ResultActions.apply(window.results(), valueConstraints, action -> localTerm(local, action, valueConstraints, apiKey, lang));
     PagedResults<SearchResult> results = Util.generatePaginatedResults(arranged, page, pageSize, Optional.empty());
     if (window.truncated()) {
       results.setCountCapped(true);
@@ -349,13 +374,17 @@ public class RoutingTerminologyService implements ITerminologyService {
    * A moved term that is not among the local results, looked up in the local store, or null when the
    * store does not hold it. A value lives in its collection's snapshot, so it is looked up there.
    */
-  private SearchResult localTerm(Action action, ValueConstraints constraints, String apiKey, String lang) throws IOException {
+  private @Nullable SearchResult localTerm(ITerminologyService local, Action action, ValueConstraints constraints, String apiKey,
+                                          @Nullable String lang) throws IOException {
     String source = action.getSource();
     if (source == null || action.getTermUri() == null) {
       return null;
     }
     String acronym = BP_TYPE_VALUE.equals(action.getType())
         ? vsCollectionAcronym(source) : Util.getShortIdentifier(source);
+    if (acronym == null) {
+      return null;
+    }
     try {
       String version = actionVersion(acronym, constraints);
       OntologyClass found = isVersionPin(version)
@@ -368,7 +397,7 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   /** A fallback move inherits its source's constraint release, as exact membership does. */
-  private static String actionVersion(String acronym, ValueConstraints constraints) {
+  private static @Nullable String actionVersion(@Nullable String acronym, ValueConstraints constraints) {
     List<String> versions = new ArrayList<>();
     for (var part : RetrievalSources.parts(constraints)) {
       if (part.getOntologies() != null) for (var c : part.getOntologies())
@@ -433,7 +462,7 @@ public class RoutingTerminologyService implements ITerminologyService {
 
   /** The snapshot acronym for a value-set collection: the bare acronym, or the last path segment
    *  when it is given as the full registry URL (e.g. .../ontologies/CEDARVS -> CEDARVS). */
-  private static String vsCollectionAcronym(String vsCollection) {
+  private static @Nullable String vsCollectionAcronym(String vsCollection) {
     if (vsCollection == null) {
       return null;
     }
@@ -510,29 +539,29 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   @Override
-  public VersionTriple resolveCurrentVersion(String ontology) throws IOException {
+  public @Nullable VersionTriple resolveCurrentVersion(String ontology) throws IOException {
     // A local-store concept: a locally-served ontology resolves its current triple; everything else
     // returns null (the remote backend has no content-hash triple), signalling "cannot freeze here".
-    return dispatch(ontology, s -> s.resolveCurrentVersion(ontology));
+    return dispatchOrNull(ontology, s -> s.resolveCurrentVersion(ontology));
   }
 
   @Override
-  public VersionTriple resolveCurrentVersionForClass(String classIri) throws IOException {
+  public @Nullable VersionTriple resolveCurrentVersionForClass(String classIri) throws IOException {
     // Only the local store can map a class IRI's namespace to an ontology and resolve its triple; the
     // remote backend has none. The ontology is derived inside, so this cannot go through dispatch(ontology).
     return local != null ? local.resolveCurrentVersionForClass(classIri) : null;
   }
 
   @Override
-  public VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) throws IOException {
+  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) throws IOException {
     // Only the local store has content-hash snapshots of value-set collections; BioPortal has none.
     // The collection is not one of the routed ontologies, so this bypasses dispatch(ontology).
     return local != null ? local.resolveCurrentVersionForValueSetCollection(vsCollection) : null;
   }
 
   @Override
-  public VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) throws IOException {
-    return dispatch(ontology, s -> s.diffVersions(ontology, fromVersion, toVersion));
+  public @Nullable VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) throws IOException {
+    return dispatchOrNull(ontology, s -> s.diffVersions(ontology, fromVersion, toVersion));
   }
 
   @Override
@@ -551,13 +580,13 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   @Override
-  public OntologyClass findRegularClass(String id, String ontology, String apiKey) throws IOException {
-    return dispatch(ontology, s -> s.findRegularClass(id, ontology, apiKey));
+  public @Nullable OntologyClass findRegularClass(String id, String ontology, String apiKey) throws IOException {
+    return dispatchOrNull(ontology, s -> s.findRegularClass(id, ontology, apiKey));
   }
 
   @Override
-  public OntologyClass findClass(String id, String ontology, String apiKey, String lang) throws IOException {
-    return dispatch(ontology, s -> s.findClass(id, ontology, apiKey, lang));
+  public @Nullable OntologyClass findClass(String id, String ontology, String apiKey, @Nullable String lang) throws IOException {
+    return dispatchOrNull(ontology, s -> s.findClass(id, ontology, apiKey, lang));
   }
 
   @Override
@@ -701,7 +730,7 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   @Override
-  public PagedResults<OntologyClass> findAllProvisionalClasses(String ontology, int page, int pageSize, String apiKey)
+  public PagedResults<OntologyClass> findAllProvisionalClasses(@Nullable String ontology, int page, int pageSize, String apiKey)
       throws IOException {
     return remote.findAllProvisionalClasses(ontology, page, pageSize, apiKey);
   }

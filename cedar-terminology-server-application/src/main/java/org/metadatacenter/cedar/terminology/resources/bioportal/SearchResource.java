@@ -135,7 +135,7 @@ public class SearchResource extends AbstractTerminologyServerResource {
       // collection, and a search whose results are all ontology classes never has to ask.
       List<String> sourceNames = sourcesList;
       PagedResults results = enveloped(OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.search(q, scopeList, sourceNames, suggest, source, subtreeRootId,
+          terminologyService().search(q, scopeList, sourceNames, suggest, source, subtreeRootId,
           maxDepth, p, s, false, true, apiKey, Cache::getValueSetIds)), paging);
       JsonNode output = JsonMapper.STRICT_MAPPER.valueToTree(results);
       return Response.ok().entity(output).build();
@@ -192,7 +192,7 @@ public class SearchResource extends AbstractTerminologyServerResource {
       }
       List<String> sourceNames = sourcesList;
       PagedResults results = enveloped(OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.propertySearch(q, sourceNames, exactMatch, requireDefinitions,
+          terminologyService().propertySearch(q, sourceNames, exactMatch, requireDefinitions,
           p, s, false, true, apiKey)), paging);
       JsonNode output = JsonMapper.STRICT_MAPPER.valueToTree(results);
       return Response.ok().entity(output).build();

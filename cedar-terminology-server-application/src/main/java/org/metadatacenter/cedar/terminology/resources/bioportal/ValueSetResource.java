@@ -74,7 +74,7 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      ValueSet vs = terminologyService.findValueSet(id, vsCollection, apiKey);
+      ValueSet vs = terminologyService().findValueSet(id, vsCollection, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(vs)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -108,7 +108,7 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
     try {
       PagedResults<ValueSet> valueSets =
           enveloped(OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService.findValueSetsByVsCollection(vsCollection, p, s, apiKey)), paging);
+          terminologyService().findValueSetsByVsCollection(vsCollection, p, s, apiKey)), paging);
       // This line ensures that @class type annotations are included for each element in the collection
       //ObjectWriter writer = JsonMapper.STRICT_MAPPER.writerFor(new TypeReference<PagedResults<ValueSet>>() {});
       //return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(writer.writeValueAsString(valueSets))).build();
@@ -140,7 +140,7 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      ValueSet vs = terminologyService.findValueSetByValue(id, vsCollection, apiKey);
+      ValueSet vs = terminologyService().findValueSetByValue(id, vsCollection, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(vs)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
@@ -170,7 +170,7 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      TreeNode tree = terminologyService.getValueSetTree(id, vsCollection, apiKey);
+      TreeNode tree = terminologyService().getValueSetTree(id, vsCollection, apiKey);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(tree)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);

@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Builds the cross-snapshot search index: the one file a corpus-wide query reads instead of opening
@@ -42,7 +43,7 @@ import java.util.Set;
 public class SearchIndexJob {
 
   /** What one ontology contributed, or why it did not. */
-  public record Outcome(String acronym, String versionId, int terms, long names, String skipped) {
+  public record Outcome(String acronym, @Nullable String versionId, int terms, long names, @Nullable String skipped) {
     public boolean indexed() {
       return skipped == null;
     }
@@ -164,7 +165,7 @@ public class SearchIndexJob {
     }
   }
 
-  private static String prefLabelOf(List<SearchIndexStore.IndexedTerm> terms, String iri) {
+  private static @Nullable String prefLabelOf(List<SearchIndexStore.IndexedTerm> terms, String iri) {
     // Linear only in the pathological case; terms arrive ordered by IRI and the caller looks up the
     // concept it just read. A map would double the peak memory of a giant for a duplicate check.
     for (int i = terms.size() - 1; i >= 0 && i > terms.size() - 64; i--) {
@@ -175,7 +176,7 @@ public class SearchIndexJob {
     return null;
   }
 
-  private Path resolve(String filePath) {
+  private Path resolve(@Nullable String filePath) {
     Path path = Paths.get(filePath);
     return path.isAbsolute() ? path : catalog.baseDir().orElse(Paths.get(System.getProperty("user.dir"))).resolve(path);
   }

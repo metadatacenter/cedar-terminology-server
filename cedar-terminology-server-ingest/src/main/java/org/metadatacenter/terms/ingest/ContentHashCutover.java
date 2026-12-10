@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Cuts snapshot identity over from the raw-file hash to the normalized content hash
@@ -28,8 +29,8 @@ import java.util.Map;
  */
 public final class ContentHashCutover {
 
-  private record Snap(String acronym, String oldVid, String released, boolean isLatest,
-                      String filePath, String content) {}
+  private record Snap(String acronym, String oldVid, @Nullable String released, boolean isLatest,
+                      @Nullable String filePath, String content) {}
 
   public static void main(String[] args) throws Exception {
     if (args.length < 1) {
@@ -47,7 +48,7 @@ public final class ContentHashCutover {
         String latestVid = catalog.resolveLatest(o.acronym())
             .map(CatalogStore.SnapshotInfo::versionId).orElse(null);
         for (CatalogStore.SnapshotInfo s : catalog.listSnapshots(o.acronym())) {
-          try (SnapshotStore store = SnapshotStore.openFile(s.filePath())) {
+          try (SnapshotStore store = SnapshotStore.openFile(s.requireFilePath())) {
             all.add(new Snap(s.acronym(), s.versionId(), s.releasedAt(),
                 s.versionId().equals(latestVid), s.filePath(), store.normalizedContentHash(true)));
           } catch (Exception e) {
@@ -115,7 +116,7 @@ public final class ContentHashCutover {
     }
   }
 
-  private static String nullSafe(String s) {
+  private static String nullSafe(@Nullable String s) {
     return s == null ? "" : s;
   }
 

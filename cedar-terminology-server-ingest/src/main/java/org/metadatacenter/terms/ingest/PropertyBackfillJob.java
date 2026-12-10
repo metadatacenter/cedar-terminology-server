@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.*;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Offline enrichment of the same ontology snapshot model. Existing pinned files are never modified.
@@ -28,7 +29,7 @@ public final class PropertyBackfillJob {
     return HexFormat.of().formatHex(md.digest());
   }
 
-  static Path raw(Path directory, String hash) throws Exception {
+  static @Nullable Path raw(Path directory, String hash) throws Exception {
     if (hash == null || !Files.isDirectory(directory)) return null;
     try (var files = Files.list(directory)) {
       for (Path p :
@@ -136,7 +137,7 @@ public final class PropertyBackfillJob {
               skipped++;
               continue;
             }
-            Path file = catalogPath.getParent().resolve(snapshot.filePath());
+            Path file = IngestFiles.directoryOf(catalogPath).resolve(snapshot.filePath());
             if (!Files.isRegularFile(file))
               throw new IllegalArgumentException("Snapshot file missing: " + file);
             try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
@@ -147,7 +148,7 @@ public final class PropertyBackfillJob {
             }
             Path raw =
                 raw(
-                    catalogPath.getParent().resolve("snapshots").resolve(acronym).resolve("raw"),
+                    IngestFiles.directoryOf(catalogPath).resolve("snapshots").resolve(acronym).resolve("raw"),
                     snapshot.fileHash());
             if (raw == null) {
               missing++;
