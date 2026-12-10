@@ -22,9 +22,11 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>This previously warmed and periodically refreshed an in-memory cache of every BioPortal
  * ontology and value set: on startup (or on first access) the server crawled ~1300 ontologies
- * ({@code loaded (n/1317)…}), which was slow and meant it could not start offline. Caching has been
- * removed — each accessor fetches on demand. The accessors still declare {@link ExecutionException}
- * so the existing call sites, which catch it, compile unchanged.
+ * ({@code loaded (n/1317)…}), which was slow and meant it could not start offline. That startup and
+ * periodic full-catalogue cache has been removed — ontology and value-set accessors fetch on
+ * demand, while {@link #isFlat} and {@link #getValueSetIds} hold clean answers for an hour. The
+ * accessors still declare {@link ExecutionException} so the existing call sites, which catch it,
+ * compile unchanged.
  */
 public class Cache {
 
@@ -34,7 +36,7 @@ public class Cache {
    * tiny fraction (single digits) — the value-set collections only, with names collapsed to the bare
    * acronym. Serving that silently makes the picker show "DOID (DOID)" instead of "Human Disease
    * Ontology (DOID)". The floor is well below a full load and well above any such degraded partial, so
-   * a short list becomes a loud failure here and an unhealthy signal in the health check, rather than
+   * a short list becomes a loud failure here rather than
    * plausible-looking wrong data. A genuinely small local-only deployment is exempt: {@link
    * #getOntologies()} skips this floor when the backend {@link ITerminologyService#isLocalOnly() is
    * local-only}, because then a short list is the authoritative catalogue, not a degraded fetch.

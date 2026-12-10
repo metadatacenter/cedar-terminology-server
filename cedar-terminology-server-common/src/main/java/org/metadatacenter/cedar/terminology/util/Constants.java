@@ -4,8 +4,6 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Constants of general utility.
- *
- * All member of this class are immutable.
  */
 public class Constants
 {
@@ -15,7 +13,6 @@ public class Constants
 
   /** BioPortal API endpoints */
   public static @Nullable String BP_API_BASE;
-  //public static String BP_API_BASE_STAGING = "http://stagedata.bioontology.org/";
   public static final String BP_SEARCH = "search";
   public static final String BP_PROPERTY_SEARCH = "property_search";
   public static final String BP_ONTOLOGIES = "ontologies/";
@@ -30,11 +27,12 @@ public class Constants
   public static final String BP_SEARCH_SCOPE_VALUE_SETS = "value_sets";
   public static final String BP_SEARCH_SCOPE_VALUES = "values";
 
-  /** CEDAR pagination parameters **/
+  /** Legacy pagination parameters (withdrawn in favor of limit/offset) */
   public static final String BP_PAGE_PARAM = "page";
   public static final String BP_PAGE_SIZE_PARAM = "pageSize";
 
-  /** CEDAR Integrated Search - Request **/
+  /** CEDAR Integrated Search - Request */
+  // Legacy wrapper field; current integrated-search request bodies are flat.
   public static final String BP_INTEGRATED_SEARCH_PARAMS_FIELD = "parameterObject";
   public static final String BP_INTEGRATED_SEARCH_PARAM_VALUE_CONSTRAINTS = "valueConstraints";
   public static final String BP_INTEGRATED_SEARCH_PARAM_INPUT_TEXT = "inputText";
@@ -87,9 +85,7 @@ public class Constants
   // PRIVATE //
 
   /**
-   The caller references the constants using Constants.EMPTY_STRING,
-   and so on. Thus, the caller should be prevented from constructing objects of
-   this class, by declaring this private constructor.
+   * Utility class holding static constants; prevent instantiation.
    */
   private Constants()
   {

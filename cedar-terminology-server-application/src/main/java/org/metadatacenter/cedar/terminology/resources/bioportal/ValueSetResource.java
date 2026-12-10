@@ -109,9 +109,6 @@ public class ValueSetResource extends AbstractTerminologyServerResource {
       PagedResults<ValueSet> valueSets =
           enveloped(OffsetPaging.fetch(paging, (p, s) ->
           terminologyService().findValueSetsByVsCollection(vsCollection, p, s, apiKey)), paging);
-      // This line ensures that @class type annotations are included for each element in the collection
-      //ObjectWriter writer = JsonMapper.STRICT_MAPPER.writerFor(new TypeReference<PagedResults<ValueSet>>() {});
-      //return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(writer.writeValueAsString(valueSets))).build();
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(valueSets)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);

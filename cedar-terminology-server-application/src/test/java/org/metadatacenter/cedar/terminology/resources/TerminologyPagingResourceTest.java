@@ -44,7 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * paging has something to walk and an offset something to land inside. Each route family is checked
  * for what a client relies on: that an offset lands where it says, that the links carry the filters,
  * that a limit defaults to 100 and is refused above 500, and that the withdrawn page-number paging is
- * refused, except for the {@code page} 1 that published clients send in a JSON body.
+ * refused across GET query parameters and JSON request bodies.
  */
 @Tag("integration")
 public class TerminologyPagingResourceTest {

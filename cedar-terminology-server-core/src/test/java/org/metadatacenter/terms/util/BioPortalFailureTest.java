@@ -5,11 +5,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The status the caller receives is the status BioPortal gave, unchanged.
- *
- * <p>What this records is the evidence, not a new status: the terminology server relays BioPortal's
- * code as its own, and every correction to that is a client-visible change. So the one thing worth
- * pinning is that adding the log left the relayed status exactly where it was.
+ * The {@link HTTPException} built by {@link BioPortalFailure#relay} carries BioPortal's raw status
+ * code unchanged, so callers and resource handlers can inspect and classify it accurately.
  */
 public class BioPortalFailureTest {
 
@@ -24,8 +21,7 @@ public class BioPortalFailureTest {
 
   @Test
   public void aSuccessStatusIsRelayedToo() {
-    // Two provisional-class calls throw unconditionally and reach here with the 204 that means the
-    // work went through. The status has to survive that path as well.
+    // Non-error statuses (such as 204) also pass through unchanged if relayed here.
     assertEquals(204, BioPortalFailure.relay(204, "https://data.bioontology.org/provisional_classes/x")
         .getStatusCode());
   }

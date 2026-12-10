@@ -36,8 +36,8 @@ import org.jspecify.annotations.Nullable;
  *
  * Conservative by design: it never merges, and when ownership is not unambiguous it declines rather
  * than guess. A major non-OBO ontology whose real IRI is import-leaked (NCIT on {@code Thesaurus.owl})
- * becomes acronym-only here; restoring its identity cleanly is the {@code owl:Ontology}-header-IRI
- * follow-up, not a heuristic size contest.
+ * becomes acronym-only here; restoring its identity cleanly is handled by the
+ * {@code owl:Ontology}-header-IRI fallback ({@link OntologyHeaderIri}), not a heuristic size contest.
  */
 public final class IriDeconfliction {
 
@@ -79,8 +79,8 @@ public final class IriDeconfliction {
 
   /**
    * Re-evaluates one shared iri and clears it from every sharer that does not own it. Returns the
-   * acronyms declined (empty for a true duplicate or a sole holder). Idempotent. Called both by the
-   * full pass and, at ingest, for the one iri a fresh ingest just claimed.
+   * acronyms declined (empty for a true duplicate or a sole holder). Idempotent. Called at ingest
+   * for the one iri a fresh ingest just claimed.
    */
   public static List<String> reconcile(CatalogStore catalog, String iri) throws SQLException {
     List<String> acronyms = catalog.acronymsForIri(iri);

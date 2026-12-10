@@ -127,10 +127,10 @@ public class LocalStoreResourceTest {
         // so that is LOCALTEST's raw namespace; the iri value itself is only provenance here.
         c.setOntologyIri(ONT, BASE, BASE);
 
-        // A value-set collection, versioned by the same content-hash mechanism. Deliberately NOT in
-        // the localOntologies allowlist below: value-set-collection version resolution gates on the
-        // catalog's kind marker, not the search/browse allowlist. It reuses the ONT snapshot file (the
-        // version-current endpoint reads only catalog columns for the triple).
+        // A value-set collection, versioned by the same content-hash mechanism. Value-set-collection
+        // version resolution gates on the catalog's kind marker, not the ontology serving allowlist.
+        // It reuses the ONT snapshot file (the version-current endpoint reads only catalog columns
+        // for the triple).
         c.upsertOntology(new CatalogStore.OntologyInfo(VS, "Local Value Sets", null, "SKOS"));
         c.addSnapshot(new CatalogStore.SnapshotInfo("vs1", VS, "2024-05-01", "2024-05-01",
             "2024-05-02T00:00:00Z", "SKOS", "subsumption", 3, 2, snapshot.toString(), "vs1", "open"));
@@ -324,8 +324,8 @@ public class LocalStoreResourceTest {
     VersionTriple triple = response.readEntity(VersionTriple.class);
     response.close();
 
-    // The collection's current snapshot triple — resolved even though LOCALVS is not in the ontology
-    // serving allowlist, because it is marked a value-set collection in the catalog.
+    // The collection's current snapshot triple, resolved via its value-set-collection kind marker
+    // in the catalog.
     Assertions.assertEquals("vs1", triple.id());
     Assertions.assertEquals("2024-05-01", triple.effectiveDate());
   }
@@ -388,9 +388,8 @@ public class LocalStoreResourceTest {
   public void integratedSearchResolvesAPinByAsOfDate() {
     // A date pin serves the newest snapshot released on or before it (as-of-date resolution). v1
     // released 2025-01-01, v2 2025-06-01: a 2025-03-01 pin lands on v1 (3 concepts), a later date on
-    // v2 (4). (A date before either would resolve to empty and fall back to the remote adapter, which
-    // points at an address that refuses connections here, so that boundary is left to the store-layer
-    // unit tests.)
+    // v2 (4). (A date before either resolves to empty and fails loud as an unavailable explicit pin;
+    // that boundary is covered by the store-layer unit tests.)
     Assertions.assertEquals(3, integratedSearchOntologyConceptCount(",\"version\":\"2025-03-01\""));
     Assertions.assertEquals(4, integratedSearchOntologyConceptCount(",\"version\":\"2025-09-01\""));
   }
@@ -638,8 +637,8 @@ public class LocalStoreResourceTest {
   }
 
   /**
-   * A property search defaults to 100, serves 500 and refuses 501, ignores a body's page 1 with its
-   * page size, refuses any other page, and answers without the page-number fields.
+   * A property search defaults to 100, serves 500 and refuses 501, refuses page-number fields
+   * (including page 1 with pageSize), and answers without the page-number fields.
    */
   @Test
   public void aPropertySearchPagesByLimitAndOffsetAlone() {

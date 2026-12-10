@@ -357,7 +357,7 @@ public class RoutingTerminologyServiceTest {
     assertEquals(REMOTE, strictRouter().findClass(iri("dog"), "OTHER", null).getPrefLabel());
   }
 
-  /* findAllOntologies — the ontology-list endpoint the picker and health check read */
+  /* findAllOntologies — the ontology-list endpoint the picker reads */
 
   private static final String BP = "https://data.bioontology.org/ontologies/";
 

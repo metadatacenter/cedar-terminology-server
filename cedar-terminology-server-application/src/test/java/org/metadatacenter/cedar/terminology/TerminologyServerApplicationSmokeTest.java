@@ -141,10 +141,10 @@ public class TerminologyServerApplicationSmokeTest {
   }
 
   /**
-   * The relation and integrated-retrieve routes answer, and answer with the authentication gate.
+   * The relation route answers, and answers with the authentication gate.
    *
-   * <p>A resource dropped from registration, or a path that stopped matching, is caught here. Both
-   * checks stop at the credential, so neither needs BioPortal.
+   * <p>A resource dropped from registration, or a path that stopped matching, is caught here. The
+   * check stops at the credential, so it needs no BioPortal.
    */
   @Test
   public void theRelationRouteIsReachableAndGuarded() throws Exception {
@@ -221,7 +221,7 @@ public class TerminologyServerApplicationSmokeTest {
    * CEDAR's public metadata viewer in 2019. Integrated retrieve has answered anonymous callers since it
    * was written, although the one CEDAR client that calls it sends a key. Exact term verification is
    * also public for the embeddable components. The other class routes and
-   * {@code property_search} all assert {@code LoggedIn}.
+   * {@code property-search} all assert {@code LoggedIn}.
    *
    * <p>{@code LocalStoreResourceTest} calls the local routes without a credential, and
    * {@code AnonymousBioPortalRoutesTest} sends each of the four BioPortal routes an anonymous request
@@ -263,7 +263,7 @@ public class TerminologyServerApplicationSmokeTest {
 
     List<RouteSurface.Endpoint> gated = registered.stream()
         .filter(endpoint -> !UNAUTHENTICATED_ROUTES.contains(endpoint.key()))
-        // property_search declares @NotEmpty on its query, and bean validation answers 400 before
+        // property-search declares @NotEmpty on its query, and bean validation answers 400 before
         // the method body reaches the gate. It is probed with a query below instead.
         .filter(endpoint -> !endpoint.key().equals("GET /bioportal/property-search"))
         .toList();

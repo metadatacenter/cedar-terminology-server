@@ -3,13 +3,10 @@ package org.metadatacenter.terms.domainObjects;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import io.swagger.v3.oas.annotations.media.Schema;
-//import com.wordnik.swagger.annotations.ApiModel;
-//import com.wordnik.swagger.annotations.ApiModelProperty;
 
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
-//@ApiModel
 @JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source"})
 public class SearchResult {
   private @Nullable String id;

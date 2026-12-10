@@ -6,12 +6,7 @@ import java.util.List;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Documentation-only model for the paginated results of the integrated-retrieve endpoint.
- *
- * <p>This thin bean exists purely to reproduce the {@code IntegratedRetrieveResults} schema that the
- * hand-authored spec exposed. The spec models the results as an array of paginated-result objects;
- * this class mirrors a single paginated-result entry, used together with
- * {@code responseContainer = "List"} on the operation.</p>
+ * Documentation-only model for one page of results from the integrated-retrieve endpoint.
  */
 @Schema(name = "IntegratedRetrieveResults", description = "One page of integrated-retrieve results.")
 public class IntegratedRetrieveResults {

@@ -306,9 +306,6 @@ public class ClassResource extends AbstractTerminologyServerResource {
     try {
       PagedResults<OntologyClass> classes = enveloped(OffsetPaging.fetch(paging, (p, s) ->
           terminologyService().findAllProvisionalClasses(null, p, s, apiKey)), paging);
-      // This line ensures that @class type annotations are included for each element in the list
-      //ObjectWriter writer = JsonMapper.STRICT_MAPPER.writerFor(new TypeReference<PagedResults<OntologyClass>>() {});
-      //return Response.ok().entity(JsonMapper.STRICT_MAPPER.readTree(writer.writeValueAsString(classes))).build();
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(classes)).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);

@@ -109,15 +109,6 @@ public class TerminologyService implements ITerminologyService {
 
   /**
    * CEDAR Integrated Search
-   *
-   * Features that are still not implemented with respect to the original search endpoint:
-   *
-   * 1. Synonym-based search. The original search endpoint returns the following two attributes:
-   *    - matchType: specifies if the query matched the prefLabel or one (or several) term synonym.
-   *    - matchedSynonyms: array that contains the synonyms matched by the query.
-   *  The work done on the original search endpoint to enable synonym-based search is described at
-   *  https://github.com/metadatacenter/cedar-project/issues/1160.
-   *
    */
   // lang is honored only on the local path; BioPortal returns labels in its own default language.
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints,
@@ -308,20 +299,10 @@ public class TerminologyService implements ITerminologyService {
     SourceType.VALUE_SETS };
 
   /**
-   * The following method can be used to retrieve unsorted results from all the sources correctly paginated.
+   * Retrieves unsorted results across all constrained sources, paginated across source boundaries.
    * <p>
    * Requested start/end indexes: the range of results requested.
    * Effective start/end indexes: the range covered by each source.
-   * Notes:
-   * - Determining totalCount, pageCount, and nextPage would require making one extra call per source type. In order
-   * to maximize performance, we set them to null.
-   *
-   * @param valueConstraints
-   * @param page
-   * @param pageSize
-   * @param apiKey
-   * @return
-   * @throws IOException
    */
   private PagedResults<SearchResult> integratedRetrieveMultipleSources(ValueConstraints valueConstraints,
                                                                                int page, int pageSize, String
@@ -375,7 +356,7 @@ public class TerminologyService implements ITerminologyService {
           int numberOfResultsForSourceSoFar = 0;
 
           while (!finishedWithSource) {
-            PagedResults<SearchResult> pageOfResultsForSource = null; // TODO Typesafe switch when available
+            PagedResults<SearchResult> pageOfResultsForSource = null;
             if (sourceType.equals(SourceType.CLASSES))
               pageOfResultsForSource = integratedRetrieveEnumeratedClasses(valueConstraints.getClasses(),
                 effectivePageForSource, pageSize);
@@ -433,7 +414,7 @@ public class TerminologyService implements ITerminologyService {
 
     if (q.isPresent()) { // Find classes by name
 
-      // Filter by query and Sort them by prefLabel
+      // Filter by query and sort by closest match
       searchResults = Util.filterByQuery(q.get(), searchResults);
       List<SearchResult> selectedResults = Util.sortByClosestMatch(q.get(), searchResults);
       results = Util.generatePaginatedResults(selectedResults, page, pageSize, Optional.empty());
@@ -458,18 +439,12 @@ public class TerminologyService implements ITerminologyService {
   }
 
   /**
-   * Retrieve all classes from a given list of ontologies. Note that this method does not accept a 'page' parameter
-   * because page will be always 1.
+   * Retrieve all classes from an ontology. Note that this method does not accept a 'page' parameter
+   * because page will always be 1.
    * <p>
    * We will sort the results by prefLabel before returning them so proper pagination cannot be used. Therefore, we
    * will always set page to 1, independently of the user's request. This limitation could be addressed if BioPortal
    * had an option to return results sorted by prefLabel.
-   *
-   * @param ontologyValueConstraint
-   * @param pageSize
-   * @param apiKey
-   * @return
-   * @throws IOException
    */
   private PagedResults<SearchResult> integratedSearchOntologiesEmptyQuery(OntologyValueConstraint ontologyValueConstraint,
                                                                           int pageSize, String apiKey) throws IOException {
@@ -562,16 +537,8 @@ public class TerminologyService implements ITerminologyService {
   }
 
   /**
-   * Retrieve all classes from a branch. Note that this method does not accept a 'page' parameter because page will
-   * always be 1.
-   *
-   * @param q
-   * @param branchValueConstraint
-   * @param page
-   * @param pageSize
-   * @param apiKey
-   * @return
-   * @throws IOException
+   * Search or retrieve classes from an ontology branch. When {@code q} is empty, results are sorted by
+   * prefLabel and {@code page} is forced to 1.
    */
   private PagedResults<SearchResult> integratedSearchBranches(Optional<String> q,
                                                               BranchValueConstraint branchValueConstraint,
@@ -581,14 +548,14 @@ public class TerminologyService implements ITerminologyService {
     String rootClassUri = branchValueConstraint.getUri();
     String ontologyAcronym = branchValueConstraint.getAcronym();
 
-    if (q.isPresent()) { // Find classes by name in a given list of ontology branches
+    if (q.isPresent()) { // Find classes by name in the ontology branch
 
       results = search(q.get(), List.of(BP_SEARCH_SCOPE_CLASSES),
           new ArrayList<>(), true, ontologyAcronym,
           rootClassUri, 0, page, pageSize,
           false, true, apiKey, ValueSetIds.NONE);
 
-    } else { // Retrieve all classes from a given list of ontology branches
+    } else { // Retrieve all classes from the ontology branch
 
       // We will sort the results by prefLabel so proper pagination cannot be used. We will always set page to 1.
       page = 1;
@@ -610,7 +577,7 @@ public class TerminologyService implements ITerminologyService {
     String vsId = valueSetValueConstraint.getUri();
     String vsCollection = valueSetValueConstraint.getVsCollection();
 
-    if (q.isPresent()) { // Find values by name in a given list of value sets
+    if (q.isPresent()) { // Find values by name in the value set
 
       results = searchValuesByValueSet(q.get(), vsId, vsCollection, page, pageSize, apiKey);
 
@@ -713,10 +680,10 @@ public class TerminologyService implements ITerminologyService {
         details.setNumberOfClasses(numClasses);
       } else {
         BpOntologyMetrics metrics = bpService.findOntologyMetrics(ontologyId, apiKey);
-        if (metrics.getId() != null && metrics.getClasses() != null) { // Metrics not available for that ontology
+        if (metrics.getId() != null && metrics.getClasses() != null) {
           details.setNumberOfClasses(Integer.parseInt(metrics.getClasses()));
         } else {
-          metricsAvailable = false;
+          metricsAvailable = false; // Metrics not available for that ontology
         }
       }
     } catch (HTTPException e) {
@@ -1021,12 +988,7 @@ public class TerminologyService implements ITerminologyService {
     // Check that vsCollection is a valid Value Set Collection
     if (Util.validVsCollection(vsCollection, false)) {
       PagedResults<Value> results = null;
-      // Find the value set and check if it is regular or provisional
-
-      // Old code. We commented it out to avoid making this extra call
-      // ValueSet vs = findValueSet(vsId, vsCollection, apiKey);
-      // boolean isProvisional = vs.isProvisional();
-
+      // Check whether the value set is regular or provisional from its identifier
       boolean isProvisional = Util.isProvisionalClass(vsId);
 
       if (!isProvisional) {

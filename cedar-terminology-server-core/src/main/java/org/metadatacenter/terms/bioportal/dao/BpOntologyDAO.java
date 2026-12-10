@@ -64,7 +64,7 @@ public class BpOntologyDAO {
             connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
 
     int statusCode = response.getCode();
-    // The ontology was successfully retrieved
+    // The latest submission was successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
       return TOLERANT_MAPPER.convertValue(bpResult, BpOntologySubmission.class);
@@ -104,7 +104,7 @@ public class BpOntologyDAO {
             connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
 
     int statusCode = response.getCode();
-    // The ontology was successfully retrieved
+    // The ontology metrics were successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
       return TOLERANT_MAPPER.convertValue(bpResult, BpOntologyMetrics.class);
@@ -122,7 +122,7 @@ public class BpOntologyDAO {
             connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
 
     int statusCode = response.getCode();
-    // The ontology was successfully retrieved
+    // The ontology categories were successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
       List<BpOntologyCategory> categories = new ArrayList<>();

@@ -46,7 +46,7 @@ public class BpPropertyDAO
             connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
 
     int statusCode = response.getCode();
-    // The class was successfully retrieved
+    // The property was successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
       return TOLERANT_MAPPER.convertValue(bpResult, BpProperty.class);
@@ -63,7 +63,7 @@ public class BpPropertyDAO
             connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
 
     int statusCode = response.getCode();
-    // The classes were successfully retrieved
+    // The properties were successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
       return TOLERANT_MAPPER.readValue(STRICT_MAPPER.treeAsTokens(bpResult),
@@ -118,7 +118,7 @@ public class BpPropertyDAO
             connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
 
     int statusCode = response.getCode();
-    // The class was successfully retrieved
+    // The descendants were successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
       return TOLERANT_MAPPER.readValue(STRICT_MAPPER.treeAsTokens(bpResult),

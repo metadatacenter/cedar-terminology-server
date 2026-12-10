@@ -243,9 +243,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new ValueResource(cedarConfig));
     environment.jersey().register(new PropertyResource(cedarConfig));
 
-    // Register logging filters
-
-    //environment.jersey().register(new LogRequestFilter());
+    // Register logging filter
     environment.jersey().register(new LogResponseFilter());
 
   }

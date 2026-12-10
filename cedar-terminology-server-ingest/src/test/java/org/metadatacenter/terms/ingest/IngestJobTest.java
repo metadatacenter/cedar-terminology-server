@@ -796,11 +796,6 @@ public class IngestJobTest {
   }
 
   /**
-   * An argument that looks like an option but is not one is refused. It used to be taken for an
-   * acronym, so a typo such as --valueset tried to ingest an ontology of that name and the
-   * operation the operator meant never ran.
-   */
-  /**
    * An OBO file's {@code import:} declarations are dropped before it is parsed, because OWLAPI fetches
    * each one and a single unreachable import fails the whole load. Every other line is kept, in order,
    * in a sibling file, and the download itself is left as it was.

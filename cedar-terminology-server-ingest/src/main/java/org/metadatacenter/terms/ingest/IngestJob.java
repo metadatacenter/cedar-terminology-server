@@ -28,9 +28,10 @@ import org.jspecify.annotations.Nullable;
  * Ingests ontology submissions into version-pinned SQLite snapshots and registers them in the
  * catalog.
  *
- * For each ontology it downloads a submission's raw file (kept as the archival source of truth),
- * hashes it to a reproducible {@code version_id}, extracts the hierarchy into a per-snapshot
- * SQLite file, and records the snapshot in the catalog with the {@code latest} tag pointed at it.
+ * For each ontology it downloads a submission's raw file (kept as the archival source of truth and
+ * hashed for {@code file_hash} provenance), extracts the hierarchy and properties into a
+ * per-snapshot SQLite file, derives a reproducible {@code version_id} from the normalized content
+ * hash, and records the snapshot in the catalog with the {@code latest} tag pointed at it.
  *
  * Ingestion is a batch process, deliberately separate from the running server: nothing here is on
  * the server's runtime path, so the OWL toolchain stays out of the deployed service.
@@ -409,6 +410,9 @@ public class IngestJob {
   public record BackfillSummary(int filled, int alreadyLabeled, int otherBackend, int noSubmission,
                                 int mismatched, int failed, long labelsAdded) {}
 
+  /** Marks a snapshot whose labels have been backfilled, so a resume skips it. */
+  private static final String BACKFILLED_MARKER = "labels_backfilled";
+
   /**
    * Backfills the multilingual {@code label} table of already-ingested snapshots that predate label
    * capture. For each snapshot served from this run's source (matched by backend), re-fetches the exact
@@ -419,8 +423,6 @@ public class IngestJob {
    * so the run is resumable and idempotent. {@code only} limits the run to the given acronyms (empty =
    * all). The catalog is never mutated.
    */
-  private static final String BACKFILLED_MARKER = "labels_backfilled";
-
   public BackfillSummary backfillLabels(CatalogStore catalog, Path snapshotDir, Set<String> only)
       throws SQLException {
     int filled = 0, already = 0, otherBackend = 0, noSub = 0, mismatched = 0, failed = 0;
@@ -607,6 +609,9 @@ public class IngestJob {
     return new BackfillSummary(filled, already, 0, noRaw, drifted, failed, labelsAdded);
   }
 
+  /** Marks a snapshot whose definitions have been considered, so a resume skips it. */
+  private static final String DEFINED_MARKER = "definitionsBackfilled";
+
   /**
    * Fills in definitions for snapshots already written, from the raw download each was built from.
    *
@@ -618,9 +623,6 @@ public class IngestJob {
    * Additive throughout — the definition table is outside content identity, so no version id moves
    * and no pin is disturbed. Resumable: a snapshot that already holds definitions is skipped.
    */
-  /** Marks a snapshot whose definitions have been considered, so a resume skips it. */
-  private static final String DEFINED_MARKER = "definitionsBackfilled";
-
   public BackfillSummary backfillDefinitionsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only)
       throws SQLException {
     int filled = 0, already = 0, noRaw = 0, none = 0, failed = 0;
@@ -1270,22 +1272,11 @@ public class IngestJob {
   }
 
   /**
-   * Usage: IngestJob &lt;catalogPath&gt; &lt;snapshotDir&gt; [--source bioportal|obofoundry] [--release
-   *        &lt;date&gt;] [--all] [--valuesets] [--submission &lt;id&gt;] &lt;acronym&gt; [acronym...]
-   * With {@code --all}, every submission (version) of each ontology is ingested; otherwise only the
-   * latest. With {@code --valuesets}, the listed acronyms are ingested as value-set collections
-   * (same content-hash mechanism, marked {@code value_set_collection} in the catalog) rather than
-   * ontologies. {@code --source obofoundry} draws from the OBO Foundry PURL instead of BioPortal — the
-   * current release, or the {@code --release <date>} dated release — and records the snapshot backend
-   * accordingly; identity is unchanged (the content hash is source-independent), so the same release
-   * from either source merges. {@code --submission} is BioPortal-only. The BioPortal API key is read
-   * from {@code BIOPORTAL_API_KEY} (required only for the BioPortal source).
-   */
-  /**
    * The ingest source named by {@code --source}: {@code bioportal} (default; needs
-   * {@code BIOPORTAL_API_KEY}) or {@code obofoundry} (public; {@code release} targets a dated PURL, or
-   * null for the current release). Exits the process on an unknown name or a missing BioPortal key.
-   * Package-visible for testing the selection without the network.
+   * {@code BIOPORTAL_API_KEY}), {@code obofoundry} (public; {@code release} targets a dated PURL,
+   * or null for the current release), or {@code epa-pfas} (needs {@code CEDAR_COMP_TOX_API_KEY}).
+   * Exits the process on an unknown name or a missing BioPortal key. Package-visible for testing
+   * the selection without the network.
    */
   static SubmissionSource selectSource(String sourceName, @Nullable String release) {
     if ("epa-pfas".equals(sourceName)) {

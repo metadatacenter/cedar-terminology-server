@@ -93,9 +93,6 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       IRI prop = ax.getProperty().getIRI();
       OWLAnnotationValue value = ax.getValue();
 
-      // Preserve every language variant of every name (labels + synonyms) alongside the single served
-      // pref_label the dispatch below picks from the configured label predicate. Additive; a row is
-      // kept below only if its subject turns out to be a concept.
       if (value instanceof OWLLiteral defLiteral) {
         String curie = DefinitionProperties.curieFor(prop);
         String text = curie == null ? null : defLiteral.getLiteral().trim();
@@ -104,6 +101,9 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
         }
       }
 
+      // Preserve every language variant of every name (labels + synonyms) alongside the single served
+      // pref_label the dispatch below picks from the configured label predicate. Additive; a row is
+      // kept below only if its subject turns out to be a concept.
       if (value instanceof OWLLiteral nameLiteral) {
         String curie = LabelProperties.curieFor(prop);
         // A list packed into one literal becomes one name per entry, so each is findable on its own.

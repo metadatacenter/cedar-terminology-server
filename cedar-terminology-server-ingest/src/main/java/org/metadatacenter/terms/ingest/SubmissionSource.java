@@ -5,8 +5,9 @@ import java.nio.file.Path;
 import java.util.List;
 
 /**
- * A source of ontology submissions and their raw files. Implemented by {@link BioPortalDownloader}
- * against the BioPortal REST API; abstracted so ingestion can be driven from a stub in tests.
+ * A source of ontology submissions and their raw files. Implemented by {@link BioPortalDownloader},
+ * {@link OboFoundrySubmissionSource}, {@link DirectUrlSubmissionSource}, and {@link EpaPfasSource},
+ * as well as stubs in tests.
  */
 public interface SubmissionSource {
 

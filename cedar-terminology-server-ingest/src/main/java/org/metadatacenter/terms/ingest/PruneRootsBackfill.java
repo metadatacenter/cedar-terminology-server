@@ -11,12 +11,12 @@ import java.sql.Statement;
 /**
  * One-off backfill: apply {@link SnapshotStore#pruneDeadEndImportRoots} to every latest snapshot in
  * an existing catalog, so the dead-end import roots are dropped without re-ingesting. The root table
- * is derived data; a snapshot's identity is the hash of its source file, so this leaves version ids
- * unchanged. New ingests already prune (see {@link IngestJob}); this fixes snapshots ingested before
- * the rule existed.
+ * is derived data outside a snapshot's normalized content hash; this backfill updates existing
+ * snapshot files in place without rewriting catalog version ids. New ingests already prune (see
+ * {@link IngestJob}); this fixes snapshots ingested before the rule existed.
  *
- * Usage: {@code PruneRootsBackfill <catalogPath>}  (snapshot file paths are resolved relative to the
- * catalog's directory, as the catalog stores them).
+ * Usage: {@code PruneRootsBackfill <catalogPath> [acronym...]} (snapshot file paths are resolved
+ * relative to the catalog's directory, as the catalog stores them).
  */
 public final class PruneRootsBackfill {
 

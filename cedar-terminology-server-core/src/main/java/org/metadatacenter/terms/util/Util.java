@@ -198,18 +198,6 @@ public class Util {
     return selectedResults;
   }
 
-  /**
-   * Sorts by prefLabel length
-   *
-   * @param results
-   * @return
-   */
-//  public static List<SearchResult> sortByPrefLabelLength(List<SearchResult> results) {
-//    Collections.sort(results,
-//        Comparator.comparing(SearchResult::getPrefLabel, Comparator.comparing(String::length)));
-//    return results;
-//  }
-
   public static List<SearchResult> sortByClosestMatch(String query, List<SearchResult> results) {
     if (results.size() > 1) {
       results.sort(new SearchResultComparator(query));

@@ -37,10 +37,6 @@ public class BioPortalService implements IBioPortalService {
   private BpOntologyDAO bpOntologyDAO;
   private BpPropertyDAO bpPropertyDAO;
 
-  /**
-   * @param connectTimeout
-   * @param socketTimeout
-   */
   public BioPortalService(int connectTimeout, int socketTimeout) {
     this.connectTimeout = connectTimeout;
     this.socketTimeout = socketTimeout;
@@ -79,11 +75,8 @@ public class BioPortalService implements IBioPortalService {
         url = BP_API_BASE + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types" +
             "=VALUE_SET_COLLECTION";
 
-        // I've removed 'valueset_exclude_roots=true' because it seems that it's not needed. It seems that the root
-        // is not
-        // returned anyways and removing makes the call much faster.
-        //url = BP_API_BASE + BP_SEARCH + "?q=" + q +
-        // "&also_search_provisional=true&ontology_types=VALUE_SET_COLLECTION&valueset_exclude_roots=true";
+        // 'valueset_exclude_roots=true' is omitted because the root is not returned anyway and
+        // omitting it makes the call much faster.
       }
     } else if (scope.size() == 2) {
       // TODO: This call is retrieving value sets only because the 'valueset_roots_only' parameter is restricting the
@@ -128,8 +121,7 @@ public class BioPortalService implements IBioPortalService {
      * searching for 'audiodisc' **/
     url += "&also_search_properties=true";
 
-    /** Include additional information **/
-    //url += "&include=prefLabel,definition"; // Commented out because we need matchType
+    // Omit 'include' so BioPortal returns matchType.
 
     /** Add page and pageSize **/
     url += "&page=" + page + "&pagesize=" + pageSize;

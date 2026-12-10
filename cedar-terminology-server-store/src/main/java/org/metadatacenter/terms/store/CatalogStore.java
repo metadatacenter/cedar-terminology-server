@@ -628,8 +628,8 @@ public class CatalogStore implements AutoCloseable {
 
   /**
    * Records an ontology's canonical {@code iri} (its cross-source identity) and the raw term-ID
-   * {@code rawNamespace} it was derived from (kept as provenance). Set by the derivation backfill from
-   * concepts already on disk; a no-op when the acronym is unknown. Idempotent — re-deriving overwrites.
+   * {@code rawNamespace} it was derived from (kept as provenance). Set at ingest and by the identity
+   * backfills; a no-op when the acronym is unknown. Idempotent — re-deriving overwrites.
    */
   public void setOntologyIri(String acronym, String iri, String rawNamespace) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
@@ -802,11 +802,6 @@ public class CatalogStore implements AutoCloseable {
   }
 
   /**
-   * Whether an acronym is registered as a value-set collection (as opposed to an ordinary ontology, or
-   * unknown). Gates value-set-collection version resolution so it never answers for an ontology of the
-   * same acronym.
-   */
-  /**
    * Every acronym the catalog marks as a value-set collection.
    *
    * A value set is reached through the collection that holds it, so a search that names no source
@@ -826,6 +821,11 @@ public class CatalogStore implements AutoCloseable {
     return out;
   }
 
+  /**
+   * Whether an acronym is registered as a value-set collection (as opposed to an ordinary ontology, or
+   * unknown). Gates value-set-collection version resolution so it never answers for an ontology of the
+   * same acronym.
+   */
   public boolean isValueSetCollection(String acronym) throws SQLException {
     if (acronym == null) {
       return false;
@@ -881,8 +881,7 @@ public class CatalogStore implements AutoCloseable {
    * source-independent, so the same ontology ingested from two authorities under two acronyms shares
    * one iri and this returns both — the join that {@code acronym} alone cannot make. Normally a single
    * acronym; more than one means the same ontology is held under several labels. Empty for an unknown
-   * or not-yet-derived iri. This is the read side of promoting {@code iri} to the ontology key
-   * (decision 2); the key demotion itself is deferred.
+   * or not-yet-derived iri.
    */
   public List<String> acronymsForIri(String iri) throws SQLException {
     List<String> acronyms = new ArrayList<>();
@@ -1186,7 +1185,7 @@ public class CatalogStore implements AutoCloseable {
    * Looks up a snapshot by its version id. Since a content hash can be shared by more than one
    * ontology, this returns any one matching row; callers that only need the frozen content (which is
    * identical across the sharers, by definition of the hash) — such as value-set expansion — do not
-   * care which. Callers that need a specific ontology's row should use {@link #resolve} instead.
+   * care which. Callers that need a specific ontology's row should use {@link #resolveVersion} instead.
    */
   public Optional<SnapshotInfo> getSnapshot(String versionId) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement("SELECT * FROM snapshot WHERE version_id = ? LIMIT 1")) {
