@@ -245,4 +245,78 @@ public class RankingStoreTest {
     polyDup.sort(branchCmp);
     assertEquals(List.of(meshDupBroad, meshDupNarrow), polyDup);
   }
+
+  @Test
+  public void ontologyRankingComparatorAppliesTiersBm25LengthNormalizationAndTitleWordBoost() throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("GO", "Gene Ontology", null, "OWL"));
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("GO-PLUS", "Gene Ontology Plus", null, "OWL"));
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("CL", "Cell Ontology", null, "OWL"));
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("CLO", "Cell Line Ontology", null, "OWL"));
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("MONDO", "Mondo Disease Ontology", null, "OWL"));
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("DOID", "Human Disease Ontology", null, "OWL"));
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("MEDGEN", "MedGen", null, "OWL"));
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("UBERON", "Uber Anatomy Ontology", null, "OWL"));
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("OLD", "Old Disease Vocab", null, "OWL"));
+
+      String ts = "2026-12-11T00:00:00Z";
+      catalog.upsertPriors(List.of(
+          new OntologyPrior("GO", 0.85, false, "{}", "v1", ts),
+          new OntologyPrior("GO-PLUS", 0.60, false, "{}", "v1", ts),
+          new OntologyPrior("CL", 0.83, false, "{}", "v1", ts),
+          new OntologyPrior("CLO", 0.69, false, "{}", "v1", ts),
+          new OntologyPrior("MONDO", 0.80, false, "{}", "v1", ts),
+          new OntologyPrior("DOID", 0.78, false, "{}", "v1", ts),
+          new OntologyPrior("MEDGEN", 0.55, false, "{}", "v1", ts),
+          new OntologyPrior("UBERON", 0.79, false, "{}", "v1", ts),
+          new OntologyPrior("OLD", 0.90, true, "{}", "v1", ts)));
+      catalog.upsertSignals(List.of(
+          new CatalogStore.OntologySignal("MONDO", "local", "snapshot_class_count", "", 36_000, ts),
+          new CatalogStore.OntologySignal("MONDO", "local", "snapshot_native_count", "", 35_000, ts),
+          new CatalogStore.OntologySignal("DOID", "local", "snapshot_class_count", "", 19_500, ts),
+          new CatalogStore.OntologySignal("DOID", "local", "snapshot_native_count", "", 19_000, ts),
+          new CatalogStore.OntologySignal("MEDGEN", "local", "snapshot_class_count", "", 470_000, ts),
+          new CatalogStore.OntologySignal("MEDGEN", "local", "snapshot_native_count", "", 100_000, ts),
+          new CatalogStore.OntologySignal("UBERON", "local", "snapshot_class_count", "", 26_000, ts),
+          new CatalogStore.OntologySignal("UBERON", "local", "snapshot_native_count", "", 25_000, ts)));
+
+      RankingSnapshot snap = catalog.loadRankingSnapshot();
+      assertEquals(4, snap.sizeStats().size());
+      assertTrue(snap.averageClassCount() > 100_000.0);
+      assertEquals(1.0, new CatalogStore.OntologySizeStats(0, 0).nativeRatio());
+
+      // Tier 0: exact acronym GO beats prefix GO-PLUS even with fewer matches.
+      var goOrder = new ArrayList<>(List.of(
+          new OntologyRankingComparator.Candidate("GO-PLUS", "Gene Ontology Plus", 4000),
+          new OntologyRankingComparator.Candidate("GO", "Gene Ontology", 3900)));
+      goOrder.sort(new OntologyRankingComparator(snap, "go"));
+      assertEquals(List.of("GO", "GO-PLUS"), goOrder.stream().map(OntologyRankingComparator.Candidate::acronym).toList());
+
+      // Tier 1: higher-prior CL beats larger-count CLO; retired demoted.
+      var cellOrder = new ArrayList<>(List.of(
+          new OntologyRankingComparator.Candidate("CLO", "Cell Line Ontology", 39_000),
+          new OntologyRankingComparator.Candidate("CL", "Cell Ontology", 4_800)));
+      cellOrder.sort(new OntologyRankingComparator(snap, "cell"));
+      assertEquals(List.of("CL", "CLO"), cellOrder.stream().map(OntologyRankingComparator.Candidate::acronym).toList());
+
+      // Tier 2: focused MONDO and DOID beat megavocabulary MEDGEN; retired OLD drops to bottom.
+      var diseaseOrder = new ArrayList<>(List.of(
+          new OntologyRankingComparator.Candidate("OLD", "Old Disease Vocab", 5_000),
+          new OntologyRankingComparator.Candidate("MEDGEN", "MedGen", 15_000),
+          new OntologyRankingComparator.Candidate("DOID", "Human Disease Ontology", 1_500),
+          new OntologyRankingComparator.Candidate("MONDO", "Mondo Disease Ontology", 4_100)));
+      diseaseOrder.sort(new OntologyRankingComparator(snap, "disease"));
+      assertEquals(List.of("MONDO", "DOID", "MEDGEN", "OLD"),
+          diseaseOrder.stream().map(OntologyRankingComparator.Candidate::acronym).toList());
+
+      // Whole-word title match lifts UBERON ("Uber Anatomy Ontology") above megavocabulary on "anatomy".
+      var anatomyOrder = new ArrayList<>(List.of(
+          new OntologyRankingComparator.Candidate("MEDGEN", "MedGen", 50),
+          new OntologyRankingComparator.Candidate("UBERON", "Uber Anatomy Ontology", 3)));
+      anatomyOrder.sort(new OntologyRankingComparator(snap, "anatomy"));
+      assertEquals(List.of("UBERON", "MEDGEN"),
+          anatomyOrder.stream().map(OntologyRankingComparator.Candidate::acronym).toList());
+    }
+  }
 }

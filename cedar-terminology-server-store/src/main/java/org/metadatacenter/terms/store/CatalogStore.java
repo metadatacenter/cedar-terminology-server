@@ -1393,14 +1393,34 @@ public class CatalogStore implements AutoCloseable {
       String kind, @Nullable String backend, @Nullable Integer classCount, @Nullable String releasedAt) {}
 
   /** Immutable read-time view of materialized priors and owned IRI prefixes. */
+  /** Size and native-term counts per ontology, used for size-dampened Ontologies-tab ranking. */
+  public record OntologySizeStats(int classCount, int nativeCount) {
+    public double nativeRatio() {
+      if (classCount <= 0) {
+        return 1.0;
+      }
+      return Math.max(0.0, Math.min(1.0, (double) nativeCount / classCount));
+    }
+  }
+
   public record RankingSnapshot(
       java.util.Map<String, OntologyPrior> priors,
       java.util.Map<String, java.util.Set<String>> basePrefixes,
       @Nullable String formulaVersion,
-      @Nullable String computedAt) {
+      @Nullable String computedAt,
+      java.util.Map<String, OntologySizeStats> sizeStats,
+      double averageClassCount) {
+
+    public RankingSnapshot(
+        java.util.Map<String, OntologyPrior> priors,
+        java.util.Map<String, java.util.Set<String>> basePrefixes,
+        @Nullable String formulaVersion,
+        @Nullable String computedAt) {
+      this(priors, basePrefixes, formulaVersion, computedAt, java.util.Map.of(), 0.0);
+    }
 
     public static final RankingSnapshot EMPTY = new RankingSnapshot(
-        java.util.Map.of(), java.util.Map.of(), null, null);
+        java.util.Map.of(), java.util.Map.of(), null, null, java.util.Map.of(), 0.0);
 
     public Optional<OntologyPrior> priorOf(String acronym) {
       return Optional.ofNullable(priors.get(acronym));
@@ -1603,8 +1623,43 @@ public class CatalogStore implements AutoCloseable {
     for (var entry : prefixes.entrySet()) {
       frozenPrefixes.put(entry.getKey(), java.util.Set.copyOf(entry.getValue()));
     }
+    java.util.Map<String, OntologySizeStats> sizeStats = new java.util.LinkedHashMap<>();
+    double avgClassCount = 0.0;
+    if (tableExists("ontology_signal")) {
+      java.util.Map<String, Integer> classCounts = new java.util.LinkedHashMap<>();
+      java.util.Map<String, Integer> nativeCounts = new java.util.LinkedHashMap<>();
+      try (Statement s = connection().createStatement();
+           ResultSet rs = s.executeQuery("""
+               SELECT acronym, signal_kind, value
+               FROM ontology_signal
+               WHERE authority = 'local' AND period = ''
+                 AND signal_kind IN ('snapshot_class_count', 'snapshot_native_count')""")) {
+        while (rs.next()) {
+          String acr = rs.getString(1);
+          String kind = rs.getString(2);
+          int val = (int) Math.round(rs.getDouble(3));
+          if ("snapshot_class_count".equals(kind)) {
+            classCounts.put(acr, val);
+          } else {
+            nativeCounts.put(acr, val);
+          }
+        }
+      }
+      long sumPos = 0L;
+      int cntPos = 0;
+      for (var entry : classCounts.entrySet()) {
+        int cc = Math.max(0, entry.getValue());
+        int nc = Math.max(0, nativeCounts.getOrDefault(entry.getKey(), cc));
+        sizeStats.put(entry.getKey(), new OntologySizeStats(cc, nc));
+        if (cc > 0) {
+          sumPos += cc;
+          cntPos++;
+        }
+      }
+      avgClassCount = cntPos > 0 ? (double) sumPos / cntPos : 0.0;
+    }
     return new RankingSnapshot(java.util.Map.copyOf(priors), java.util.Map.copyOf(frozenPrefixes),
-        formulaVersion, latestComputedAt);
+        formulaVersion, latestComputedAt, java.util.Map.copyOf(sizeStats), avgClassCount);
   }
 
   /** Latest {@code computed_at} timestamp in {@code ontology_prior}, or empty when none exist. */

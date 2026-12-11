@@ -502,6 +502,7 @@ public class VersionAwareSearchService {
     List<OntologyHit> hits = new ArrayList<>();
     // A name that begins with the query is a strong match; one that merely contains it is not.
     java.util.Set<String> startsWithName = new java.util.LinkedHashSet<>();
+    Map<String, String> nameByAcronym = new LinkedHashMap<>();
     for (CatalogStore.OntologyInfo ontology : provider.catalog().listOntologies()) {
       if (!provider.serves(ontology.acronym())
           || !readableSnapshot(provider.snapshotInfo(ontology.acronym(), null))) {
@@ -514,6 +515,7 @@ public class VersionAwareSearchService {
       String name = resolved.stream().filter(r -> r.acronym().equals(acronym))
           .map(r -> r.block().sourceName()).filter(java.util.Objects::nonNull).findFirst()
           .orElse(ontology.name() == null ? "" : ontology.name());
+      nameByAcronym.put(acronym, name);
       boolean byAcronym = acronym.toLowerCase(Locale.ROOT).contains(needle);
       boolean byName = name.toLowerCase(Locale.ROOT).contains(needle);
       if (!byAcronym && !byName) {
@@ -560,10 +562,19 @@ public class VersionAwareSearchService {
         .thenComparing(OntologyHit::sourceAcronym);
     // Ranking by name first is right for browsing and wrong for narrowing: a vocabulary aptly named
     // after the query may hold almost none of its terms, and narrowing to it hides the answer.
-    withCounts.sort(byMatches
-        ? byMatchCount
-        : Comparator.comparingInt((OntologyHit h) -> strength(h, needle, startsWithName))
-            .thenComparing(byMatchCount));
+    if (byMatches) {
+      withCounts.sort(byMatchCount);
+    } else if (rankingEnabled) {
+      org.metadatacenter.terms.store.OntologyRankingComparator ranker =
+          new org.metadatacenter.terms.store.OntologyRankingComparator(rankingSnapshot(), query);
+      withCounts.sort(Comparator.comparing(
+          (OntologyHit h) -> new org.metadatacenter.terms.store.OntologyRankingComparator.Candidate(
+              h.sourceAcronym(), nameByAcronym.get(h.sourceAcronym()), h.matchCount() == null ? 0 : h.matchCount()),
+          ranker));
+    } else {
+      withCounts.sort(Comparator.comparingInt((OntologyHit h) -> strength(h, needle, startsWithName))
+          .thenComparing(byMatchCount));
+    }
     return withCounts;
   }
 

@@ -1089,4 +1089,49 @@ public class VersionAwareSearchServiceTest {
       assertEquals(List.of("EX", "OTHER"), scopedAlpha.stream().map(BranchHit::sourceAcronym).toList());
     }
   }
+
+  @Test
+  public void ontologiesTabRanksBySizeDampenedFitAndPriorWhileNarrowingStaysByMatches() throws Exception {
+    try (SearchIndexStore ontIndex = SearchIndexStore.openInMemory()) {
+      ontIndex.initSchema();
+      // EX (small focused ontology: 3 matches out of 20 classes, higher prior) vs OTHER (megavocab: 10 matches out of 500,000 classes, lower prior).
+      ontIndex.replaceOntology("EX", "hash-v2", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", BASE + "t1", "melanoma a", false, null, false, 0),
+          new SearchIndexStore.IndexedTerm("EX", BASE + "t2", "melanoma b", false, null, false, 0),
+          new SearchIndexStore.IndexedTerm("EX", BASE + "t3", "melanoma c", false, null, false, 0)),
+          java.util.Map.of());
+      List<SearchIndexStore.IndexedTerm> otherTerms = new java.util.ArrayList<>();
+      for (int i = 0; i < 10; i++) {
+        otherTerms.add(new SearchIndexStore.IndexedTerm("OTHER", "http://other/m" + i, "melanoma " + i, false, null, false, 0));
+      }
+      ontIndex.replaceOntology("OTHER", "hash-o1", "now", otherTerms, java.util.Map.of());
+      ontIndex.rebuildFullText();
+
+      String ts = "2026-12-11T00:00:00Z";
+      catalog.upsertPriors(List.of(
+          new CatalogStore.OntologyPrior("EX", 0.85, false, "{}", "v1", ts),
+          new CatalogStore.OntologyPrior("OTHER", 0.45, false, "{}", "v1", ts)));
+      catalog.upsertSignals(List.of(
+          new CatalogStore.OntologySignal("EX", "local", "snapshot_class_count", "", 20, ts),
+          new CatalogStore.OntologySignal("EX", "local", "snapshot_native_count", "", 20, ts),
+          new CatalogStore.OntologySignal("OTHER", "local", "snapshot_class_count", "", 500_000, ts),
+          new CatalogStore.OntologySignal("OTHER", "local", "snapshot_native_count", "", 100_000, ts)));
+
+      // Ranked Ontologies tab (byMatches = false): focused EX beats bloated OTHER.
+      var indexed = new VersionAwareSearchService(provider, ontIndex);
+      List<OntologyHit> byRelevance = hits(indexed.search(request("melanoma", List.of("ontology"), List.of())), "ontology");
+      assertEquals(List.of("EX", "OTHER"), byRelevance.stream().map(OntologyHit::sourceAcronym).toList());
+
+      // Narrowing panel (ontologyOrder = "matches"): still orders by raw matchCount DESC (OTHER=10 > EX=3).
+      SearchRequest byMatchesReq = new SearchRequest("melanoma", List.of("ontology"), List.of(), null,
+          null, SearchRequest.ORDER_BY_MATCHES, null, null);
+      List<OntologyHit> byMatches = hits(indexed.search(byMatchesReq), "ontology");
+      assertEquals(List.of("OTHER", "EX"), byMatches.stream().map(OntologyHit::sourceAcronym).toList());
+
+      // Ranking disabled falls back to raw matchCount DESC (OTHER=10 > EX=3).
+      var disabled = new VersionAwareSearchService(provider, ontIndex, false, false);
+      List<OntologyHit> legacy = hits(disabled.search(request("melanoma", List.of("ontology"), List.of())), "ontology");
+      assertEquals(List.of("OTHER", "EX"), legacy.stream().map(OntologyHit::sourceAcronym).toList());
+    }
+  }
 }
