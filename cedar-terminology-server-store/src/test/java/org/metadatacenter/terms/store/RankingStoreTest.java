@@ -317,6 +317,17 @@ public class RankingStoreTest {
       anatomyOrder.sort(new OntologyRankingComparator(snap, "anatomy"));
       assertEquals(List.of("UBERON", "MEDGEN"),
           anatomyOrder.stream().map(OntologyRankingComparator.Candidate::acronym).toList());
+
+      // Imported provenance detection: defining -> false, foreign OBO -> true, foreign under known prefix -> true,
+      // unknown non-OBO ontology without registered prefix -> false.
+      Map<String, Set<String>> prefixes = Map.of(
+          "NCIT", Set.of("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#"));
+      assertFalse(DefiningOntologyMatcher.isImported("DOID", "http://purl.obolibrary.org/obo/DOID_4", prefixes));
+      assertTrue(DefiningOntologyMatcher.isImported("GENEPIO", "http://purl.obolibrary.org/obo/DOID_4", prefixes));
+      assertFalse(DefiningOntologyMatcher.isImported("NCIT", "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C1", prefixes));
+      assertTrue(DefiningOntologyMatcher.isImported("NCIT", "http://other.org/term/1", prefixes));
+      assertFalse(DefiningOntologyMatcher.isImported("UNREG", "http://unreg.org/term/1", prefixes));
+      assertFalse(DefiningOntologyMatcher.isImported(null, "http://unreg.org/term/1", prefixes));
     }
   }
 }

@@ -595,11 +595,14 @@ public class VersionAwareSearchService {
 
   private List<ClassHit> classHits(String query, List<Resolved> sources, String lang) throws SQLException {
     List<ClassHit> hits = new ArrayList<>();
+    RankingSnapshot ranking = rankingEnabled ? rankingSnapshot() : RankingSnapshot.EMPTY;
     for (Resolved source : sources) {
       SnapshotStore store = source.servedStore();
       for (SnapshotStore.Concept concept : store.searchByLabel(query, false, COUNT_CAP)) {
         String label = displayLabel(store, concept, lang);
         List<MatchedLabel> matched = matchedLabels(store, concept, query, label);
+        Boolean imported = DefiningOntologyMatcher.isImported(
+            source.acronym(), concept.iri(), ranking.basePrefixes()) ? Boolean.TRUE : null;
         hits.add(new ClassHit(SearchRequest.TYPE_CLASS, source.block().sourceSystem(), source.acronym(),
             concept.iri(), SearchRequest.TYPE_CLASS, label,
             matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM,
@@ -607,11 +610,10 @@ public class VersionAwareSearchService {
             concept.obsolete(), replacedBy(store, concept),
             concept.hasChildren(), store.descendantCount(concept.iri()), path(store, concept.iri()),
             snapshotNames(store.labels(concept.iri()), label),
-            SnapshotStore.servedDefinition(store.definitions(concept.iri()))));
+            SnapshotStore.servedDefinition(store.definitions(concept.iri()))).withImported(imported));
       }
     }
     if (rankingEnabled) {
-      RankingSnapshot ranking = rankingSnapshot();
       TermFoldComparator fold = new TermFoldComparator(ranking, definitionBeforePrior, definitionBonus);
       String needle = query.toLowerCase(Locale.ROOT);
       hits.sort(Comparator
@@ -640,6 +642,7 @@ public class VersionAwareSearchService {
   private BranchMatches branchHits(String query, List<Resolved> sources, String lang) throws SQLException {
     List<BranchHit> hits = new ArrayList<>();
     Map<String, Boolean> hasDefByKey = new LinkedHashMap<>();
+    RankingSnapshot ranking = rankingEnabled ? rankingSnapshot() : RankingSnapshot.EMPTY;
     boolean capped = false;
     for (Resolved source : sources) {
       SnapshotStore store = source.servedStore();
@@ -649,12 +652,14 @@ public class VersionAwareSearchService {
       for (SnapshotStore.Concept concept : matches.subList(0, Math.min(COUNT_CAP, matches.size()))) {
         String label = displayLabel(store, concept, lang);
         List<MatchedLabel> matched = matchedLabels(store, concept, query, label);
+        Boolean imported = DefiningOntologyMatcher.isImported(
+            source.acronym(), concept.iri(), ranking.basePrefixes()) ? Boolean.TRUE : null;
         BranchHit hit = new BranchHit(SearchRequest.TYPE_BRANCH, source.block().sourceSystem(), source.acronym(),
             concept.iri(), label, store.descendantCount(concept.iri()),
             matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM,
             matched.isEmpty() ? null : matched,
             concept.obsolete(), path(store, concept.iri()), examples(store, concept.iri()),
-            snapshotNames(store.labels(concept.iri()), label));
+            snapshotNames(store.labels(concept.iri()), label)).withImported(imported);
         hits.add(hit);
         if (rankingEnabled) {
           String def = SnapshotStore.servedDefinition(store.definitions(concept.iri()));
@@ -663,7 +668,6 @@ public class VersionAwareSearchService {
       }
     }
     if (rankingEnabled) {
-      RankingSnapshot ranking = rankingSnapshot();
       TermFoldComparator fold = new TermFoldComparator(
           ranking, definitionBeforePrior, branchDefinitionBonus, branchBreadthBonus);
       String needle = query.toLowerCase(Locale.ROOT);
@@ -753,11 +757,12 @@ public class VersionAwareSearchService {
     // Either way a client folding the repetition needs the whole group, not the part that fitted on
     // a page of hits.
     List<Hit> hits = new ArrayList<>();
+    RankingSnapshot ranking = rankingEnabled ? rankingSnapshot() : RankingSnapshot.EMPTY;
     Comparator<SearchIndexStore.IndexHit> intraFoldOrder = rankingEnabled
         ? (branchesOnly
-            ? new TermFoldComparator(rankingSnapshot(), definitionBeforePrior, branchDefinitionBonus, branchBreadthBonus)
+            ? new TermFoldComparator(ranking, definitionBeforePrior, branchDefinitionBonus, branchBreadthBonus)
                 .forIndexHits(query)
-            : new TermFoldComparator(rankingSnapshot(), definitionBeforePrior, definitionBonus, 0.0)
+            : new TermFoldComparator(ranking, definitionBeforePrior, definitionBonus, 0.0)
                 .forIndexHits(query))
         : null;
     List<SearchIndexStore.IndexHit> found =
@@ -798,18 +803,20 @@ public class VersionAwareSearchService {
               : List.of(new TermRef(term.parentIri(), term.parentLabel())));
       List<MatchedLabel> names = otherNames(
           namesByTerm.get(SearchIndexStore.nameKey(term.acronym(), term.iri())), term.prefLabel());
+      Boolean imported = DefiningOntologyMatcher.isImported(
+          term.acronym(), term.iri(), ranking.basePrefixes()) ? Boolean.TRUE : null;
       if (branchesOnly) {
         hits.add(new BranchHit(SearchRequest.TYPE_BRANCH, sourceSystemOf(term.acronym()), term.acronym(),
             term.iri(), term.prefLabel(), term.descendantCount(), matchType,
             matched.isEmpty() ? null : matched, term.obsolete(), parent, null,
-            names.isEmpty() ? null : names));
+            names.isEmpty() ? null : names).withImported(imported));
       } else {
         hits.add(new ClassHit(SearchRequest.TYPE_CLASS, sourceSystemOf(term.acronym()), term.acronym(),
             term.iri(), SearchRequest.TYPE_CLASS, term.prefLabel(), matchType,
             matched.isEmpty() ? null : matched, term.obsolete(),
             term.replacedBy() == null ? null : new TermRef(term.replacedBy(), null),
             term.hasChildren(), term.descendantCount(), parent, names.isEmpty() ? null : names,
-            term.definition()));
+            term.definition()).withImported(imported));
       }
     }
     return hits;

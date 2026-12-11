@@ -3236,6 +3236,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/TermRef"
+        imported:
+          type: boolean
         links:
           $ref: "#/components/schemas/ConstraintLinks"
         matchType:
@@ -3535,6 +3537,8 @@ components:
           type: integer
           format: int32
         hasChildren:
+          type: boolean
+        imported:
           type: boolean
         links:
           $ref: "#/components/schemas/ConstraintLinks"

@@ -4557,6 +4557,9 @@
               "$ref" : "#/components/schemas/TermRef"
             }
           },
+          "imported" : {
+            "type" : "boolean"
+          },
           "links" : {
             "$ref" : "#/components/schemas/ConstraintLinks"
           },
@@ -4750,6 +4753,9 @@
             "format" : "int32"
           },
           "hasChildren" : {
+            "type" : "boolean"
+          },
+          "imported" : {
             "type" : "boolean"
           },
           "links" : {

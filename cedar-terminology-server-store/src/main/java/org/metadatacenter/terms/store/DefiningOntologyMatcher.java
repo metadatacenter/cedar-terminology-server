@@ -78,6 +78,31 @@ public final class DefiningOntologyMatcher {
     return matchesOwnedPrefix(termIri, owned);
   }
 
+  /**
+   * Whether {@code termIri} is known to be imported (reused from another ontology) rather than
+   * defined by {@code acronym}. Returns {@code false} when ownership is unknown so ontologies
+   * without registered base prefixes are not falsely labelled imported.
+   */
+  public static boolean isImported(@Nullable String acronym, @Nullable String termIri,
+      Map<String, Set<String>> basePrefixes) {
+    if (acronym == null || acronym.isBlank() || termIri == null || termIri.isBlank()) {
+      return false;
+    }
+    if (isDefining(acronym, termIri, basePrefixes)) {
+      return false;
+    }
+    if (OBO_TERM_IRI.matcher(termIri).matches()) {
+      return true;
+    }
+    Set<String> owned = basePrefixes.getOrDefault(acronym, Set.of());
+    for (String prefix : owned) {
+      if (!isPlaceholderNamespace(prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static boolean matchesOwnedPrefix(String termIri, Set<String> owned) {
     for (String prefix : owned) {
       if (!isPlaceholderNamespace(prefix) && termIri.startsWith(prefix)) {
