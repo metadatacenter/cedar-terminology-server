@@ -88,10 +88,11 @@ def load_catalog_data(catalog_path: Path):
     return class_counts, priors, base_prefixes
 
 
-def fetch_fold_hits(idx: sqlite3.Connection, query: str):
+def fetch_fold_hits(idx: sqlite3.Connection, query: str, branches_only: bool = False):
     q = query.strip().lower()
+    branch_clause = " AND t.has_children = 1" if branches_only else ""
     rows = idx.execute(
-        """
+        f"""
         SELECT t.term_id, t.acronym, t.iri, t.pref_label, t.obsolete,
                CASE WHEN t.definition IS NOT NULL AND TRIM(t.definition) != '' THEN 1 ELSE 0 END AS has_def,
                MIN(CASE
@@ -99,11 +100,12 @@ def fetch_fold_hits(idx: sqlite3.Connection, query: str):
                    WHEN LOWER(n.value) = ? AND n.property = 'label' THEN 1
                    WHEN LOWER(n.value) = ? AND n.property = 'synonym' THEN 2
                    ELSE 3
-               END) AS best_match
+               END) AS best_match,
+               t.descendant_count
         FROM name_fts f
         JOIN name n ON n.name_id = f.rowid
         JOIN term t ON t.term_id = n.term_id
-        WHERE name_fts MATCH ? AND LOWER(t.pref_label) = ?
+        WHERE name_fts MATCH ? AND LOWER(t.pref_label) = ?{branch_clause}
         GROUP BY t.term_id
         """,
         (q, q, q, f'"{q}"', q),
@@ -117,12 +119,21 @@ def fetch_fold_hits(idx: sqlite3.Connection, query: str):
             "obsolete": bool(r[4]),
             "has_def": bool(r[5]),
             "best_match": int(r[6]),
+            "descendant_count": int(r[7] or 0),
         }
         for r in rows
     ]
 
 
-def order_hits(hits, mode: str, priors, base_prefixes, def_before_prior: bool, def_bonus: float = 0.0):
+def order_hits(
+    hits,
+    mode: str,
+    priors,
+    base_prefixes,
+    def_before_prior: bool,
+    def_bonus: float = 0.0,
+    branch_breadth_bonus: float = 0.0,
+):
     if mode == "baseline":
         return sorted(hits, key=lambda h: (h["acronym"], h["iri"]))
 
@@ -130,6 +141,13 @@ def order_hits(hits, mode: str, priors, base_prefixes, def_before_prior: bool, d
         acr = h["acronym"]
         prior, retired = priors.get(acr, (0.0, False))
         defining = is_defining(acr, h["iri"], base_prefixes)
+        desc = h.get("descendant_count", 0)
+        breadth = (
+            branch_breadth_bonus * min(1.0, math.log10(max(1, desc)) / 3.0)
+            if branch_breadth_bonus > 0.0 and desc > 1
+            else 0.0
+        )
+        desc_tie = -desc if branch_breadth_bonus > 0.0 else 0
         if def_before_prior:
             return (
                 1 if h["obsolete"] else 0,
@@ -137,11 +155,12 @@ def order_hits(hits, mode: str, priors, base_prefixes, def_before_prior: bool, d
                 0 if defining else 1,
                 h["best_match"],
                 0 if h["has_def"] else 1,
-                -round(prior, 3),
+                -round(prior + breadth, 3),
+                desc_tie,
                 acr,
                 h["iri"],
             )
-        effective = prior + (def_bonus if h["has_def"] else 0.0)
+        effective = prior + (def_bonus if h["has_def"] else 0.0) + breadth
         return (
             1 if h["obsolete"] else 0,
             1 if retired else 0,
@@ -149,6 +168,7 @@ def order_hits(hits, mode: str, priors, base_prefixes, def_before_prior: bool, d
             h["best_match"],
             -round(effective, 3),
             0 if h["has_def"] else 1,
+            desc_tie,
             acr,
             h["iri"],
         )
@@ -172,6 +192,8 @@ def evaluate(
     def_before_prior: bool = False,
     def_bonus: float = 0.0,
     verbose: bool = False,
+    branches_only: bool = False,
+    branch_breadth_bonus: float = 0.0,
 ):
     class_counts, priors, base_prefixes = load_catalog_data(catalog_path)
     top10_largest = {
@@ -194,11 +216,13 @@ def evaluate(
 
     for entry in queries_data["queries"]:
         q = entry["query"]
-        hits = fetch_fold_hits(idx, q)
+        hits = fetch_fold_hits(idx, q, branches_only=branches_only)
         if not hits:
             continue
         evaluated += 1
-        ordered = order_hits(hits, mode, priors, base_prefixes, def_before_prior, def_bonus)
+        ordered = order_hits(
+            hits, mode, priors, base_prefixes, def_before_prior, def_bonus, branch_breadth_bonus
+        )
         dedup_acrs = list(dict.fromkeys(h["acronym"] for h in ordered))
         expected = set(entry.get("expectedTop", []))
         undesirable = set(entry.get("undesirableTop", []))
@@ -299,8 +323,19 @@ def main():
     parser.add_argument(
         "--def-bonus",
         type=float,
-        default=0.0,
+        default=0.12,
         help="Soft additive bonus to ontology_prior when concept has a definition",
+    )
+    parser.add_argument(
+        "--branches",
+        action="store_true",
+        help="Evaluate branch folds (has_children = 1) instead of all terms",
+    )
+    parser.add_argument(
+        "--branch-breadth-bonus",
+        type=float,
+        default=0.15,
+        help="Capped log10(descendants)/3 breadth bonus used when --branches is set",
     )
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--json-out", type=Path, help="Optional JSON report output path")
@@ -308,9 +343,18 @@ def main():
 
     queries_data = json.loads(args.queries.read_text(encoding="utf-8"))
     report = {}
+    breadth = args.branch_breadth_bonus if args.branches else 0.0
     if args.mode in ("baseline", "compare"):
         summary, details = evaluate(
-            queries_data, args.catalog, args.index, "baseline", False, 0.0, args.verbose
+            queries_data,
+            args.catalog,
+            args.index,
+            "baseline",
+            False,
+            0.0,
+            args.verbose,
+            args.branches,
+            0.0,
         )
         report["baseline"] = {"summary": summary, "queries": details}
         print("BASELINE:", json.dumps(summary, indent=2))
@@ -323,6 +367,8 @@ def main():
             args.def_before_prior,
             args.def_bonus,
             args.verbose,
+            args.branches,
+            breadth,
         )
         report["ranked"] = {"summary": summary, "queries": details}
         print("RANKED:", json.dumps(summary, indent=2))

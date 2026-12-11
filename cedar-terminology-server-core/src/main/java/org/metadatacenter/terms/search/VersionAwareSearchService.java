@@ -94,12 +94,18 @@ public class VersionAwareSearchService {
 
   /** Default soft bonus added to {@code ontology_prior} when a matched concept has a textual definition. */
   public static final double DEFAULT_DEFINITION_BONUS = 0.12;
+  /** Default soft definition bonus for folded branch rows (which display descendant counts rather than definitions). */
+  public static final double DEFAULT_BRANCH_DEFINITION_BONUS = 0.06;
+  /** Default capped logarithmic branch-breadth bonus (saturates at 1,000 descendants). */
+  public static final double DEFAULT_BRANCH_BREADTH_BONUS = 0.15;
 
   private final CatalogSnapshotProvider provider;
   private final @Nullable SearchIndexStore index;
   private final boolean rankingEnabled;
   private final boolean definitionBeforePrior;
   private final double definitionBonus;
+  private final double branchDefinitionBonus;
+  private final double branchBreadthBonus;
 
   private static final long RANKING_REFRESH_INTERVAL_NANOS = 60_000_000_000L;
   private final Object rankingLock = new Object();
@@ -127,11 +133,21 @@ public class VersionAwareSearchService {
   public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index,
                                    boolean rankingEnabled, boolean definitionBeforePrior,
                                    double definitionBonus) {
+    this(provider, index, rankingEnabled, definitionBeforePrior, definitionBonus,
+        DEFAULT_BRANCH_DEFINITION_BONUS, DEFAULT_BRANCH_BREADTH_BONUS);
+  }
+
+  public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index,
+                                   boolean rankingEnabled, boolean definitionBeforePrior,
+                                   double definitionBonus, double branchDefinitionBonus,
+                                   double branchBreadthBonus) {
     this.provider = provider;
     this.index = index;
     this.rankingEnabled = rankingEnabled;
     this.definitionBeforePrior = definitionBeforePrior;
     this.definitionBonus = Math.max(0.0, definitionBonus);
+    this.branchDefinitionBonus = Math.max(0.0, branchDefinitionBonus);
+    this.branchBreadthBonus = Math.max(0.0, branchBreadthBonus);
   }
 
   /**
@@ -612,6 +628,7 @@ public class VersionAwareSearchService {
 
   private BranchMatches branchHits(String query, List<Resolved> sources, String lang) throws SQLException {
     List<BranchHit> hits = new ArrayList<>();
+    Map<String, Boolean> hasDefByKey = new LinkedHashMap<>();
     boolean capped = false;
     for (Resolved source : sources) {
       SnapshotStore store = source.servedStore();
@@ -621,15 +638,39 @@ public class VersionAwareSearchService {
       for (SnapshotStore.Concept concept : matches.subList(0, Math.min(COUNT_CAP, matches.size()))) {
         String label = displayLabel(store, concept, lang);
         List<MatchedLabel> matched = matchedLabels(store, concept, query, label);
-        hits.add(new BranchHit(SearchRequest.TYPE_BRANCH, source.block().sourceSystem(), source.acronym(),
+        BranchHit hit = new BranchHit(SearchRequest.TYPE_BRANCH, source.block().sourceSystem(), source.acronym(),
             concept.iri(), label, store.descendantCount(concept.iri()),
             matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM,
             matched.isEmpty() ? null : matched,
             concept.obsolete(), path(store, concept.iri()), examples(store, concept.iri()),
-            snapshotNames(store.labels(concept.iri()), label)));
+            snapshotNames(store.labels(concept.iri()), label));
+        hits.add(hit);
+        if (rankingEnabled) {
+          String def = SnapshotStore.servedDefinition(store.definitions(concept.iri()));
+          hasDefByKey.put(source.acronym() + "\0" + concept.iri(), def != null && !def.isBlank());
+        }
       }
     }
-    hits.sort(hitOrder(query, BranchHit::termBaseLabel, BranchHit::obsolete, BranchHit::termBaseIri));
+    if (rankingEnabled) {
+      RankingSnapshot ranking = rankingSnapshot();
+      TermFoldComparator fold = new TermFoldComparator(
+          ranking, definitionBeforePrior, branchDefinitionBonus, branchBreadthBonus);
+      String needle = query.toLowerCase(Locale.ROOT);
+      hits.sort(Comparator
+          .comparing((BranchHit h) -> h.obsolete())
+          .thenComparingInt(h -> labelRank(h.termBaseLabel(), needle))
+          .thenComparingInt(h -> h.termBaseLabel() == null ? Integer.MAX_VALUE : h.termBaseLabel().length())
+          .thenComparing(h -> h.termBaseLabel() == null ? "" : h.termBaseLabel().toLowerCase(Locale.ROOT))
+          .thenComparing(h -> new TermFoldComparator.Candidate(
+              h.sourceAcronym(),
+              h.termBaseIri(),
+              h.obsolete(),
+              SearchResponse.MATCH_TERM_LABEL.equals(h.matchType()) ? 0 : 2,
+              Boolean.TRUE.equals(hasDefByKey.get(h.sourceAcronym() + "\0" + h.termBaseIri())),
+              h.descendantCount()), fold));
+    } else {
+      hits.sort(hitOrder(query, BranchHit::termBaseLabel, BranchHit::obsolete, BranchHit::termBaseIri));
+    }
     return new BranchMatches(hits, capped);
   }
 
@@ -701,8 +742,12 @@ public class VersionAwareSearchService {
     // Either way a client folding the repetition needs the whole group, not the part that fitted on
     // a page of hits.
     List<Hit> hits = new ArrayList<>();
-    Comparator<SearchIndexStore.IndexHit> intraFoldOrder = (!branchesOnly && rankingEnabled)
-        ? new TermFoldComparator(rankingSnapshot(), definitionBeforePrior, definitionBonus).forIndexHits(query)
+    Comparator<SearchIndexStore.IndexHit> intraFoldOrder = rankingEnabled
+        ? (branchesOnly
+            ? new TermFoldComparator(rankingSnapshot(), definitionBeforePrior, branchDefinitionBonus, branchBreadthBonus)
+                .forIndexHits(query)
+            : new TermFoldComparator(rankingSnapshot(), definitionBeforePrior, definitionBonus, 0.0)
+                .forIndexHits(query))
         : null;
     List<SearchIndexStore.IndexHit> found =
         index().searchByLabelRange(query, scope, branchesOnly, offset, limit, intraFoldOrder);

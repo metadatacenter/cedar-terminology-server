@@ -212,5 +212,37 @@ public class RankingStoreTest {
     List<IndexHit> hits = new ArrayList<>(List.of(synHit, prefHit));
     hits.sort(new TermFoldComparator(snap).forIndexHits("Melanoma"));
     assertEquals(prefHit.term().iri(), hits.get(0).term().iri());
+
+    // Branch breadth bonus: substantive defining branch (MONDO 30k) beats 1-child stub (MESH 1)
+    // with higher prior, saturates at 1,000 descendants so 20k species tree doesn't overtake higher-prior 3k,
+    // and orders polyhierarchy duplicates within the same ontology by descendantCount DESC.
+    RankingSnapshot branchSnap = new RankingSnapshot(
+        Map.of(
+            "MESH", new OntologyPrior("MESH", 0.90, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "MONDO", new OntologyPrior("MONDO", 0.80, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "CL", new OntologyPrior("CL", 0.78, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "FBBT", new OntologyPrior("FBBT", 0.72, false, "{}", "v1", "2026-12-11T00:00:00Z")),
+        Map.of(
+            "MESH", Set.of("http://purl.bioontology.org/ontology/MESH/"),
+            "MONDO", Set.of("http://purl.obolibrary.org/obo/MONDO_"),
+            "CL", Set.of("http://purl.obolibrary.org/obo/CL_"),
+            "FBBT", Set.of("http://purl.obolibrary.org/obo/FBbt_")),
+        "v1", "2026-12-11T00:00:00Z");
+
+    Candidate meshStub = new Candidate("MESH", "http://purl.bioontology.org/ontology/MESH/D004194", false, 0, true, 1);
+    Candidate mondoBig = new Candidate("MONDO", "http://purl.obolibrary.org/obo/MONDO_0000001", false, 0, true, 30000);
+    Candidate clBig = new Candidate("CL", "http://purl.obolibrary.org/obo/CL_0000000", false, 0, true, 3300);
+    Candidate fbbtHuge = new Candidate("FBBT", "http://purl.obolibrary.org/obo/FBbt_00007002", false, 0, true, 20000);
+    Candidate meshDupBroad = new Candidate("MESH", "http://purl.bioontology.org/ontology/MESH/D008545_B", false, 0, true, 13);
+    Candidate meshDupNarrow = new Candidate("MESH", "http://purl.bioontology.org/ontology/MESH/D008545_A", false, 0, true, 6);
+
+    TermFoldComparator branchCmp = new TermFoldComparator(branchSnap, false, 0.06, 0.15);
+    List<Candidate> branchFold = new ArrayList<>(List.of(meshStub, fbbtHuge, clBig, mondoBig));
+    branchFold.sort(branchCmp);
+    assertEquals(List.of(mondoBig, clBig, meshStub, fbbtHuge), branchFold);
+
+    List<Candidate> polyDup = new ArrayList<>(List.of(meshDupNarrow, meshDupBroad));
+    polyDup.sort(branchCmp);
+    assertEquals(List.of(meshDupBroad, meshDupNarrow), polyDup);
   }
 }

@@ -62,6 +62,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   static final String PROP_RANKING_ENABLED = "terminologyStore.rankingEnabled";
   static final String PROP_RANKING_DEF_BEFORE_PRIOR = "terminologyStore.rankingDefinitionBeforePrior";
   static final String PROP_RANKING_DEF_BONUS = "terminologyStore.rankingDefinitionBonus";
+  static final String PROP_RANKING_BRANCH_DEF_BONUS = "terminologyStore.rankingBranchDefinitionBonus";
+  static final String PROP_RANKING_BRANCH_BREADTH_BONUS = "terminologyStore.rankingBranchBreadthBonus";
   // Separate SQLite WAL store for shadow-logged picker selection events (never touches catalog.sqlite).
   static final String PROP_TELEMETRY_ENABLED = "terminologyStore.telemetryEnabled";
   static final String PROP_TELEMETRY_PATH = "terminologyStore.telemetryPath";
@@ -171,8 +173,13 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       boolean rankingDefBeforePrior = Boolean.parseBoolean(System.getProperty(PROP_RANKING_DEF_BEFORE_PRIOR, "false"));
       double rankingDefBonus = Double.parseDouble(System.getProperty(PROP_RANKING_DEF_BONUS,
           Double.toString(VersionAwareSearchService.DEFAULT_DEFINITION_BONUS)));
+      double rankingBranchDefBonus = Double.parseDouble(System.getProperty(PROP_RANKING_BRANCH_DEF_BONUS,
+          Double.toString(VersionAwareSearchService.DEFAULT_BRANCH_DEFINITION_BONUS)));
+      double rankingBranchBreadthBonus = Double.parseDouble(System.getProperty(PROP_RANKING_BRANCH_BREADTH_BONUS,
+          Double.toString(VersionAwareSearchService.DEFAULT_BRANCH_BREADTH_BONUS)));
       versionAwareSearchService = new VersionAwareSearchService(
-          provider, index, rankingEnabled, rankingDefBeforePrior, rankingDefBonus);
+          provider, index, rankingEnabled, rankingDefBeforePrior, rankingDefBonus,
+          rankingBranchDefBonus, rankingBranchBreadthBonus);
       pickerTelemetryWriter = openPickerTelemetry(catalogPath);
       VersionAwareSearchResource.injectTelemetryWriter(pickerTelemetryWriter);
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));

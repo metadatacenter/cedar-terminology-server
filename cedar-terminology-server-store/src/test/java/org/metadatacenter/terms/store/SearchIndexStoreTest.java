@@ -487,6 +487,29 @@ public class SearchIndexStoreTest {
     assertEquals(List.of("ZTOP", "OTHER", "EX"), ranked.stream().map(h -> h.term().acronym()).toList());
   }
 
+  @Test
+  public void searchByLabelRangeBreaksInterLabelTiesByOntologyConsensusWhenRanked() throws Exception {
+    // Two distinct labels tying on (rank, obsolete, len=6): "a cell" (1 ontology) vs "b cell" (3 ontologies).
+    index.replaceOntology("ONT1", "h1", "2026-12-11T00:00:00Z", List.of(
+        new SearchIndexStore.IndexedTerm("ONT1", "http://o1/a", "a cell", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("ONT1", "http://o1/b", "b cell", false, null, false, 0)), Map.of());
+    index.replaceOntology("ONT2", "h2", "2026-12-11T00:00:00Z", List.of(
+        new SearchIndexStore.IndexedTerm("ONT2", "http://o2/b", "b cell", false, null, false, 0)), Map.of());
+    index.replaceOntology("ONT3", "h3", "2026-12-11T00:00:00Z", List.of(
+        new SearchIndexStore.IndexedTerm("ONT3", "http://o3/b", "b cell", false, null, false, 0)), Map.of());
+    index.rebuildFullText();
+
+    var scope = List.of("ONT1", "ONT2", "ONT3");
+    // Unranked (null intraFoldOrder) preserves alphabetical label tie-breaking: "a cell" before "b cell".
+    var unranked = index.searchByLabelRange("cell", scope, false, 0, 10);
+    assertEquals("a cell", unranked.get(0).term().prefLabel());
+
+    // Ranked (non-null intraFoldOrder) breaks the (rank, obsolete, len) tie by distinct ontology count: "b cell" leads.
+    var ranked = index.searchByLabelRange("cell", scope, false, 0, 10,
+        new TermFoldComparator(CatalogStore.RankingSnapshot.EMPTY).forIndexHits("cell"));
+    assertEquals("b cell", ranked.get(0).term().prefLabel());
+  }
+
   private static void writeIndex(Path file) throws Exception {
     try (SearchIndexStore writer = SearchIndexStore.openFile(file.toString())) {
       writer.initSchema();

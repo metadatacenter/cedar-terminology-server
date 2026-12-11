@@ -734,11 +734,22 @@ public class SearchIndexStore implements AutoCloseable {
     // is under them (descendant count) before obsolete/label — a branch constraint is "everything
     // under this", so among equal matches the broader branch leads — while terms order by
     // obsolete, shortest match, and label.
+    // When ranking is active (intraFoldOrder != null), break ties among distinct labels that share
+    // the same match rank, obsolete flag, and length by cross-ontology consensus
+    // (COUNT(DISTINCT t.acronym) DESC) before alphabetical label, so widely used labels outrank
+    // single-ontology noise without changing single-ontology behavior or schema.
+    boolean consensusTieBreak = intraFoldOrder != null;
     String labelOrder = branchesOnly
-        ? "ORDER BY rank, beneath DESC, obsolete, label"
-        : "ORDER BY rank, obsolete, len, label";
+        ? (consensusTieBreak
+            ? "ORDER BY rank, beneath DESC, obsolete, ont_count DESC, label"
+            : "ORDER BY rank, beneath DESC, obsolete, label")
+        : (consensusTieBreak
+            ? "ORDER BY rank, obsolete, len, ont_count DESC, label"
+            : "ORDER BY rank, obsolete, len, label");
+    String consensusSelect = consensusTieBreak ? ", COUNT(DISTINCT t.acronym) ont_count" : "";
     String labelSql = "SELECT LOWER(t.pref_label) label, MIN(" + ranking.sql() + ") rank,"
         + " MIN(t.obsolete) obsolete, MIN(LENGTH(n.value)) len, MAX(t.descendant_count) beneath"
+        + consensusSelect
         + " FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN term t ON t.term_id = n.term_id"
         + " WHERE name_fts MATCH ?" + branchFilter + acronymFilter + residualFilter
         + " GROUP BY LOWER(t.pref_label) " + labelOrder + " LIMIT ? OFFSET ?";

@@ -1025,4 +1025,68 @@ public class VersionAwareSearchServiceTest {
         .toList();
     assertEquals(List.of("EX", "OTHER"), disabledCatOnts);
   }
+
+  @Test
+  public void corpusAndScopedBranchSearchRankFoldedBranchesByPriorAndBreadth() throws Exception {
+    // Build a second branch snapshot under OTHER with a broader "Animal" branch (5 descendants vs EX's 3)
+    // and higher prior; OTHER should beat EX alphabetically on both corpus-wide and source-scoped branch search.
+    try (SearchIndexStore branchIndex = SearchIndexStore.openInMemory()) {
+      branchIndex.initSchema();
+      branchIndex.replaceOntology("EX", "hash-v2", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", BASE + "animal", "Animal", false, null, true, 1, null, null, "An animal"),
+          new SearchIndexStore.IndexedTerm("EX", BASE + "animal_broad", "Animal", false, null, true, 20, null, null, "Broad animal")),
+          java.util.Map.of());
+      branchIndex.replaceOntology("OTHER", "hash-o1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("OTHER", "http://other/animal", "Animal", false, null, true, 500, null, null, "Other animal")),
+          java.util.Map.of());
+      branchIndex.rebuildFullText();
+
+      // Also add a snapshot version on OTHER with an Animal branch (6 descendants) to test source-scoped branchHits.
+      Path otherBranch = tempDir.resolve("OTHER_branch.sqlite");
+      try (SnapshotStore store = SnapshotStore.openFile(otherBranch.toString())) {
+        store.initSchema();
+        store.addConcept("http://other/animal", "Animal");
+        for (int i = 0; i < 6; i++) {
+          store.addConcept("http://other/a" + i, "Sub " + i);
+          store.addEdge("http://other/a" + i, "http://other/animal", "rdfs:subClassOf");
+        }
+        store.addDefinitions(List.of(
+            new SnapshotStore.DefinitionRow("http://other/animal", "IAO:0000115", "en", "An animal branch.")));
+        store.materialize();
+      }
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("hash-ob", "OTHER", "2.0", "2026-01-01",
+          "2026-01-02T00:00:00Z", "OWL", "subsumption", 7, 6, otherBranch.toString(), "other", "open"));
+
+      catalog.replaceBasePrefixes("raw_namespace", List.of(
+          new CatalogStore.OntologyBasePrefix("EX", BASE, "raw_namespace", "2026-12-11T00:00:00Z"),
+          new CatalogStore.OntologyBasePrefix("OTHER", "http://other/", "raw_namespace", "2026-12-11T00:00:00Z")));
+      catalog.upsertPriors(List.of(
+          new CatalogStore.OntologyPrior("EX", 0.85, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+          new CatalogStore.OntologyPrior("OTHER", 0.82, false, "{}", "v1", "2026-12-11T00:00:00Z")));
+
+      var indexed = new VersionAwareSearchService(provider, branchIndex);
+      var resp = indexed.search(request("Animal", List.of("branch"), List.of()));
+      List<BranchHit> branchHits = hits(resp, "branch");
+      // OTHER (0.82 + ~0.135 breadth) beats EX broad (0.85 + ~0.065) which beats EX stub (0.85 + 0.0).
+      assertEquals(List.of("http://other/animal", BASE + "animal_broad", BASE + "animal"),
+          branchHits.stream().map(BranchHit::termBaseIri).toList());
+
+      // Source-scoped snapshot path agrees: OTHER (hasDef + 6 descendants) beats EX (no def on v2 Animal, 4 descendants).
+      var scopedResp = service.search(request("Animal", List.of("branch"), List.of(
+          new SourceSelector("bioportal", "EX", new VersionSelector("hash-v2")),
+          new SourceSelector("bioportal", "OTHER", new VersionSelector("hash-ob")))));
+      List<BranchHit> scopedBranches = hits(scopedResp, "branch");
+      assertEquals(List.of("OTHER", "EX"),
+          scopedBranches.stream().map(BranchHit::sourceAcronym).toList());
+
+      // Disabled ranking falls back to alphabetical (EX before OTHER) on both paths.
+      var disabled = new VersionAwareSearchService(provider, branchIndex, false, false);
+      List<BranchHit> alpha = hits(disabled.search(request("Animal", List.of("branch"), List.of())), "branch");
+      assertEquals(List.of("EX", "EX", "OTHER"), alpha.stream().map(BranchHit::sourceAcronym).toList());
+      List<BranchHit> scopedAlpha = hits(disabled.search(request("Animal", List.of("branch"), List.of(
+          new SourceSelector("bioportal", "EX", new VersionSelector("hash-v2")),
+          new SourceSelector("bioportal", "OTHER", new VersionSelector("hash-ob"))))), "branch");
+      assertEquals(List.of("EX", "OTHER"), scopedAlpha.stream().map(BranchHit::sourceAcronym).toList());
+    }
+  }
 }

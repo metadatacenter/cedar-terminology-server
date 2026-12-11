@@ -19,35 +19,54 @@ import org.metadatacenter.terms.store.SearchIndexStore.IndexedName;
  *   <li>Defining (native) ontology before importing/aggregating ontology.</li>
  *   <li>Per-hit match strength (exact {@code prefLabel} before {@code label} before {@code synonym}).</li>
  *   <li>Materialized ontology prior (quantized to 3 decimal places), paired with non-blank concept
- *       definition either after (default) or before the prior depending on configuration.</li>
+ *       definition bonus and (for branch folds) a capped logarithmic branch-breadth bonus that
+ *       saturates at 1,000 descendants.</li>
+ *   <li>For branch folds ({@code branchBreadthBonus > 0}), higher {@code descendantCount} first
+ *       (also orders polyhierarchy duplicates within the same ontology).</li>
  *   <li>Alphabetical {@code acronym}, then {@code iri}.</li>
  * </ol>
  */
 public final class TermFoldComparator implements Comparator<TermFoldComparator.Candidate> {
+
+  /** Saturation point ({@code log10(1000) = 3.0}) for the branch-breadth bonus. */
+  public static final double BRANCH_BREADTH_CAP_LOG10 = 3.0;
 
   public record Candidate(
       String acronym,
       String iri,
       boolean obsolete,
       int bestMatchRank,
-      boolean hasDefinition) {}
+      boolean hasDefinition,
+      int descendantCount) {
+
+    public Candidate(String acronym, String iri, boolean obsolete, int bestMatchRank, boolean hasDefinition) {
+      this(acronym, iri, obsolete, bestMatchRank, hasDefinition, 0);
+    }
+  }
 
   private final RankingSnapshot snapshot;
   private final boolean definitionBeforePrior;
   private final double definitionBonus;
+  private final double branchBreadthBonus;
 
   public TermFoldComparator(RankingSnapshot snapshot) {
-    this(snapshot, false, 0.0);
+    this(snapshot, false, 0.0, 0.0);
   }
 
   public TermFoldComparator(RankingSnapshot snapshot, boolean definitionBeforePrior) {
-    this(snapshot, definitionBeforePrior, 0.0);
+    this(snapshot, definitionBeforePrior, 0.0, 0.0);
   }
 
   public TermFoldComparator(RankingSnapshot snapshot, boolean definitionBeforePrior, double definitionBonus) {
+    this(snapshot, definitionBeforePrior, definitionBonus, 0.0);
+  }
+
+  public TermFoldComparator(RankingSnapshot snapshot, boolean definitionBeforePrior, double definitionBonus,
+                            double branchBreadthBonus) {
     this.snapshot = snapshot == null ? RankingSnapshot.EMPTY : snapshot;
     this.definitionBeforePrior = definitionBeforePrior;
     this.definitionBonus = Math.max(0.0, definitionBonus);
+    this.branchBreadthBonus = Math.max(0.0, branchBreadthBonus);
   }
 
   @Override
@@ -72,23 +91,37 @@ public final class TermFoldComparator implements Comparator<TermFoldComparator.C
 
     double baseA = pa == null ? 0.0 : pa.priorScore();
     double baseB = pb == null ? 0.0 : pb.priorScore();
+    double breadthA = breadthBoost(a.descendantCount());
+    double breadthB = breadthBoost(b.descendantCount());
     if (definitionBeforePrior) {
       c = Boolean.compare(!a.hasDefinition(), !b.hasDefinition());
       if (c != 0) return c;
-      c = Long.compare(quantize(baseB), quantize(baseA));
+      c = Long.compare(quantize(baseB + breadthB), quantize(baseA + breadthA));
       if (c != 0) return c;
     } else {
-      long scoreA = quantize(baseA + (a.hasDefinition() ? definitionBonus : 0.0));
-      long scoreB = quantize(baseB + (b.hasDefinition() ? definitionBonus : 0.0));
+      long scoreA = quantize(baseA + (a.hasDefinition() ? definitionBonus : 0.0) + breadthA);
+      long scoreB = quantize(baseB + (b.hasDefinition() ? definitionBonus : 0.0) + breadthB);
       c = Long.compare(scoreB, scoreA);
       if (c != 0) return c;
       c = Boolean.compare(!a.hasDefinition(), !b.hasDefinition());
       if (c != 0) return c;
     }
 
+    if (branchBreadthBonus > 0.0) {
+      c = Integer.compare(b.descendantCount(), a.descendantCount());
+      if (c != 0) return c;
+    }
+
     c = a.acronym().compareTo(b.acronym());
     if (c != 0) return c;
     return a.iri().compareTo(b.iri());
+  }
+
+  private double breadthBoost(int descendantCount) {
+    if (branchBreadthBonus <= 0.0 || descendantCount <= 1) {
+      return 0.0;
+    }
+    return branchBreadthBonus * Math.min(1.0, Math.log10(descendantCount) / BRANCH_BREADTH_CAP_LOG10);
   }
 
   /** Adapts this comparator for {@link IndexHit} rows sharing the same folded preferred label. */
@@ -101,7 +134,7 @@ public final class TermFoldComparator implements Comparator<TermFoldComparator.C
     var term = hit.term();
     boolean hasDef = term.definition() != null && !term.definition().isBlank();
     int matchRank = bestMatchRank(hit.matched(), lowerQuery);
-    return new Candidate(term.acronym(), term.iri(), term.obsolete(), matchRank, hasDef);
+    return new Candidate(term.acronym(), term.iri(), term.obsolete(), matchRank, hasDef, term.descendantCount());
   }
 
   /**
