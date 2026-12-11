@@ -140,23 +140,27 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
   @AnonymousAccess
   @POST
   @Timed
-  @Path("/events")
+  @Path("/selections")
   @Consumes(MediaType.APPLICATION_JSON)
-  @Operation(operationId = "recordSelectionEvent",
-      summary = "Record a shadow-logged picker selection event",
-      description = "Queues a non-PII ontology/term selection event together with its shown position "
+  @Operation(operationId = "recordSearchSelection",
+      summary = "Record a shadow-logged picker selection",
+      description = "Queues a non-PII ontology/term selection together with its shown position "
           + "into the asynchronous picker telemetry store for offline ranking evaluation and future "
           + "calibration. Never blocks search or mutates the ontology catalog.",
       tags = {"Search"})
-  @RequestBody(description = "Selection context including query, picker surface, ontology acronym, and 0-based shown rank.",
+  @RequestBody(description = "Selection context including query, picker surface, sourceAcronym, 0-based shownRank, and 0-based offset.",
       required = true, content = @Content(schema = @Schema(implementation = SelectionEventRequest.class)))
   @ApiResponses({
       @ApiResponse(responseCode = "202", description = "Event validated and handed to the asynchronous telemetry writer",
           content = @Content(schema = @Schema(implementation = SelectionEventResponse.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)),
           description = "Missing or invalid selection event fields"),
+      @ApiResponse(responseCode = "406", content = @Content(schema = @Schema(implementation = CedarError.class)),
+          description = "The caller asked for a representation other than application/json"),
       @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)),
           description = "The request Content-Type is not application/json"),
+      @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)),
+          description = "The local ranking store could not be read; the detail is logged under errorId"),
       @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)),
           description = "Picker telemetry is not configured or disabled")
   })

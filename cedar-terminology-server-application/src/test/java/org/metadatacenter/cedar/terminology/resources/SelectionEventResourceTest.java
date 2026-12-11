@@ -50,7 +50,7 @@ public class SelectionEventResourceTest {
   @Test
   public void returns503WhenTelemetryDisabled() throws Exception {
     Response r = resource.recordSelectionEvent(new SelectionEventRequest(
-        "melanoma", "term_fold", "bioportal", "DOID",
+        "melanoma", "termFold", "bioportal", "DOID",
         "http://purl.obolibrary.org/obo/DOID_1909", null, 0, 10, 0, false, null, "s1"));
     assertEquals(503, r.getStatus());
   }
@@ -80,19 +80,22 @@ public class SelectionEventResourceTest {
         // Invalid surface -> 400
         assertEquals(400, resource.recordSelectionEvent(new SelectionEventRequest(
             "melanoma", "bogus", null, "DOID", null, null, 0, 5, 0, false, null, null)).getStatus());
-        // Blank acronym -> 400
+        // Blank sourceAcronym -> 400
         assertEquals(400, resource.recordSelectionEvent(new SelectionEventRequest(
-            "melanoma", "term_fold", null, "  ", null, null, 0, 5, 0, false, null, null)).getStatus());
+            "melanoma", "termFold", null, "  ", null, null, 0, 5, 0, false, null, null)).getStatus());
         // Negative rank -> 400
         assertEquals(400, resource.recordSelectionEvent(new SelectionEventRequest(
-            "melanoma", "term_fold", null, "DOID", null, null, -1, 5, 0, false, null, null)).getStatus());
+            "melanoma", "termFold", null, "DOID", null, null, -1, 5, 0, false, null, null)).getStatus());
         // Zero foldSize -> 400
         assertEquals(400, resource.recordSelectionEvent(new SelectionEventRequest(
-            "melanoma", "term_fold", null, "DOID", null, null, 0, 0, 0, false, null, null)).getStatus());
+            "melanoma", "termFold", null, "DOID", null, null, 0, 0, 0, false, null, null)).getStatus());
+        // Negative offset -> 400
+        assertEquals(400, resource.recordSelectionEvent(new SelectionEventRequest(
+            "melanoma", "termFold", null, "DOID", null, null, 0, 5, -1, false, null, null)).getStatus());
 
         // Valid request -> 202 Accepted (with service enrichment)
         Response ok = resource.recordSelectionEvent(new SelectionEventRequest(
-            "  Melanoma  ", "term_fold", "bioportal", "DOID",
+            "  Melanoma  ", "termFold", "bioportal", "DOID",
             "http://purl.obolibrary.org/obo/DOID_1909", null, 1, 54, 0, false, null, "sess-1"));
         assertEquals(202, ok.getStatus());
         String body = ok.getEntity().toString();
@@ -101,7 +104,7 @@ public class SelectionEventResourceTest {
         // Valid request when searchService is null -> still 202 Accepted without enrichment
         VersionAwareSearchResource.injectSearchService(null);
         Response okNoSvc = resource.recordSelectionEvent(new SelectionEventRequest(
-            "melanoma", "branch_fold", null, "DOID",
+            "melanoma", "branchFold", null, "DOID",
             "http://purl.obolibrary.org/obo/DOID_1909", null, 0, 1, 0, true, "v1", "sess-2"));
         assertEquals(202, okNoSvc.getStatus());
       }

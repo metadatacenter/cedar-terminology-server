@@ -4243,67 +4243,6 @@
         "tags" : [ "Search" ]
       }
     },
-    "/search/events" : {
-      "post" : {
-        "description" : "Queues a non-PII ontology/term selection event together with its shown position into the asynchronous picker telemetry store for offline ranking evaluation and future calibration. Never blocks search or mutates the ontology catalog.",
-        "operationId" : "recordSelectionEvent",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/SelectionEventRequest"
-              }
-            }
-          },
-          "description" : "Selection context including query, picker surface, ontology acronym, and 0-based shown rank.",
-          "required" : true
-        },
-        "responses" : {
-          "202" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/SelectionEventResponse"
-                }
-              }
-            },
-            "description" : "Event validated and handed to the asynchronous telemetry writer"
-          },
-          "400" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Missing or invalid selection event fields"
-          },
-          "415" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "The request Content-Type is not application/json"
-          },
-          "503" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Picker telemetry is not configured or disabled"
-          }
-        },
-        "summary" : "Record a shadow-logged picker selection event",
-        "tags" : [ "Search" ]
-      }
-    },
     "/search/hierarchy" : {
       "get" : {
         "description" : "The chain of ancestors above a term, root first, and what hangs directly below it. A search result names a term; whether it is the right term is a question about its neighbourhood, and two concepts with one label are told apart by nothing else. Always answered from one release's snapshot, because a hierarchy belongs to a release and a term's parent can move between two of them. With version_id, the release is that one. Without it, the release is the one an unpinned search of the source reads. Children are alphabetical and paged by limit and offset; the answer carries totalCount, request, currentOffset and paging, which holds links to the first, previous, next and last pages of children. With kind=valueSet, the term is a value set and the children are its values. The source must be a value-set collection, and a release holds the value set only where values hang below it.",
@@ -4399,6 +4338,87 @@
           }
         },
         "summary" : "Where a term sits in its ontology",
+        "tags" : [ "Search" ]
+      }
+    },
+    "/search/selections" : {
+      "post" : {
+        "description" : "Queues a non-PII ontology/term selection together with its shown position into the asynchronous picker telemetry store for offline ranking evaluation and future calibration. Never blocks search or mutates the ontology catalog.",
+        "operationId" : "recordSearchSelection",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SelectionEventRequest"
+              }
+            }
+          },
+          "description" : "Selection context including query, picker surface, sourceAcronym, 0-based shownRank, and 0-based offset.",
+          "required" : true
+        },
+        "responses" : {
+          "202" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SelectionEventResponse"
+                }
+              }
+            },
+            "description" : "Event validated and handed to the asynchronous telemetry writer"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Missing or invalid selection event fields"
+          },
+          "406" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The caller asked for a representation other than application/json"
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The request Content-Type is not application/json"
+          },
+          "500" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The local ranking store could not be read; the detail is logged under errorId"
+          },
+          "503" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Picker telemetry is not configured or disabled"
+          }
+        },
+        "summary" : "Record a shadow-logged picker selection",
         "tags" : [ "Search" ]
       }
     },
@@ -6201,13 +6221,9 @@
         "type" : "object",
         "additionalProperties" : false,
         "properties" : {
-          "acronym" : {
-            "type" : "string",
-            "description" : "Selected ontology acronym."
-          },
           "authority" : {
             "type" : "string",
-            "description" : "Source authority label if known (e.g. bioportal, obofoundry)."
+            "description" : "Ingestion repository authority if known (e.g. bioportal, obofoundry)."
           },
           "foldSize" : {
             "type" : "integer",
@@ -6225,12 +6241,14 @@
           },
           "narrowed" : {
             "type" : "boolean",
-            "description" : "True when the user had pre-narrowed the search to specific ontologies (defaults to false)."
+            "default" : false,
+            "description" : "True when the search was pre-narrowed to specific sources. Defaults to false."
           },
-          "pageOffset" : {
+          "offset" : {
             "type" : "integer",
             "format" : "int32",
-            "description" : "Zero-based page offset of the search result (defaults to 0).",
+            "default" : 0,
+            "description" : "Zero-based search result offset of the window where the item appeared. Defaults to 0.",
             "minimum" : 0
           },
           "query" : {
@@ -6247,17 +6265,21 @@
             "description" : "Zero-based display position inside the fold or ontology list.",
             "minimum" : 0
           },
+          "sourceAcronym" : {
+            "type" : "string",
+            "description" : "Selected ontology source acronym."
+          },
           "surface" : {
             "type" : "string",
             "description" : "Picker surface where the selection occurred.",
-            "enum" : [ "term_fold", "branch_fold", "ontology_tab", "narrowing_panel" ]
+            "enum" : [ "termFold", "branchFold", "ontologyTab", "narrowingPanel" ]
           },
           "termIri" : {
             "type" : "string",
             "description" : "Selected term or branch IRI when applicable."
           }
         },
-        "required" : [ "acronym", "foldSize", "query", "shownRank", "surface" ]
+        "required" : [ "foldSize", "query", "shownRank", "sourceAcronym", "surface" ]
       },
       "SelectionEventResponse" : {
         "type" : "object",

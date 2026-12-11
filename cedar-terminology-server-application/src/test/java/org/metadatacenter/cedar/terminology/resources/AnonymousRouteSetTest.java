@@ -91,7 +91,7 @@ public class AnonymousRouteSetTest {
       "POST /properties/search",
       "POST /resources/description",
       "POST /search",
-      "POST /search/events"));
+      "POST /search/selections"));
 
   @BeforeAll
   public static void setUp() throws Exception {

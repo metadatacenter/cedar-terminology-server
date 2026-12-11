@@ -12,22 +12,26 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Request body for {@code POST /search/events}: one shadow-logged ontology/term pick together with
+ * Request body for {@code POST /search/selections}: one shadow-logged ontology/term pick together with
  * its shown position so future ranking calibration can adjust for position bias. Carries no PII.
+ *
+ * <p>Uses the same field vocabulary as {@link SearchRequest} and {@link SearchResponse}:
+ * {@code sourceAcronym}, {@code authority}, {@code termIri}, and 0-based {@code offset}.
  */
 @JsonIgnoreProperties(ignoreUnknown = false)
 @Schema(additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
 public record SelectionEventRequest(
-    @Schema(description = "Search query text (trimmed and lowercased on storage; max 256 characters).", requiredMode = Schema.RequiredMode.REQUIRED)
+    @Schema(description = "Search query text (trimmed and lowercased on storage; max 256 characters).",
+        requiredMode = Schema.RequiredMode.REQUIRED)
     String query,
     @Schema(description = "Picker surface where the selection occurred.",
-        allowableValues = {"term_fold", "branch_fold", "ontology_tab", "narrowing_panel"},
+        allowableValues = {"termFold", "branchFold", "ontologyTab", "narrowingPanel"},
         requiredMode = Schema.RequiredMode.REQUIRED)
     String surface,
-    @Schema(description = "Source authority label if known (e.g. bioportal, obofoundry).")
+    @Schema(description = "Ingestion repository authority if known (e.g. bioportal, obofoundry).")
     @Nullable String authority,
-    @Schema(description = "Selected ontology acronym.", requiredMode = Schema.RequiredMode.REQUIRED)
-    String acronym,
+    @Schema(description = "Selected ontology source acronym.", requiredMode = Schema.RequiredMode.REQUIRED)
+    String sourceAcronym,
     @Schema(description = "Selected term or branch IRI when applicable.")
     @Nullable String termIri,
     @Schema(description = "Whether the ontology defines the term IRI natively; computed server-side when omitted.")
@@ -38,9 +42,11 @@ public record SelectionEventRequest(
     @Schema(description = "Total rows in the fold or visible candidate list (>= 1).", minimum = "1",
         requiredMode = Schema.RequiredMode.REQUIRED)
     Integer foldSize,
-    @Schema(description = "Zero-based page offset of the search result (defaults to 0).", minimum = "0")
-    @Nullable Integer pageOffset,
-    @Schema(description = "True when the user had pre-narrowed the search to specific ontologies (defaults to false).")
+    @Schema(description = "Zero-based search result offset of the window where the item appeared. Defaults to 0.",
+        minimum = "0", defaultValue = "0")
+    @Nullable Integer offset,
+    @Schema(description = "True when the search was pre-narrowed to specific sources. Defaults to false.",
+        defaultValue = "false")
     @Nullable Boolean narrowed,
     @Schema(description = "Ranking formula version active when rendered; filled server-side when omitted.")
     @Nullable String formulaVersion,
@@ -48,7 +54,7 @@ public record SelectionEventRequest(
     @Nullable String sessionId) {
 
   public static final Set<String> VALID_SURFACES = Set.of(
-      "term_fold", "branch_fold", "ontology_tab", "narrowing_panel");
+      "termFold", "branchFold", "ontologyTab", "narrowingPanel");
 
   private static final DateTimeFormatter PERIOD_FMT = DateTimeFormatter.ofPattern("yyyy-MM").withZone(ZoneOffset.UTC);
 
@@ -59,10 +65,10 @@ public record SelectionEventRequest(
     }
     if (surface == null || !VALID_SURFACES.contains(surface)) {
       throw new VersionAwareSearchService.BadSearchRequestException(
-          "surface must be one of term_fold, branch_fold, ontology_tab, narrowing_panel.");
+          "surface must be one of termFold, branchFold, ontologyTab, narrowingPanel.");
     }
-    if (acronym == null || acronym.isBlank()) {
-      throw new VersionAwareSearchService.BadSearchRequestException("acronym is required.");
+    if (sourceAcronym == null || sourceAcronym.isBlank()) {
+      throw new VersionAwareSearchService.BadSearchRequestException("sourceAcronym is required.");
     }
     if (shownRank == null || shownRank < 0) {
       throw new VersionAwareSearchService.BadSearchRequestException("shownRank must be >= 0.");
@@ -70,13 +76,13 @@ public record SelectionEventRequest(
     if (foldSize == null || foldSize < 1) {
       throw new VersionAwareSearchService.BadSearchRequestException("foldSize must be >= 1.");
     }
-    int offset = pageOffset == null ? 0 : pageOffset;
-    if (offset < 0) {
-      throw new VersionAwareSearchService.BadSearchRequestException("pageOffset must be >= 0.");
+    int resolvedOffset = offset == null ? 0 : offset;
+    if (resolvedOffset < 0) {
+      throw new VersionAwareSearchService.BadSearchRequestException("offset must be >= 0.");
     }
 
     String cleanQuery = truncate(query.trim().toLowerCase(Locale.ROOT), 256);
-    String cleanAcronym = truncate(acronym.trim(), 128);
+    String cleanAcronym = truncate(sourceAcronym.trim(), 128);
     String cleanAuthority = blankToNull(truncateNullable(authority, 64));
     String cleanIri = blankToNull(truncateNullable(termIri, 1024));
     String cleanSession = blankToNull(truncateNullable(sessionId, 64));
@@ -95,7 +101,7 @@ public record SelectionEventRequest(
         effectiveDefining,
         shownRank,
         foldSize,
-        offset,
+        resolvedOffset,
         Boolean.TRUE.equals(narrowed),
         cleanFormula,
         cleanSession);

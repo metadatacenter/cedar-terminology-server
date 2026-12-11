@@ -240,10 +240,10 @@ public class RankingIngestTest {
         tel.initSchema();
         tel.recordBatch(List.of(
             new org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent(
-                ts, "2026-11", "melanoma", "term_fold", "bioportal", "DOID",
+                ts, "2026-11", "melanoma", "termFold", "bioportal", "DOID",
                 "http://purl.obolibrary.org/obo/DOID_1909", true, 0, 10, 0, false, "v1", "s1"),
             new org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent(
-                ts, "2026-11", "melanoma", "term_fold", "bioportal", "UNKNOWN",
+                ts, "2026-11", "melanoma", "termFold", "bioportal", "UNKNOWN",
                 null, null, 0, 10, 0, false, "v1", "s2")));
       }
       assertEquals(1, RefreshRankingSignalsJob.importPickerTelemetry(catalog, telDb));

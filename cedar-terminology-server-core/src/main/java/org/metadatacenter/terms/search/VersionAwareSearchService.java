@@ -172,9 +172,9 @@ public class VersionAwareSearchService {
     RankingSnapshot ranking = rankingSnapshot();
     Boolean serverDefining = null;
     if (request.isDefining() == null && request.termIri() != null && !request.termIri().isBlank()
-        && request.acronym() != null && !request.acronym().isBlank()) {
+        && request.sourceAcronym() != null && !request.sourceAcronym().isBlank()) {
       serverDefining = DefiningOntologyMatcher.isDefining(
-          request.acronym().trim(), request.termIri().trim(), ranking.basePrefixes());
+          request.sourceAcronym().trim(), request.termIri().trim(), ranking.basePrefixes());
     }
     return request.toValidatedEvent(java.time.Instant.now(), serverDefining, ranking.formulaVersion());
   }
