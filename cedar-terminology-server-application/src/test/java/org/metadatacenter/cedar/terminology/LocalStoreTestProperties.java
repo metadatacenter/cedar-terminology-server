@@ -17,7 +17,12 @@ public final class LocalStoreTestProperties {
       TerminologyServerApplication.PROP_LOCAL_ONTOLOGIES,
       TerminologyServerApplication.PROP_LOCAL_ROOTS_ONTOLOGIES,
       TerminologyServerApplication.PROP_LOCAL_ONLY,
-      TerminologyServerApplication.PROP_SEARCH_INDEX_PATH);
+      TerminologyServerApplication.PROP_SEARCH_INDEX_PATH,
+      TerminologyServerApplication.PROP_RANKING_ENABLED,
+      TerminologyServerApplication.PROP_RANKING_DEF_BEFORE_PRIOR,
+      TerminologyServerApplication.PROP_RANKING_DEF_BONUS,
+      TerminologyServerApplication.PROP_TELEMETRY_ENABLED,
+      TerminologyServerApplication.PROP_TELEMETRY_PATH);
 
   private LocalStoreTestProperties() {
   }

@@ -20,7 +20,9 @@ import org.metadatacenter.terms.RoutingTerminologyService;
 import org.metadatacenter.terms.SqliteTerminologyService;
 import org.metadatacenter.terms.TerminologyService;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
+import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.PickerTelemetryStore;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.util.HttpUtil;
 import org.slf4j.Logger;
@@ -56,12 +58,20 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   // The cross-snapshot index, built by SearchIndexJob. Optional: without it a version-aware search
   // must name its sources, because the alternative is opening every snapshot in the catalog.
   static final String PROP_SEARCH_INDEX_PATH = "terminologyStore.searchIndexPath";
+  // Intra-fold Terms-tab ontology ranking backed by ontology_prior / ontology_base_prefix in catalog.db.
+  static final String PROP_RANKING_ENABLED = "terminologyStore.rankingEnabled";
+  static final String PROP_RANKING_DEF_BEFORE_PRIOR = "terminologyStore.rankingDefinitionBeforePrior";
+  static final String PROP_RANKING_DEF_BONUS = "terminologyStore.rankingDefinitionBonus";
+  // Separate SQLite WAL store for shadow-logged picker selection events (never touches catalog.sqlite).
+  static final String PROP_TELEMETRY_ENABLED = "terminologyStore.telemetryEnabled";
+  static final String PROP_TELEMETRY_PATH = "terminologyStore.telemetryPath";
 
   protected static @Nullable ITerminologyService terminologyService;
   // Version-aware search needs the store itself rather than the routed service: it assumes the local
   // catalog and reports unavailable without one, so it cannot be expressed as a route to BioPortal.
   // Null when no catalog is configured, which is what the endpoint reports.
   protected static @Nullable VersionAwareSearchService versionAwareSearchService;
+  protected static @Nullable AsyncPickerTelemetryWriter pickerTelemetryWriter;
 
   public static void main(String[] args) throws Exception {
     new TerminologyServerApplication().run(args);
@@ -115,6 +125,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     // Every service a catalog opens is static, so a start without one must clear what an earlier start in the same
     // JVM opened, or it serves that store instead of answering that none is configured.
     versionAwareSearchService = null;
+    pickerTelemetryWriter = null;
+    VersionAwareSearchResource.injectTelemetryWriter(null);
     VersionedPropertyResource.injectService(null);
     ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(null));
     Set<String> localOntologies = parseAllowlist(firstNonBlank(System.getProperty(PROP_LOCAL_ONTOLOGIES),
@@ -155,7 +167,14 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       SqliteTerminologyService local = new SqliteTerminologyService(provider, index);
       // Over the union of the search and browse sets, like the provider: version-aware search has no
       // reason to refuse an ontology whose tree is served but whose search allowlist entry is absent.
-      versionAwareSearchService = new VersionAwareSearchService(provider, index);
+      boolean rankingEnabled = Boolean.parseBoolean(System.getProperty(PROP_RANKING_ENABLED, "true"));
+      boolean rankingDefBeforePrior = Boolean.parseBoolean(System.getProperty(PROP_RANKING_DEF_BEFORE_PRIOR, "false"));
+      double rankingDefBonus = Double.parseDouble(System.getProperty(PROP_RANKING_DEF_BONUS,
+          Double.toString(VersionAwareSearchService.DEFAULT_DEFINITION_BONUS)));
+      versionAwareSearchService = new VersionAwareSearchService(
+          provider, index, rankingEnabled, rankingDefBeforePrior, rankingDefBonus);
+      pickerTelemetryWriter = openPickerTelemetry(catalogPath);
+      VersionAwareSearchResource.injectTelemetryWriter(pickerTelemetryWriter);
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));
       VersionedPropertyResource.injectService(new org.metadatacenter.terms.search.VersionedPropertyService(provider, index));
       boolean localOnly = Boolean.parseBoolean(System.getProperty(PROP_LOCAL_ONLY, "false"));
@@ -200,6 +219,25 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     }
   }
 
+  public static @Nullable AsyncPickerTelemetryWriter openPickerTelemetry(String catalogPath) {
+    if (!Boolean.parseBoolean(System.getProperty(PROP_TELEMETRY_ENABLED, "true"))) {
+      return null;
+    }
+    String explicit = System.getProperty(PROP_TELEMETRY_PATH);
+    Path target = (explicit != null && !explicit.isBlank())
+        ? Path.of(explicit)
+        : Path.of(catalogPath).toAbsolutePath().normalize().resolveSibling("telemetry.sqlite");
+    try {
+      PickerTelemetryStore store = PickerTelemetryStore.openFile(target.toString());
+      store.initSchema();
+      log.info("Picker selection telemetry enabled at {} (weight 0 shadow capture)", target);
+      return new AsyncPickerTelemetryWriter(store);
+    } catch (Exception e) {
+      log.warn("Failed to open picker telemetry store at {}; selection telemetry disabled", target, e);
+      return null;
+    }
+  }
+
   private static @Nullable String firstNonBlank(@Nullable String a, @Nullable String b) {
     if (a != null && !a.isBlank()) {
       return a;
@@ -240,6 +278,18 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new RelationResource(cedarConfig));
     environment.jersey().register(new ValueSetCollectionResource(cedarConfig));
     environment.jersey().register(new ValueSetResource(cedarConfig));
+    AsyncPickerTelemetryWriter writer = pickerTelemetryWriter;
+    if (writer != null) {
+      environment.lifecycle().manage(new io.dropwizard.lifecycle.Managed() {
+        @Override
+        public void start() {}
+
+        @Override
+        public void stop() throws Exception {
+          writer.close();
+        }
+      });
+    }
     environment.jersey().register(new ValueResource(cedarConfig));
     environment.jersey().register(new PropertyResource(cedarConfig));
 

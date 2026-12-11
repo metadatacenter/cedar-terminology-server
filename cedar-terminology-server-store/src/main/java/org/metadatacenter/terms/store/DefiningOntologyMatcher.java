@@ -1,0 +1,89 @@
+package org.metadatacenter.terms.store;
+
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Decides whether a given ontology {@code acronym} is the defining (native) source for a term IRI,
+ * rather than an importing or aggregating vocabulary.
+ *
+ * <p>Two rules:
+ * <ol>
+ *   <li>OBO term IRIs ({@code .../obo/<PREFIX>_<local>}) are owned only by the acronym matching the
+ *       OBO id ({@link OntologyIri#isOboOwner}) or explicitly carrying a registered base prefix for
+ *       that term (multi-prefix OBO ontologies). Importing wrappers never match.</li>
+ *   <li>Non-OBO term IRIs match when they start with a non-placeholder base prefix registered to
+ *       {@code acronym} (from {@code ontology_base_prefix}).</li>
+ * </ol>
+ */
+public final class DefiningOntologyMatcher {
+
+  private static final Pattern OBO_TERM_IRI = Pattern.compile("(.*/obo/)([A-Za-z][A-Za-z0-9]*)_[^/#]*$");
+
+  private static final List<String> PLACEHOLDER_SUBSTRINGS = List.of(
+      "webprotege.stanford.edu",
+      "www.w3.org/2002/07/owl",
+      "www.w3.org/2000/01/rdf-schema",
+      "www.w3.org/1999/02/22-rdf-syntax-ns",
+      "www.w3.org/2004/02/skos/core",
+      "www.geneontology.org/formats/oboinowl",
+      "purl.org/dc/elements",
+      "purl.org/dc/terms",
+      "xmlns.com/foaf",
+      "schema.org",
+      "semanticweb.org/ontologies/",
+      "example.org/",
+      "example.com/"
+  );
+
+  private DefiningOntologyMatcher() {}
+
+  /** Whether {@code namespace} is a shared generic/tooling base that no single ontology owns. */
+  public static boolean isPlaceholderNamespace(@Nullable String namespace) {
+    if (namespace == null || namespace.isBlank()) {
+      return true;
+    }
+    String lower = namespace.toLowerCase(Locale.ROOT);
+    for (String marker : PLACEHOLDER_SUBSTRINGS) {
+      if (lower.contains(marker)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether {@code acronym} is the defining ontology for {@code termIri} given registered owned
+   * prefixes.
+   */
+  public static boolean isDefining(@Nullable String acronym, @Nullable String termIri,
+      Map<String, Set<String>> basePrefixes) {
+    if (acronym == null || acronym.isBlank() || termIri == null || termIri.isBlank()) {
+      return false;
+    }
+    Set<String> owned = basePrefixes.getOrDefault(acronym, Set.of());
+    Matcher obo = OBO_TERM_IRI.matcher(termIri);
+    if (obo.matches()) {
+      String canonical = OntologyIri.canonical(obo.group(1) + obo.group(2) + "_");
+      if (OntologyIri.isOboOwner(acronym, canonical)) {
+        return true;
+      }
+      return matchesOwnedPrefix(termIri, owned);
+    }
+    return matchesOwnedPrefix(termIri, owned);
+  }
+
+  private static boolean matchesOwnedPrefix(String termIri, Set<String> owned) {
+    for (String prefix : owned) {
+      if (!isPlaceholderNamespace(prefix) && termIri.startsWith(prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
+}

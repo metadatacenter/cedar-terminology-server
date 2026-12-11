@@ -14,6 +14,10 @@ import org.metadatacenter.terms.search.SearchResponse.ValueSetHit;
 import org.metadatacenter.terms.search.SearchResponse.VersionInfo;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.CatalogStore.RankingSnapshot;
+import org.metadatacenter.terms.store.DefiningOntologyMatcher;
+import org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent;
+import org.metadatacenter.terms.store.TermFoldComparator;
 import org.metadatacenter.terms.util.OffsetPaging;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -88,11 +92,23 @@ public class VersionAwareSearchService {
   private static final int EXAMPLE_COUNT = 3;
 
 
+  /** Default soft bonus added to {@code ontology_prior} when a matched concept has a textual definition. */
+  public static final double DEFAULT_DEFINITION_BONUS = 0.12;
+
   private final CatalogSnapshotProvider provider;
   private final @Nullable SearchIndexStore index;
+  private final boolean rankingEnabled;
+  private final boolean definitionBeforePrior;
+  private final double definitionBonus;
+
+  private static final long RANKING_REFRESH_INTERVAL_NANOS = 60_000_000_000L;
+  private final Object rankingLock = new Object();
+  private volatile @Nullable RankingSnapshot cachedRanking;
+  private volatile @Nullable String cachedRankingComputedAt;
+  private volatile long rankingCheckedAtNanos;
 
   public VersionAwareSearchService(CatalogSnapshotProvider provider) {
-    this(provider, null);
+    this(provider, null, true, false, DEFAULT_DEFINITION_BONUS);
   }
 
   /**
@@ -100,8 +116,67 @@ public class VersionAwareSearchService {
    *              name its sources: the alternative is opening every snapshot in the catalog per query.
    */
   public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index) {
+    this(provider, index, true, false, DEFAULT_DEFINITION_BONUS);
+  }
+
+  public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index,
+                                   boolean rankingEnabled, boolean definitionBeforePrior) {
+    this(provider, index, rankingEnabled, definitionBeforePrior, DEFAULT_DEFINITION_BONUS);
+  }
+
+  public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index,
+                                   boolean rankingEnabled, boolean definitionBeforePrior,
+                                   double definitionBonus) {
     this.provider = provider;
     this.index = index;
+    this.rankingEnabled = rankingEnabled;
+    this.definitionBeforePrior = definitionBeforePrior;
+    this.definitionBonus = Math.max(0.0, definitionBonus);
+  }
+
+  /**
+   * Current ranking snapshot from the catalog, cached in memory and refreshed when
+   * {@code ontology_prior.computed_at} advances. Returns {@link RankingSnapshot#EMPTY} when ranking
+   * is disabled or the catalog has no ranking tables yet.
+   */
+  private RankingSnapshot rankingSnapshot() throws SQLException {
+    if (!rankingEnabled) {
+      return RankingSnapshot.EMPTY;
+    }
+    long now = System.nanoTime();
+    RankingSnapshot current = cachedRanking;
+    if (current != null && (now - rankingCheckedAtNanos) < RANKING_REFRESH_INTERVAL_NANOS) {
+      return current;
+    }
+    synchronized (rankingLock) {
+      current = cachedRanking;
+      if (current != null && (System.nanoTime() - rankingCheckedAtNanos) < RANKING_REFRESH_INTERVAL_NANOS) {
+        return current;
+      }
+      String latestComputedAt = provider.catalog().latestPriorComputedAt().orElse(null);
+      if (current == null || !Objects.equals(latestComputedAt, cachedRankingComputedAt)) {
+        current = provider.catalog().loadRankingSnapshot();
+        cachedRanking = current;
+        cachedRankingComputedAt = latestComputedAt;
+      }
+      rankingCheckedAtNanos = System.nanoTime();
+      return current;
+    }
+  }
+
+  /**
+   * Validates a client selection event and enriches omitted {@code isDefining} and
+   * {@code formulaVersion} fields from the server's active ranking snapshot.
+   */
+  public SelectionEvent enrichSelectionEvent(SelectionEventRequest request) throws SQLException {
+    RankingSnapshot ranking = rankingSnapshot();
+    Boolean serverDefining = null;
+    if (request.isDefining() == null && request.termIri() != null && !request.termIri().isBlank()
+        && request.acronym() != null && !request.acronym().isBlank()) {
+      serverDefining = DefiningOntologyMatcher.isDefining(
+          request.acronym().trim(), request.termIri().trim(), ranking.basePrefixes());
+    }
+    return request.toValidatedEvent(java.time.Instant.now(), serverDefining, ranking.formulaVersion());
   }
 
   /** The cross-snapshot index, which a caller asks for only once {@code useIndex} has found one. */
@@ -508,7 +583,24 @@ public class VersionAwareSearchService {
             SnapshotStore.servedDefinition(store.definitions(concept.iri()))));
       }
     }
-    hits.sort(hitOrder(query, ClassHit::termLabel, ClassHit::obsolete, ClassHit::termIri));
+    if (rankingEnabled) {
+      RankingSnapshot ranking = rankingSnapshot();
+      TermFoldComparator fold = new TermFoldComparator(ranking, definitionBeforePrior, definitionBonus);
+      String needle = query.toLowerCase(Locale.ROOT);
+      hits.sort(Comparator
+          .comparing((ClassHit h) -> h.obsolete())
+          .thenComparingInt(h -> labelRank(h.termLabel(), needle))
+          .thenComparingInt(h -> h.termLabel() == null ? Integer.MAX_VALUE : h.termLabel().length())
+          .thenComparing(h -> h.termLabel() == null ? "" : h.termLabel().toLowerCase(Locale.ROOT))
+          .thenComparing(h -> new TermFoldComparator.Candidate(
+              h.sourceAcronym(),
+              h.termIri(),
+              h.obsolete(),
+              SearchResponse.MATCH_TERM_LABEL.equals(h.matchType()) ? 0 : 2,
+              h.definition() != null && !h.definition().isBlank()), fold));
+    } else {
+      hits.sort(hitOrder(query, ClassHit::termLabel, ClassHit::obsolete, ClassHit::termIri));
+    }
     return hits;
   }
 
@@ -609,8 +701,11 @@ public class VersionAwareSearchService {
     // Either way a client folding the repetition needs the whole group, not the part that fitted on
     // a page of hits.
     List<Hit> hits = new ArrayList<>();
+    Comparator<SearchIndexStore.IndexHit> intraFoldOrder = (!branchesOnly && rankingEnabled)
+        ? new TermFoldComparator(rankingSnapshot(), definitionBeforePrior, definitionBonus).forIndexHits(query)
+        : null;
     List<SearchIndexStore.IndexHit> found =
-        index().searchByLabelRange(query, scope, branchesOnly, offset, limit);
+        index().searchByLabelRange(query, scope, branchesOnly, offset, limit, intraFoldOrder);
     Map<String, List<SearchIndexStore.IndexedName>> namesByTerm =
         index().namesOf(found.stream().map(hit -> hit.term().iri()).toList());
     for (SearchIndexStore.IndexHit hit : found) {

@@ -233,6 +233,7 @@ public class TerminologyServerApplicationSmokeTest {
       "POST /properties/search", "GET /properties", "GET /properties/hierarchy",
       "GET /properties/roots", "GET /properties/versions",
       "POST /search",
+      "POST /search/events",
       "GET /search/hierarchy",
       "POST /resources/description",
       "GET /resources/icons/bioportal.png",

@@ -981,4 +981,48 @@ public class VersionAwareSearchServiceTest {
         service.hierarchy("EX", BASE + "mammal", "hash-v1", 0, 50, true),
         "a class with subclasses was accepted as a value set");
   }
+
+  @Test
+  public void corpusAndScopedTermsSearchRankFoldedHitsByPriorAndDefiningOntology() throws Exception {
+    // Give OTHER a much higher prior than EX; EX comes first alphabetically, OTHER should win the fold.
+    catalog.replaceBasePrefixes("raw_namespace", List.of(
+        new CatalogStore.OntologyBasePrefix("EX", BASE, "raw_namespace", "2026-12-11T00:00:00Z"),
+        new CatalogStore.OntologyBasePrefix("OTHER", "http://other/", "raw_namespace", "2026-12-11T00:00:00Z")));
+    catalog.upsertPriors(List.of(
+        new CatalogStore.OntologyPrior("EX", 0.25, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+        new CatalogStore.OntologyPrior("OTHER", 0.90, false, "{}", "v1", "2026-12-11T00:00:00Z")));
+
+    // Corpus-wide (indexed) Terms tab: OTHER leads EX for the shared "Cat" fold.
+    var indexed = withIndex();
+    var corpusResp = indexed.search(request("Cat", List.of("class"), List.of()));
+    List<ClassHit> corpusClasses = hits(corpusResp, "class");
+    List<String> catOnts = corpusClasses.stream()
+        .filter(h -> "Cat".equals(h.termLabel()))
+        .map(ClassHit::sourceAcronym)
+        .toList();
+    assertEquals(List.of("OTHER", "EX"), catOnts);
+
+    // Scoped (snapshot) path agrees on the same fold.
+    var scopedResp = service.search(request("Cat", List.of("class"), List.of(
+        new SourceSelector("bioportal", "EX", new VersionSelector("hash-v2")),
+        new SourceSelector("bioportal", "OTHER", null))));
+    List<ClassHit> scopedClasses = hits(scopedResp, "class");
+    List<String> scopedCatOnts = scopedClasses.stream()
+        .filter(h -> "Cat".equals(h.termLabel()))
+        .map(ClassHit::sourceAcronym)
+        .toList();
+    assertEquals(List.of("OTHER", "EX"), scopedCatOnts);
+
+    // Ranking toggle disabled restores alphabetical order inside the fold.
+    var disabled = new VersionAwareSearchService(provider, null, false, false);
+    var disabledResp = disabled.search(request("Cat", List.of("class"), List.of(
+        new SourceSelector("bioportal", "EX", new VersionSelector("hash-v2")),
+        new SourceSelector("bioportal", "OTHER", null))));
+    List<ClassHit> disabledClasses = hits(disabledResp, "class");
+    List<String> disabledCatOnts = disabledClasses.stream()
+        .filter(h -> "Cat".equals(h.termLabel()))
+        .map(ClassHit::sourceAcronym)
+        .toList();
+    assertEquals(List.of("EX", "OTHER"), disabledCatOnts);
+  }
 }

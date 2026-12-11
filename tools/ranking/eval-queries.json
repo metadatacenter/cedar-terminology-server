@@ -1,0 +1,238 @@
+{
+  "version": 1,
+  "description": "Golden query set for evaluating intra-fold ontology ordering on the Terms tab.",
+  "queries": [
+    {
+      "query": "melanoma",
+      "category": "disease",
+      "expectedTop": ["DOID", "MONDO", "NCIT", "MESH", "EFO", "HP"],
+      "expectedDefining": ["DOID", "MONDO", "NCIT", "MESH", "HP"]
+    },
+    {
+      "query": "disease",
+      "category": "disease",
+      "expectedTop": ["DOID", "MONDO", "OGMS", "NCIT", "MESH", "EFO"],
+      "expectedDefining": ["DOID", "MONDO", "OGMS", "NCIT", "MESH"],
+      "undesirableTop": ["AAT", "ABD", "ACESO", "GENEPIO"]
+    },
+    {
+      "query": "breast cancer",
+      "category": "disease",
+      "expectedTop": ["DOID", "MONDO", "NCIT", "EFO", "MESH"],
+      "expectedDefining": ["DOID", "MONDO", "NCIT", "EFO"]
+    },
+    {
+      "query": "asthma",
+      "category": "disease",
+      "expectedTop": ["DOID", "MONDO", "NCIT", "MESH", "EFO", "HP"],
+      "expectedDefining": ["DOID", "MONDO", "NCIT", "MESH", "HP"]
+    },
+    {
+      "query": "hypertension",
+      "category": "disease",
+      "expectedTop": ["DOID", "MONDO", "NCIT", "MESH", "HP", "EFO"],
+      "expectedDefining": ["DOID", "MONDO", "NCIT", "MESH", "HP"]
+    },
+    {
+      "query": "cancer",
+      "category": "disease",
+      "expectedTop": ["DOID", "MONDO", "NCIT", "MESH", "EFO"],
+      "expectedDefining": ["DOID", "MONDO", "NCIT", "MESH"]
+    },
+    {
+      "query": "covid-19",
+      "category": "disease",
+      "expectedTop": ["DOID", "MONDO", "MESH", "EFO", "CIDO", "NCIT"],
+      "expectedDefining": ["DOID", "MONDO", "MESH", "CIDO"]
+    },
+    {
+      "query": "inflammation",
+      "category": "disease",
+      "expectedTop": ["NCIT", "MESH", "DOID", "PATO", "EFO", "MP"],
+      "expectedDefining": ["NCIT", "MESH", "DOID", "PATO"]
+    },
+    {
+      "query": "diabetes",
+      "category": "disease",
+      "expectedTop": ["DOID", "MONDO", "NCIT", "MESH", "LOINC", "HPO", "HP"],
+      "expectedDefining": ["DOID", "MONDO", "NCIT", "MESH", "LOINC", "HPO", "HP"]
+    },
+    {
+      "query": "mitochondrion",
+      "category": "cell_biology",
+      "expectedTop": ["GO", "NCIT", "FMA", "CL", "EFO"],
+      "expectedDefining": ["GO", "NCIT", "FMA"]
+    },
+    {
+      "query": "cell",
+      "category": "cell_biology",
+      "expectedTop": ["CL", "GO", "NCIT", "MESH", "FMA", "UBERON"],
+      "expectedDefining": ["CL", "GO", "NCIT", "MESH", "FMA"]
+    },
+    {
+      "query": "neuron",
+      "category": "cell_biology",
+      "expectedTop": ["CL", "NCIT", "FMA", "UBERON", "EFO"],
+      "expectedDefining": ["CL", "NCIT", "FMA"]
+    },
+    {
+      "query": "apoptosis",
+      "category": "cell_biology",
+      "expectedTop": ["GO", "NCIT", "MESH", "EFO"],
+      "expectedDefining": ["GO", "NCIT", "MESH"]
+    },
+    {
+      "query": "liver",
+      "category": "anatomy",
+      "expectedTop": ["UBERON", "FMA", "NCIT", "MESH", "EFO"],
+      "expectedDefining": ["UBERON", "FMA", "NCIT", "MESH"]
+    },
+    {
+      "query": "heart",
+      "category": "anatomy",
+      "expectedTop": ["UBERON", "FMA", "NCIT", "MESH", "EFO"],
+      "expectedDefining": ["UBERON", "FMA", "NCIT", "MESH"]
+    },
+    {
+      "query": "brain",
+      "category": "anatomy",
+      "expectedTop": ["UBERON", "FMA", "NCIT", "MESH", "EFO"],
+      "expectedDefining": ["UBERON", "FMA", "NCIT", "MESH"]
+    },
+    {
+      "query": "tissue",
+      "category": "anatomy",
+      "expectedTop": ["UBERON", "NCIT", "MESH", "FMA", "BTO", "EFO"],
+      "expectedDefining": ["UBERON", "NCIT", "MESH", "FMA", "BTO"]
+    },
+    {
+      "query": "blood",
+      "category": "anatomy",
+      "expectedTop": ["UBERON", "FMA", "NCIT", "MESH", "BTO"],
+      "expectedDefining": ["UBERON", "FMA", "NCIT", "MESH", "BTO"]
+    },
+    {
+      "query": "glucose",
+      "category": "chemistry_drugs",
+      "expectedTop": ["CHEBI", "NCIT", "MESH", "RXNORM", "DRON"],
+      "expectedDefining": ["CHEBI", "NCIT", "MESH", "RXNORM", "DRON"],
+      "undesirableTop": ["NDFRT"]
+    },
+    {
+      "query": "aspirin",
+      "category": "chemistry_drugs",
+      "expectedTop": ["RXNORM", "CHEBI", "NCIT", "MESH", "DRON"],
+      "expectedDefining": ["RXNORM", "CHEBI", "NCIT", "MESH", "DRON"],
+      "undesirableTop": ["NDFRT"]
+    },
+    {
+      "query": "ibuprofen",
+      "category": "chemistry_drugs",
+      "expectedTop": ["RXNORM", "CHEBI", "NCIT", "MESH", "DRON"],
+      "expectedDefining": ["RXNORM", "CHEBI", "NCIT", "MESH", "DRON"],
+      "undesirableTop": ["NDFRT"]
+    },
+    {
+      "query": "dna",
+      "category": "molecular_biology",
+      "expectedTop": ["SO", "CHEBI", "NCIT", "MESH", "EDAM"],
+      "expectedDefining": ["SO", "CHEBI", "NCIT", "MESH", "EDAM"]
+    },
+    {
+      "query": "protein",
+      "category": "molecular_biology",
+      "expectedTop": ["PR", "CHEBI", "NCIT", "MESH", "SO", "EDAM"],
+      "expectedDefining": ["PR", "CHEBI", "NCIT", "MESH", "SO", "EDAM"]
+    },
+    {
+      "query": "enzyme",
+      "category": "molecular_biology",
+      "expectedTop": ["NCIT", "MESH", "CHEBI", "PR", "EFO"],
+      "expectedDefining": ["NCIT", "MESH", "CHEBI", "PR"]
+    },
+    {
+      "query": "assay",
+      "category": "experimental",
+      "expectedTop": ["OBI", "NCIT", "EFO", "BAO"],
+      "expectedDefining": ["OBI", "NCIT", "EFO", "BAO"]
+    },
+    {
+      "query": "mass spectrometry",
+      "category": "experimental",
+      "expectedTop": ["CHMO", "OBI", "NCIT", "MESH", "EDAM", "MS"],
+      "expectedDefining": ["CHMO", "OBI", "NCIT", "MESH", "EDAM", "MS"]
+    },
+    {
+      "query": "kilogram",
+      "category": "units",
+      "expectedTop": ["UO", "NCIT", "QUDT", "OM"],
+      "expectedDefining": ["UO", "NCIT", "QUDT", "OM"]
+    },
+    {
+      "query": "meter",
+      "category": "units",
+      "expectedTop": ["UO", "NCIT", "QUDT", "OM"],
+      "expectedDefining": ["UO", "NCIT", "QUDT", "OM"]
+    },
+    {
+      "query": "temperature",
+      "category": "measurements",
+      "expectedTop": ["PATO", "NCIT", "MESH", "LOINC", "ENVO", "UO"],
+      "expectedDefining": ["PATO", "NCIT", "MESH", "LOINC", "ENVO"]
+    },
+    {
+      "query": "age",
+      "category": "demographics",
+      "expectedTop": ["PATO", "NCIT", "LOINC", "EFO", "OBI"],
+      "expectedDefining": ["PATO", "NCIT", "LOINC", "EFO"]
+    },
+    {
+      "query": "sex",
+      "category": "demographics",
+      "expectedTop": ["PATO", "NCIT", "MESH", "LOINC"],
+      "expectedDefining": ["PATO", "NCIT", "MESH", "LOINC"]
+    },
+    {
+      "query": "female",
+      "category": "demographics",
+      "expectedTop": ["PATO", "NCIT", "MESH", "LOINC", "EFO"],
+      "expectedDefining": ["PATO", "NCIT", "MESH", "LOINC"]
+    },
+    {
+      "query": "human",
+      "category": "taxonomy",
+      "expectedTop": ["NCBITAXON", "NCIT", "MESH", "EFO"],
+      "expectedDefining": ["NCBITAXON", "NCIT", "MESH"]
+    },
+    {
+      "query": "bacteria",
+      "category": "taxonomy",
+      "expectedTop": ["NCBITAXON", "MESH", "NCIT"],
+      "expectedDefining": ["NCBITAXON", "MESH", "NCIT"]
+    },
+    {
+      "query": "soil",
+      "category": "environment",
+      "expectedTop": ["ENVO", "AGRO", "AGROVOC", "GEMET", "MESH"],
+      "expectedDefining": ["ENVO", "AGRO", "AGROVOC", "GEMET", "MESH"]
+    },
+    {
+      "query": "water",
+      "category": "environment",
+      "expectedTop": ["ENVO", "CHEBI", "NCIT", "MESH", "GEMET", "AGROVOC"],
+      "expectedDefining": ["ENVO", "CHEBI", "NCIT", "MESH", "GEMET", "AGROVOC"]
+    },
+    {
+      "query": "forest",
+      "category": "environment",
+      "expectedTop": ["ENVO", "GEMET", "AGROVOC", "MESH"],
+      "expectedDefining": ["ENVO", "GEMET", "AGROVOC", "MESH"]
+    },
+    {
+      "query": "pesticide",
+      "category": "environment",
+      "expectedTop": ["CHEBI", "ENVO", "AGRO", "GEMET", "NCIT", "MESH"],
+      "expectedDefining": ["CHEBI", "ENVO", "AGRO", "GEMET", "NCIT", "MESH"]
+    }
+  ]
+}

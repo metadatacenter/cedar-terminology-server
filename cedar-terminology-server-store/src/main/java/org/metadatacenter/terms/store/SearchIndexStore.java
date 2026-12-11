@@ -702,6 +702,18 @@ public class SearchIndexStore implements AutoCloseable {
   /** The labels from {@code offset} on, at most {@code limit} of them, with every hit of each. */
   public List<IndexHit> searchByLabelRange(String query, Collection<String> acronyms, boolean branchesOnly,
                                            int offset, int limit) throws SQLException {
+    return searchByLabelRange(query, acronyms, branchesOnly, offset, limit, null);
+  }
+
+  /**
+   * The labels from {@code offset} on, at most {@code limit} of them, with every hit of each.
+   * When {@code intraFoldOrder} is non-null, it orders hits that share the same folded preferred
+   * label instead of falling back to alphabetical acronym/IRI order; inter-label ordering and
+   * pagination remain unchanged.
+   */
+  public List<IndexHit> searchByLabelRange(String query, Collection<String> acronyms, boolean branchesOnly,
+                                           int offset, int limit,
+                                           @Nullable Comparator<IndexHit> intraFoldOrder) throws SQLException {
     MatchPlan plan = planFor(query, acronyms);
     String match = plan.match();
     if (match.isEmpty()) {
@@ -801,11 +813,13 @@ public class SearchIndexStore implements AutoCloseable {
       order.put(labels.get(i), i);
     }
     List<IndexHit> hits = new ArrayList<>(byTerm.values());
-    hits.sort(Comparator
-        .comparingInt((IndexHit h) -> order.getOrDefault(
-            h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE))
-        .thenComparing(h -> h.term().acronym())
-        .thenComparing(h -> h.term().iri()));
+    Comparator<IndexHit> byLabel = Comparator.comparingInt((IndexHit h) -> order.getOrDefault(
+        h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE));
+    Comparator<IndexHit> withinLabel = intraFoldOrder != null
+        ? intraFoldOrder
+        : Comparator.comparing((IndexHit h) -> h.term().acronym())
+            .thenComparing(h -> h.term().iri());
+    hits.sort(byLabel.thenComparing(withinLabel));
     return List.copyOf(hits);
   }
 
@@ -978,6 +992,30 @@ public class SearchIndexStore implements AutoCloseable {
       }
     }
     return out;
+  }
+
+  /** Streaming visitor over every indexed term for offline ranking signal extraction. */
+  @FunctionalInterface
+  public interface TermRowConsumer {
+    void accept(String acronym, String iri, boolean obsolete, boolean hasDefinition);
+  }
+
+  /**
+   * Streams every row in {@code term} once without buffering the full corpus in memory.
+   */
+  public long scanTerms(TermRowConsumer consumer) throws SQLException {
+    long count = 0;
+    try (Statement st = connection().createStatement();
+         ResultSet rs = st.executeQuery("""
+             SELECT acronym, iri, obsolete,
+                    CASE WHEN definition IS NOT NULL AND TRIM(definition) != '' THEN 1 ELSE 0 END
+             FROM term""")) {
+      while (rs.next()) {
+        consumer.accept(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, rs.getInt(4) != 0);
+        count++;
+      }
+    }
+    return count;
   }
 
   /**

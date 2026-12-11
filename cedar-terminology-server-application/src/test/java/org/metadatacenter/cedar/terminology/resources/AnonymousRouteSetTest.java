@@ -90,7 +90,8 @@ public class AnonymousRouteSetTest {
       "POST /bioportal/validate-term",
       "POST /properties/search",
       "POST /resources/description",
-      "POST /search"));
+      "POST /search",
+      "POST /search/events"));
 
   @BeforeAll
   public static void setUp() throws Exception {

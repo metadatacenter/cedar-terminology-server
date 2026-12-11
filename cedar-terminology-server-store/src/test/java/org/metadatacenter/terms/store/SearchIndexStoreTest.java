@@ -459,6 +459,34 @@ public class SearchIndexStoreTest {
     }
   }
 
+  @Test
+  public void searchByLabelRangeAppliesIntraFoldComparatorWithoutChangingLabelOrder() throws Exception {
+    index.replaceOntology("ZTOP", "hash-z1", "2026-08-13T00:00:00Z",
+        List.of(new SearchIndexStore.IndexedTerm("ZTOP", "http://ztop/melanoma", "melanoma",
+            false, null, false, 0, null, null, "Authoritative melanoma")),
+        Map.of());
+    index.rebuildFullText();
+
+    // Default null comparator stays alphabetical inside the fold.
+    var alpha = index.searchByLabelRange("melanoma", List.of("EX", "OTHER", "ZTOP"), false, 0, 10);
+    assertEquals(List.of("EX", "OTHER", "ZTOP"), alpha.stream().map(h -> h.term().acronym()).toList());
+
+    // With a TermFoldComparator, ZTOP (higher prior + defining) leads the fold.
+    var ranking = new CatalogStore.RankingSnapshot(
+        Map.of(
+            "EX", new CatalogStore.OntologyPrior("EX", 0.20, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "OTHER", new CatalogStore.OntologyPrior("OTHER", 0.50, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "ZTOP", new CatalogStore.OntologyPrior("ZTOP", 0.95, false, "{}", "v1", "2026-12-11T00:00:00Z")),
+        Map.of(
+            "EX", java.util.Set.of("http://ex/"),
+            "OTHER", java.util.Set.of("http://other/"),
+            "ZTOP", java.util.Set.of("http://ztop/")),
+        "v1", "2026-12-11T00:00:00Z");
+    var ranked = index.searchByLabelRange("melanoma", List.of("EX", "OTHER", "ZTOP"), false, 0, 10,
+        new TermFoldComparator(ranking).forIndexHits("melanoma"));
+    assertEquals(List.of("ZTOP", "OTHER", "EX"), ranked.stream().map(h -> h.term().acronym()).toList());
+  }
+
   private static void writeIndex(Path file) throws Exception {
     try (SearchIndexStore writer = SearchIndexStore.openFile(file.toString())) {
       writer.initSchema();

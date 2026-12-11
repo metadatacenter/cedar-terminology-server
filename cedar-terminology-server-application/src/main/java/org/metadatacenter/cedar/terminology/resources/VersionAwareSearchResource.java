@@ -28,7 +28,11 @@ import org.metadatacenter.terms.search.HierarchyLookup;
 import org.metadatacenter.terms.search.HierarchyResponse;
 import org.metadatacenter.terms.search.SearchRequest;
 import org.metadatacenter.terms.search.SearchResponse;
+import org.metadatacenter.terms.search.SelectionEventRequest;
+import org.metadatacenter.terms.search.SelectionEventResponse;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
+import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
+import org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent;
 import org.metadatacenter.util.http.CedarError;
 import org.metadatacenter.util.http.CedarResponse;
 import org.metadatacenter.util.json.JsonMapper;
@@ -59,6 +63,7 @@ import org.jspecify.annotations.Nullable;
 public class VersionAwareSearchResource extends AbstractTerminologyServerResource {
 
   private static @Nullable VersionAwareSearchService searchService;
+  private static @Nullable AsyncPickerTelemetryWriter telemetryWriter;
 
   public VersionAwareSearchResource(CedarConfig cedarConfig) {
     super(cedarConfig);
@@ -71,6 +76,11 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
    */
   public static void injectSearchService(@Nullable VersionAwareSearchService service) {
     VersionAwareSearchResource.searchService = service;
+  }
+
+  /** Optional asynchronous writer for shadow-logged picker selection events, or null when disabled. */
+  public static void injectTelemetryWriter(@Nullable AsyncPickerTelemetryWriter writer) {
+    VersionAwareSearchResource.telemetryWriter = writer;
   }
 
   @AnonymousAccess
@@ -117,6 +127,61 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
     try {
       SearchResponse response = searchService.search(request);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(response)).build();
+    } catch (VersionAwareSearchService.BadSearchRequestException e) {
+      return CedarResponse.badRequest()
+          .errorKey(CedarErrorKey.INVALID_INPUT)
+          .message(e.getMessage())
+          .build();
+    } catch (SQLException e) {
+      throw new CedarProcessingException(e);
+    }
+  }
+
+  @AnonymousAccess
+  @POST
+  @Timed
+  @Path("/events")
+  @Consumes(MediaType.APPLICATION_JSON)
+  @Operation(operationId = "recordSelectionEvent",
+      summary = "Record a shadow-logged picker selection event",
+      description = "Queues a non-PII ontology/term selection event together with its shown position "
+          + "into the asynchronous picker telemetry store for offline ranking evaluation and future "
+          + "calibration. Never blocks search or mutates the ontology catalog.",
+      tags = {"Search"})
+  @RequestBody(description = "Selection context including query, picker surface, ontology acronym, and 0-based shown rank.",
+      required = true, content = @Content(schema = @Schema(implementation = SelectionEventRequest.class)))
+  @ApiResponses({
+      @ApiResponse(responseCode = "202", description = "Event validated and handed to the asynchronous telemetry writer",
+          content = @Content(schema = @Schema(implementation = SelectionEventResponse.class))),
+      @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)),
+          description = "Missing or invalid selection event fields"),
+      @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)),
+          description = "The request Content-Type is not application/json"),
+      @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)),
+          description = "Picker telemetry is not configured or disabled")
+  })
+  public Response recordSelectionEvent(SelectionEventRequest request) throws CedarException {
+    AsyncPickerTelemetryWriter writer = telemetryWriter;
+    if (writer == null) {
+      return CedarResponse.status(CedarResponseStatus.SERVICE_UNAVAILABLE)
+          .message("Picker selection telemetry is not configured on this server.")
+          .build();
+    }
+    if (request == null) {
+      return CedarResponse.badRequest()
+          .errorKey(CedarErrorKey.INVALID_INPUT)
+          .message("A selection event needs a JSON body.")
+          .build();
+    }
+    try {
+      VersionAwareSearchService svc = searchService;
+      SelectionEvent event = svc != null
+          ? svc.enrichSelectionEvent(request)
+          : request.toValidatedEvent(java.time.Instant.now(), null, null);
+      boolean queued = writer.enqueue(event);
+      return Response.accepted()
+          .entity(JsonMapper.STRICT_MAPPER.valueToTree(new SelectionEventResponse(true, queued)))
+          .build();
     } catch (VersionAwareSearchService.BadSearchRequestException e) {
       return CedarResponse.badRequest()
           .errorKey(CedarErrorKey.INVALID_INPUT)

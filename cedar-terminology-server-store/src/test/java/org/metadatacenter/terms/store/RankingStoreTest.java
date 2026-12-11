@@ -1,0 +1,216 @@
+package org.metadatacenter.terms.store;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.metadatacenter.terms.store.CatalogStore.OntologyBasePrefix;
+import org.metadatacenter.terms.store.CatalogStore.OntologyInfo;
+import org.metadatacenter.terms.store.CatalogStore.OntologyPrior;
+import org.metadatacenter.terms.store.CatalogStore.OntologySignal;
+import org.metadatacenter.terms.store.CatalogStore.RankingSnapshot;
+import org.metadatacenter.terms.store.CatalogStore.SignalFetchRun;
+import org.metadatacenter.terms.store.CatalogStore.SnapshotInfo;
+import org.metadatacenter.terms.store.SearchIndexStore.IndexHit;
+import org.metadatacenter.terms.store.SearchIndexStore.IndexedName;
+import org.metadatacenter.terms.store.SearchIndexStore.IndexedTerm;
+import org.metadatacenter.terms.store.TermFoldComparator.Candidate;
+
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+public class RankingStoreTest {
+
+  private static SnapshotInfo snapshot(String acronym, String versionId, int classes) {
+    return new SnapshotInfo(versionId, acronym, "2026-01-01", "2026-01-01", "2026-01-02T00:00:00Z",
+        "OWL", "subsumption", classes, classes, "/snapshots/" + acronym + ".sqlite", versionId, "open");
+  }
+
+  @Test
+  public void signalsPrefixesPriorsAndRunsRoundTrip() throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      catalog.upsertOntology(new OntologyInfo("DOID", "Human Disease Ontology", null, "OWL"));
+      catalog.upsertOntology(new OntologyInfo("NCIT", "NCI Thesaurus", null, "OWL"));
+      catalog.setOntologyIri("DOID", "http://purl.obolibrary.org/obo/doid", "http://purl.obolibrary.org/obo/DOID_");
+      catalog.setOntologyIri("NCIT", "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl",
+          "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#");
+      catalog.addSnapshot(snapshot("DOID", "v1", 19000), new CatalogStore.SnapshotProvenance("obofoundry", null, null));
+      catalog.setTag("DOID", CatalogStore.TAG_LATEST, "v1");
+      catalog.addSnapshot(snapshot("NCIT", "v2", 200000), new CatalogStore.SnapshotProvenance("bioportal", 42, null));
+      catalog.setTag("NCIT", CatalogStore.TAG_LATEST, "v2");
+
+      assertTrue(catalog.loadRankingSnapshot().isEmpty());
+      assertTrue(catalog.latestPriorComputedAt().isEmpty());
+
+      catalog.upsertSignals(List.of());
+      catalog.upsertSignals(List.of(
+          new OntologySignal("DOID", "bioportal", "portal_visits_monthly", "2026-10", 1200.0, "2026-12-11T00:00:00Z"),
+          new OntologySignal("NCIT", "bioportal", "portal_visits_monthly", "2026-10", 50000.0, "2026-12-11T00:00:00Z"),
+          new OntologySignal("DOID", "obofoundry", "obo_dashboard_score", "", 0.88, "2026-12-11T00:00:00Z")));
+      // Upsert updates existing period cleanly.
+      catalog.upsertSignals(List.of(
+          new OntologySignal("DOID", "bioportal", "portal_visits_monthly", "2026-10", 1500.0, "2026-12-11T01:00:00Z")));
+
+      assertEquals(3, catalog.loadSignals(null, null).size());
+      List<OntologySignal> bpVisits = catalog.loadSignals("bioportal", "portal_visits_monthly");
+      assertEquals(2, bpVisits.size());
+      assertEquals(1500.0, bpVisits.get(0).value());
+
+      catalog.replaceBasePrefixes("obo_dashboard", List.of(
+          new OntologyBasePrefix("DOID", "http://purl.obolibrary.org/obo/DOID_", "obo_dashboard", "2026-12-11T00:00:00Z")));
+      catalog.replaceBasePrefixes("raw_namespace", List.of(
+          new OntologyBasePrefix("NCIT", "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#", "raw_namespace", "2026-12-11T00:00:00Z")));
+      // Replacing one source leaves the other intact.
+      catalog.replaceBasePrefixes("obo_dashboard", List.of(
+          new OntologyBasePrefix("DOID", "http://purl.obolibrary.org/obo/DOID_", "obo_dashboard", "2026-12-11T02:00:00Z"),
+          new OntologyBasePrefix("DOID", "https://purl.obolibrary.org/obo/DOID_", "obo_dashboard", "2026-12-11T02:00:00Z")));
+
+      catalog.upsertPriors(List.of());
+      catalog.upsertPriors(List.of(
+          new OntologyPrior("DOID", 0.785, false, "{\"visits\":0.75}", "v1", "2026-12-11T01:00:00Z"),
+          new OntologyPrior("NCIT", 0.912, false, "{\"visits\":0.95}", "v1", "2026-12-11T02:00:00Z")));
+
+      RankingSnapshot snap = catalog.loadRankingSnapshot();
+      assertFalse(snap.isEmpty());
+      assertEquals("v1", snap.formulaVersion());
+      assertEquals("2026-12-11T02:00:00Z", snap.computedAt());
+      assertEquals(0.785, snap.priorOf("DOID").orElseThrow().priorScore());
+      assertTrue(snap.priorOf("MISSING").isEmpty());
+      assertEquals(Set.of("http://purl.obolibrary.org/obo/DOID_", "https://purl.obolibrary.org/obo/DOID_"),
+          snap.basePrefixes().get("DOID"));
+      assertEquals(Set.of("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#"),
+          snap.basePrefixes().get("NCIT"));
+      assertEquals("2026-12-11T02:00:00Z", catalog.latestPriorComputedAt().orElseThrow());
+
+      catalog.recordSignalFetchRun(new SignalFetchRun(
+          "run-1", "bioportal", "ontoportal_analytics", "ok", 1200,
+          "2026-12-11T00:00:00Z", "2026-12-11T00:00:05Z", null));
+      catalog.recordSignalFetchRun(new SignalFetchRun(
+          "run-2", "agroportal", "ontoportal_analytics", "error", 0,
+          "2026-12-11T00:01:00Z", "2026-12-11T00:01:02Z", "HTTP_401"));
+      List<SignalFetchRun> runs = catalog.listSignalFetchRuns(10);
+      assertEquals(2, runs.size());
+      assertEquals("run-2", runs.get(0).id());
+      assertEquals("HTTP_401", runs.get(0).errorType());
+
+      var meta = catalog.listOntologyRankingMetadata();
+      assertEquals(2, meta.size());
+      assertEquals("obofoundry", meta.get(0).backend());
+      assertEquals(19000, meta.get(0).classCount());
+      assertEquals("bioportal", meta.get(1).backend());
+    }
+  }
+
+  @Test
+  public void legacyReadOnlyCatalogWithoutRankingTablesReturnsEmpty(@TempDir Path dir) throws Exception {
+    Path db = dir.resolve("legacy.sqlite");
+    try (CatalogStore writer = CatalogStore.openFile(db.toString())) {
+      writer.initSchema();
+      writer.upsertOntology(new OntologyInfo("DOID", "Human Disease Ontology", null, "OWL"));
+    }
+    // Simulate a pre-ranking catalog by dropping the four new tables before opening read-only.
+    try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db);
+         Statement st = conn.createStatement()) {
+      st.executeUpdate("DROP TABLE ontology_signal");
+      st.executeUpdate("DROP TABLE ontology_base_prefix");
+      st.executeUpdate("DROP TABLE ontology_prior");
+      st.executeUpdate("DROP TABLE signal_fetch_run");
+    }
+    try (CatalogStore reader = CatalogStore.openForRead(db.toString())) {
+      RankingSnapshot snap = reader.loadRankingSnapshot();
+      assertTrue(snap.isEmpty());
+      assertNull(snap.formulaVersion());
+      assertTrue(reader.loadSignals(null, null).isEmpty());
+      assertTrue(reader.listSignalFetchRuns(5).isEmpty());
+      assertTrue(reader.latestPriorComputedAt().isEmpty());
+    }
+  }
+
+  @Test
+  public void definingOntologyMatcherDistinguishesOwnersFromImportersAndPlaceholders() {
+    Map<String, Set<String>> prefixes = Map.of(
+        "NCIT", Set.of("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#"),
+        "APOLLO_SV", Set.of("http://purl.obolibrary.org/obo/APOLLO_SV_"),
+        "BAD", Set.of("http://webprotege.stanford.edu/R123")
+    );
+    assertTrue(DefiningOntologyMatcher.isDefining("DOID", "http://purl.obolibrary.org/obo/DOID_4", prefixes));
+    assertFalse(DefiningOntologyMatcher.isDefining("GENEPIO", "http://purl.obolibrary.org/obo/DOID_4", prefixes));
+    assertFalse(DefiningOntologyMatcher.isDefining("GO-PLUS", "http://purl.obolibrary.org/obo/GO_0005739", prefixes));
+    assertTrue(DefiningOntologyMatcher.isDefining("GO", "http://purl.obolibrary.org/obo/GO_0005739", prefixes));
+    assertTrue(DefiningOntologyMatcher.isDefining("APOLLO_SV", "http://purl.obolibrary.org/obo/APOLLO_SV_0000001", prefixes));
+    assertTrue(DefiningOntologyMatcher.isDefining("NCIT", "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224", prefixes));
+    assertFalse(DefiningOntologyMatcher.isDefining("OTHER", "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224", prefixes));
+    assertFalse(DefiningOntologyMatcher.isDefining("BAD", "http://webprotege.stanford.edu/R12345", prefixes));
+    assertFalse(DefiningOntologyMatcher.isDefining(null, "http://purl.obolibrary.org/obo/DOID_4", prefixes));
+    assertFalse(DefiningOntologyMatcher.isDefining("DOID", "", prefixes));
+
+    assertTrue(DefiningOntologyMatcher.isPlaceholderNamespace(null));
+    assertTrue(DefiningOntologyMatcher.isPlaceholderNamespace("http://www.w3.org/2004/02/skos/core#"));
+    assertFalse(DefiningOntologyMatcher.isPlaceholderNamespace("http://purl.obolibrary.org/obo/DOID_"));
+  }
+
+  @Test
+  public void termFoldComparatorFollowsPrecedenceAndSupportsDefinitionToggle() {
+    RankingSnapshot snap = new RankingSnapshot(
+        Map.of(
+            "DOID", new OntologyPrior("DOID", 0.80, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "NCIT", new OntologyPrior("NCIT", 0.92, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "SMALL", new OntologyPrior("SMALL", 0.30, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "NDFRT", new OntologyPrior("NDFRT", 0.99, true, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "GENEPIO", new OntologyPrior("GENEPIO", 0.95, false, "{}", "v1", "2026-12-11T00:00:00Z")),
+        Map.of(
+            "NCIT", Set.of("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#"),
+            "SMALL", Set.of("http://small.example.net/"),
+            "NDFRT", Set.of("http://purl.bioontology.org/ontology/NDFRT/")),
+        "v1",
+        "2026-12-11T00:00:00Z");
+
+    Candidate ncitNoDef = new Candidate("NCIT", "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224", false, 0, false);
+    Candidate doidWithDef = new Candidate("DOID", "http://purl.obolibrary.org/obo/DOID_1909", false, 0, true);
+    Candidate smallWithDef = new Candidate("SMALL", "http://small.example.net/1", false, 0, true);
+    Candidate doidSynOnly = new Candidate("DOID", "http://purl.obolibrary.org/obo/DOID_9999", false, 2, true);
+    Candidate genepioImport = new Candidate("GENEPIO", "http://purl.obolibrary.org/obo/DOID_1909", false, 0, true);
+    Candidate retired = new Candidate("NDFRT", "http://purl.bioontology.org/ontology/NDFRT/N0001", false, 0, true);
+    Candidate obsolete = new Candidate("NCIT", "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C0001", true, 0, true);
+
+    List<Candidate> priorFirst = new ArrayList<>(List.of(
+        obsolete, retired, genepioImport, doidSynOnly, smallWithDef, doidWithDef, ncitNoDef));
+    priorFirst.sort(new TermFoldComparator(snap, false));
+    assertEquals(List.of(ncitNoDef, doidWithDef, smallWithDef, doidSynOnly, genepioImport, retired, obsolete),
+        priorFirst);
+
+    List<Candidate> defFirst = new ArrayList<>(List.of(ncitNoDef, doidWithDef, smallWithDef));
+    defFirst.sort(new TermFoldComparator(snap, true));
+    assertEquals(List.of(doidWithDef, smallWithDef, ncitNoDef), defFirst);
+
+    // Soft additive definition bonus (+0.15): DOID (0.80+0.15=0.95) passes NCIT (0.92), SMALL (0.30+0.15=0.45) stays below.
+    List<Candidate> softBonus = new ArrayList<>(List.of(ncitNoDef, doidWithDef, smallWithDef));
+    softBonus.sort(new TermFoldComparator(snap, false, 0.15));
+    assertEquals(List.of(doidWithDef, ncitNoDef, smallWithDef), softBonus);
+
+    // IndexHit adapter & match rank classification
+    IndexHit prefHit = new IndexHit(
+        new IndexedTerm("DOID", "http://purl.obolibrary.org/obo/DOID_1909", "melanoma", false, null, false, 0, null, null, "A skin cancer"),
+        List.of(new IndexedName("prefLabel", "en", "melanoma")));
+    IndexHit synHit = new IndexHit(
+        new IndexedTerm("DOID", "http://purl.obolibrary.org/obo/DOID_2000", "melanoma", false, null, false, 0, null, null, "A skin cancer"),
+        List.of(new IndexedName("synonym", "en", "melanoma")));
+    assertEquals(0, TermFoldComparator.bestMatchRank(prefHit.matched(), "melanoma"));
+    assertEquals(2, TermFoldComparator.bestMatchRank(synHit.matched(), "melanoma"));
+    assertEquals(4, TermFoldComparator.bestMatchRank(List.of(), "melanoma"));
+
+    List<IndexHit> hits = new ArrayList<>(List.of(synHit, prefHit));
+    hits.sort(new TermFoldComparator(snap).forIndexHits("Melanoma"));
+    assertEquals(prefHit.term().iri(), hits.get(0).term().iri());
+  }
+}
