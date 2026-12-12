@@ -186,14 +186,18 @@ public class SearchIndexJob {
   }
 
   public static void main(String[] args) throws Exception {
-    if (args.length > 0 && "--mark-preferred-copies".equals(args[0])) {
+    if (args.length > 0 && ("--mark-preferred-copies".equals(args[0]) || "--build-label-order".equals(args[0]))) {
       if (args.length != 2 || !Files.isRegularFile(Path.of(args[1]))) {
         throw new IllegalArgumentException("Supply an existing offline search index");
       }
       try (SearchIndexStore index = SearchIndexStore.openFile(args[1])) {
         index.indexedOntologyCount(); // Reject a snapshot or catalog before changing its schema.
         index.initSchema();
-        System.out.printf("Marked %,d preferred name copies%n", index.markPreferredCopies());
+        if ("--build-label-order".equals(args[0])) {
+          System.out.printf("Built label order for %,d terms%n", index.rebuildLabelOrder());
+        } else {
+          System.out.printf("Marked %,d preferred name copies%n", index.markPreferredCopies());
+        }
       }
       return;
     }
@@ -271,6 +275,7 @@ public class SearchIndexJob {
 
       System.out.println("building the full-text index…");
       index.rebuildFullText();
+      System.out.printf("Built label order for %,d terms%n", index.rebuildLabelOrder());
       index.optimize();
 
       System.out.printf("%nindexed %d ontologies, %,d terms, %,d names in %ds%n",

@@ -588,6 +588,46 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /**
+   * Build a compact covering table offline. Dense ranks use precisely the same SQLite
+   * expression and collation as the page query, so ties and label order are lossless.
+   * A missing label still contributes to totals and occupies a position but yields no hit.
+   * Older writers also invalidate the entire projection when terms change. No partial
+   * set of ranks can be compared with a newly inserted label.
+   */
+  public int rebuildLabelOrder() throws SQLException {
+    Connection db = connection();
+    if (!db.getAutoCommit()) throw new SQLException("Label order rebuild requires its own transaction");
+    db.setAutoCommit(false);
+    try (Statement st = db.createStatement()) {
+      st.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS term_fold (
+            term_id INTEGER PRIMARY KEY, acronym TEXT NOT NULL, label_order INTEGER,
+            has_children INTEGER NOT NULL, obsolete INTEGER NOT NULL, descendant_count INTEGER NOT NULL
+          )""");
+      st.executeUpdate("CREATE TABLE IF NOT EXISTS term_fold_ready (ready INTEGER PRIMARY KEY)");
+      for (String event : List.of("INSERT", "DELETE", "UPDATE")) {
+        st.executeUpdate("CREATE TRIGGER IF NOT EXISTS invalidate_fold_" + event + " AFTER " + event
+            + " ON term BEGIN DELETE FROM term_fold_ready; END");
+      }
+      st.executeUpdate("DELETE FROM term_fold");
+      int rows = st.executeUpdate("""
+          INSERT INTO term_fold (term_id, acronym, label_order, has_children, obsolete, descendant_count)
+          SELECT term_id, acronym,
+                 CASE WHEN pref_label IS NOT NULL THEN DENSE_RANK() OVER (ORDER BY LOWER(pref_label)) END,
+                 has_children, obsolete, descendant_count FROM term ORDER BY term_id
+          """);
+      st.executeUpdate("INSERT OR IGNORE INTO term_fold_ready VALUES (1)");
+      db.commit();
+      return rows;
+    } catch (SQLException | RuntimeException | Error e) {
+      db.rollback();
+      throw e;
+    } finally {
+      db.setAutoCommit(true);
+    }
+  }
+
+  /**
    * Builds the full-text index from the names table.
    *
    * Ontology publication already maintains postings transactionally. This explicit rebuild also
@@ -751,6 +791,28 @@ public class SearchIndexStore implements AutoCloseable {
     return searchLabelPage(query, acronyms, branchesOnly, offset, limit, Integer.MAX_VALUE, intraFoldOrder).hits();
   }
 
+  private record FoldSource(String table, String key) {
+    static final FoldSource TERMS = new FoldSource("term", "LOWER(t.pref_label)");
+    static final FoldSource COMPACT = new FoldSource("term_fold", "t.label_order");
+  }
+
+  @FunctionalInterface
+  private interface FoldQuery<T> {
+    T read(FoldSource source) throws SQLException;
+  }
+
+  private <T> T withFoldSource(FoldQuery<T> query) throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      if (!hasColumn(st, "term_fold_ready", "ready")) return query.read(FoldSource.TERMS);
+      // Keep the cursor on the marker row for the duration of the query. SQLite holds
+      // the same read snapshot on this connection, even if another writer commits a
+      // replacement in WAL mode between selecting the source and reading its rows.
+      try (ResultSet ready = st.executeQuery("SELECT ready FROM term_fold_ready")) {
+        return query.read(ready.next() ? FoldSource.COMPACT : FoldSource.TERMS);
+      }
+    }
+  }
+
   // Identical text within one term passes the same residuals and has the same length.
   // A preferred name always ranks at least as high as its copies. Keep the copies out
   // of the term sort, then restore all their properties and languages in name_id order.
@@ -781,6 +843,13 @@ public class SearchIndexStore implements AutoCloseable {
       throws SQLException {
     MatchPlan plan = planFor(query, acronyms);
     if (plan.match().isEmpty()) return new LabelPage(List.of(), 0, 0);
+    return withFoldSource(source -> labelPage(query, acronyms, branchesOnly, offset, limit, cap, intraFoldOrder,
+        plan, source));
+  }
+
+  private LabelPage labelPage(String query, Collection<String> acronyms, boolean branchesOnly, int offset,
+                              int limit, int cap, @Nullable Comparator<IndexHit> intraFoldOrder,
+                              MatchPlan plan, FoldSource source) throws SQLException {
     String match = scopedMatch(plan.match(), acronyms);
     MatchRank ranking = matchRank(query);
     String scope = acronymFilter(acronyms);
@@ -793,12 +862,13 @@ public class SearchIndexStore implements AutoCloseable {
     // matches, so combine synonyms by term before joining the same metadata for every name.
     String candidates = branchesOnly ? """
         WITH candidates AS (
-          SELECT n.name_id id, t.term_id tid, t.acronym, LOWER(t.pref_label) label, t.obsolete,
+          SELECT n.name_id id, t.term_id tid, t.acronym, %s label, t.obsolete,
                  t.descendant_count, %s score
-          FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN term t ON t.term_id = n.term_id
+          FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN %s t ON t.term_id = n.term_id
           WHERE name_fts MATCH ? AND t.has_children = 1%s%s LIMIT -1 OFFSET 0
         )
-        """.formatted(ranking.sql(), residual, scope) : groupedCandidates(ranking.sql(), scope, residual, false);
+        """.formatted(source.key(), ranking.sql(), source.table(), residual, scope)
+        : groupedCandidates(ranking.sql(), scope, residual, false, source);
     // Expand names in their original order only for selected labels. A null label occupies a
     // position but cannot supply a hit.
     String sql = candidates + """
@@ -813,7 +883,7 @@ public class SearchIndexStore implements AutoCloseable {
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition, page.label, totals.*
+               t.definition, LOWER(t.pref_label), totals.*
         FROM totals LEFT JOIN page ON page.label IS NOT NULL
         LEFT JOIN json_each(page.member_ids) m ON true
         %s
@@ -921,10 +991,17 @@ public class SearchIndexStore implements AutoCloseable {
       LabelPage empty = new LabelPage(List.of(), 0, 0);
       return new LabelPages(empty, empty, share ? List.of() : null);
     }
+    return withFoldSource(source -> labelPages(query, acronyms, offset, limit, cap, classOrder, branchOrder,
+        plan, share, source));
+  }
+
+  private LabelPages labelPages(String query, Collection<String> acronyms, int offset, int limit, int cap,
+                                @Nullable Comparator<IndexHit> classOrder, @Nullable Comparator<IndexHit> branchOrder,
+                                MatchPlan plan, boolean share, FoldSource source) throws SQLException {
     String match = scopedMatch(plan.match(), acronyms);
     MatchRank ranking = matchRank(query);
     String scope = acronymFilter(acronyms);
-    String sql = labelPagesSql(ranking.sql(), scope, residualFilter(plan), pageNames(), share,
+    String sql = labelPagesSql(ranking.sql(), scope, residualFilter(plan), pageNames(), source, share,
         countVotes(acronyms, classOrder), countVotes(acronyms, branchOrder));
     LabelRows classes = new LabelRows();
     LabelRows branches = new LabelRows();
@@ -956,7 +1033,8 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
-  private static String groupedCandidates(String rank, String scope, String residual, boolean shareVocabulary) {
+  private static String groupedCandidates(String rank, String scope, String residual, boolean shareVocabulary,
+                                          FoldSource source) {
     // OFFSET 0 prevents SQLite from flattening the projection. Compute rank and length before
     // sorting so the sort carries only integers, even for long preferred labels and synonyms.
     // Group the matching names by term before joining the wider metadata. Each term then
@@ -971,16 +1049,16 @@ public class SearchIndexStore implements AutoCloseable {
                 WHERE name_fts MATCH ?%s LIMIT -1 OFFSET 0)
           GROUP BY term_id
         ), candidates AS %s (
-          SELECT m.score, m.len, m.ids, t.acronym, LOWER(t.pref_label) label,
+          SELECT m.score, m.len, m.ids, t.acronym, %s label,
                  t.has_children, t.obsolete, t.descendant_count
-          FROM namesByTerm m JOIN term t ON t.term_id = m.term_id WHERE 1%s
+          FROM namesByTerm m JOIN %s t ON t.term_id = m.term_id WHERE 1%s
         )
-        """.formatted(rank, residual, shareVocabulary ? "MATERIALIZED" : "", scope);
+        """.formatted(rank, residual, shareVocabulary ? "MATERIALIZED" : "", source.key(), source.table(), scope);
   }
 
-  private static String labelPagesSql(String rank, String scope, String residual, PageNames names,
+  private static String labelPagesSql(String rank, String scope, String residual, PageNames names, FoldSource source,
                                       boolean shareVocabulary, boolean classVotes, boolean branchVotes) {
-    String candidates = groupedCandidates(rank, scope, names.filter() + residual, shareVocabulary);
+    String candidates = groupedCandidates(rank, scope, names.filter() + residual, shareVocabulary, source);
     // Vocabulary counts already materialize candidates. In that case keep name ID
     // lists out of the label sort and collect them only for labels on either page.
     // Without the facet we can stream candidates directly into the groups instead.
@@ -1026,7 +1104,7 @@ public class SearchIndexStore implements AutoCloseable {
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition, page.label, page.kind, totals.*, page.vocabulary, page.matches
+               t.definition, LOWER(t.pref_label), page.kind, totals.*, page.vocabulary, page.matches
         FROM totals LEFT JOIN page ON page.label IS NOT NULL OR page.kind = 2
         %s
         LEFT JOIN json_each('[' || %s || ']') m ON true
@@ -1201,6 +1279,10 @@ public class SearchIndexStore implements AutoCloseable {
     if (match.isEmpty()) {
       return List.of();
     }
+    return withFoldSource(source -> vocabularyFacet(plan, source));
+  }
+
+  private List<VocabularyMatch> vocabularyFacet(MatchPlan plan, FoldSource source) throws SQLException {
     List<VocabularyMatch> out = new ArrayList<>();
     try (PreparedStatement ps = connection().prepareStatement("""
         SELECT t.acronym, COUNT(*) c FROM (
@@ -1210,11 +1292,11 @@ public class SearchIndexStore implements AutoCloseable {
           WHERE name_fts MATCH ?"""
         + residualFilter(plan) + """
           ) matches
-        JOIN term t ON t.term_id = matches.term_id
+        JOIN %s t ON t.term_id = matches.term_id
         GROUP BY t.acronym
-        ORDER BY c DESC, t.acronym""")) {
+        ORDER BY c DESC, t.acronym""".formatted(source.table()))) {
       int p = 1;
-      ps.setString(p++, scopedMatch(match, List.of()));
+      ps.setString(p++, scopedMatch(plan.match(), List.of()));
       if (!plan.residual().isEmpty()) {
         ps.setString(p++, String.join(" ", plan.residual()));
       }

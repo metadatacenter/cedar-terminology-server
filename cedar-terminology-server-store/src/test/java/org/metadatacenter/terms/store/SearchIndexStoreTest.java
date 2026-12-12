@@ -132,6 +132,68 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void compactLabelOrderUsesSqliteTiesAndPreservesEveryPage() throws Exception {
+    var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
+    var names = new java.util.HashMap<String, List<SearchIndexStore.IndexedName>>();
+    for (String label : java.util.Arrays.asList("z", "A", "a", "Ä", "ä", "a-b", "", null)) {
+      String iri = "urn:" + terms.size();
+      terms.add(new SearchIndexStore.IndexedTerm("TEST", iri, label, false, null, true, 2));
+      names.put(iri, List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell")));
+    }
+    index.replaceOntology("TEST", "v1", "now", terms, names);
+    var scope = List.of("TEST");
+    var before = new java.util.ArrayList<SearchIndexStore.LabelPages>();
+    for (int offset = 0; offset <= terms.size(); offset++) {
+      before.add(index.searchLabelPages("cell", scope, offset, 2, 5, null, null, true));
+    }
+    assertEquals(index.termCount(), index.rebuildLabelOrder());
+    for (int offset = 0; offset < before.size(); offset++) {
+      var expected = before.get(offset);
+      assertEquals(expected, index.searchLabelPages("cell", scope, offset, 2, 5, null, null, true));
+      assertEquals(expected.classes(), index.searchLabelPage("cell", scope, false, offset, 2, 5, null));
+      assertEquals(expected.branches(), index.searchLabelPage("cell", scope, true, offset, 2, 5, null));
+    }
+  }
+
+  @Test
+  public void independentTermWritesInvalidateRanksOnlyOnCommit() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+         var store = new SearchIndexStore(db);
+         var st = db.createStatement()) {
+      store.initSchema();
+      var scope = List.of("CHEM");
+      store.replaceOntology("CHEM", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("CHEM", "one", "Cell", false, null, true, 2),
+          new SearchIndexStore.IndexedTerm("CHEM", "two", "cell", false, null, false, 0)), Map.of());
+      assertEquals(2, store.rebuildLabelOrder());
+      try (var rs = st.executeQuery("SELECT count(DISTINCT label_order) FROM term_fold")) {
+        assertTrue(rs.next());
+        assertEquals(1, rs.getInt(1));
+      }
+      db.setAutoCommit(false);
+      st.executeUpdate("UPDATE term SET has_children=0");
+      assertEquals(0, store.searchLabelPage("cell", scope, true, 0, 5, 9, null).terms());
+      db.rollback();
+      db.setAutoCommit(true);
+      try (var rs = st.executeQuery("SELECT ready FROM term_fold_ready")) {
+        assertTrue(rs.next());
+      }
+      assertEquals(1, store.searchLabelPage("cell", scope, true, 0, 5, 9, null).terms());
+      st.executeUpdate("UPDATE term SET pref_label='Cell type' WHERE iri='two'");
+      assertEquals(2, store.searchLabelPages("cell", scope, 0, 5, 9, null, null).classes().labels());
+      assertEquals(2, store.rebuildLabelOrder());
+      store.replaceOntology("MORE", "v2", "now", List.of(
+          new SearchIndexStore.IndexedTerm("MORE", "three", "cell", false, null, true, 4)), Map.of());
+      assertEquals(2, store.vocabularyFacet("cell").size());
+      assertEquals(3, store.rebuildLabelOrder());
+      store.replaceOntology("MORE", "v3", "now", List.of(), Map.of());
+      try (var rs = st.executeQuery("SELECT ready FROM term_fold_ready")) {
+        assertFalse(rs.next());
+      }
+    }
+  }
+
+  @Test
   public void sharedLabelPagesMatchSinglePagesIncludingMissingLabelsAndEmptyOffsets() throws Exception {
     index.replaceOntology("TEST", "v1", "now", List.of(
         new SearchIndexStore.IndexedTerm("TEST", "null", null, false, null, true, 11),

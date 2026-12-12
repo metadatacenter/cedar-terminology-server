@@ -25,6 +25,30 @@ class SearchIndexJobTest {
   @TempDir Path dir;
 
   @Test
+  void offlineLabelOrderServesAnExistingIndexAndFallsBackAfterReplacement() throws Exception {
+    String path = dir.resolve("order.sqlite").toString();
+    try (var writer = SearchIndexStore.openFile(path)) {
+      writer.initSchema();
+      writer.replaceOntology("EX", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", "a", "Cell", false, null, true, 2)), Map.of());
+    }
+    SearchIndexJob.main(new String[] {"--build-label-order", path});
+    try (var reader = SearchIndexStore.openForRead(path);
+         var writer = SearchIndexStore.openFile(path)) {
+      var scope = List.of("EX");
+      assertEquals("v1", reader.indexedVersion("EX").orElseThrow());
+      assertEquals(1, reader.searchLabelPage("cell", scope, true, 0, 5, 10, null).terms());
+      writer.replaceOntology("EX", "v2", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", "b", "Cell type", false, null, false, 0)), Map.of());
+      var replaced = reader.searchLabelPages("cell", scope, 0, 5, 10, null, null, true);
+      assertEquals(0, replaced.branches().terms());
+      assertEquals("b", replaced.classes().hits().get(0).term().iri());
+      assertEquals(1, writer.rebuildLabelOrder());
+      assertEquals(replaced, reader.searchLabelPages("cell", scope, 0, 5, 10, null, null, true));
+    }
+  }
+
+  @Test
   void offlineMarkingPreservesLegacyPagesAndVersions() throws Exception {
     String path = dir.resolve("index.sqlite").toString();
     var scope = List.of("EX");
