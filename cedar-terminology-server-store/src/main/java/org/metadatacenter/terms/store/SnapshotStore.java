@@ -501,17 +501,39 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  // The ends of the unique IRI index bound the common prefix of every identifier.
+  // A trigram in that prefix admits the entire snapshot (e.g. "the" in Thesaurus.owl).
+  private String commonIriPrefix() throws SQLException {
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("""
+             SELECT (SELECT iri FROM concept ORDER BY iri LIMIT 1),
+                    (SELECT iri FROM concept ORDER BY iri DESC LIMIT 1)
+             """)) {
+      if (!rs.next() || rs.getString(1) == null) return "";
+      String first = rs.getString(1), last = rs.getString(2);
+      int n = 0;
+      while (n < first.length() && n < last.length() && first.charAt(n) == last.charAt(n)) n++;
+      return first.substring(0, n).toLowerCase(Locale.ROOT);
+    }
+  }
+
   // Every literal ASCII run must occur in a matching name or identifier. CURIE expansion
   // only changes punctuation. Three-character terms work with positionless FTS postings.
-  // Bound expression size for long IRIs and never pass input syntax through to MATCH.
-  private static String candidateTrigrams(String query) {
+  // For a full IRI spend the bounded expression on the local identifier first, even
+  // when the namespace contains more runs than the budget allows.
+  static String candidateTrigrams(String query, String commonPrefix) {
     if (query.indexOf(0) >= 0) return "";
     var runs = ASCII_RUN.matcher(query);
+    int tail = Math.max(query.lastIndexOf('/'), query.lastIndexOf('#')) + 1;
+    if (tail > 0 && runs.find(tail)) runs.region(tail, query.length());
+    else runs.reset();
     var terms = new java.util.LinkedHashSet<String>();
     while (terms.size() < 8 && runs.find()) {
-      String run = runs.group();
-      terms.add("\"" + run.substring(0, 3) + "\"");
-      terms.add("\"" + run.substring(run.length() - 3) + "\"");
+      String run = runs.group().toLowerCase(Locale.ROOT);
+      for (String gram : List.of(run.substring(0, 3), run.substring(run.length() - 3))) {
+        if (!commonPrefix.contains(gram)) terms.add("\"" + gram + "\"");
+        if (terms.size() == 8) break;
+      }
     }
     return String.join(" AND ", terms);
   }
@@ -1547,9 +1569,9 @@ public class SnapshotStore implements AutoCloseable {
     }
     // A rooted query already has a bounded candidate set. Short terms and old snapshots
     // have no usable postings and continue to search the original tables.
-    String grams = rootIri == null && searchNames ? candidateTrigrams(query) : "";
-    boolean indexed = !grams.isEmpty() && hasLabelIndex();
-    if (indexed) {
+    String grams = rootIri == null && searchNames && query.length() >= 3 && hasLabelIndex()
+        ? candidateTrigrams(query, commonIriPrefix()) : "";
+    if (!grams.isEmpty()) {
       sql.append("c.id IN (SELECT rowid FROM label_trigram WHERE label_trigram MATCH ?) AND ");
       params.add(grams);
     }

@@ -811,11 +811,28 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void trigramBudgetReachesTheLocalIdentifierAndSkipsUniversalPostings() {
+    String base = "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl";
+    String common = base.toLowerCase(java.util.Locale.ROOT);
+    for (String separator : List.of("#", "/")) {
+      String iri = base + separator + "C1000";
+      assertEquals("\"c10\" AND \"000\"", SnapshotStore.candidateTrigrams(iri, ""));
+      assertEquals("\"c10\" AND \"000\"", SnapshotStore.candidateTrigrams(iri, common));
+    }
+    assertEquals("", SnapshotStore.candidateTrigrams("THE", common));
+    assertEquals("", SnapshotStore.candidateTrigrams("http", common));
+    assertEquals("\"the\"", SnapshotStore.candidateTrigrams("the", ""));
+    assertEquals("\"cel\" AND \"ell\"", SnapshotStore.candidateTrigrams("the cell", common));
+    assertEquals("\"abc\"", SnapshotStore.candidateTrigrams("abc/xy", ""));
+  }
+
+  @Test
   public void indexedCandidateSearchMatchesTheOriginalQueriesOnReadOnlyFiles(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("labels.sqlite");
     var queries = List.of("cell", "CELL", "cel", "c", "ce", "", "cell type", "type-cell", "cellular",
         "x_cell", "x%cell", "célula", "σημείο", "lobule", "nucleus", "test:1234",
-        "http://example/TEST_1234", "TEST_1234", "ab*cd", "unmatched", "long name", "x\0cell");
+        "http://example/TEST_1234", "TEST_1234", "http://example.org/long/common/path#C1000",
+        "http", "org/long", "abc/xy", "ab*cd", "unmatched", "long name", "x\0cell");
     var expected = new ArrayList<SnapshotStore.LabelMatches>();
     var prefixes = new ArrayList<List<SnapshotStore.Concept>>();
     String hash;
@@ -827,6 +844,7 @@ public class SnapshotStoreTest {
       writer.addConcept("unlabeled", null);
       writer.addConcept("split", "long");
       writer.addConcept("grams", "lob...ule");
+      writer.addConcept("http://example.org/long/common/path#C1000", "Identifier");
       writer.addEdge("leaf", "http://example/TEST_1234", "rdfs:subClassOf");
       writer.addLabels(List.of(
           new SnapshotStore.LabelRow("unlabeled", "skos:altLabel", "es", "célula"),
@@ -835,6 +853,7 @@ public class SnapshotStoreTest {
           new SnapshotStore.LabelRow("leaf", "skos:altLabel", "en", "x_cell"),
           new SnapshotStore.LabelRow("leaf", "skos:altLabel", "en", "x%cell"),
           new SnapshotStore.LabelRow("leaf", "skos:altLabel", "en", "ab*cd"),
+          new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "path#C1000 common long org example http"),
           new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "name"),
           new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "a\0z"),
           new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "nucleus")));
