@@ -1321,4 +1321,53 @@ public class SnapshotStoreTest {
     assertTrue(store.labelInLang("dog", "de").isEmpty());                        // absent language -> empty (fallback)
     assertTrue(store.labelInLang("dog", null).isEmpty());
   }
+
+  @Test
+  void historicalIndexesOnlyCoverSelectedLargeOfferedReleases(@TempDir Path dir) throws Exception {
+    String catalog = dir.resolve("catalog.sqlite").toString();
+    try (var c = CatalogStore.openFile(catalog)) {
+      c.initSchema();
+      for (String name : List.of("EX", "OTHER")) {
+        c.upsertOntology(new CatalogStore.OntologyInfo(name, name, null, "OWL"));
+        for (String version : List.of("v1", "v2", "v3", "v4")) {
+          Path file = dir.resolve(name + version + ".sqlite");
+          try (var db = SnapshotStore.openFile(file.toString())) {
+            db.initSchema();
+            db.addConcept("urn:one", name + version);
+          }
+          // v2 is a re-extraction of v1. v3 is below the cutoff and v4 is current.
+          c.addSnapshot(new CatalogStore.SnapshotInfo(version, name, version, "2026-01-01",
+              "2026-01-0" + version.charAt(1) + "T00:00:00Z", "OWL", "subsumption",
+              version.equals("v3") ? 99_999 : 100_000, 0, file.toString(),
+              version.equals("v1") ? "v2" : version, "public"));
+        }
+        c.setTag(name, CatalogStore.TAG_LATEST, "v4");
+      }
+    }
+    var log = new java.io.ByteArrayOutputStream();
+    var out = new java.io.PrintStream(log);
+    SnapshotLabelIndex.history(catalog, List.of("EX", "EX"), false, out);
+    assertEquals(List.of("planned EX@v2 100000 classes"), log.toString().lines().toList());
+    assertThrows(IllegalArgumentException.class,
+        () -> SnapshotLabelIndex.history(catalog, List.of("EX", "UNKNOWN"), true, out));
+    assertFalse(Files.exists(dir.resolve(".label-index")));
+    Path target = SnapshotLabelIndex.fileFor(dir.resolve("EXv2.sqlite"));
+    SnapshotLabelIndex.history(catalog, List.of("EX"), true, out);
+    assertTrue(Files.isRegularFile(target));
+    try (var files = Files.list(target.getParent())) {
+      assertEquals(2, files.count());
+    }
+    log.reset();
+    SnapshotLabelIndex.history(catalog, List.of("EX"), true, out);
+    assertEquals("indexed EX@v2", log.toString().trim());
+    Files.writeString(target, "damaged");
+    log.reset();
+    SnapshotLabelIndex.history(catalog, List.of("EX"), true, out);
+    assertEquals("check existing files EX@v2", log.toString().trim());
+    assertEquals("damaged", Files.readString(target));
+    try (var c = CatalogStore.openForRead(catalog)) {
+      assertEquals("v4", c.resolveLatest("EX").orElseThrow().versionId());
+      assertTrue(c.resolveVersion("EX", "v1").isPresent());
+    }
+  }
 }

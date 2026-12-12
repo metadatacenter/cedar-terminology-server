@@ -4,6 +4,7 @@ import static java.util.Objects.requireNonNull;
 
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.OntologyIri;
+import org.metadatacenter.terms.store.SnapshotLabelIndex;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.model.IRI;
 import org.slf4j.Logger;
@@ -213,7 +214,8 @@ public class IngestJob {
       versionId = ex.versionId();
       // Index only large new releases. Published files, including an existing pin seen
       // again during a re-ingest, retain their original bytes.
-      if (extracted.classCount() >= 100_000 && catalog.resolveVersion(acronym, versionId).isEmpty()) {
+      if (extracted.classCount() >= SnapshotLabelIndex.MIN_CLASSES
+          && catalog.resolveVersion(acronym, versionId).isEmpty()) {
         store.buildLabelIndex();
       }
       ownNamespace = ex.ownNamespace();

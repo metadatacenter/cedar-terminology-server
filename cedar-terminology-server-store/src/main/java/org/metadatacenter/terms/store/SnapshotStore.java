@@ -581,7 +581,7 @@ public class SnapshotStore implements AutoCloseable {
   /** Whether this snapshot has a {@code label} table. A snapshot ingested before multilingual capture
    *  (and never backfilled) has none; the read paths that consult labels must tolerate its absence rather
    *  than fail with "no such table: label". Cached per connection. */
-  private boolean hasLabelTable() throws SQLException {
+  boolean hasLabelTable() throws SQLException {
     if (labelTablePresent == null) {
       try (Statement s = connection().createStatement();
            ResultSet rs = s.executeQuery(

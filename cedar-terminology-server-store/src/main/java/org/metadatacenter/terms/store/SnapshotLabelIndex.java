@@ -15,7 +15,11 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -30,11 +34,20 @@ import java.util.concurrent.TimeUnit;
  * new indexes. Neither the catalog nor the releases are changed. Removing the two
  * derived files under .label-index restores the original scan on the next open.
  *
+ * To plan historical coverage for selected sources, run
+ * {@code SnapshotLabelIndex --history catalog.sqlite NCIT MESH}. Add {@code --apply}
+ * immediately after the catalog path to build the missing indexes. This uses the
+ * selectable releases and the ingest size threshold. For a known superseded pin or
+ * to replace a damaged index, pass the individual snapshot path explicitly.
+ *
  * A release ID alone cannot authenticate SQLite row IDs or a later name backfill.
  * Check both files once per store on first use, then retain the verified identities
  * for that store only. A missing, damaged or mismatched pair leaves searches usable.
  */
 public final class SnapshotLabelIndex {
+  /** Use the same cutoff for offline indexing and new ingests. */
+  public static final int MIN_CLASSES = 100_000;
+
   private record Stamp(@Nullable Object key, long size, FileTime modified) {
     static Stamp of(Path path) throws IOException {
       BasicFileAttributes a = Files.readAttributes(path, BasicFileAttributes.class);
@@ -183,8 +196,61 @@ public final class SnapshotLabelIndex {
     }
   }
 
+  static void history(String catalogPath, List<String> acronyms, boolean apply, java.io.PrintStream out)
+      throws IOException, SQLException {
+    if (acronyms.isEmpty()) throw new IllegalArgumentException("Select one or more ontology acronyms");
+    List<CatalogStore.SnapshotInfo> releases = new ArrayList<>();
+    // Resolve every source before writing anything. The latest release already
+    // participates in the shared search index. Explicit older pins stay resolvable.
+    try (var catalog = CatalogStore.openForRead(catalogPath)) {
+      for (String acronym : new LinkedHashSet<>(acronyms)) {
+        String latest = catalog.resolveLatest(acronym)
+            .orElseThrow(() -> new IllegalArgumentException("No latest release for " + acronym)).versionId();
+        for (var release : catalog.listCurrentSnapshots(acronym)) {
+          Integer count = release.classCount();
+          if (!latest.equals(release.versionId()) && count != null && count >= MIN_CLASSES) {
+            releases.add(release);
+          }
+        }
+      }
+    }
+    for (var release : releases) {
+      String id = release.acronym() + "@" + release.versionId();
+      String path = release.filePath();
+      if (path == null || !Files.isRegularFile(Path.of(path))) {
+        out.println("missing snapshot " + id);
+        continue;
+      }
+      Path source = Path.of(path);
+      Path target = fileFor(source);
+      try (var reader = SnapshotStore.openForRead(path)) {
+        if (!reader.hasLabelTable()) {
+          out.println("no label table " + id);
+          continue;
+        }
+        if (reader.hasLabelIndex()) {
+          out.println("indexed " + id);
+          continue;
+        }
+      }
+      if (Files.exists(target) || Files.exists(manifest(target))) {
+        out.println("check existing files " + id);
+      } else if (apply) {
+        out.println("built " + id + " " + Files.size(build(source)) + " bytes");
+      } else {
+        out.println("planned " + id + " " + release.classCount() + " classes");
+      }
+    }
+  }
+
   public static void main(String[] args) throws IOException, SQLException {
     if (args.length == 0) throw new IllegalArgumentException("Supply one or more snapshot paths");
+    if ("--history".equals(args[0])) {
+      if (args.length < 3) throw new IllegalArgumentException("Usage: --history CATALOG [--apply] ACRONYM ...");
+      boolean apply = "--apply".equals(args[2]);
+      history(args[1], Arrays.asList(args).subList(apply ? 3 : 2, args.length), apply, System.out);
+      return;
+    }
     for (String path : args) System.out.println(build(Path.of(path)));
   }
 }
