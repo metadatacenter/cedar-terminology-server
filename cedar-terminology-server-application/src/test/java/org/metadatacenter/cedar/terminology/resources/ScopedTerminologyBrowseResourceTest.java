@@ -175,6 +175,27 @@ class ScopedTerminologyBrowseResourceTest {
     }
   }
 
+  @Test
+  void pinnedLabelMetricsCountRequestsInFixedLengthBuckets() throws Exception {
+    var metrics = SERVER.getEnvironment().metrics();
+    var pin = new SearchRequest.SourceSelector("bioportal", "BROWSE",
+        new SearchRequest.VersionSelector(requireNonNull(VERSIONS.get("BROWSE"))));
+    String prefix = "terminology.search.pinnedLabels.";
+    var types = List.of("class", "branch");
+    var buckets = List.of("one", "two", "three", "longer");
+    var before = buckets.stream().map(b -> metrics.counter(prefix + b).getCount()).toList();
+    for (String query : List.of(" 🐾 ", "al", "alp", "alpha", "")) {
+      search(new SearchRequest(query, types, List.of(pin), null), true);
+    }
+    search(new SearchRequest("alpha", List.of("ontology"), List.of(pin), null), true);
+    search(new SearchRequest("alpha", types, List.of(
+        new SearchRequest.SourceSelector("bioportal", "BROWSE", null)), null), true);
+    for (int i = 0; i < buckets.size(); i++) {
+      assertEquals(before.get(i) + 1, metrics.counter(prefix + buckets.get(i)).getCount());
+    }
+    assertEquals(4, metrics.getNames().stream().filter(n -> n.startsWith(prefix)).count());
+  }
+
   private static JsonNode search(SearchRequest request, boolean http) throws Exception {
     if (!http) return JsonMapper.STRICT_MAPPER.valueToTree(new VersionAwareSearchService(provider, index).search(request));
     var response = post(request);

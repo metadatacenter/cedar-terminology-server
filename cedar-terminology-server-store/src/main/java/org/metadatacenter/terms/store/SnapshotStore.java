@@ -120,8 +120,19 @@ public class SnapshotStore implements AutoCloseable {
    */
   private static final int READ_CONNECTION_LIMIT = 16;
 
-  private SnapshotStore(Connection connection) {
-    this(connection, null, null);
+  private static Connection openConnection(String url) throws SQLException {
+    Connection db = DriverManager.getConnection(url);
+    try {
+      registerShortRank(db);
+      return db;
+    } catch (SQLException | RuntimeException e) {
+      try {
+        db.close();
+      } catch (SQLException closing) {
+        e.addSuppressed(closing);
+      }
+      throw e;
+    }
   }
 
   private SnapshotStore(Connection connection, @Nullable ReadConnections reads,
@@ -138,7 +149,7 @@ public class SnapshotStore implements AutoCloseable {
 
   /** Opens a snapshot store backed by the given SQLite file (created if absent). */
   public static SnapshotStore openFile(String path) throws SQLException {
-    return new SnapshotStore(DriverManager.getConnection("jdbc:sqlite:" + path));
+    return new SnapshotStore(openConnection("jdbc:sqlite:" + path), null, null);
   }
 
   /**
@@ -162,14 +173,14 @@ public class SnapshotStore implements AutoCloseable {
     }
     String readOnly = path + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
     SnapshotLabelIndex index = SnapshotLabelIndex.find(file.toPath());
-    Connection first = DriverManager.getConnection("jdbc:sqlite:" + readOnly);
+    Connection first = openConnection("jdbc:sqlite:" + readOnly);
     return new SnapshotStore(first,
-        ReadConnections.of(readOnly, first, c -> { }, READ_CONNECTION_LIMIT), index);
+        ReadConnections.of(readOnly, first, SnapshotStore::registerShortRank, READ_CONNECTION_LIMIT), index);
   }
 
   /** Opens an in-memory snapshot store, useful for tests and transient ingestion. */
   public static SnapshotStore openInMemory() throws SQLException {
-    return new SnapshotStore(DriverManager.getConnection("jdbc:sqlite::memory:"));
+    return new SnapshotStore(openConnection("jdbc:sqlite::memory:"), null, null);
   }
 
   public void initSchema() throws SQLException {
@@ -1641,17 +1652,22 @@ public class SnapshotStore implements AutoCloseable {
         sql.append(" WHEN EXISTS(SELECT 1 FROM label exact_name WHERE exact_name.concept_id=c.id AND lower(exact_name.value)=lower(?)) THEN 0\n");
         params.add(query);
       }
-      if (!rankWords.isEmpty()) {
-        sql.append("              WHEN ").append(rankWords(rankWords, true, params)).append(" THEN 1\n");
+      if (!prefixOnly && query.matches("[A-Za-z0-9]{1,3}")) {
+        sql.append(" ELSE cedar_short_rank(c.pref_label, ?)");
+        params.add(query.toLowerCase(Locale.ROOT));
+      } else {
+        if (!rankWords.isEmpty()) {
+          sql.append("              WHEN ").append(rankWords(rankWords, true, params)).append(" THEN 1\n");
+        }
+        sql.append("              WHEN c.pref_label LIKE ? ESCAPE '\\' THEN 2\n");
+        params.add(escaped + "%");
+        if (!rankWords.isEmpty()) {
+          sql.append("              WHEN ").append(rankWords(rankWords, false, params)).append(" THEN 3\n");
+        }
+        sql.append("              WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
+            .append("              ELSE 5");
       }
-      sql.append("              WHEN c.pref_label LIKE ? ESCAPE '\\' THEN 2\n");
-      params.add(escaped + "%");
-      if (!rankWords.isEmpty()) {
-        sql.append("              WHEN ").append(rankWords(rankWords, false, params)).append(" THEN 3\n");
-      }
-      sql.append("              WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
-          .append("              ELSE 5 END, c.obsolete,\n")
-          .append("         length(c.pref_label), c.pref_label, c.iri");
+      sql.append(" END, c.obsolete, length(c.pref_label), c.pref_label, c.iri");
     } else {
       sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
     }
@@ -1705,6 +1721,49 @@ public class SnapshotStore implements AutoCloseable {
       return "(' ' || lower(COALESCE(c.pref_label, '')) || ' ') GLOB ?";
     }
     return allLike(wordForm("c.pref_label"), words, "% ", whole ? " %" : "%", params);
+  }
+
+  // A one-character query can rank nearly the entire snapshot. Classify all
+  // remaining matches in one pass after identifier and exact-name precedence.
+  static void registerShortRank(Connection db) throws SQLException {
+    org.sqlite.Function.create(db, "cedar_short_rank", new org.sqlite.Function() {
+      @Override
+      protected void xFunc() throws SQLException {
+        result(shortRank(value_text(0), value_text(1)));
+      }
+    }, 2, org.sqlite.Function.FLAG_DETERMINISTIC);
+  }
+
+  // Match SQLite LIKE's ASCII folding and the same literal separators as wordForm.
+  // GLOB and LIKE stop at NUL, which itself is not the trailing space in a padded name.
+  private static int shortRank(@Nullable String label, String word) {
+    if (label == null || word.isEmpty()) return 5;
+    int best = 5;
+    boolean boundary = true;
+    for (int start = 0; start + word.length() <= label.length(); start++) {
+      char first = label.charAt(start);
+      if (first == 0) break;
+      if (matchesAscii(label, start, word)) {
+        int end = start + word.length();
+        if (boundary && (end == label.length() || wordBoundary(label.charAt(end)))) return 1;
+        best = Math.min(best, start == 0 ? 2 : boundary ? 3 : 4);
+      }
+      boundary = wordBoundary(first);
+    }
+    return best;
+  }
+
+  private static boolean wordBoundary(char ch) {
+    return ch == ' ' || WORD_SEPARATORS.indexOf(ch) >= 0;
+  }
+
+  private static boolean matchesAscii(String text, int start, String word) {
+    for (int i = 0; i < word.length(); i++) {
+      char ch = text.charAt(start + i);
+      if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+      if (ch != word.charAt(i)) return false;
+    }
+    return true;
   }
 
   /** The words of a query, split as {@link #wordForm} splits a name. */

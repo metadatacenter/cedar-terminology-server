@@ -272,7 +272,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(index);
     // Register resources
     environment.jersey().register(new SearchResource(cedarConfig));
-    environment.jersey().register(new VersionAwareSearchResource(cedarConfig));
+    environment.jersey().register(new VersionAwareSearchResource(cedarConfig, environment.metrics()));
     environment.jersey().register(new VersionedPropertyResource());
     environment.jersey().register(new ResourceDescriptionResource());
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.ResourceIconResource());

@@ -1,6 +1,7 @@
 package org.metadatacenter.cedar.terminology.resources;
 
 import io.swagger.v3.oas.annotations.Parameter;
+import com.codahale.metrics.MetricRegistry;
 import com.codahale.metrics.annotation.Timed;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -65,8 +66,15 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
   private static @Nullable VersionAwareSearchService searchService;
   private static @Nullable AsyncPickerTelemetryWriter telemetryWriter;
 
+  private final MetricRegistry metrics;
+
   public VersionAwareSearchResource(CedarConfig cedarConfig) {
+    this(cedarConfig, new MetricRegistry());
+  }
+
+  public VersionAwareSearchResource(CedarConfig cedarConfig, MetricRegistry metrics) {
     super(cedarConfig);
+    this.metrics = metrics;
   }
 
   /**
@@ -126,6 +134,7 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
     }
     try {
       SearchResponse response = searchService.search(request);
+      countPinnedLabelRequest(request);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(response)).build();
     } catch (VersionAwareSearchService.BadSearchRequestException e) {
       return CedarResponse.badRequest()
@@ -135,6 +144,22 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
     } catch (SQLException e) {
       throw new CedarProcessingException(e);
     }
+  }
+
+  // Count requests, including those without a picker selection. Keep metric names
+  // fixed and independent of the query text, user, ontology and version ID.
+  private void countPinnedLabelRequest(SearchRequest request) {
+    String query = request.queryOrEmpty();
+    if (query.isEmpty() || request.sourcesOrEmpty().stream().noneMatch(s -> s.version() != null)) return;
+    var types = request.typesOrAll();
+    if (!types.contains(SearchRequest.TYPE_CLASS) && !types.contains(SearchRequest.TYPE_BRANCH)) return;
+    String bucket = switch (query.codePointCount(0, query.length())) {
+      case 1 -> "one";
+      case 2 -> "two";
+      case 3 -> "three";
+      default -> "longer";
+    };
+    metrics.counter("terminology.search.pinnedLabels." + bucket).inc();
   }
 
   @AnonymousAccess

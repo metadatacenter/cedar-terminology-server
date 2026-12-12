@@ -908,6 +908,43 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void shortRankMatchesSqlAcrossBoundariesAndLaterBetterMatches() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:")) {
+      SnapshotStore.registerShortRank(db);
+      var separators = List.of("", " ", ",", "-", "(", ")", "/", ";", ":", ".", "'", "[", "]",
+          "_", "%", "?", "*", "β", "x", "\n", "\t", "\0");
+      for (String word : List.of("a", "ce", "c1", "the")) {
+        String normalized = SnapshotStore.wordForm("label");
+        String sql = "SELECT cedar_short_rank(label, ?), CASE WHEN " + normalized
+            + " LIKE ? THEN 1 WHEN label LIKE ? THEN 2 WHEN " + normalized
+            + " LIKE ? THEN 3 WHEN label LIKE ? THEN 4 ELSE 5 END FROM (SELECT ? label)";
+        try (var ps = db.prepareStatement(sql)) {
+          ps.setString(1, word);
+          ps.setString(2, "% " + word + " %");
+          ps.setString(3, word + "%");
+          ps.setString(4, "% " + word + "%");
+          ps.setString(5, "%" + word + "%");
+          var labels = new ArrayList<String>();
+          labels.add(null);
+          for (String left : separators) {
+            for (String right : separators) {
+              labels.add(left + word.toUpperCase(java.util.Locale.ROOT) + right);
+              labels.add("x" + word + " " + word + "x" + left + word + right);
+            }
+          }
+          for (String label : labels) {
+            ps.setString(6, label);
+            try (var rs = ps.executeQuery()) {
+              assertTrue(rs.next());
+              assertEquals(rs.getInt(2), rs.getInt(1), word + " in " + label);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
   public void preferredOnlyProofExpiresOnNameRepairAndIsOptionalOnOldIndexes(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("short.sqlite");
     try (var db = SnapshotStore.openFile(file.toString())) {
