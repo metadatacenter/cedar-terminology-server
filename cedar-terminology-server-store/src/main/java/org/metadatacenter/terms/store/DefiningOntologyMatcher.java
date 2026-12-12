@@ -91,21 +91,23 @@ public final class DefiningOntologyMatcher {
     if (isDefining(acronym, termIri, basePrefixes)) {
       return false;
     }
-    if (OBO_TERM_IRI.matcher(termIri).matches()) {
-      return true;
-    }
-    Set<String> owned = basePrefixes.getOrDefault(acronym, Set.of());
-    for (String prefix : owned) {
-      if (!isPlaceholderNamespace(prefix)) {
-        return true;
+    // A miss against this source's own prefix says nothing about who issued the IRI.
+    // Require an independent, unambiguous claim, including for unfamiliar OBO aliases.
+    String owner = null;
+    for (var entry : basePrefixes.entrySet()) {
+      if (matchesOwnedPrefix(termIri, entry.getValue())) {
+        if (owner != null) {
+          return false;
+        }
+        owner = entry.getKey();
       }
     }
-    return false;
+    return owner != null;
   }
 
   private static boolean matchesOwnedPrefix(String termIri, Set<String> owned) {
     for (String prefix : owned) {
-      if (!isPlaceholderNamespace(prefix) && termIri.startsWith(prefix)) {
+      if (termIri.startsWith(prefix) && !isPlaceholderNamespace(prefix)) {
         return true;
       }
     }

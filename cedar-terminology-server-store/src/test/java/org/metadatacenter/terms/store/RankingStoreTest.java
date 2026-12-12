@@ -321,11 +321,20 @@ public class RankingStoreTest {
       // Imported provenance detection: defining -> false, foreign OBO -> true, foreign under known prefix -> true,
       // unknown non-OBO ontology without registered prefix -> false.
       Map<String, Set<String>> prefixes = Map.of(
+          "DOID", Set.of("http://purl.obolibrary.org/obo/DOID_"),
           "NCIT", Set.of("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#"));
       assertFalse(DefiningOntologyMatcher.isImported("DOID", "http://purl.obolibrary.org/obo/DOID_4", prefixes));
       assertTrue(DefiningOntologyMatcher.isImported("GENEPIO", "http://purl.obolibrary.org/obo/DOID_4", prefixes));
       assertFalse(DefiningOntologyMatcher.isImported("NCIT", "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C1", prefixes));
-      assertTrue(DefiningOntologyMatcher.isImported("NCIT", "http://other.org/term/1", prefixes));
+      assertFalse(DefiningOntologyMatcher.isImported("NCIT", "http://other.org/term/1", prefixes));
+      assertTrue(DefiningOntologyMatcher.isImported("WRAPPER",
+          "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C1", prefixes));
+      String alias = "http://purl.obolibrary.org/obo/MOD_";
+      assertFalse(DefiningOntologyMatcher.isImported("PSIMOD", alias + "1", prefixes));
+      assertFalse(DefiningOntologyMatcher.isImported("PSIMOD", alias + "1",
+          Map.of("PSIMOD", Set.of(alias))));
+      assertFalse(DefiningOntologyMatcher.isImported("WRAPPER", alias + "1",
+          Map.of("PSIMOD", Set.of(alias), "MIRROR", Set.of(alias))));
       assertFalse(DefiningOntologyMatcher.isImported("UNREG", "http://unreg.org/term/1", prefixes));
       assertFalse(DefiningOntologyMatcher.isImported(null, "http://unreg.org/term/1", prefixes));
     }
