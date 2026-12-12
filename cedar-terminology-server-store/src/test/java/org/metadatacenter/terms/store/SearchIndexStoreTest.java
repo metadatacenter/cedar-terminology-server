@@ -124,6 +124,25 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void classPageKeepsEachMatchingAliasInOrderAndCountsEachTermOnce() throws Exception {
+    var names = List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell growth"),
+        new SearchIndexStore.IndexedName("hasExactSynonym", "en", "cell"),
+        new SearchIndexStore.IndexedName("synonym", "fr", "cellule"));
+    index.replaceOntology("A", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("A", "leaf", "Other", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("A", "root", "Cell type", false, null, true, 9)),
+        Map.of("leaf", names));
+    var scope = List.of("A");
+    var first = index.searchLabelPage("cell", scope, false, 0, 1, 10, null);
+    assertEquals(2, first.terms());
+    assertEquals(2, first.labels());
+    assertEquals(List.of("leaf"), orderedIris(first.hits()));
+    assertEquals(names, first.hits().get(0).matched());
+    assertEquals(List.of("root"), orderedIris(index.searchLabelPage("cell", scope, false, 1, 1, 10, null).hits()));
+    assertEquals(List.of("root"), orderedIris(index.searchLabelPage("cell", scope, true, 0, 1, 10, null).hits()));
+  }
+
+  @Test
   public void vocabularyCountsAllEligibleTermsOnceEvenBeyondCappedPages() throws Exception {
     index.replaceOntology("ALPHA", "v1", "now", List.of(
         new SearchIndexStore.IndexedTerm("ALPHA", "a", "Melanoma", false, null, false, 0),

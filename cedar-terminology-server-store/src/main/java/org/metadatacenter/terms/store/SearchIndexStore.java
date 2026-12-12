@@ -730,21 +730,27 @@ public class SearchIndexStore implements AutoCloseable {
     if (plan.match().isEmpty()) return new LabelPage(List.of(), 0, 0);
     String match = scopedMatch(plan.match(), acronyms);
     MatchRank ranking = matchRank(query);
-    String filter = (branchesOnly ? " AND t.has_children = 1" : "") + acronymFilter(acronyms) + residualFilter(plan);
+    String scope = acronymFilter(acronyms);
+    String residual = residualFilter(plan);
     String order = branchesOnly
         ? "score, breadth DESC, outdated, votes DESC, label"
         : "score, outdated, shortest, votes DESC, label";
-    // Project scores before sorting, and expand name IDs in their original order only for
-    // selected labels. A null label occupies a position but cannot supply a hit.
-    String sql = """
+    // Branch searches benefit from rejecting leaves before scoring. Class searches keep all
+    // matches, so combine synonyms by term before joining the same metadata for every name.
+    String candidates = branchesOnly ? """
         WITH candidates AS (
           SELECT n.name_id id, t.term_id tid, t.acronym, LOWER(t.pref_label) label, t.obsolete,
-                 t.descendant_count, LENGTH(n.value) len, %s score
+                 t.descendant_count, %s score
           FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN term t ON t.term_id = n.term_id
-          WHERE name_fts MATCH ?%s LIMIT -1 OFFSET 0
-        ), folds AS MATERIALIZED (
+          WHERE name_fts MATCH ? AND t.has_children = 1%s%s LIMIT -1 OFFSET 0
+        )
+        """.formatted(ranking.sql(), residual, scope) : groupedCandidates(ranking.sql(), scope, residual, false);
+    // Expand names in their original order only for selected labels. A null label occupies a
+    // position but cannot supply a hit.
+    String sql = candidates + """
+        , folds AS MATERIALIZED (
           SELECT label, MIN(score) score, MIN(obsolete) outdated, %s, %s votes,
-                 json_group_array(id) member_ids, COUNT(DISTINCT tid) terms
+                 %s member_ids, %s terms
           FROM candidates GROUP BY label
         ), page AS (
           SELECT * FROM folds ORDER BY %s LIMIT ? OFFSET ?
@@ -759,8 +765,10 @@ public class SearchIndexStore implements AutoCloseable {
         LEFT JOIN name n ON n.name_id = m.value
         LEFT JOIN term t ON t.term_id = n.term_id
         ORDER BY %s, n.name_id
-        """.formatted(ranking.sql(), filter, branchesOnly ? "MAX(descendant_count) breadth" : "MIN(len) shortest",
-            intraFoldOrder == null ? "0" : "COUNT(DISTINCT acronym)", order, order);
+        """.formatted(branchesOnly ? "MAX(descendant_count) breadth" : "MIN(len) shortest",
+            intraFoldOrder == null ? "0" : "COUNT(DISTINCT acronym)",
+            branchesOnly ? "json_group_array(id)" : memberIds(false),
+            branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, order);
     LabelRows rows = new LabelRows();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
       int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
@@ -788,10 +796,10 @@ public class SearchIndexStore implements AutoCloseable {
     int p = 1;
     for (String parameter : ranking.parameters()) ps.setString(p++, parameter);
     ps.setString(p++, match);
+    if (!plan.residual().isEmpty()) ps.setString(p++, String.join(" ", plan.residual()));
     if (acronyms != null) {
       for (String acronym : acronyms) ps.setString(p++, acronym);
     }
-    if (!plan.residual().isEmpty()) ps.setString(p++, String.join(" ", plan.residual()));
     return p;
   }
 
@@ -860,11 +868,7 @@ public class SearchIndexStore implements AutoCloseable {
     LabelRows classes = new LabelRows();
     LabelRows branches = new LabelRows();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      // With per-term grouping, the name filter precedes the term join and its scope parameters.
-      int p = bindLabelMatch(ps, ranking, match, List.of(), plan);
-      if (acronyms != null) {
-        for (String acronym : acronyms) ps.setString(p++, acronym);
-      }
+      int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
       for (int i = 0; i < 2; i++) {
         ps.setInt(p++, Math.max(limit, 1));
         ps.setInt(p++, Math.max(offset, 0));
@@ -891,14 +895,13 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
-  private static String labelPagesSql(String rank, String scope, String residual, boolean shareVocabulary,
-                                      boolean classVotes, boolean branchVotes) {
+  private static String groupedCandidates(String rank, String scope, String residual, boolean shareVocabulary) {
     // OFFSET 0 prevents SQLite from flattening the projection. Compute rank and length before
     // sorting so the sort carries only integers, even for long preferred labels and synonyms.
     // Group the matching names by term before joining the wider metadata. Each term then
     // contributes exactly once both to its label and to any requested vocabulary counts.
     // Materialize only when the vocabulary query needs a second pass over the terms.
-    String candidates = """
+    return """
         WITH namesByTerm AS (
           SELECT term_id, MIN(score) score, MIN(len) len, group_concat(name_id) ids
           FROM (SELECT n.term_id, n.name_id, LENGTH(n.value) len, %s score
@@ -911,6 +914,11 @@ public class SearchIndexStore implements AutoCloseable {
           FROM namesByTerm m JOIN term t ON t.term_id = m.term_id WHERE 1%s
         )
         """.formatted(rank, residual, shareVocabulary ? "MATERIALIZED" : "", scope);
+  }
+
+  private static String labelPagesSql(String rank, String scope, String residual, boolean shareVocabulary,
+                                      boolean classVotes, boolean branchVotes) {
+    String candidates = groupedCandidates(rank, scope, residual, shareVocabulary);
     // The extra rows have no member IDs. Keep them in the final ORDER BY so neither page order
     // nor the vocabulary tie-break depends on the order SQLite happens to emit UNION ALL inputs.
     String vocabulary = shareVocabulary ? """
