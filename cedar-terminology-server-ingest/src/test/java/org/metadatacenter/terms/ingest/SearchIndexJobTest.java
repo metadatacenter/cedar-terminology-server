@@ -24,6 +24,44 @@ class SearchIndexJobTest {
 
   @TempDir Path dir;
 
+  @Test
+  void offlineMarkingPreservesLegacyPagesAndVersions() throws Exception {
+    String path = dir.resolve("index.sqlite").toString();
+    var scope = List.of("EX");
+    try (var index = SearchIndexStore.openFile(path)) {
+      index.initSchema();
+      index.replaceOntology("EX", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", "a", "Cell", false, null, true, 2),
+          new SearchIndexStore.IndexedTerm("EX", "b", "cell type", false, null, false, 0)),
+          Map.of("a", List.of(new SearchIndexStore.IndexedName("label", "en", "Cell"),
+              new SearchIndexStore.IndexedName("prefLabel", "de", "Cell"),
+              new SearchIndexStore.IndexedName("label", "fr", "CELL")),
+              "b", List.of(new SearchIndexStore.IndexedName("synonym", "en", "Cell"))));
+    }
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + path);
+         var st = db.createStatement()) {
+      st.execute("ALTER TABLE name DROP COLUMN pref_copy");
+    }
+    var before = new java.util.ArrayList<SearchIndexStore.LabelPages>();
+    try (var index = SearchIndexStore.openForRead(path)) {
+      for (int i = 0; i < 3; i++) before.add(index.searchLabelPages("cell", scope, i, 1, 99, null, null, true));
+    }
+    SearchIndexJob.main(new String[] {"--mark-preferred-copies", path});
+    try (var index = SearchIndexStore.openFile(path)) {
+      assertEquals(0, index.markPreferredCopies());
+      assertEquals("v1", index.indexedVersion("EX").orElseThrow());
+      for (int i = 0; i < 3; i++) {
+        assertEquals(before.get(i), index.searchLabelPages("cell", scope, i, 1, 99, null, null, true));
+      }
+    }
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + path);
+         var st = db.createStatement();
+         var rs = st.executeQuery("SELECT SUM(pref_copy) FROM name")) {
+      assertTrue(rs.next());
+      assertEquals(2, rs.getInt(1));
+    }
+  }
+
   /**
    * A three-term snapshot: a root, a current child with names, and an obsolete child. Its property
    * extraction ran and found none.

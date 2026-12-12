@@ -332,13 +332,18 @@ public class SearchIndexStore implements AutoCloseable {
             property TEXT,
             lang     TEXT,
             value    TEXT NOT NULL,
-            ont      TEXT
+            ont      TEXT,
+            pref_copy INTEGER NOT NULL DEFAULT 0
           )""");
       // An index built before the ontology was indexed alongside the text has no such column. It
       // keeps working: the column stays empty, and a scoped search then filters rows after the
       // match, which is what every scoped search used to do. Rebuilding the index fills it.
       if (!hasColumn(st, "name", "ont")) {
         st.executeUpdate("ALTER TABLE name ADD COLUMN ont TEXT");
+      }
+      // Old rows stay independently searchable until explicitly marked offline.
+      if (!hasColumn(st, "name", "pref_copy")) {
+        st.executeUpdate("ALTER TABLE name ADD COLUMN pref_copy INTEGER NOT NULL DEFAULT 0");
       }
       st.executeUpdate("CREATE INDEX IF NOT EXISTS name_by_term ON name(term_id)");
       // External-content FTS: the searchable text lives once, in `name`, and the index refers to it
@@ -459,7 +464,7 @@ public class SearchIndexStore implements AutoCloseable {
                    + "VALUES (?,?,?,?,?,?,?,?,?,?)",
                Statement.RETURN_GENERATED_KEYS);
            PreparedStatement insertName = connection().prepareStatement(
-               "INSERT INTO name(term_id, property, lang, value, ont) VALUES (?,?,?,?,?)")) {
+               "INSERT INTO name(term_id, property, lang, value, ont, pref_copy) VALUES (?,?,?,?,?,?)")) {
         String ont = ontToken(acronym);
         for (IndexedTerm t : terms) {
           insertTerm.setString(1, acronym);
@@ -479,11 +484,13 @@ public class SearchIndexStore implements AutoCloseable {
           }
           // The preferred label is a searchable name like any other, so a plain label match needs no
           // separate query path.
-          if (t.prefLabel() != null && !t.prefLabel().isBlank()) {
-            addName(insertName, termId, "prefLabel", null, t.prefLabel(), ont);
+          String preferred = t.prefLabel();
+          if (preferred != null && !preferred.isBlank()) {
+            addName(insertName, termId, "prefLabel", null, preferred, ont, false);
           }
           for (IndexedName n : namesByIri.getOrDefault(t.iri(), List.of())) {
-            addName(insertName, termId, n.property(), n.lang(), n.value(), ont);
+            boolean copy = preferred != null && !preferred.isBlank() && preferred.equals(n.value());
+            addName(insertName, termId, n.property(), n.lang(), n.value(), ont, copy);
           }
         }
         insertName.executeBatch();
@@ -526,12 +533,13 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   private static void addName(PreparedStatement insertName, long termId, String property, @Nullable String lang,
-                              String value, String ont) throws SQLException {
+                              String value, String ont, boolean copy) throws SQLException {
     insertName.setLong(1, termId);
     insertName.setString(2, property);
     insertName.setString(3, lang);
     insertName.setString(4, value);
     insertName.setString(5, ont);
+    insertName.setInt(6, copy ? 1 : 0);
     insertName.addBatch();
   }
 
@@ -561,6 +569,21 @@ public class SearchIndexStore implements AutoCloseable {
     try (PreparedStatement ps = connection().prepareStatement("DELETE FROM term WHERE acronym = ?")) {
       ps.setString(1, acronym);
       ps.executeUpdate();
+    }
+  }
+
+  /**
+   * One offline pass for existing indexes. Only exact copies with the same term and FTS scope
+   * qualify. The first preferred name remains the representative even for several languages.
+   * No posting, source version or name ID changes.
+   */
+  public int markPreferredCopies() throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      return st.executeUpdate("""
+          UPDATE name SET pref_copy = 1 WHERE pref_copy = 0 AND name_id IN (
+            SELECT b.name_id FROM name a JOIN name b ON b.term_id = a.term_id AND b.name_id > a.name_id
+            WHERE a.property = 'prefLabel' AND b.value = a.value AND a.ont IS b.ont)
+          """);
     }
   }
 
@@ -728,6 +751,27 @@ public class SearchIndexStore implements AutoCloseable {
     return searchLabelPage(query, acronyms, branchesOnly, offset, limit, Integer.MAX_VALUE, intraFoldOrder).hits();
   }
 
+  // Identical text within one term passes the same residuals and has the same length.
+  // A preferred name always ranks at least as high as its copies. Keep the copies out
+  // of the term sort, then restore all their properties and languages in name_id order.
+  // Keep both halves together so an older read-only index can use the original query.
+  private record PageNames(String filter, String expansion) {}
+
+  private PageNames pageNames() throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      if (!hasColumn(st, "name", "pref_copy")) {
+        return new PageNames("", "LEFT JOIN name n ON n.name_id = m.value");
+      }
+    }
+    return new PageNames(" AND n.pref_copy = 0", """
+        LEFT JOIN name representative ON representative.name_id = m.value
+        LEFT JOIN name n ON n.term_id = representative.term_id AND (
+          n.name_id = representative.name_id OR
+          (representative.property = 'prefLabel' AND n.pref_copy = 1
+           AND n.value = representative.value AND n.ont IS representative.ont))
+        """);
+  }
+
   /**
    * One result type can filter leaves before ranking. Group once, then derive the two counts from
    * those same groups. Every term has one preferred label, even if several names matched.
@@ -740,7 +784,8 @@ public class SearchIndexStore implements AutoCloseable {
     String match = scopedMatch(plan.match(), acronyms);
     MatchRank ranking = matchRank(query);
     String scope = acronymFilter(acronyms);
-    String residual = residualFilter(plan);
+    PageNames names = pageNames();
+    String residual = names.filter() + residualFilter(plan);
     String order = branchesOnly
         ? "score, breadth DESC, outdated, votes DESC, label"
         : "score, outdated, shortest, votes DESC, label";
@@ -771,13 +816,13 @@ public class SearchIndexStore implements AutoCloseable {
                t.definition, page.label, totals.*
         FROM totals LEFT JOIN page ON page.label IS NOT NULL
         LEFT JOIN json_each(page.member_ids) m ON true
-        LEFT JOIN name n ON n.name_id = m.value
+        %s
         LEFT JOIN term t ON t.term_id = n.term_id
         ORDER BY %s, n.name_id
         """.formatted(branchesOnly ? "MAX(descendant_count) breadth" : "MIN(len) shortest",
             countVotes(acronyms, intraFoldOrder) ? "COUNT(DISTINCT acronym)" : "0",
             branchesOnly ? "json_group_array(id)" : "'[' || group_concat(ids) || ']'",
-            branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, order);
+            branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, names.expansion(), order);
     LabelRows rows = new LabelRows();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
       int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
@@ -879,7 +924,7 @@ public class SearchIndexStore implements AutoCloseable {
     String match = scopedMatch(plan.match(), acronyms);
     MatchRank ranking = matchRank(query);
     String scope = acronymFilter(acronyms);
-    String sql = labelPagesSql(ranking.sql(), scope, residualFilter(plan), share,
+    String sql = labelPagesSql(ranking.sql(), scope, residualFilter(plan), pageNames(), share,
         countVotes(acronyms, classOrder), countVotes(acronyms, branchOrder));
     LabelRows classes = new LabelRows();
     LabelRows branches = new LabelRows();
@@ -933,9 +978,9 @@ public class SearchIndexStore implements AutoCloseable {
         """.formatted(rank, residual, shareVocabulary ? "MATERIALIZED" : "", scope);
   }
 
-  private static String labelPagesSql(String rank, String scope, String residual, boolean shareVocabulary,
-                                      boolean classVotes, boolean branchVotes) {
-    String candidates = groupedCandidates(rank, scope, residual, shareVocabulary);
+  private static String labelPagesSql(String rank, String scope, String residual, PageNames names,
+                                      boolean shareVocabulary, boolean classVotes, boolean branchVotes) {
+    String candidates = groupedCandidates(rank, scope, names.filter() + residual, shareVocabulary);
     // Vocabulary counts already materialize candidates. In that case keep name ID
     // lists out of the label sort and collect them only for labels on either page.
     // Without the facet we can stream candidates directly into the groups instead.
@@ -985,7 +1030,7 @@ public class SearchIndexStore implements AutoCloseable {
         FROM totals LEFT JOIN page ON page.label IS NOT NULL OR page.kind = 2
         %s
         LEFT JOIN json_each('[' || %s || ']') m ON true
-        LEFT JOIN name n ON n.name_id = m.value
+        %s
         LEFT JOIN term t ON t.term_id = n.term_id
         WHERE page.kind IS NOT 1 OR t.has_children = 1
         ORDER BY page.kind, page.score, page.beneath DESC, page.outdated, page.len,
@@ -993,7 +1038,8 @@ public class SearchIndexStore implements AutoCloseable {
         """.formatted(classVotes ? "COUNT(DISTINCT acronym)" : "0",
             shareVocabulary ? "NULL" : "group_concat(ids)",
             branchVotes ? "COUNT(DISTINCT acronym) FILTER (WHERE has_children = 1)" : "0",
-            vocabulary, selected, shareVocabulary ? "LEFT JOIN selected ON selected.label = page.label" : "", members);
+            vocabulary, selected, shareVocabulary ? "LEFT JOIN selected ON selected.label = page.label" : "",
+            members, names.expansion());
   }
 
   /**

@@ -95,6 +95,43 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void preferredCopiesSkipScoringAndReturnInOriginalOrder() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+         var store = new SearchIndexStore(db)) {
+      store.initSchema();
+      var term = new SearchIndexStore.IndexedTerm("CHEM", "d", "D-mannitol", false, null, true, 1);
+      var aliases = List.of(new SearchIndexStore.IndexedName("synonym", "en", "D-mannitol"),
+          new SearchIndexStore.IndexedName("synonym", "es", "Mannitol D"),
+          new SearchIndexStore.IndexedName("skos:hiddenLabel", "fr", "D-mannitol"),
+          new SearchIndexStore.IndexedName("prefLabel", "de", "D-mannitol"));
+      store.replaceOntology("CHEM", "v1", "now", List.of(term), Map.of("d", aliases));
+      var visited = new java.util.ArrayList<String>();
+      org.sqlite.Function.create(db, SearchIndexStore.RESIDUAL_FN, new org.sqlite.Function() {
+        @Override
+        protected void xFunc() throws SQLException {
+          visited.add(value_text(0));
+          result(1);
+        }
+      });
+      var scope = List.of("CHEM");
+      var pages = store.searchLabelPages("D-mannitol", scope, 0, 1, 99, null, null, true);
+      assertEquals(List.of("D-mannitol", "Mannitol D"), visited);
+      assertEquals(1, pages.classes().terms());
+      assertEquals(1, pages.classes().labels());
+      assertEquals(pages.classes(), pages.branches());
+      assertEquals(List.of(new SearchIndexStore.VocabularyMatch("CHEM", 1)), pages.vocabulary());
+      var names = pages.classes().hits().get(0).matched();
+      assertEquals(5, names.size());
+      assertEquals(aliases, names.subList(1, names.size()));
+      for (boolean branches : List.of(true, false)) {
+        assertEquals(pages.classes(), store.searchLabelPage("D-mannitol", scope, branches, 0, 1, 99, null));
+      }
+      store.replaceOntology("CHEM", "v2", "now", List.of(term), Map.of());
+      assertEquals(1, store.searchByLabelRange("D-mannitol", scope, false, 0, 1).get(0).matched().size());
+    }
+  }
+
+  @Test
   public void sharedLabelPagesMatchSinglePagesIncludingMissingLabelsAndEmptyOffsets() throws Exception {
     index.replaceOntology("TEST", "v1", "now", List.of(
         new SearchIndexStore.IndexedTerm("TEST", "null", null, false, null, true, 11),
