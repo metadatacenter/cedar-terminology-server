@@ -73,6 +73,9 @@ public final class RefreshRankingSignalsJob {
       throw new IllegalArgumentException("--catalog <path> is required");
     }
 
+    if ("https://data.bioontology.org".equals(bioportalUrl) && bioportalKey == null) {
+      bioportalKey = System.getenv("BIOPORTAL_API_KEY");
+    }
     try (CatalogStore catalog = CatalogStore.openFile(catalogPath.toString())) {
       catalog.initSchema();
 
@@ -81,12 +84,14 @@ public final class RefreshRankingSignalsJob {
             RankingSignalKinds.AUTHORITY_BIOPORTAL, bioportalUrl, bioportalKey);
         System.out.printf("bioportal analytics: status=%s matched=%d rows=%d error=%s%n",
             r.status(), r.matchedOntologies(), r.rowsWritten(), r.errorType());
+        checkFetch(catalog, RankingSignalKinds.AUTHORITY_BIOPORTAL, r.status());
       }
 
       if (fetchObo) {
         var r = new OboDashboardCollector().collect(catalog);
         System.out.printf("obo dashboard: status=%s matched=%d signals=%d prefixes=%d error=%s%n",
             r.status(), r.matchedOntologies(), r.signalsWritten(), r.prefixesWritten(), r.errorType());
+        checkFetch(catalog, RankingSignalKinds.AUTHORITY_OBOFOUNDRY, r.status());
       }
 
       if (extractSnapshotStats) {
@@ -123,6 +128,15 @@ public final class RefreshRankingSignalsJob {
         System.out.printf("computed priors: count=%d mode=%s stalenessFloor=%.2f inheritVisits=%s%n",
             priors.size(), monthlyMode, stalenessFloor, inheritVisits);
       }
+    }
+  }
+
+  static void checkFetch(CatalogStore catalog, String authority, String status) throws SQLException {
+    if (!"ok".equals(status)) {
+      String latest = catalog.loadSignals(authority, null).stream()
+          .map(OntologySignal::fetchedAt).max(String::compareTo).orElse("never");
+      throw new IllegalStateException(authority + " refresh " + status
+          + ", latest retained fetch (UTC)=" + latest + ". Discard this candidate.");
     }
   }
 

@@ -63,6 +63,16 @@ public class RankingIngestTest {
       assertEquals(4, stored.size());
       assertEquals("2026-01", stored.get(0).period());
 
+      var partial = new OntoPortalAnalyticsCollector((uri, h) ->
+          new RankingHttpFetcher.Response(200, "{\"NCIT\":{\"2026\":{\"1\":4}}}"), 0);
+      var loss = partial.collect(catalog, "bioportal", "https://example.test", null);
+      assertEquals("partial", loss.status());
+      assertEquals(0, loss.rowsWritten());
+      assertEquals(stored, catalog.loadSignals("bioportal", RankingSignalKinds.PORTAL_VISITS_MONTHLY));
+      var ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+          () -> RefreshRankingSignalsJob.checkFetch(catalog, "bioportal", loss.status()));
+      assertTrue(ex.getMessage().contains(stored.get(0).fetchedAt()));
+
       // HTTP error retains prior rows and records error code only.
       var errCollector = new OntoPortalAnalyticsCollector((uri, h) -> new RankingHttpFetcher.Response(401, "nope"));
       var errRes = errCollector.collect(catalog, "bioportal", "https://data.bioontology.org", null);
@@ -133,6 +143,15 @@ public class RankingIngestTest {
       assertTrue(signals.stream().anyMatch(s -> s.acronym().equals("OLDONT")
           && s.signalKind().equals(RankingSignalKinds.OBO_EXTERNAL_USES) && s.value() == 1.0));
 
+      for (String response : List.of("{}", registryJson, dashboardJson.replace("DOID", "ALT"))) {
+        var incomplete = new OboDashboardCollector((uri, h) ->
+            new RankingHttpFetcher.Response(200, response));
+        var rejected = incomplete.collect(catalog);
+        assertEquals(response.equals("{}") ? "empty" : "partial", rejected.status());
+        assertEquals(0, rejected.signalsWritten());
+        assertEquals(snap.basePrefixes(), catalog.loadRankingSnapshot().basePrefixes());
+        assertEquals(signals, catalog.loadSignals("obofoundry", null));
+      }
       var failing = new OboDashboardCollector((uri, h) -> new RankingHttpFetcher.Response(503, ""));
       assertEquals("HTTP_503", failing.collect(catalog).errorType());
     }

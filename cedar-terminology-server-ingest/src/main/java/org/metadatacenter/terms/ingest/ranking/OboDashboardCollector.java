@@ -127,6 +127,8 @@ public final class OboDashboardCollector {
       }
     }
 
+    int dashboardSignals = signals.size();
+
     // 2. Registry metadata (activity_status + fallback external usages count)
     JsonNode regOnts = registryRoot.get("ontologies");
     if (regOnts != null && regOnts.isArray()) {
@@ -158,9 +160,31 @@ public final class OboDashboardCollector {
       }
     }
 
+    if (signals.isEmpty() && prefixes.isEmpty()) {
+      recordRun(catalog, runId, "empty", 0, startedAt, null);
+      return new Result("empty", 0, 0, 0, null);
+    }
+    // Both inputs must contribute. A smaller set needs review before retiring old evidence.
+    record Key(String acronym, String value) {}
+    Set<Key> incoming = new LinkedHashSet<>();
+    for (var s : signals) {
+      incoming.add(new Key(s.acronym(), s.signalKind()));
+    }
+    Set<Key> bases = new LinkedHashSet<>();
+    for (var p : prefixes) {
+      bases.add(new Key(p.acronym(), p.prefix()));
+    }
+    if (dashboardSignals == 0 || signals.size() == dashboardSignals || prefixes.isEmpty()
+        || catalog.loadSignals(RankingSignalKinds.AUTHORITY_OBOFOUNDRY, null).stream()
+            .anyMatch(s -> !incoming.contains(new Key(s.acronym(), s.signalKind())))
+        || catalog.loadBasePrefixes(RankingSignalKinds.PREFIX_SOURCE_OBO_DASHBOARD).stream()
+            .anyMatch(p -> !bases.contains(new Key(p.acronym(), p.prefix())))) {
+      recordRun(catalog, runId, "partial", 0, startedAt, "IncompleteOboCoverage");
+      return new Result("partial", matchedAcronyms.size(), 0, 0, "IncompleteOboCoverage");
+    }
     catalog.upsertSignals(signals);
     catalog.replaceBasePrefixes(RankingSignalKinds.PREFIX_SOURCE_OBO_DASHBOARD, prefixes);
-    String status = (signals.isEmpty() && prefixes.isEmpty()) ? "empty" : "ok";
+    String status = "ok";
     recordRun(catalog, runId, status, signals.size(), startedAt, null);
     return new Result(status, matchedAcronyms.size(), signals.size(), prefixes.size(), null);
   }

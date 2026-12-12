@@ -164,7 +164,23 @@ public final class OntoPortalAnalyticsCollector {
       }
     }
 
-    catalog.upsertSignals(signals);
+    // A successful HTTP response can be truncated at an ontology or month boundary.
+    // Compare keys within the requested window, so a rolling cutoff can advance.
+    if (!signals.isEmpty()) {
+      record Key(String acronym, String period) {}
+      Set<Key> incoming = new HashSet<>();
+      for (var row : signals) {
+        incoming.add(new Key(row.acronym(), row.period()));
+      }
+      for (var old : catalog.loadSignals(authority, RankingSignalKinds.PORTAL_VISITS_MONTHLY)) {
+        if ((minPeriod == null || old.period().compareTo(minPeriod) >= 0)
+            && !incoming.contains(new Key(old.acronym(), old.period()))) {
+          recordRun(catalog, runId, authority, "partial", 0, startedAt, "LostMonthCoverage");
+          return new Result("partial", matchedOntologies, 0, "LostMonthCoverage");
+        }
+      }
+      catalog.upsertSignals(signals);
+    }
     String status = signals.isEmpty() ? "empty" : "ok";
     recordRun(catalog, runId, authority, status, signals.size(), startedAt, null);
     return new Result(status, matchedOntologies, signals.size(), null);

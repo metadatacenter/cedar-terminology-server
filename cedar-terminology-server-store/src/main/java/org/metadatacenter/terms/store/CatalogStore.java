@@ -1562,6 +1562,21 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
+  /** Current evidence from one publisher, excluding inferred snapshot prefixes. */
+  public List<OntologyBasePrefix> loadBasePrefixes(String source) throws SQLException {
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT acronym, prefix, updated_at FROM ontology_base_prefix WHERE source = ?")) {
+      ps.setString(1, source);
+      try (ResultSet rs = ps.executeQuery()) {
+        List<OntologyBasePrefix> rows = new ArrayList<>();
+        while (rs.next()) {
+          rows.add(new OntologyBasePrefix(rs.getString(1), rs.getString(2), source, rs.getString(3)));
+        }
+        return rows;
+      }
+    }
+  }
+
   /**
    * Replaces every base-prefix row attributed to {@code source}, leaving rows from other sources
    * untouched.
