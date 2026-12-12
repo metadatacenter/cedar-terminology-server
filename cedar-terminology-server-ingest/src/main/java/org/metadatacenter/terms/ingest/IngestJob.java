@@ -634,6 +634,14 @@ public class IngestJob {
    */
   public BackfillSummary backfillDefinitionsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only)
       throws SQLException {
+    return backfillDefinitionsFromRaw(catalog, snapshotDir, only, false);
+  }
+
+  // Bump on changes to supported definition predicates or extraction semantics.
+  private static final String DEFINITION_REVISION = "2";
+
+  public BackfillSummary backfillDefinitionsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only,
+                                                    boolean currentOnly) throws SQLException {
     int filled = 0, already = 0, noRaw = 0, none = 0, failed = 0;
     long added = 0;
     List<String> acronyms = new ArrayList<>();
@@ -646,12 +654,16 @@ public class IngestJob {
     int idx = 0;
     for (String acronym : acronyms) {
       idx++;
-      for (CatalogStore.SnapshotInfo snap : catalog.listSnapshots(acronym)) {
+      List<CatalogStore.SnapshotInfo> snapshots = currentOnly
+          ? catalog.resolveLatest(acronym).map(List::of).orElse(List.of())
+          : catalog.listSnapshots(acronym);
+      for (CatalogStore.SnapshotInfo snap : snapshots) {
+        String revision = DEFINITION_REVISION + ":" + snap.fileHash();
         Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));
         try {
           try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
             existing.initSchema();
-            if (existing.definitionCount() > 0 || existing.getMeta(DEFINED_MARKER).isPresent()) {
+            if (existing.definitionCount() > 0 || revision.equals(existing.getMeta(DEFINED_MARKER).orElse(null))) {
               already++;
               continue;
             }
@@ -666,7 +678,16 @@ public class IngestJob {
           try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
             archiveRoot = existing.getMeta("archive_master_file").orElse(null);
           }
-          Path loadable = stripOboImports(decompress(raw, archiveRoot));
+          // Retention may wrap the original file in gzip. Never trust the filename alone.
+          boolean original = sha256(raw).equals(snap.fileHash());
+          if (!original && !raw.toString().endsWith(".gz")) {
+            throw new IOException("Retained download hash mismatch");
+          }
+          Path expanded = decompress(raw, archiveRoot);
+          if (!original && !sha256(expanded).equals(snap.fileHash())) {
+            throw new IOException("Expanded download hash mismatch");
+          }
+          Path loadable = stripOboImports(expanded);
           Submission sub = new Submission(0, "", "", snap.format());
           Path tempFile = rawDir.resolveSibling(snap.versionId() + ".defbackfill.tmp");
           Files.deleteIfExists(tempFile);
@@ -683,7 +704,7 @@ public class IngestJob {
             existing.initSchema();
             existing.addDefinitions(definitions);
             // Marked either way, so an ontology that genuinely asserts none is not retried for ever.
-            existing.setMeta(DEFINED_MARKER, String.valueOf(definitions.size()));
+            existing.setMeta(DEFINED_MARKER, revision);
           }
           if (definitions.isEmpty()) {
             none++;
@@ -1341,7 +1362,7 @@ public class IngestJob {
       "  Ingest:      [--source bioportal|obofoundry|url|epa-pfas] [--url <URL>] [--format OWL|SKOS] [--backend <name>]",
       "               [--base-url <ontoportal-api>] [--release <date>] [--all] [--valuesets] [--submission <id>]",
       "               [--presentation <public-resource-profile.json>]",
-      "  Maintenance: --backfill-labels | --backfill-labels-from-raw | --backfill-definitions-from-raw",
+      "  Maintenance: --backfill-labels | --backfill-labels-from-raw | --backfill-definitions-from-raw [--current-only]",
       "               | --refetch-definitions [--current-only] | --retain-raw-by-hash | --backfill-header-iri",
       "               | --verify [--deep] | --prune-orphans [--apply]");
 
@@ -1445,7 +1466,7 @@ public class IngestJob {
 
     // A raw-file backfill, the integrity check, and the orphan prune read only local files, so they need
     // no source or credentials.
-    SubmissionSource source = (backfillLabelsFromRaw || verify || pruneOrphans)
+    SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || verify || pruneOrphans)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     if (source instanceof EpaPfasSource) valuesets = true;
     IngestJob job = new IngestJob(source);
@@ -1478,12 +1499,13 @@ public class IngestJob {
       }
       if (backfillDefinitionsFromRaw) {
         IngestJob.BackfillSummary sum =
-            job.backfillDefinitionsFromRaw(catalog, snapshotDir, new java.util.HashSet<>(acronyms));
+            job.backfillDefinitionsFromRaw(catalog, snapshotDir, new java.util.HashSet<>(acronyms), currentOnly);
         System.out.printf(
             "backfill-definitions-from-raw: %d filled (+%d definitions), %d already done, "
                 + "%d assert none, %d no-matching-raw, %d failed%n",
             sum.filled(), sum.labelsAdded(), sum.alreadyLabeled(), sum.mismatched(),
             sum.noSubmission(), sum.failed());
+        if (sum.failed() > 0) throw new IOException("Definition backfill incomplete");
         return;
       }
       if (refetchDefinitions) {

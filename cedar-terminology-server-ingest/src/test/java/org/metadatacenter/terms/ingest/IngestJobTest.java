@@ -707,6 +707,24 @@ public class IngestJobTest {
    * definition backfill finds one by hashing what the directory holds.
    */
   @Test
+  public void definitionBackfillChecksBytesAndResumesEmptyReleases() throws Exception {
+    Path dir = tempDir.resolve("snapshots");
+    var result = new IngestJob(fakeSource()).ingestLatest(catalog, "EX", dir);
+    String hash = catalog.resolveLatest("EX").orElseThrow().fileHash();
+    var job = new IngestJob(null);
+    var raw = dir.resolve("EX/raw");
+    deleteRecursively(raw);
+    Files.createDirectories(raw);
+    Path input = raw.resolve(hash + ".raw");
+    Files.writeString(input, "wrong download");
+    assertEquals(1, job.backfillDefinitionsFromRaw(catalog, dir, Set.of()).failed());
+    Files.copy(sourceOwl, input, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    assertEquals(1, job.backfillDefinitionsFromRaw(catalog, dir, Set.of()).mismatched());
+    assertEquals(1, job.backfillDefinitionsFromRaw(catalog, dir, Set.of()).alreadyLabeled());
+    assertEquals(0, definitionCount(result.snapshotFile()));
+  }
+
+  @Test
   public void backfillDefinitionsFromRaw_findsADownloadKeptUnderItsSourceName() throws Exception {
     addDefinition(sourceOwl, "dog", "A domesticated canid.");
     Path snapshotDir = tempDir.resolve("snapshots");
@@ -718,7 +736,10 @@ public class IngestJobTest {
     Files.createDirectories(rawDir);
     Files.copy(sourceOwl, rawDir.resolve("doid.owl"));
 
-    IngestJob.BackfillSummary first = new IngestJob(null).backfillDefinitionsFromRaw(catalog, snapshotDir, Set.of());
+    try (SnapshotStore store = SnapshotStore.openFile(ingested.snapshotFile().toString())) {
+      store.setMeta("definitionsBackfilled", "0");
+    }
+    IngestJob.BackfillSummary first = new IngestJob(null).backfillDefinitionsFromRaw(catalog, snapshotDir, Set.of(), true);
     assertEquals(1, first.filled());
     assertEquals(1, first.labelsAdded(), "the count of definitions added");
     assertEquals(1, definitionCount(ingested.snapshotFile()));
