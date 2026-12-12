@@ -739,8 +739,11 @@ public class IngestJobTest {
     try (SnapshotStore store = SnapshotStore.openFile(ingested.snapshotFile().toString())) {
       store.setMeta("definitionsBackfilled", "0");
     }
+    Path otherPass = rawDir.resolveSibling(ingested.versionId() + ".defbackfill.tmp");
+    Files.writeString(otherPass, "other pass");
     IngestJob.BackfillSummary first = new IngestJob(null).backfillDefinitionsFromRaw(catalog, snapshotDir, Set.of(), true);
     assertEquals(1, first.filled());
+    assertEquals("other pass", Files.readString(otherPass));
     assertEquals(1, first.labelsAdded(), "the count of definitions added");
     assertEquals(1, definitionCount(ingested.snapshotFile()));
     assertEquals(ingested.versionId(), catalog.resolveLatest("EX").orElseThrow().versionId());

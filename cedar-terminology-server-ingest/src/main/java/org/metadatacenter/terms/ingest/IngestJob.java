@@ -689,8 +689,7 @@ public class IngestJob {
           }
           Path loadable = stripOboImports(expanded);
           Submission sub = new Submission(0, "", "", snap.format());
-          Path tempFile = rawDir.resolveSibling(snap.versionId() + ".defbackfill.tmp");
-          Files.deleteIfExists(tempFile);
+          Path tempFile = Files.createTempFile(rawDir.getParent(), snap.versionId(), ".defbackfill.tmp");
           List<SnapshotStore.DefinitionRow> definitions;
           try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString())) {
             tmp.initSchema();
