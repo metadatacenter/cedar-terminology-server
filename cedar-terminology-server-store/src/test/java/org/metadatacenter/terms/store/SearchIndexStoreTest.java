@@ -10,6 +10,8 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -777,6 +779,101 @@ public class SearchIndexStoreTest {
 
     assertThrows(SQLException.class, () -> SearchIndexStore.openForRead(missing.toString()));
     assertFalse(Files.exists(missing), "opening for read created the missing file");
+  }
+
+  @Test
+  public void concurrentPagesShareOnlyOverlappingReadsOfTheSameVersion(@TempDir Path dir) throws Exception {
+    String url = "jdbc:sqlite:" + dir.resolve("reads.sqlite");
+    try (var owner = java.sql.DriverManager.getConnection(url);
+         var reader = java.sql.DriverManager.getConnection(url);
+         var writer = java.sql.DriverManager.getConnection(url);
+         var changes = writer.createStatement()) {
+      changes.execute("PRAGMA journal_mode=WAL");
+      changes.execute("CREATE TABLE changes (id INTEGER PRIMARY KEY)");
+      var pages = new SearchIndexStore.ConcurrentPages<String, String>();
+      for (String scenario : List.of("stable", "changed", "failure", "interrupted")) {
+        var waiting = new FutureTask<>(() -> pages.read("same", reader, () -> "independent"));
+        var thread = new Thread(waiting);
+        thread.setDaemon(true);
+        SearchIndexStore.PageRead<String> work = () -> {
+          thread.start();
+          // Hold the owner until the other request is blocked on the result, without
+          // assuming a particular scheduler delay or query duration.
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+          while (thread.getState() != Thread.State.WAITING && System.nanoTime() < deadline && !waiting.isDone()) {
+            java.util.concurrent.locks.LockSupport.parkNanos(100_000);
+          }
+          assertEquals(Thread.State.WAITING, thread.getState());
+          assertEquals("other", pages.read("next", owner, () -> "other"));
+          if ("changed".equals(scenario)) changes.execute("INSERT INTO changes DEFAULT VALUES");
+          if ("failure".equals(scenario)) throw new SQLException("test read failed");
+          if ("interrupted".equals(scenario)) {
+            thread.interrupt();
+            try {
+              var thrown = assertThrows(java.util.concurrent.ExecutionException.class,
+                  () -> waiting.get(5, TimeUnit.SECONDS));
+              assertTrue(thrown.getCause() instanceof SQLException);
+            } finally {
+              assertTrue(waiting.isDone());
+            }
+          }
+          return "first";
+        };
+        if ("failure".equals(scenario)) {
+          assertThrows(SQLException.class, () -> pages.read("same", owner, work));
+        } else {
+          assertEquals("first", pages.read("same", owner, work));
+        }
+        if (!"interrupted".equals(scenario)) {
+          assertEquals("stable".equals(scenario) ? "first" : "independent", waiting.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals("fresh", pages.read("same", owner, () -> "fresh"));
+      }
+    }
+  }
+
+  @Test
+  public void concurrentRankingsKeepSeparateCapsNamesAndBranchEligibility(@TempDir Path dir) throws Exception {
+    String path = dir.resolve("ranked.sqlite").toString();
+    try (var writer = SearchIndexStore.openFile(path)) {
+      writer.initSchema();
+      for (String acronym : List.of("A", "B", "C")) {
+        writer.replaceOntology(acronym, "v1", "now", List.of(
+            new SearchIndexStore.IndexedTerm(acronym, acronym, "Cell", false, null, !"C".equals(acronym), 3)),
+            Map.of(acronym, List.of(new SearchIndexStore.IndexedName("label", "en", "Cell"))));
+      }
+      writer.rebuildLabelOrder();
+    }
+    try (var reader = SearchIndexStore.openForRead(path)) {
+      var forward = java.util.Comparator.comparing((SearchIndexStore.IndexHit h) -> h.term().iri());
+      var workers = java.util.concurrent.Executors.newFixedThreadPool(4);
+      try {
+        var barrier = new java.util.concurrent.CyclicBarrier(4);
+        var calls = new java.util.ArrayList<java.util.concurrent.Future<SearchIndexStore.LabelPages>>();
+        for (int i = 0; i < 4; i++) {
+          boolean reverse = i % 2 != 0;
+          calls.add(workers.submit(() -> {
+            barrier.await(5, TimeUnit.SECONDS);
+            return reader.searchLabelPages("cell", List.of("A", "B", "C"), 0, 1, reverse ? 1 : 10,
+                reverse ? forward.reversed() : forward, reverse ? forward : forward.reversed(), true);
+          }));
+        }
+        for (int i = 0; i < calls.size(); i++) {
+          var pages = calls.get(i).get(10, TimeUnit.SECONDS);
+          boolean reverse = i % 2 != 0;
+          assertEquals(reverse ? List.of("C", "B", "A") : List.of("A", "B", "C"), orderedIris(pages.classes().hits()));
+          assertEquals(reverse ? List.of("A", "B") : List.of("B", "A"), orderedIris(pages.branches().hits()));
+          assertEquals(reverse ? 1 : 3, pages.classes().terms());
+          assertEquals(reverse ? 1 : 2, pages.branches().terms());
+          for (var hit : pages.classes().hits()) {
+            assertEquals(2, hit.matched().size());
+            hit.matched().clear();
+          }
+        }
+      } finally {
+        workers.shutdownNow();
+      }
+    }
   }
 
   @Test

@@ -21,6 +21,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -791,6 +794,69 @@ public class SearchIndexStore implements AutoCloseable {
     return searchLabelPage(query, acronyms, branchesOnly, offset, limit, Integer.MAX_VALUE, intraFoldOrder).hits();
   }
 
+  // All the inputs to the SQL. The ranking snapshot and cap only affect how a caller
+  // consumes the rows. The single-type and paired queries have separate in-flight maps.
+  private record PageKey(String query, List<String> scope, MatchPlan plan, int offset, int limit,
+                         boolean branchesOnly, boolean classVotes, boolean branchVotes, boolean vocabulary) {}
+
+  private final ConcurrentPages<PageKey, PageRows> singlePages = new ConcurrentPages<>();
+  private final ConcurrentPages<PageKey, PairedRows> pairedPages = new ConcurrentPages<>();
+
+  @FunctionalInterface
+  interface PageRead<T> {
+    T read() throws SQLException;
+  }
+
+  /** Only simultaneous requests share work. Never leave a result attached to the store. */
+  static final class ConcurrentPages<K, T> {
+    private final Map<K, CompletableFuture<Optional<T>>> running = new ConcurrentHashMap<>();
+
+    T read(K key, Connection db, PageRead<T> load) throws SQLException {
+      var mine = new CompletableFuture<Optional<T>>();
+      var other = running.putIfAbsent(key, mine);
+      if (other != null) {
+        try {
+          Optional<T> shared = other.get();
+          return shared.isPresent() ? shared.get() : load.read();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new SQLException("Interrupted waiting for grouped search", e);
+        } catch (ExecutionException e) {
+          throw new SQLException("Grouped search failed", e.getCause());
+        }
+      }
+      Optional<T> shared = Optional.empty();
+      try {
+        long before = dataVersion(db);
+        T result = load.read();
+        // Close admission before checking for an intervening commit. Compare on this
+        // one connection, outside the result cursors. On change or failure, waiters
+        // read their own snapshot instead of receiving stale or partial rows.
+        running.remove(key, mine);
+        if (before == dataVersion(db)) shared = Optional.of(result);
+        return result;
+      } finally {
+        running.remove(key, mine);
+        mine.complete(shared);
+      }
+    }
+
+    private static long dataVersion(Connection db) throws SQLException {
+      try (Statement st = db.createStatement(); ResultSet rs = st.executeQuery("PRAGMA main.data_version")) {
+        if (!rs.next()) throw new SQLException("Missing SQLite data version");
+        return rs.getLong(1);
+      }
+    }
+  }
+
+  private <T> T groupedRead(ConcurrentPages<PageKey, T> pages, PageKey key, FoldQuery<T> load) throws SQLException {
+    Connection db = connection();
+    // A writer can see its own uncommitted changes. The overflow connection may be
+    // in another thread's read transaction. Neither can vouch for a fresh snapshot.
+    if (reads == null || db == connection) return withFoldSource(load);
+    return pages.read(key, db, () -> withFoldSource(load));
+  }
+
   private record FoldSource(String table, String key) {
     static final FoldSource TERMS = new FoldSource("term", "LOWER(t.pref_label)");
     static final FoldSource COMPACT = new FoldSource("term_fold", "t.label_order");
@@ -843,15 +909,19 @@ public class SearchIndexStore implements AutoCloseable {
       throws SQLException {
     MatchPlan plan = planFor(query, acronyms);
     if (plan.match().isEmpty()) return new LabelPage(List.of(), 0, 0);
-    return withFoldSource(source -> labelPage(query, acronyms, branchesOnly, offset, limit, cap, intraFoldOrder,
-        plan, source));
+    boolean votes = countVotes(acronyms, intraFoldOrder);
+    var key = new PageKey(query, acronyms == null ? List.of() : List.copyOf(acronyms), plan, offset, limit,
+        branchesOnly, !branchesOnly && votes, branchesOnly && votes, false);
+    return groupedRead(singlePages, key, source -> labelPage(key, source)).page(cap, intraFoldOrder);
   }
 
-  private LabelPage labelPage(String query, Collection<String> acronyms, boolean branchesOnly, int offset,
-                              int limit, int cap, @Nullable Comparator<IndexHit> intraFoldOrder,
-                              MatchPlan plan, FoldSource source) throws SQLException {
+  private PageRows labelPage(PageKey key, FoldSource source) throws SQLException {
+    boolean branchesOnly = key.branchesOnly();
+    boolean votes = branchesOnly ? key.branchVotes() : key.classVotes();
+    MatchPlan plan = key.plan();
+    List<String> acronyms = key.scope();
     String match = scopedMatch(plan.match(), acronyms);
-    MatchRank ranking = matchRank(query);
+    MatchRank ranking = matchRank(key.query());
     String scope = acronymFilter(acronyms);
     PageNames names = pageNames();
     String residual = names.filter() + residualFilter(plan);
@@ -890,22 +960,22 @@ public class SearchIndexStore implements AutoCloseable {
         LEFT JOIN term t ON t.term_id = n.term_id
         ORDER BY %s, n.name_id
         """.formatted(branchesOnly ? "MAX(descendant_count) breadth" : "MIN(len) shortest",
-            countVotes(acronyms, intraFoldOrder) ? "COUNT(DISTINCT acronym)" : "0",
+            votes ? "COUNT(DISTINCT acronym)" : "0",
             branchesOnly ? "json_group_array(id)" : "'[' || group_concat(ids) || ']'",
             branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, names.expansion(), order);
     LabelRows rows = new LabelRows();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
       int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
-      ps.setInt(p++, Math.max(limit, 1));
-      ps.setInt(p, Math.max(offset, 0));
+      ps.setInt(p++, Math.max(key.limit(), 1));
+      ps.setInt(p, Math.max(key.offset(), 0));
       try (ResultSet rs = ps.executeQuery()) {
         if (!rs.next()) throw new SQLException("Missing label page totals");
-        int terms = (int) Math.min(cap, rs.getLong("term_count"));
-        int labels = (int) Math.min(cap, rs.getLong("label_count"));
+        long terms = rs.getLong("term_count");
+        long labels = rs.getLong("label_count");
         do {
           if (rs.getString(15) != null) rows.add(rs);
         } while (rs.next());
-        return new LabelPage(rows.ordered(intraFoldOrder), terms, labels);
+        return new PageRows(rows, terms, labels);
       }
     }
   }
@@ -952,7 +1022,9 @@ public class SearchIndexStore implements AutoCloseable {
 
     List<IndexHit> ordered(@Nullable Comparator<IndexHit> intraFoldOrder) {
       // Returned in the label order the ranking chose, so a client folds contiguous runs.
-      List<IndexHit> hits = new ArrayList<>(byTerm.values());
+      // A comparator and its caller must only see their own mutable matched-name lists.
+      List<IndexHit> hits = new ArrayList<>(byTerm.size());
+      for (IndexHit hit : byTerm.values()) hits.add(new IndexHit(hit.term(), new ArrayList<>(hit.matched())));
       Comparator<IndexHit> byLabel = Comparator.comparingInt((IndexHit h) -> order.getOrDefault(
           h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE));
       Comparator<IndexHit> withinLabel = intraFoldOrder != null
@@ -963,6 +1035,14 @@ public class SearchIndexStore implements AutoCloseable {
       return List.copyOf(hits);
     }
   }
+
+  private record PageRows(LabelRows rows, long terms, long labels) {
+    LabelPage page(int cap, @Nullable Comparator<IndexHit> order) {
+      return new LabelPage(rows.ordered(order), (int) Math.min(cap, terms), (int) Math.min(cap, labels));
+    }
+  }
+
+  private record PairedRows(PageRows classes, PageRows branches, @Nullable List<VocabularyMatch> vocabulary) {}
 
   public record LabelPage(List<IndexHit> hits, int terms, int labels) {}
   /** Vocabulary counts are exact over the entire eligible scope, or absent if a separate facet is needed. */
@@ -991,33 +1071,35 @@ public class SearchIndexStore implements AutoCloseable {
       LabelPage empty = new LabelPage(List.of(), 0, 0);
       return new LabelPages(empty, empty, share ? List.of() : null);
     }
-    return withFoldSource(source -> labelPages(query, acronyms, offset, limit, cap, classOrder, branchOrder,
-        plan, share, source));
+    var key = new PageKey(query, acronyms == null ? List.of() : List.copyOf(acronyms), plan, offset, limit,
+        false, countVotes(acronyms, classOrder), countVotes(acronyms, branchOrder), share);
+    PairedRows rows = groupedRead(pairedPages, key, source -> labelPages(key, source));
+    return new LabelPages(rows.classes().page(cap, classOrder), rows.branches().page(cap, branchOrder),
+        rows.vocabulary());
   }
 
-  private LabelPages labelPages(String query, Collection<String> acronyms, int offset, int limit, int cap,
-                                @Nullable Comparator<IndexHit> classOrder, @Nullable Comparator<IndexHit> branchOrder,
-                                MatchPlan plan, boolean share, FoldSource source) throws SQLException {
+  private PairedRows labelPages(PageKey key, FoldSource source) throws SQLException {
+    MatchPlan plan = key.plan();
+    List<String> acronyms = key.scope();
     String match = scopedMatch(plan.match(), acronyms);
-    MatchRank ranking = matchRank(query);
-    String scope = acronymFilter(acronyms);
-    String sql = labelPagesSql(ranking.sql(), scope, residualFilter(plan), pageNames(), source, share,
-        countVotes(acronyms, classOrder), countVotes(acronyms, branchOrder));
+    MatchRank ranking = matchRank(key.query());
+    String sql = labelPagesSql(ranking.sql(), acronymFilter(acronyms), residualFilter(plan), pageNames(), source,
+        key.vocabulary(), key.classVotes(), key.branchVotes());
     LabelRows classes = new LabelRows();
     LabelRows branches = new LabelRows();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
       int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
       for (int i = 0; i < 2; i++) {
-        ps.setInt(p++, Math.max(limit, 1));
-        ps.setInt(p++, Math.max(offset, 0));
+        ps.setInt(p++, Math.max(key.limit(), 1));
+        ps.setInt(p++, Math.max(key.offset(), 0));
       }
       try (ResultSet rs = ps.executeQuery()) {
         // The totals side of the left join survives even a request beyond both last pages.
         if (!rs.next()) throw new SQLException("Missing label page totals");
-        int classTerms = (int) Math.min(cap, rs.getLong("class_terms"));
-        int classLabels = (int) Math.min(cap, rs.getLong("class_labels"));
-        int branchTerms = (int) Math.min(cap, rs.getLong("branch_terms"));
-        int branchLabels = (int) Math.min(cap, rs.getLong("branch_labels"));
+        long classTerms = rs.getLong("class_terms");
+        long classLabels = rs.getLong("class_labels");
+        long branchTerms = rs.getLong("branch_terms");
+        long branchLabels = rs.getLong("branch_labels");
         List<VocabularyMatch> vocabulary = new ArrayList<>();
         do {
           if (rs.getInt(16) == 2) {
@@ -1026,9 +1108,8 @@ public class SearchIndexStore implements AutoCloseable {
             (rs.getInt(16) == 0 ? classes : branches).add(rs);
           }
         } while (rs.next());
-        return new LabelPages(new LabelPage(classes.ordered(classOrder), classTerms, classLabels),
-            new LabelPage(branches.ordered(branchOrder), branchTerms, branchLabels),
-            share ? List.copyOf(vocabulary) : null);
+        return new PairedRows(new PageRows(classes, classTerms, classLabels),
+            new PageRows(branches, branchTerms, branchLabels), key.vocabulary() ? List.copyOf(vocabulary) : null);
       }
     }
   }
