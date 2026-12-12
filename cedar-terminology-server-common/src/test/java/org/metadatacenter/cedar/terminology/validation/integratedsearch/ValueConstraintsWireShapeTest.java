@@ -13,6 +13,7 @@ import java.util.Arrays;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -67,7 +68,7 @@ class ValueConstraintsWireShapeTest {
     OntologyValueConstraint constraint = mapper.readValue(json, OntologyValueConstraint.class);
 
     assertEquals("sha256:123", constraint.getVersion());
-    assertEquals("2026-07-01", constraint.versionSpec().effectiveDate().orElseThrow());
+    assertEquals("2026-07-01", requireNonNull(constraint.versionSpec()).effectiveDate().orElseThrow());
     assertEquals("2026-07", constraint.versionSpec().declaredVersion().orElseThrow());
   }
 
@@ -87,7 +88,7 @@ class ValueConstraintsWireShapeTest {
     ObjectMapper http = org.metadatacenter.model.policy.JsonSourcePolicy.apply(new ObjectMapper())
         .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
     var good = http.readValue("{\"links\":{\"landingPage\":\"https://example.org/set\",\"icon\":\"https://example.org/icon.svg\"}}", ValueSetValueConstraint.class);
-    assertEquals("https://example.org/set", good.getLinks().landingPage());
+    assertEquals("https://example.org/set", requireNonNull(good.getLinks()).landingPage());
     // The real HTTP mapper rejects trailing JSON. Nested readers must stay in the active
     // deserialization context, rather than treating the containing object's remainder as trailing data.
     var nested = http.readValue("{\"valueSets\":[{\"links\":{\"landingPage\":\"https://example.org/one\"}," +
@@ -95,8 +96,8 @@ class ValueConstraintsWireShapeTest {
         "{\"uri\":\"urn:set:two\",\"vsCollection\":\"X\",\"links\":{\"icon\":\"https://example.org/icon.svg\"}}]}",
         ValueConstraints.class);
     assertEquals(2, nested.getValueSets().size());
-    assertEquals("https://example.org/one", nested.getValueSets().get(0).getLinks().landingPage());
-    assertEquals("https://example.org/icon.svg", nested.getValueSets().get(1).getLinks().icon());
+    assertEquals("https://example.org/one", requireNonNull(nested.getValueSets().get(0).getLinks()).landingPage());
+    assertEquals("https://example.org/icon.svg", requireNonNull(nested.getValueSets().get(1).getLinks()).icon());
     for (String links : java.util.List.of("null", "{}", "{\"landingPage\":\"javascript:alert(1)\"}",
         "{\"landingPage\":\"https://example.org\",\"versionScope\":\"current\"}"))
       assertThrows(JsonMappingException.class, () -> http.readValue("{\"links\":" + links + "}", ValueSetValueConstraint.class));

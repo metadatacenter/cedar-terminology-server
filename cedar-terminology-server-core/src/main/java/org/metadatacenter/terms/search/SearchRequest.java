@@ -23,9 +23,9 @@ public record SearchRequest(
     @Schema(description = "Text to match. Empty or omitted browses explicitly named sources using the snapshot "
         + "pagination contract, whether or not their current release is indexed. Empty corpus-wide searches are refused.")
     String query,
-    List<String> types,
-    List<SourceSelector> sources,
-    String lang,
+    @Nullable List<String> types,
+    @Nullable List<SourceSelector> sources,
+    @Nullable String lang,
     @Nullable Boolean includeVersions,
     /**
      * How to order the ontology results: {@code relevance} (the default) or {@code matches}.
@@ -49,12 +49,12 @@ public record SearchRequest(
     @Nullable Integer offset) {
 
   /** A request for the first page at the default limit, without version histories. */
-  public SearchRequest(String query, List<String> types, List<SourceSelector> sources, String lang) {
+  public SearchRequest(String query, @Nullable List<String> types, @Nullable List<SourceSelector> sources, @Nullable String lang) {
     this(query, types, sources, lang, null, null, null, null);
   }
 
   /** A request paged by {@code limit} and {@code offset}, without version histories. */
-  public static SearchRequest paged(String query, List<String> types, List<SourceSelector> sources, String lang,
+  public static SearchRequest paged(String query, List<String> types, List<SourceSelector> sources, @Nullable String lang,
                                     Integer limit, Integer offset) {
     return new SearchRequest(query, types, sources, lang, null, null, limit, offset);
   }

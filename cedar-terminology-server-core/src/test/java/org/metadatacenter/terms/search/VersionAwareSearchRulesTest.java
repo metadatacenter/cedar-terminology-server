@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.search;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -49,7 +51,7 @@ public class VersionAwareSearchRulesTest {
   private Path tempDir;
   private CatalogStore catalog;
   private final Set<String> served = new HashSet<>();
-  private CatalogSnapshotProvider provider;
+  private @Nullable CatalogSnapshotProvider provider;
 
   @BeforeEach
   public void setUp() throws Exception {
@@ -118,7 +120,7 @@ public class VersionAwareSearchRulesTest {
 
   @SuppressWarnings("unchecked")
   private static <T> List<T> hits(SearchResponse response, String type) {
-    return (List<T>) response.results().get(type).collection();
+    return (List<T>) requireNonNull(response.results().get(type)).collection();
   }
 
   /** One concept with a child labelled so that it never matches the query, which makes it a branch. */
@@ -182,12 +184,12 @@ public class VersionAwareSearchRulesTest {
 
     TypeResults full = service.search(SearchRequest.paged("item", List.of(SearchRequest.TYPE_CLASS),
         List.of(source("FULL")), null, 10, 0)).results().get(SearchRequest.TYPE_CLASS);
-    assertEquals(VersionAwareSearchService.COUNT_CAP, full.totalCount());
+    assertEquals(VersionAwareSearchService.COUNT_CAP, requireNonNull(full).totalCount());
     assertTrue(full.countCapped(), "a source answering with as many hits as the cap may hold more");
 
     TypeResults partial = service.search(SearchRequest.paged("item", List.of(SearchRequest.TYPE_CLASS),
         List.of(source("SHORT")), null, 10, 0)).results().get(SearchRequest.TYPE_CLASS);
-    assertEquals(VersionAwareSearchService.COUNT_CAP - 1, partial.totalCount());
+    assertEquals(VersionAwareSearchService.COUNT_CAP - 1, requireNonNull(partial).totalCount());
     assertFalse(partial.countCapped(), "a source answering with fewer hits than the cap has been counted");
   }
 
@@ -205,17 +207,17 @@ public class VersionAwareSearchRulesTest {
 
     SourceBlock old = service.search(request("cat", SearchRequest.TYPE_CLASS, List.of(source("EX", "hash-first"))))
         .sources().get(0);
-    assertEquals("hash-first", old.version().id());
+    assertEquals("hash-first", requireNonNull(old.version()).id());
     assertEquals(Boolean.TRUE, old.version().superseded());
 
     SourceBlock current = service.search(request("cat", SearchRequest.TYPE_CLASS,
         List.of(source("EX", "hash-again")))).sources().get(0);
-    assertEquals("hash-again", current.version().id());
+    assertEquals("hash-again", requireNonNull(current.version()).id());
     assertNull(current.version().superseded(), "nothing supersedes the newest extraction");
 
     SourceBlock unpinned = service.search(request("cat", SearchRequest.TYPE_CLASS, List.of(source("EX"))))
         .sources().get(0);
-    assertEquals("hash-again", unpinned.version().id());
+    assertEquals("hash-again", requireNonNull(unpinned.version()).id());
     assertNull(unpinned.version().superseded());
   }
 
@@ -232,7 +234,7 @@ public class VersionAwareSearchRulesTest {
         null, true, null, null, null);
     SourceBlock listed = service.search(asking).sources().get(0);
     assertEquals(List.of("hash-new", "hash-old"),
-        listed.versions().stream().map(SearchResponse.VersionInfo::id).toList());
+        requireNonNull(listed.versions()).stream().map(SearchResponse.VersionInfo::id).toList());
     assertEquals(2, listed.versionCount());
 
     SourceBlock counted = service.search(request("cat", SearchRequest.TYPE_CLASS, List.of(source("EX"))))
@@ -323,14 +325,14 @@ public class VersionAwareSearchRulesTest {
 
     ClassHit deepest = this.<ClassHit>hits(service.search(request("step 40", SearchRequest.TYPE_CLASS,
         List.of(source("DEEP")))), SearchRequest.TYPE_CLASS).get(0);
-    List<String> steps = deepest.path().stream().map(TermRef::termLabel).toList();
+    List<String> steps = requireNonNull(deepest.path()).stream().map(TermRef::termLabel).toList();
     assertEquals(32, steps.size());
     assertEquals("Step 8", steps.get(0), "root first, so the bound keeps the nearest 32 ancestors");
     assertEquals("Step 39", steps.get(31));
 
     ClassHit looped = this.<ClassHit>hits(service.search(request("loop x", SearchRequest.TYPE_CLASS,
         List.of(source("LOOP")))), SearchRequest.TYPE_CLASS).get(0);
-    List<String> walked = looped.path().stream().map(TermRef::termIri).toList();
+    List<String> walked = requireNonNull(looped.path()).stream().map(TermRef::termIri).toList();
     assertEquals(walked.size(), Set.copyOf(walked).size(), "a cycle ends the path rather than repeating it");
     assertTrue(walked.size() <= 2, "the path holds each of the two terms at most once: " + walked);
   }
@@ -352,7 +354,7 @@ public class VersionAwareSearchRulesTest {
         List.of(source("EX")))), SearchRequest.TYPE_CLASS).get(0);
     assertEquals("Cat", cat.termLabel());
     assertEquals(Set.of("chat domestique", "housecat"),
-        Set.copyOf(cat.names().stream().map(MatchedLabel::label).toList()));
+        Set.copyOf(requireNonNull(cat.names()).stream().map(MatchedLabel::label).toList()));
     assertEquals(2, cat.names().size(), "a name recorded under two properties is listed once");
 
     ClassHit dog = this.<ClassHit>hits(service.search(request("dog", SearchRequest.TYPE_CLASS,
@@ -372,7 +374,7 @@ public class VersionAwareSearchRulesTest {
     BranchHit bySynonym = this.<BranchHit>hits(service.search(request("beast", SearchRequest.TYPE_BRANCH,
         List.of(source("EX")))), SearchRequest.TYPE_BRANCH).get(0);
     assertEquals(SearchResponse.MATCH_SYNONYM, bySynonym.matchType());
-    assertEquals(List.of("beast"), bySynonym.matchedLabels().stream().map(MatchedLabel::label).toList());
+    assertEquals(List.of("beast"), requireNonNull(bySynonym.matchedLabels()).stream().map(MatchedLabel::label).toList());
 
     BranchHit byLabel = this.<BranchHit>hits(service.search(request("mammal", SearchRequest.TYPE_BRANCH,
         List.of(source("EX")))), SearchRequest.TYPE_BRANCH).get(0);
@@ -405,7 +407,7 @@ public class VersionAwareSearchRulesTest {
     HierarchyResponse tree = assertInstanceOf(HierarchyLookup.Found.class,
         service().hierarchy("EX", "http://ex/animal", null, 0)).hierarchy();
     Map<String, Boolean> hasChildren = new java.util.LinkedHashMap<>();
-    for (HierarchyResponse.Child child : tree.children()) {
+    for (HierarchyResponse.Child child : requireNonNull(tree.children())) {
       hasChildren.put(child.termLabel(), child.hasChildren());
     }
     assertEquals(Map.of("Mammal", true, "Reptile", false), hasChildren);
@@ -451,18 +453,18 @@ public class VersionAwareSearchRulesTest {
       List<ClassHit> corpus = hits(service.search(request("cat", SearchRequest.TYPE_CLASS, List.of())),
           SearchRequest.TYPE_CLASS);
       ClassHit exCat = corpus.stream().filter(h -> h.termIri().equals("http://ex/cat")).findFirst().orElseThrow();
-      assertEquals(List.of("http://ex/mammal"), exCat.path().stream().map(TermRef::termIri).toList(),
+      assertEquals(List.of("http://ex/mammal"), requireNonNull(exCat.path()).stream().map(TermRef::termIri).toList(),
           "across the corpus a hit carries the one step the index holds");
       ClassHit otherCat = corpus.stream().filter(h -> h.termIri().equals("http://other/cat")).findFirst().orElseThrow();
       assertNull(otherCat.path(), "a term the index records no parent for has no path");
       assertNull(otherCat.names(), "a term with no other name lists none");
-      assertEquals(List.of("chat"), exCat.names().stream().map(MatchedLabel::label).toList());
+      assertEquals(List.of("chat"), requireNonNull(exCat.names()).stream().map(MatchedLabel::label).toList());
 
       ClassHit scoped = this.<ClassHit>hits(service.search(request("cat", SearchRequest.TYPE_CLASS,
           List.of(source("EX")))), SearchRequest.TYPE_CLASS).stream()
           .filter(h -> h.termIri().equals("http://ex/cat")).findFirst().orElseThrow();
       assertEquals(List.of("http://ex/animal", "http://ex/mammal"),
-          scoped.path().stream().map(TermRef::termIri).toList(), "named alone, a source gives the chain from a root");
+          requireNonNull(scoped.path()).stream().map(TermRef::termIri).toList(), "named alone, a source gives the chain from a root");
 
       ClassHit root = this.<ClassHit>hits(service.search(request("animal", SearchRequest.TYPE_CLASS,
           List.of(source("EX")))), SearchRequest.TYPE_CLASS).get(0);
@@ -479,7 +481,7 @@ public class VersionAwareSearchRulesTest {
       ClassHit old = this.<ClassHit>hits(service.search(request("old cat", SearchRequest.TYPE_CLASS, List.of())),
           SearchRequest.TYPE_CLASS).get(0);
       assertTrue(old.obsolete());
-      assertEquals("http://ex/cat", old.replacedBy().termIri());
+      assertEquals("http://ex/cat", requireNonNull(old.replacedBy()).termIri());
       ClassHit live = this.<ClassHit>hits(service.search(request("cat", SearchRequest.TYPE_CLASS,
           List.of(source("OTHER")))), SearchRequest.TYPE_CLASS).get(0);
       assertNull(live.replacedBy());
@@ -487,7 +489,7 @@ public class VersionAwareSearchRulesTest {
       List<BranchHit> branches = hits(service.search(request("mammal", SearchRequest.TYPE_BRANCH, List.of())),
           SearchRequest.TYPE_BRANCH);
       assertEquals(List.of("http://ex/mammal"), branches.stream().map(BranchHit::termBaseIri).toList());
-      assertEquals(List.of("http://ex/animal"), branches.get(0).path().stream().map(TermRef::termIri).toList());
+      assertEquals(List.of("http://ex/animal"), requireNonNull(branches.get(0).path()).stream().map(TermRef::termIri).toList());
       assertNull(branches.get(0).names(), "a branch with no other name lists none");
     }
   }
@@ -499,15 +501,15 @@ public class VersionAwareSearchRulesTest {
       VersionAwareSearchService service = service(index);
       TypeResults items = service.search(SearchRequest.paged("item", List.of(SearchRequest.TYPE_CLASS),
           List.of(), null, 5, 0)).results().get(SearchRequest.TYPE_CLASS);
-      assertEquals(VersionAwareSearchService.FACET_CAP, items.totalCount());
+      assertEquals(VersionAwareSearchService.FACET_CAP, requireNonNull(items).totalCount());
       assertTrue(items.countCapped());
       assertEquals(VersionAwareSearchService.FACET_CAP, items.distinctLabelCount());
-      assertTrue(items.distinctLabelCountCapped());
+      assertEquals(true, items.distinctLabelCountCapped());
 
       TypeResults cats = service.search(SearchRequest.paged("cat", List.of(SearchRequest.TYPE_CLASS),
           List.of(), null, 5, 0)).results().get(SearchRequest.TYPE_CLASS);
-      assertFalse(cats.countCapped());
-      assertFalse(cats.distinctLabelCountCapped());
+      assertFalse(requireNonNull(cats).countCapped());
+      assertEquals(false, cats.distinctLabelCountCapped());
     }
   }
 }

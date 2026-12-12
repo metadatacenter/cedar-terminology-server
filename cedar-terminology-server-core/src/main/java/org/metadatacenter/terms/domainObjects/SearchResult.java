@@ -30,7 +30,7 @@ public class SearchResult {
   }
 
   public SearchResult(@Nullable String id, @Nullable String ldId, @Nullable String ldType, @Nullable String type, @Nullable String prefLabel, @Nullable String notation,
-                      @Nullable String definition, @Nullable String source, @Nullable String matchType, List<String> matchedSynonyms) {
+                      @Nullable String definition, @Nullable String source, @Nullable String matchType, @Nullable List<String> matchedSynonyms) {
     this.id = id;
     this.ldId = ldId;
     this.ldType = ldType;

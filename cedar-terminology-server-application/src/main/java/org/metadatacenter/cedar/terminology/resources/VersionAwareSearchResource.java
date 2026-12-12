@@ -164,7 +164,7 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
       @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)),
           description = "Picker telemetry is not configured or disabled")
   })
-  public Response recordSelectionEvent(SelectionEventRequest request) throws CedarException {
+  public Response recordSelectionEvent(@Nullable SelectionEventRequest request) throws CedarException {
     AsyncPickerTelemetryWriter writer = telemetryWriter;
     if (writer == null) {
       return CedarResponse.status(CedarResponseStatus.SERVICE_UNAVAILABLE)

@@ -8,6 +8,7 @@ import java.sql.SQLException;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.*;
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SnapshotPruneConcurrencyTest {
@@ -69,7 +70,7 @@ class SnapshotPruneConcurrencyTest {
         try {
           new IngestJob(null).pruneOrphans(cleanup, snapshots, true);
         } catch (SQLException busy) {
-          assertTrue(busy.getMessage().contains("SQLITE_BUSY"), busy.toString());
+          assertTrue(requireNonNull(busy.getMessage()).contains("SQLITE_BUSY"), busy.toString());
         }
       } finally { finish.countDown(); }
       IngestJob.IngestResult result = ingest.get(10, TimeUnit.SECONDS);

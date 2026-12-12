@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SourceIdentityCollisionTest {
@@ -53,7 +54,7 @@ class SourceIdentityCollisionTest {
             var response = search.search(request);
             assertEquals(identity, response.sources().get(0).sourceIri());
             assertEquals(old ? "Original ontology" : "Replacement ontology", response.sources().get(0).sourceName());
-            assertEquals(1, response.results().get("class").collection().size());
+            assertEquals(1, requireNonNull(response.results().get("class")).collection().size());
             var ref = new ResourceDescription.Reference("class", "bioportal", acronym, identity, term, null,
                 new SearchResponse.VersionInfo(selector, null, null));
             assertEquals(identity, descriptions.describe(ref).constraint().sourceIri());
@@ -62,12 +63,12 @@ class SourceIdentityCollisionTest {
             assertThrows(ResourceDescriptionService.NotFoundException.class, () -> descriptions.describe(wrong));
             var constraints = JSON.readValue("{\"ontologies\":[{\"acronym\":\"" + acronym
                 + "\",\"iri\":\"" + identity + "\",\"version\":\"" + selector + "\"}]}", ValueConstraints.class);
-            assertEquals("passed", legacy.verifyTerm(term, constraints, null).status());
-            assertEquals("failed", legacy.verifyTerm(old ? "urn:new:term" : "urn:old:term", constraints, null).status());
+            assertEquals("passed", legacy.verifyTerm(term, constraints, "unused").status());
+            assertEquals("failed", legacy.verifyTerm(old ? "urn:new:term" : "urn:old:term", constraints, "unused").status());
           }
           var oldOntology = search.search(new SearchRequest("Original", List.of("ontology"),
               List.of(new SearchRequest.SourceSelector(null, acronym, new SearchRequest.VersionSelector("old"))), null));
-          assertEquals(1, oldOntology.results().get("ontology").collection().size());
+          assertEquals(1, requireNonNull(oldOntology.results().get("ontology")).collection().size());
           assertTrue(provider.forOntology(acronym, "missing").isEmpty());
         }
       }

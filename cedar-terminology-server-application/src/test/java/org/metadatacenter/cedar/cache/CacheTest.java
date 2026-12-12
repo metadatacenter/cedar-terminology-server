@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.cache;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,8 +30,8 @@ class CacheTest {
   private final AtomicLong now = new AtomicLong(1_000_000L);
   /** What the terminology service is asked, in order: the method and its first argument. */
   private final List<String> asked = new ArrayList<>();
-  private ITerminologyService saved;
-  private RuntimeException ontologyFailure;
+  private @Nullable ITerminologyService saved;
+  private @Nullable RuntimeException ontologyFailure;
   private boolean flat;
   private List<String> valueSetIds = List.of("vs1");
 

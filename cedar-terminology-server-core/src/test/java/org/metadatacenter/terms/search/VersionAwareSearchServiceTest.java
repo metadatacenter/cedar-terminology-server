@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.search;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,9 +49,9 @@ public class VersionAwareSearchServiceTest {
     var response = service.search(request("cat", List.of("class"),
         List.of(new SourceSelector("bioportal", "EX", new VersionSelector("hash-v1")))));
     assertEquals(SourceBlock.SERVED_LOCAL, response.sources().get(0).served());
-    assertEquals("hash-v1", response.sources().get(0).version().id());
+    assertEquals("hash-v1", requireNonNull(response.sources().get(0).version()).id());
     assertNull(response.sources().get(0).links());
-    assertEquals(1, response.results().get("class").totalCount());
+    assertEquals(1, requireNonNull(response.results().get("class")).totalCount());
     assertNull(assertInstanceOf(ClassHit.class, response.results().get("class").collection().get(0)).links());
   }
 
@@ -61,7 +62,7 @@ public class VersionAwareSearchServiceTest {
     assertEquals(SourceBlock.SERVED_LOCAL, response.sources().get(0).served());
     assertEquals("agroportal", response.sources().get(0).sourceSystem());
     assertEquals(null, response.sources().get(0).links());
-    assertEquals(1, response.results().get("class").totalCount());
+    assertEquals(1, requireNonNull(response.results().get("class")).totalCount());
   }
 
   @Test
@@ -71,7 +72,7 @@ public class VersionAwareSearchServiceTest {
         "2026-10-27T00:00:00Z", "EPA-PFAS-JSON", "membership", 4, 3, old.filePath(), "epa-raw", "public"));
     catalog.setTag("VSC", CatalogStore.TAG_LATEST, "hash-epa");
     catalog.setSnapshotBackend("hash-epa", "VSC", "epa");
-    try (var store = SnapshotStore.openFile(old.filePath())) {
+    try (var store = SnapshotStore.openFile(requireNonNull(old.filePath()))) {
       store.setMeta(org.metadatacenter.terms.store.SourcePresentation.META_KEY,
           "{\"sourceSystem\":\"epa\",\"authorityLabel\":\"EPA\",\"links\":{},\"resourceLinks\":{}}");
     }
@@ -82,7 +83,7 @@ public class VersionAwareSearchServiceTest {
         List.of(new SourceSelector("epa", "VSC", new VersionSelector("hash-epa")))));
     assertEquals("epa", scoped.sources().get(0).sourceSystem());
     assertEquals("epa", scoped.sources().get(0).authority());
-    assertEquals("hash-epa", scoped.sources().get(0).version().id());
+    assertEquals("hash-epa", requireNonNull(scoped.sources().get(0).version()).id());
     var tree = assertInstanceOf(HierarchyLookup.Found.class, service.hierarchy("VSC", VS + "analyte-class", "hash-epa", 0));
     assertEquals("epa", tree.hierarchy().sourceSystem());
     var wrong = withIndex().search(request("analyte", List.of("valueSet"), List.of(new SourceSelector("bioportal", "VSC", null))));
@@ -202,27 +203,27 @@ public class VersionAwareSearchServiceTest {
     return new SearchRequest(query, types, sources, null);
   }
 
-  private static SourceSelector ex(String versionId) {
+  private static SourceSelector ex(@Nullable String versionId) {
     return new SourceSelector(null, "EX", versionId == null ? null : new VersionSelector(versionId));
   }
 
   @SuppressWarnings("unchecked")
   private static <T> List<T> hits(SearchResponse response, String type) {
-    return (List<T>) response.results().get(type).collection();
+    return (List<T>) requireNonNull(response.results().get(type)).collection();
   }
 
   @Test
   public void latestAnswersUnlessAVersionIsPinned() throws Exception {
     SearchResponse latest = service.search(request("wolf", List.of("class"), List.of(ex(null))));
-    assertEquals(1, latest.results().get("class").totalCount(), "v2 is latest and holds the wolf");
+    assertEquals(1, requireNonNull(latest.results().get("class")).totalCount(), "v2 is latest and holds the wolf");
 
     SearchResponse pinned = service.search(request("wolf", List.of("class"), List.of(ex("hash-v1"))));
-    assertEquals(0, pinned.results().get("class").totalCount(), "v1 predates the wolf");
+    assertEquals(0, requireNonNull(pinned.results().get("class")).totalCount(), "v1 predates the wolf");
 
     // The point of the endpoint: searching latest while pinning v1 would offer a term the pinned
     // version does not contain.
-    assertEquals("hash-v1", pinned.sources().get(0).version().id());
-    assertEquals("hash-v2", latest.sources().get(0).version().id());
+    assertEquals("hash-v1", requireNonNull(pinned.sources().get(0).version()).id());
+    assertEquals("hash-v2", requireNonNull(latest.sources().get(0).version()).id());
   }
 
   @Test
@@ -235,7 +236,7 @@ public class VersionAwareSearchServiceTest {
     assertEquals("http://ex", block.sourceIri());
     assertEquals(SourceBlock.SERVED_LOCAL, block.served());
     assertTrue(block.pinnable());
-    assertEquals("hash-v2", block.version().id());
+    assertEquals("hash-v2", requireNonNull(block.version()).id());
     assertEquals("2.0", block.version().declaredVersion());
     assertNull(block.reason());
   }
@@ -249,9 +250,9 @@ public class VersionAwareSearchServiceTest {
     assertEquals(SourceBlock.SERVED_UNAVAILABLE, missing.served());
     assertFalse(missing.pinnable());
     assertEquals(SourceBlock.REASON_VERSION_NOT_HELD, missing.reason());
-    assertEquals("no-such-hash", missing.requestedVersion().id());
+    assertEquals("no-such-hash", requireNonNull(missing.requestedVersion()).id());
     // The other source still answered: a search across sources has a partial answer worth returning.
-    assertEquals(1, response.results().get("class").totalCount());
+    assertEquals(1, requireNonNull(response.results().get("class")).totalCount());
   }
 
   @Test
@@ -287,7 +288,7 @@ public class VersionAwareSearchServiceTest {
     ClassHit cat = hits.get(0);
     assertEquals("Cat", cat.termLabel(), "the served label, not the one that matched");
     assertEquals(SearchResponse.MATCH_SYNONYM, cat.matchType());
-    assertEquals("chat domestique", cat.matchedLabels().get(0).label());
+    assertEquals("chat domestique", requireNonNull(cat.matchedLabels()).get(0).label());
     assertEquals("fr", cat.matchedLabels().get(0).language());
   }
 
@@ -302,7 +303,7 @@ public class VersionAwareSearchServiceTest {
   public void langChoosesTheLabelShown() throws Exception {
     SearchResponse response = service.search(new SearchRequest("cat", List.of("class"),
         List.of(ex("hash-v1")), "fr"));
-    assertEquals("chat domestique", ((ClassHit) response.results().get("class").collection().get(0)).termLabel());
+    assertEquals("chat domestique", ((ClassHit) requireNonNull(response.results().get("class")).collection().get(0)).termLabel());
   }
 
   @Test
@@ -311,7 +312,7 @@ public class VersionAwareSearchServiceTest {
     List<ClassHit> hits = hits(service.search(request("o", List.of("class"), List.of(ex("hash-v1")))), "class");
     ClassHit hound = hits.stream().filter(h -> h.termIri().endsWith("hound")).findFirst().orElseThrow();
     assertTrue(hound.obsolete());
-    assertEquals(BASE + "dog", hound.replacedBy().termIri());
+    assertEquals(BASE + "dog", requireNonNull(hound.replacedBy()).termIri());
     assertEquals("Dog", hound.replacedBy().termLabel());
     // Demoted: every live hit precedes it.
     assertEquals(hits.size() - 1, hits.indexOf(hound));
@@ -377,7 +378,7 @@ public class VersionAwareSearchServiceTest {
     SearchResponse response = service.search(request("a", List.of("class", "branch"), List.of(ex("hash-v1"))));
     List<BranchHit> branches = hits(response, "branch");
 
-    assertTrue(response.results().get("class").totalCount() > branches.size(),
+    assertTrue(requireNonNull(response.results().get("class")).totalCount() > branches.size(),
         "a branch is a class hit with something beneath it, so there are fewer");
     assertTrue(branches.stream().allMatch(b -> b.descendantCount() > 0));
 
@@ -385,15 +386,15 @@ public class VersionAwareSearchServiceTest {
     assertEquals(2, mammal.descendantCount(), "Cat and Dog");
     // The path is what separates one "mammal" from another, and runs root-first.
     assertEquals(List.of(BASE + "thing", BASE + "animal"),
-        mammal.path().stream().map(SearchResponse.TermRef::termIri).toList());
-    assertEquals(2, mammal.examples().size());
+        requireNonNull(mammal.path()).stream().map(SearchResponse.TermRef::termIri).toList());
+    assertEquals(2, requireNonNull(mammal.examples()).size());
   }
 
   @Test
   public void ontologiesMatchOnNameAndAcronymRatherThanOnTheirContent() throws Exception {
     // Named for what it is: no ontology is called "cat", so the tab is empty even though terms match.
-    assertEquals(0, service.search(request("cat", List.of("ontology"), List.of())).results()
-        .get("ontology").totalCount());
+    assertEquals(0, requireNonNull(service.search(request("cat", List.of("ontology"), List.of())).results()
+        .get("ontology")).totalCount());
 
     List<OntologyHit> byName = hits(service.search(request("mammal", List.of("ontology"), List.of())), "ontology");
     assertEquals(1, byName.size());
@@ -409,12 +410,12 @@ public class VersionAwareSearchServiceTest {
     // The hit carries only the addressing pair, so without a block for it a caller that named no
     // sources is handed an acronym and no way to learn the ontology's name, IRI or version.
     SearchResponse response = service.search(request("mammal", List.of("ontology"), List.of()));
-    assertEquals(1, response.results().get("ontology").totalCount());
+    assertEquals(1, requireNonNull(response.results().get("ontology")).totalCount());
     assertEquals(1, response.sources().size());
     SourceBlock block = response.sources().get(0);
     assertEquals("EX", block.sourceAcronym());
     assertEquals("Example Mammal Ontology", block.sourceName());
-    assertEquals("hash-v2", block.version().id());
+    assertEquals("hash-v2", requireNonNull(block.version()).id());
   }
 
   @Test
@@ -454,7 +455,7 @@ public class VersionAwareSearchServiceTest {
       SearchRequest first = new SearchRequest("organ", List.of("ontology"), List.of(), null,
           null, SearchRequest.ORDER_BY_MATCHES, 200, 0);
       TypeResults head = indexed.search(first).results().get("ontology");
-      assertEquals(1002, head.totalCount());
+      assertEquals(1002, requireNonNull(head).totalCount());
       assertFalse(head.countCapped(), "a complete ontology count is exact even above 1000");
       assertEquals(200, head.collection().size());
       OntologyHit leading = assertInstanceOf(OntologyHit.class, head.collection().get(0));
@@ -464,7 +465,7 @@ public class VersionAwareSearchServiceTest {
       SearchRequest last = new SearchRequest("organ", List.of("ontology"), List.of(), null,
           null, SearchRequest.ORDER_BY_MATCHES, 200, 1000);
       TypeResults tail = indexed.search(last).results().get("ontology");
-      assertEquals(1002, tail.totalCount());
+      assertEquals(1002, requireNonNull(tail).totalCount());
       assertFalse(tail.countCapped());
       assertEquals(List.of("SOURCE0999", "SOURCE1000"),
           tail.collection().stream().map(hit -> hit.sourceAcronym()).toList());
@@ -493,7 +494,7 @@ public class VersionAwareSearchServiceTest {
     assertEquals(1, byValue.size(), "a matched value surfaces the value set that holds it");
     assertEquals(VS + "analyte-class", byValue.get(0).termBaseIri());
     assertEquals(SearchResponse.MATCH_MEMBER, byValue.get(0).matchType());
-    assertEquals(VS + "protein", byValue.get(0).matchedTerms().get(0).termIri());
+    assertEquals(VS + "protein", requireNonNull(byValue.get(0).matchedTerms()).get(0).termIri());
   }
 
   @Test
@@ -530,7 +531,7 @@ public class VersionAwareSearchServiceTest {
     var reads = new java.util.ArrayList<String>();
     try (var observed = new CatalogSnapshotProvider(catalog, Set.of("EX", "OTHER", "VSC")) {
       @Override
-      public java.util.Optional<CatalogStore.SnapshotInfo> snapshotInfo(String acronym, String version)
+      public java.util.Optional<CatalogStore.SnapshotInfo> snapshotInfo(String acronym, @Nullable String version)
           throws java.sql.SQLException {
         reads.add(acronym);
         return super.snapshotInfo(acronym, version);
@@ -539,9 +540,9 @@ public class VersionAwareSearchServiceTest {
       var scoped = new VersionAwareSearchService(observed);
       var response = scoped.search(request("mammal", List.of("ontology"),
           List.of(new SourceSelector("agroportal", "EX", new VersionSelector("hash-v1")))));
-      assertEquals(1, response.results().get("ontology").totalCount());
+      assertEquals(1, requireNonNull(response.results().get("ontology")).totalCount());
       assertEquals("agroportal", response.sources().get(0).sourceSystem());
-      assertEquals("hash-v1", response.sources().get(0).version().id());
+      assertEquals("hash-v1", requireNonNull(response.sources().get(0).version()).id());
       assertEquals(Set.of("EX"), Set.copyOf(reads));
     }
   }
@@ -551,7 +552,7 @@ public class VersionAwareSearchServiceTest {
     var lookups = new java.util.ArrayList<String>();
     try (var observed = new CatalogSnapshotProvider(catalog, Set.of("EX")) {
       @Override
-      public java.util.Optional<SnapshotStore> forOntology(String acronym) {
+      public java.util.Optional<SnapshotStore> forOntology(@Nullable String acronym) {
         lookups.add(acronym);
         return super.forOntology(acronym);
       }
@@ -563,9 +564,9 @@ public class VersionAwareSearchServiceTest {
       var indexed = new VersionAwareSearchService(observed, index);
       for (int i = 1; i <= 2; i++) {
         var answer = indexed.search(request("mammal", List.of("ontology", "class", "branch"), List.of()));
-        assertEquals("hash-v1", answer.sources().get(0).version().id());
-        assertEquals(2, answer.results().get("branch").totalCount());
-        assertEquals(2, answer.results().get("class").totalCount());
+        assertEquals("hash-v1", requireNonNull(answer.sources().get(0).version()).id());
+        assertEquals(2, requireNonNull(answer.results().get("branch")).totalCount());
+        assertEquals(2, requireNonNull(answer.results().get("class")).totalCount());
         assertEquals(i, lookups.size());
       }
     }
@@ -598,12 +599,12 @@ public class VersionAwareSearchServiceTest {
         var response = indexed.search(SearchRequest.paged("cell", SearchRequest.ALL_TYPES, List.of(), null, 1, offset));
         var classes = response.results().get("class");
         var branches = response.results().get("branch");
-        assertEquals(4, classes.totalCount());
-        assertEquals(3, branches.totalCount());
+        assertEquals(4, requireNonNull(classes).totalCount());
+        assertEquals(3, requireNonNull(branches).totalCount());
         for (var page : List.of(classes, branches)) {
           assertEquals(3, page.distinctLabelCount());
           assertFalse(page.countCapped());
-          assertFalse(page.distinctLabelCountCapped());
+          assertEquals(false, page.distinctLabelCountCapped());
           assertEquals(offset, page.currentOffset());
         }
         List<ClassHit> terms = hits(response, "class");
@@ -611,7 +612,7 @@ public class VersionAwareSearchServiceTest {
         assertEquals(classPages.get(offset), terms.stream().map(ClassHit::termIri).toList());
         assertEquals(branchPages.get(offset), roots.stream().map(BranchHit::termBaseIri).toList());
         if (offset == 0) {
-          assertEquals(List.of("cell", "special cell"), terms.get(0).matchedLabels().stream()
+          assertEquals(List.of("cell", "special cell"), requireNonNull(terms.get(0).matchedLabels()).stream()
               .map(SearchResponse.MatchedLabel::label).toList());
         }
         for (String type : List.of("class", "branch", "ontology")) {
@@ -642,17 +643,17 @@ public class VersionAwareSearchServiceTest {
         assertEquals(cap, page.totalCount());
         assertTrue(page.countCapped());
       }
-      assertEquals(cap, classes.distinctLabelCount());
-      assertTrue(classes.distinctLabelCountCapped());
-      assertEquals(1, branches.distinctLabelCount());
-      assertFalse(branches.distinctLabelCountCapped());
+      assertEquals(cap, requireNonNull(classes).distinctLabelCount());
+      assertEquals(true, classes.distinctLabelCountCapped());
+      assertEquals(1, requireNonNull(branches).distinctLabelCount());
+      assertEquals(false, branches.distinctLabelCountCapped());
     }
   }
 
   @Test
   public void withAnIndexASearchNeedsNoSource() throws Exception {
     SearchResponse response = withIndex().search(request("cat", List.of("class"), List.of()));
-    assertEquals(2, response.results().get("class").totalCount(), "across every served, indexed ontology");
+    assertEquals(2, requireNonNull(response.results().get("class")).totalCount(), "across every served, indexed ontology");
     assertEquals(null, response.sources().stream()
         .filter(s -> s.sourceAcronym().equals("OTHER")).findFirst().orElseThrow().links());
     assertEquals(List.of("EX", "OTHER"),
@@ -679,11 +680,11 @@ public class VersionAwareSearchServiceTest {
         for (int page = 1; page <= 2; page++) {
           var response = indexed.search(SearchRequest.paged("ca", List.of(type), List.of(), null, 1, page - 1));
           var result = response.results().get(type);
-          assertEquals(2, result.totalCount());
+          assertEquals(2, requireNonNull(result).totalCount());
           assertEquals(2, result.distinctLabelCount());
           assertEquals(1, result.collection().size());
           assertEquals("EX", result.collection().get(0).sourceAcronym());
-          assertEquals("hash-v2", response.sources().get(0).version().id());
+          assertEquals("hash-v2", requireNonNull(response.sources().get(0).version()).id());
           assertTrue(response.sources().get(0).pinnable());
           assertEquals(page == 1 ? "Cat" : "Catalog", type.equals("class")
               ? ((ClassHit) result.collection().get(0)).termLabel()
@@ -691,7 +692,7 @@ public class VersionAwareSearchServiceTest {
         }
       }
       var discovery = indexed.search(request("ca", List.of("ontology"), List.of()));
-      assertEquals(List.of("EX"), discovery.results().get("ontology").collection().stream()
+      assertEquals(List.of("EX"), requireNonNull(discovery.results().get("ontology")).collection().stream()
           .map(SearchResponse.Hit::sourceAcronym).toList());
       assertEquals(2, ((OntologyHit) discovery.results().get("ontology").collection().get(0)).matchCount());
       for (String acronym : List.of("NOTSERVED", "UNKNOWN")) {
@@ -703,7 +704,7 @@ public class VersionAwareSearchServiceTest {
       }
       var mixed = indexed.search(request("cat", List.of("class"),
           List.of(ex(null), new SourceSelector(null, "NOTSERVED", null))));
-      assertEquals(1, mixed.results().get("class").totalCount());
+      assertEquals(1, requireNonNull(mixed.results().get("class")).totalCount());
       assertEquals("EX", mixed.results().get("class").collection().get(0).sourceAcronym());
     }
   }
@@ -725,8 +726,8 @@ public class VersionAwareSearchServiceTest {
       var response = indexed.search(request("cat", List.of("class", "branch", "ontology"), List.of()));
       assertTrue(response.sources().isEmpty());
       response.results().values().forEach(r -> assertEquals(0, r.totalCount()));
-      assertEquals(0, indexed.search(request("Other", List.of("ontology"), List.of()))
-          .results().get("ontology").totalCount(), "name discovery also needs a held snapshot");
+      assertEquals(0, requireNonNull(indexed.search(request("Other", List.of("ontology"), List.of()))
+          .results().get("ontology")).totalCount(), "name discovery also needs a held snapshot");
     }
   }
 
@@ -743,7 +744,7 @@ public class VersionAwareSearchServiceTest {
 
     SearchResponse response = new VersionAwareSearchService(provider, stale)
         .search(request("cat", List.of("class"), List.of()));
-    assertEquals("hash-v1", response.sources().get(0).version().id());
+    assertEquals("hash-v1", requireNonNull(response.sources().get(0).version()).id());
     assertEquals("1.0", response.sources().get(0).version().declaredVersion());
   }
 
@@ -763,7 +764,7 @@ public class VersionAwareSearchServiceTest {
     assertEquals(1, hits.size());
     assertEquals("Cat", hits.get(0).termLabel());
     assertEquals(SearchResponse.MATCH_SYNONYM, hits.get(0).matchType());
-    assertEquals("fr", hits.get(0).matchedLabels().get(0).language());
+    assertEquals("fr", requireNonNull(hits.get(0).matchedLabels()).get(0).language());
   }
 
   @Test
@@ -783,7 +784,7 @@ public class VersionAwareSearchServiceTest {
     // who names an ontology does not get subtly different results from the ones they just saw.
     SearchResponse narrowed = withIndex().search(
         request("cat", List.of("class"), List.of(new SourceSelector(null, "EX", null))));
-    assertEquals(1, narrowed.results().get("class").totalCount());
+    assertEquals(1, requireNonNull(narrowed.results().get("class")).totalCount());
     assertNotNull(narrowed.results().get("class").distinctLabelCount(),
         "the collapsed count comes from the index, so narrowing keeps it");
   }
@@ -803,9 +804,9 @@ public class VersionAwareSearchServiceTest {
 
     SearchResponse response = new VersionAwareSearchService(provider, stale)
         .search(request("wolf", List.of("class"), List.of(ex(null))));
-    assertEquals(1, response.results().get("class").totalCount(),
+    assertEquals(1, requireNonNull(response.results().get("class")).totalCount(),
         "the catalog serves v2, which holds the wolf; the stale index does not");
-    assertEquals("hash-v2", response.sources().get(0).version().id(),
+    assertEquals("hash-v2", requireNonNull(response.sources().get(0).version()).id(),
         "the block names the version that answered");
     assertNull(response.results().get("class").distinctLabelCount(),
         "the snapshot path counts hits, not labels");
@@ -824,8 +825,8 @@ public class VersionAwareSearchServiceTest {
 
     SearchResponse response = new VersionAwareSearchService(provider, other)
         .search(request("cat", List.of("class"), List.of(ex(null))));
-    assertEquals(1, response.results().get("class").totalCount(), "the snapshot holds the cat");
-    assertEquals("hash-v2", response.sources().get(0).version().id());
+    assertEquals(1, requireNonNull(response.results().get("class")).totalCount(), "the snapshot holds the cat");
+    assertEquals("hash-v2", requireNonNull(response.sources().get(0).version()).id());
   }
 
   @Test
@@ -833,7 +834,7 @@ public class VersionAwareSearchServiceTest {
     // The index holds current versions and no others, so a pinned search has to read the snapshot.
     SearchResponse pinned = withIndex().search(
         request("wolf", List.of("class"), List.of(ex("hash-v1"))));
-    assertEquals(0, pinned.results().get("class").totalCount(), "v1 predates the wolf");
+    assertEquals(0, requireNonNull(pinned.results().get("class")).totalCount(), "v1 predates the wolf");
     assertNull(pinned.results().get("class").distinctLabelCount(),
         "the snapshot path counts hits, not labels");
   }
@@ -858,8 +859,8 @@ public class VersionAwareSearchServiceTest {
     TypeResults page2 = service.search(SearchRequest.paged("a", List.of("class"), List.of(ex(null)), null, 2, 2))
         .results().get("class");
 
-    assertEquals(2, page1.collection().size());
-    assertEquals(page1.totalCount(), page2.totalCount());
+    assertEquals(2, requireNonNull(page1).collection().size());
+    assertEquals(page1.totalCount(), requireNonNull(page2).totalCount());
     assertFalse(page1.countCapped(), "a small result set is counted, not capped");
     assertTrue(page1.totalCount() > 2);
   }
@@ -868,8 +869,8 @@ public class VersionAwareSearchServiceTest {
   public void versionLatestMeansUnpinned() {
     assertNull(VersionSelector.of(new com.fasterxml.jackson.databind.ObjectMapper().valueToTree("latest")));
     assertNull(VersionSelector.of(new com.fasterxml.jackson.databind.ObjectMapper().valueToTree("")));
-    assertEquals("abc", VersionSelector.of(
-        new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(java.util.Map.of("id", "abc"))).id());
+    assertEquals("abc", requireNonNull(VersionSelector.of(
+        new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(java.util.Map.of("id", "abc")))).id());
   }
 
   /* ---------------------------------------------------------------------------------------------
@@ -883,14 +884,14 @@ public class VersionAwareSearchServiceTest {
 
   @Test
   public void anOffsetServesTheSameRowsAsThePagesItFallsBetween() throws Exception {
-    List<? extends SearchResponse.Hit> whole = service.search(request("a", List.of("class"), List.of(ex(null))))
-        .results().get("class").collection();
+    List<? extends SearchResponse.Hit> whole = requireNonNull(service.search(request("a", List.of("class"), List.of(ex(null))))
+        .results().get("class")).collection();
     assertTrue(whole.size() >= 3, "the fixture needs at least three matches for 'a': " + whole);
 
     TypeResults window = service.search(byOffset("a", List.of("class"), List.of(ex(null)), 2, 1))
         .results().get("class");
 
-    assertEquals(whole.subList(1, 3), window.collection());
+    assertEquals(whole.subList(1, 3), requireNonNull(window).collection());
     assertEquals(new org.metadatacenter.util.http.PagedListResponse.PageRequest(2, 1), window.request());
     assertEquals(1, window.currentOffset());
     assertEquals(whole.size(), window.totalCount());
@@ -900,14 +901,14 @@ public class VersionAwareSearchServiceTest {
   public void noLimitIsTheDefaultOfAHundred() throws Exception {
     TypeResults page = service.search(request("a", List.of("class"), List.of(ex(null)))).results().get("class");
 
-    assertEquals(new org.metadatacenter.util.http.PagedListResponse.PageRequest(100, 0), page.request());
+    assertEquals(new org.metadatacenter.util.http.PagedListResponse.PageRequest(100, 0), requireNonNull(page).request());
     assertEquals(0, page.currentOffset());
   }
 
   @Test
   public void aLimitOutOfRangeIsRefusedRatherThanClamped() throws Exception {
-    assertEquals(500, service.search(byOffset("a", List.of("class"), List.of(ex(null)), 500, 0))
-        .results().get("class").request().limit());
+    assertEquals(500, requireNonNull(service.search(byOffset("a", List.of("class"), List.of(ex(null)), 500, 0))
+        .results().get("class")).request().limit());
     assertThrows(VersionAwareSearchService.BadSearchRequestException.class,
         () -> service.search(byOffset("a", List.of("class"), List.of(ex(null)), 0, 0)));
     assertThrows(VersionAwareSearchService.BadSearchRequestException.class,
@@ -921,11 +922,11 @@ public class VersionAwareSearchServiceTest {
     HierarchyResponse first = treeOf(service.hierarchy("EX", BASE + "mammal", "hash-v2", 0, 2));
     HierarchyResponse rest = treeOf(service.hierarchy("EX", BASE + "mammal", "hash-v2", 2, 2));
 
-    assertEquals(2, first.children().size());
+    assertEquals(2, requireNonNull(first.children()).size());
     assertEquals(3, first.totalCount(), "the second release has cat, dog and wolf under mammal");
     assertEquals(0L, first.currentOffset());
     assertEquals(new org.metadatacenter.util.http.PagedListResponse.PageRequest(2, 0), first.request());
-    assertEquals(1, rest.children().size());
+    assertEquals(1, requireNonNull(rest.children()).size());
     assertEquals("Wolf", rest.children().get(0).termLabel());
   }
 
@@ -933,7 +934,7 @@ public class VersionAwareSearchServiceTest {
   public void aHierarchyWithoutALimitHasTheHundredChildDefault() throws Exception {
     HierarchyResponse tree = treeOf(withIndex().hierarchy("EX", BASE + "mammal", null, 0));
 
-    assertEquals(100, tree.request().limit());
+    assertEquals(100, requireNonNull(tree.request()).limit());
   }
 
   /* ---------------------------------------------------------------------------------------------
@@ -969,18 +970,18 @@ public class VersionAwareSearchServiceTest {
 
     HierarchyResponse first = treeOf(indexed.hierarchy("EX", BASE + "mammal", null, 0, 2));
     assertEquals(List.of("Thing", "Animal"),
-        first.path().stream().map(SearchResponse.TermRef::termLabel).toList());
-    assertEquals(List.of("Cat", "Dog"), first.children().stream().map(HierarchyResponse.Child::termLabel).toList());
+        requireNonNull(first.path()).stream().map(SearchResponse.TermRef::termLabel).toList());
+    assertEquals(List.of("Cat", "Dog"), requireNonNull(first.children()).stream().map(HierarchyResponse.Child::termLabel).toList());
     assertEquals(3L, first.totalCount(), "the count is of every child, not of the page");
-    assertEquals("hash-v2", first.source().version().id(), "the release the index holds answered");
+    assertEquals("hash-v2", requireNonNull(first.source().version()).id(), "the release the index holds answered");
 
     HierarchyResponse rest = treeOf(indexed.hierarchy("EX", BASE + "mammal", null, 2, 2));
-    assertEquals(List.of("Wolf"), rest.children().stream().map(HierarchyResponse.Child::termLabel).toList());
+    assertEquals(List.of("Wolf"), requireNonNull(rest.children()).stream().map(HierarchyResponse.Child::termLabel).toList());
     assertEquals(2L, rest.currentOffset());
 
     HierarchyResponse root = treeOf(indexed.hierarchy("EX", BASE + "thing", null, 0));
     assertNull(root.path(), "a root has no path above it");
-    assertEquals(List.of("Animal"), root.children().stream().map(HierarchyResponse.Child::termLabel).toList());
+    assertEquals(List.of("Animal"), requireNonNull(root.children()).stream().map(HierarchyResponse.Child::termLabel).toList());
   }
 
   /** The index may hold an older release than the catalog's current one, and its search rows came from it. */
@@ -995,17 +996,17 @@ public class VersionAwareSearchServiceTest {
 
     HierarchyResponse tree = treeOf(new VersionAwareSearchService(provider, index)
         .hierarchy("EX", BASE + "mammal", null, 0));
-    assertEquals("hash-v1", tree.source().version().id());
-    assertEquals(List.of("Cat", "Dog"), tree.children().stream().map(HierarchyResponse.Child::termLabel).toList(),
+    assertEquals("hash-v1", requireNonNull(tree.source().version()).id());
+    assertEquals(List.of("Cat", "Dog"), requireNonNull(tree.children()).stream().map(HierarchyResponse.Child::termLabel).toList(),
         "the release before the wolf was read");
   }
 
   @Test
   public void withoutAnIndexAnUnpinnedHierarchyReadsTheCurrentRelease() throws Exception {
     HierarchyResponse tree = treeOf(service.hierarchy("EX", BASE + "mammal", null, 0));
-    assertEquals("hash-v2", tree.source().version().id());
+    assertEquals("hash-v2", requireNonNull(tree.source().version()).id());
     assertEquals(List.of("Cat", "Dog", "Wolf"),
-        tree.children().stream().map(HierarchyResponse.Child::termLabel).toList());
+        requireNonNull(tree.children()).stream().map(HierarchyResponse.Child::termLabel).toList());
   }
 
   @Test
@@ -1013,7 +1014,7 @@ public class VersionAwareSearchServiceTest {
     VersionAwareSearchService.BadSearchRequestException refused =
         assertThrows(VersionAwareSearchService.BadSearchRequestException.class,
             () -> service.search(request("cat", List.of("class"), List.of(new SourceSelector(null, " ", null)))));
-    assertTrue(refused.getMessage().contains("sourceAcronym"), refused.getMessage());
+    assertTrue(requireNonNull(refused.getMessage()).contains("sourceAcronym"), refused.getMessage());
   }
 
   @Test
@@ -1035,7 +1036,7 @@ public class VersionAwareSearchServiceTest {
   public void aPinnedHierarchySaysWhatTheTermMeantInThatRelease() throws Exception {
     HierarchyResponse tree = treeOf(service.hierarchy("EX", BASE + "mammal", "hash-v1", 0));
     assertEquals("A warm-blooded animal.", tree.definition());
-    assertEquals("A small domesticated feline.", tree.children().get(0).definition());
+    assertEquals("A small domesticated feline.", requireNonNull(tree.children()).get(0).definition());
   }
 
   /*
@@ -1092,7 +1093,7 @@ public class VersionAwareSearchServiceTest {
     HierarchyResponse set = treeOf(service.hierarchy("VSC", VS + "analyte-class", "hash-vs1", 0, 50, true));
     assertEquals("Analyte class", set.termLabel());
     assertEquals(List.of("Lipid", "Nucleic acid", "Protein"),
-        set.children().stream().map(HierarchyResponse.Child::termLabel).toList());
+        requireNonNull(set.children()).stream().map(HierarchyResponse.Child::termLabel).toList());
     assertEquals(3L, set.totalCount());
   }
 
@@ -1101,7 +1102,7 @@ public class VersionAwareSearchServiceTest {
     HierarchyResponse set = treeOf(service.hierarchy("VSC", VS + "analyte-class", null, 0, 50, true));
     assertEquals("Analyte class", set.termLabel());
     assertEquals(3L, set.totalCount());
-    assertEquals("hash-vs1", set.source().version().id(), "the current release");
+    assertEquals("hash-vs1", requireNonNull(set.source().version()).id(), "the current release");
   }
 
   @Test

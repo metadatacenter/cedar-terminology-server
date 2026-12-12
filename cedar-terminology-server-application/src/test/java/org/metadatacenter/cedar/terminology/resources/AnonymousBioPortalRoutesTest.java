@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -157,7 +158,7 @@ public class AnonymousBioPortalRoutesTest {
         "an anonymous route sends neither 401 nor 403: " + responses);
   }
 
-  private static HttpResponse<String> send(String method, String path, String auth) throws Exception {
+  private static HttpResponse<String> send(String method, String path, @Nullable String auth) throws Exception {
     HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + SERVER.getLocalPort() + path));
     if (auth != null) {
       request.header("Authorization", auth);

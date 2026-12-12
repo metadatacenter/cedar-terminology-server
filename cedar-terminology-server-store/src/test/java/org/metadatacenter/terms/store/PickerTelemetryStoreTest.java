@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.store;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.PickerTelemetryStore.MonthlyPickCount;
@@ -14,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class PickerTelemetryStoreTest {
 
-  private static SelectionEvent event(String acr, String period, String query, boolean narrowed, String session) {
+  private static SelectionEvent event(String acr, String period, String query, boolean narrowed, @Nullable String session) {
     return new SelectionEvent("2026-12-11T12:00:00Z", period, query, "termFold",
         "bioportal", acr, "http://purl.obolibrary.org/obo/" + acr + "_1", true,
         0, 12, 0, narrowed, "v1", session);

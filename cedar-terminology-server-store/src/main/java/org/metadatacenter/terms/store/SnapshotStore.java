@@ -93,7 +93,7 @@ public class SnapshotStore implements AutoCloseable {
   public record DefinitionRow(String conceptIri, String property, String lang, String value) {}
 
   /** One captured definition read back, without the concept IRI. */
-  public record DefinitionEntry(String property, String lang, String value) {}
+  public record DefinitionEntry(String property, @Nullable String lang, String value) {}
 
   /** Property tables share this snapshot's connection and version identity. */
   public SnapshotProperties properties() { return new SnapshotProperties(this::connection); }
@@ -561,7 +561,7 @@ public class SnapshotStore implements AutoCloseable {
         .orElse(null);
   }
 
-  private static int languageRank(String lang) {
+  private static int languageRank(@Nullable String lang) {
     if (lang == null || lang.isEmpty()) {
       return 1;
     }
@@ -1015,7 +1015,7 @@ public class SnapshotStore implements AutoCloseable {
    * chosen here matches one BioPortal filled, and label-less ontologies stay consistent whether served
    * locally or from BioPortal. Returns null only when there is no nonempty part.
    */
-  public static @Nullable String labelFromIri(String iri) {
+  public static @Nullable String labelFromIri(@Nullable String iri) {
     if (iri == null) {
       return null;
     }

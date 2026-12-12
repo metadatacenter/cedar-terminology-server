@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.metadatacenter.cedar.terminology.utils.Constants.BP_CHILDREN;
 import static org.metadatacenter.cedar.terminology.utils.Constants.BP_CLASSES;
 import static org.metadatacenter.cedar.terminology.utils.Constants.BP_ENDPOINT;
@@ -511,7 +512,7 @@ public class LocalStoreResourceTest {
     Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
     PagedResults<SearchResult> results = response.readEntity(new GenericType<PagedResults<SearchResult>>() {});
     response.close();
-    return results.getTotalCount();
+    return requireNonNull(results.getTotalCount());
   }
 
   /** POST integrated-search enumerating one ontology constraint (empty input text) and return its
@@ -527,7 +528,7 @@ public class LocalStoreResourceTest {
     PagedResults<SearchResult> results =
         response.readEntity(new GenericType<PagedResults<SearchResult>>() {});
     response.close();
-    return results.getTotalCount();
+    return requireNonNull(results.getTotalCount());
   }
 
   /* ------------------------------------------------------------------------------------------------

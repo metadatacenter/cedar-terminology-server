@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Named-source browsing agrees with the same release regardless of index availability or pinning. */
@@ -130,7 +131,7 @@ class ScopedTerminologyBrowseResourceTest {
   void anEmptyOrOmittedQueryBrowsesOnlyTheNamedSource(String mode, String type, String query, boolean http) throws Exception {
     String acronym = mode.equals("fallback") ? "FALLBACK" : "BROWSE";
     var selector = new SearchRequest.SourceSelector("bioportal", acronym,
-        mode.equals("pinned") ? new SearchRequest.VersionSelector(VERSIONS.get(acronym)) : null);
+        mode.equals("pinned") ? new SearchRequest.VersionSelector(requireNonNull(VERSIONS.get(acronym))) : null);
     List<String> labels = type.equals("branch") ? List.of("Alpha", "Beta") : LABELS;
     List<String> seen = new ArrayList<>();
     for (int offset = 0; offset <= labels.size(); offset++) {

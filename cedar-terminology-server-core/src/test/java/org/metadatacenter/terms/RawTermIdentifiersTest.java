@@ -1,5 +1,6 @@
 package org.metadatacenter.terms;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
@@ -11,9 +12,11 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RawTermIdentifiersTest {
+  private static final String UNUSED_API_KEY = "unused";
   private static final String BASE = "http://raw/";
   @Test
   void rawJsonIrisAndOnceEncodedTransportIdentifyTheSameDistinctTerms() throws Exception {
@@ -26,8 +29,8 @@ class RawTermIdentifiersTest {
       }
       store.materialize();
       var provider = new SqliteTerminologyService.SnapshotProvider() {
-        public Optional<SnapshotStore> forOntology(String acronym) { return Optional.of(store); }
-        public Optional<SnapshotStore> forOntology(String acronym, String version) { return Optional.of(store); }
+        public Optional<SnapshotStore> forOntology(@Nullable String acronym) { return Optional.of(store); }
+        public Optional<SnapshotStore> forOntology(@Nullable String acronym, @Nullable String version) { return Optional.of(store); }
         public boolean supportsVersionPins() { return true; }
       };
       var local = new SqliteTerminologyService(provider);
@@ -37,25 +40,25 @@ class RawTermIdentifiersTest {
       var mapper = new ObjectMapper();
       for (String suffix : List.of("+", "%2B", "%25", "%2F")) {
         String root = BASE + "branch" + suffix, child = BASE + "child" + suffix;
-        assertEquals(child, local.findClass(child, "RAW", null).getLdId());
-        assertEquals(child, local.findClass(encoded(child), "RAW", null).getLdId());
+        assertEquals(child, requireNonNull(local.findClass(child, "RAW", UNUSED_API_KEY)).getLdId());
+        assertEquals(child, requireNonNull(local.findClass(encoded(child), "RAW", UNUSED_API_KEY)).getLdId());
         for (boolean encodedInput : List.of(false, true)) {
           String input = encodedInput ? encoded(root) : root;
-          assertEquals(List.of(child), local.getClassChildren(input, "RAW", 1, 5, null).getCollection().stream().map(c -> c.getLdId()).toList());
+          assertEquals(List.of(child), local.getClassChildren(input, "RAW", 1, 5, UNUSED_API_KEY).getCollection().stream().map(c -> c.getLdId()).toList());
           var json = mapper.createObjectNode();
           for (String name : List.of("ontologies", "classes", "valueSets")) json.putArray(name);
           json.putArray("branches").addObject().put("uri", input).put("acronym", "RAW").put("version", "v1").put("maxDepth", 1);
           var constraints = mapper.treeToValue(json, ValueConstraints.class);
-          var found = router.integratedSearch(Optional.empty(), constraints, 1, 5, null, null);
+          var found = router.integratedSearch(Optional.empty(), constraints, 1, 5, UNUSED_API_KEY, null);
           assertEquals(List.of(child), found.getCollection().stream().map(SearchResult::getLdId).sorted().toList());
-          assertEquals(List.of(child), router.integratedRetrieve(constraints, 1, 5, null).getCollection().stream().map(SearchResult::getLdId).toList());
+          assertEquals(List.of(child), router.integratedRetrieve(constraints, 1, 5, UNUSED_API_KEY).getCollection().stream().map(SearchResult::getLdId).toList());
           json.putArray("actions").addObject().put("action", "move").put("termUri", encodedInput ? encoded(child) : child)
               .put("source", "RAW").put("type", "OntologyClass").put("to", 0);
           constraints = mapper.treeToValue(json, ValueConstraints.class);
-          var moved = router.integratedSearch(Optional.of("no label matches"), constraints, 1, 5, null, null);
+          var moved = router.integratedSearch(Optional.of("no label matches"), constraints, 1, 5, UNUSED_API_KEY, null);
           assertEquals(List.of(child), moved.getCollection().stream().map(SearchResult::getLdId).toList());
           assertEquals(1, moved.getTotalCount());
-          if (!encodedInput) assertEquals("passed", local.verifyTerm(child, constraints, null).status());
+          if (!encodedInput) assertEquals("passed", local.verifyTerm(child, constraints, UNUSED_API_KEY).status());
         }
       }
     }

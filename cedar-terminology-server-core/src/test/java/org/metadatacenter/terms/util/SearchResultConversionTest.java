@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.util;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.terms.bioportal.customObjects.BpPagedResults;
 import org.metadatacenter.terms.bioportal.domainObjects.BpClass;
@@ -16,7 +17,7 @@ class SearchResultConversionTest {
 
   private static final String HEART = "http://purl.obolibrary.org/obo/UBERON_0000948";
 
-  private static BpClass hit(String ontology, String label, List<String> synonyms, String matchType) {
+  private static BpClass hit(String ontology, String label, @Nullable List<String> synonyms, @Nullable String matchType) {
     BpLinks links = new BpLinks(HEART, "https://data.bioontology.org/ontologies/" + ontology,
         null, null, null, null, null, null, null, null, null);
     return new BpClass(HEART, "http://www.w3.org/2002/07/owl#Class", label, null, synonyms, false, links, false,

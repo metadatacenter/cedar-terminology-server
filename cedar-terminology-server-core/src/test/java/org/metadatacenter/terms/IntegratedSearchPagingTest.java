@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -57,11 +58,11 @@ class IntegratedSearchPagingTest {
         new Class<?>[]{IBioPortalService.class}, (proxy, method, args) -> switch (method.getName()) {
           case "findAllClassesInOntology" -> {
             upstreamCalls.add("classes:" + args[0] + ":" + args[1]);
-            yield page(ontologies.get((String) args[0]), (int) args[1], (int) args[2]);
+            yield page(requireNonNull(ontologies.get((String) args[0])), (int) args[1], (int) args[2]);
           }
           case "getClassDescendants" -> {
             upstreamCalls.add("descendants:" + args[0] + ":" + args[2]);
-            yield page(branches.get((String) args[0]), (int) args[2], (int) args[3]);
+            yield page(requireNonNull(branches.get((String) args[0])), (int) args[2], (int) args[3]);
           }
           case "search" -> {
             String q = ((String) args[0]).toLowerCase();
@@ -74,7 +75,7 @@ class IntegratedSearchPagingTest {
                 matches.addAll(ontologies.get(acronym));
               }
             }
-            matches.removeIf(c -> !c.getPrefLabel().toLowerCase().contains(q));
+            matches.removeIf(c -> !requireNonNull(c.getPrefLabel()).toLowerCase().contains(q));
             upstreamCalls.add("search:" + args[7]);
             yield page(matches, (int) args[7], (int) args[8]);
           }
@@ -231,7 +232,7 @@ class IntegratedSearchPagingTest {
     PagedResults<SearchResult> first = service().integratedSearch(Optional.empty(), vc, 1, 50, "key", null);
     List<SearchResult> walked = walk(service(), Optional.empty(), vc, 200);
 
-    assertTrue(first.getCountCapped());
+    assertEquals(true, first.getCountCapped());
     assertEquals(IntegratedSearchWindow.WINDOW + 5, first.getTotalCount(), "the count is of what the window reached");
     assertEquals(IntegratedSearchWindow.WINDOW + 5, walked.size());
   }

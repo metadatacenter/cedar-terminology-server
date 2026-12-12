@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -116,7 +117,7 @@ class BioPortalDownloaderTest {
     downloadStatus = 403;
     IOException licensed = assertThrows(IOException.class,
         () -> new BioPortalDownloader("the-key", base()).download("DTEST", 2, dir));
-    assertTrue(licensed.getMessage().contains("not permitted"), licensed.getMessage());
+    assertTrue(requireNonNull(licensed.getMessage()).contains("not permitted"), licensed.getMessage());
     downloadStatus = 500;
     assertThrows(IOException.class, () -> new BioPortalDownloader("the-key", base()).download("DTEST", 2, dir));
   }

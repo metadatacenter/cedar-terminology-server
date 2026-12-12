@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.equivalence;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -43,6 +44,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.metadatacenter.constant.HttpConstants.HTTP_HEADER_AUTHORIZATION;
 
 /**
@@ -365,7 +367,7 @@ public class EquivalenceTest {
       PagedResults<SearchResult> results = r.readEntity(new GenericType<PagedResults<SearchResult>>() {});
       r.close();
       results.getCollection().stream()
-          .map(sr -> sr.getLdId().substring(sr.getLdId().lastIndexOf('/') + 1)).forEach(local::add);
+          .map(sr -> requireNonNull(sr.getLdId()).substring(requireNonNull(sr.getLdId()).lastIndexOf('/') + 1)).forEach(local::add);
       int next = offset + PageLimits.MAX_LIMIT;
       offset = results.getTotalCount() != null && next < results.getTotalCount() ? next : null;
     }
@@ -392,7 +394,7 @@ public class EquivalenceTest {
   private static final String UBERON_LIVER = "UBERON_0002107";
   private static final String CL_HEPATOCYTE_ID = "CL_0000182";
 
-  private ObjectNode valueConstraints(ArrayNode ontologies, ArrayNode branches, ArrayNode classes) {
+  private ObjectNode valueConstraints(@Nullable ArrayNode ontologies, @Nullable ArrayNode branches, @Nullable ArrayNode classes) {
     ObjectNode vc = MAPPER.createObjectNode();
     vc.set("ontologies", ontologies == null ? MAPPER.createArrayNode() : ontologies);
     vc.set("branches", branches == null ? MAPPER.createArrayNode() : branches);
@@ -415,7 +417,7 @@ public class EquivalenceTest {
   }
 
   private static Set<String> resultShortIds(List<SearchResult> results) {
-    return results.stream().map(sr -> sr.getLdId().substring(sr.getLdId().lastIndexOf('/') + 1))
+    return results.stream().map(sr -> requireNonNull(sr.getLdId()).substring(requireNonNull(sr.getLdId()).lastIndexOf('/') + 1))
         .collect(Collectors.toSet());
   }
 

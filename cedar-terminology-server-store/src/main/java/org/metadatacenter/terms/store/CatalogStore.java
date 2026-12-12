@@ -41,7 +41,7 @@ import org.jspecify.annotations.Nullable;
 public class CatalogStore implements AutoCloseable {
 
   /** Metadata about a known ontology. */
-  public record OntologyInfo(String acronym, String name, @Nullable String sourceIri, @Nullable String defaultFormat) {}
+  public record OntologyInfo(String acronym, @Nullable String name, @Nullable String sourceIri, @Nullable String defaultFormat) {}
 
   /** Metadata about one ingested snapshot (an ontology at a version). */
   public record SnapshotInfo(
@@ -685,7 +685,7 @@ public class CatalogStore implements AutoCloseable {
    * {@code rawNamespace} it was derived from (kept as provenance). Set at ingest and by the identity
    * backfills; a no-op when the acronym is unknown. Idempotent — re-deriving overwrites.
    */
-  public void setOntologyIri(String acronym, String iri, String rawNamespace) throws SQLException {
+  public void setOntologyIri(String acronym, String iri, @Nullable String rawNamespace) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
         "UPDATE ontology_source SET iri = ?, raw_namespace = ? WHERE acronym = ?")) {
       ps.setString(1, iri);
@@ -705,7 +705,7 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
-  public record SnapshotIdentity(String name, String iri, String rawNamespace) {}
+  public record SnapshotIdentity(String name, String iri, @Nullable String rawNamespace) {}
 
   /**
    * Explicit reviewed repair for a reused acronym. Every historical version must be identified;
@@ -882,7 +882,7 @@ public class CatalogStore implements AutoCloseable {
    * unknown). Gates value-set-collection version resolution so it never answers for an ontology of the
    * same acronym.
    */
-  public boolean isValueSetCollection(String acronym) throws SQLException {
+  public boolean isValueSetCollection(@Nullable String acronym) throws SQLException {
     if (acronym == null) {
       return false;
     }
@@ -903,7 +903,7 @@ public class CatalogStore implements AutoCloseable {
    * caller mapping a class IRI to its ontology never guesses. Used to freeze a class-valued
    * constraint: {@code classIri → idspace → acronym → resolve-current}.
    */
-  public Optional<String> acronymForNamespace(String rawNamespace) throws SQLException {
+  public Optional<String> acronymForNamespace(@Nullable String rawNamespace) throws SQLException {
     if (rawNamespace == null) {
       return Optional.empty();
     }
@@ -939,7 +939,7 @@ public class CatalogStore implements AutoCloseable {
    * acronym; more than one means the same ontology is held under several labels. Empty for an unknown
    * or not-yet-derived iri.
    */
-  public List<String> acronymsForIri(String iri) throws SQLException {
+  public List<String> acronymsForIri(@Nullable String iri) throws SQLException {
     List<String> acronyms = new ArrayList<>();
     if (iri == null) {
       return acronyms;
@@ -961,7 +961,7 @@ public class CatalogStore implements AutoCloseable {
    * supplies provenance to {@link #addSnapshot(SnapshotInfo, SnapshotProvenance)} so repeats cannot
    * overwrite it. A no-op when the snapshot is unknown; leaves the backend unchanged.
    */
-  public void setSnapshotProvenance(String versionId, String acronym, @Nullable Integer submissionId, String sourceDate)
+  public void setSnapshotProvenance(String versionId, String acronym, @Nullable Integer submissionId, @Nullable String sourceDate)
       throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
         "UPDATE snapshot SET submission_id = ?, source_date = ? WHERE version_id = ? AND acronym = ?")) {

@@ -20,8 +20,10 @@ public class BpLinks
 
   public BpLinks() {}
 
-  public BpLinks(String self, String ontology, String children, String parents, String descendants, String ancestors,
-    String instances, String tree, String notes, String mappings, String ui)
+  public BpLinks(@Nullable String self, @Nullable String ontology, @Nullable String children, @Nullable String parents,
+    @Nullable String descendants, @Nullable String ancestors,
+    @Nullable String instances, @Nullable String tree, @Nullable String notes,
+    @Nullable String mappings, @Nullable String ui)
   {
     this.self = self;
     this.ontology = ontology;

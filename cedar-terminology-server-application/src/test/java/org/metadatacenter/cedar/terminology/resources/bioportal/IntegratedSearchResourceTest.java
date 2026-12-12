@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources.bioportal;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.ws.rs.client.Entity;
@@ -19,6 +20,7 @@ import java.io.IOException;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.metadatacenter.cedar.terminology.resources.FakeBioPortal.*;
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import static org.metadatacenter.constant.HttpConstants.BAD_REQUEST;
@@ -120,9 +122,9 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
         none(), Optional.empty(), Optional.of(4)));
     Assertions.assertEquals(4, results.getCollection().size(), "Wrong number of results");
     for (SearchResult r : results.getCollection()) {
-      Assertions.assertTrue(r.getPrefLabel().toLowerCase(Locale.ROOT).contains(inputText),
+      Assertions.assertTrue(requireNonNull(r.getPrefLabel()).toLowerCase(Locale.ROOT).contains(inputText),
           "Unexpected result: " + r.getPrefLabel());
-      Assertions.assertEquals(VIRUSES, Util.getShortIdentifier(r.getSource()),
+      Assertions.assertEquals(VIRUSES, Util.getShortIdentifier(requireNonNull(r.getSource())),
           "Class source does not match the expected source");
     }
     // Six classes of VIRONT have "virus" in their label, so a second page holds the other two.
@@ -158,9 +160,9 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     Assertions.assertEquals(Set.of(CORONAVIRUS, HUMAN_CORONAVIRUS, BAT_CORONAVIRUS),
         results.getCollection().stream().map(SearchResult::getLdId).collect(Collectors.toSet()));
     String first = results.getCollection().get(0).getPrefLabel();
-    Assertions.assertTrue(first.toLowerCase(Locale.ROOT).contains(inputText), "Unexpected result: " + first);
+    Assertions.assertTrue(requireNonNull(first).toLowerCase(Locale.ROOT).contains(inputText), "Unexpected result: " + first);
     for (SearchResult r : results.getCollection()) {
-      Assertions.assertEquals(VIRUSES, Util.getShortIdentifier(r.getSource()),
+      Assertions.assertEquals(VIRUSES, Util.getShortIdentifier(requireNonNull(r.getSource())),
           "Class source does not match the expected source");
     }
     assertPaging(results, 3, 100, 0);
@@ -255,7 +257,7 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     Assertions.assertEquals(List.of(HEART, ORGAN),
         results.getCollection().subList(1, 3).stream().map(SearchResult::getLdId).toList());
     for (SearchResult r : results.getCollection().subList(1, 3)) {
-      Assertions.assertEquals(ONTOLOGY, Util.getShortIdentifier(r.getSource()), "Wrong source");
+      Assertions.assertEquals(ONTOLOGY, Util.getShortIdentifier(requireNonNull(r.getSource())), "Wrong source");
     }
     // Both sources are sorted together and paged as one list: two enumerated classes and four of the ontology.
     assertPaging(results, 6, 3, 0);
@@ -351,7 +353,7 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     }
   }
 
-  private static ObjectNode generateRequestBody(String inputText, ArrayNode ontologies, ArrayNode branches,
+  private static ObjectNode generateRequestBody(@Nullable String inputText, ArrayNode ontologies, ArrayNode branches,
                                                 ArrayNode valueSets, ArrayNode classes, Optional<Integer> offset,
                                                 Optional<Integer> limit) {
     // valueConstraints object

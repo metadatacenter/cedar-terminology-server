@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -10,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -49,7 +51,7 @@ class SearchIndexJobTest {
     return file;
   }
 
-  private static void catalogue(CatalogStore catalog, Path file, Integer classCount) throws Exception {
+  private static void catalogue(CatalogStore catalog, Path file, @Nullable Integer classCount) throws Exception {
     catalog.initSchema();
     catalog.upsertOntology(new CatalogStore.OntologyInfo("EX", "Example", null, "OWL"));
     catalog.addSnapshot(new CatalogStore.SnapshotInfo("v1", "EX", "1", "2026-01-01",
@@ -87,7 +89,7 @@ class SearchIndexJobTest {
       Map<String, List<SearchIndexStore.IndexedName>> names = index.namesOf(List.of(EX + "cat"));
       List<SearchIndexStore.IndexedName> catNames = names.get(SearchIndexStore.nameKey("EX", EX + "cat"));
       // The preferred label is held once, as itself, and the repeating rdfs:label row is not added.
-      assertEquals(3, catNames.size());
+      assertEquals(3, requireNonNull(catNames).size());
       assertTrue(catNames.contains(new SearchIndexStore.IndexedName("prefLabel", null, "Cat")));
       assertTrue(catNames.contains(new SearchIndexStore.IndexedName("skos:altLabel", "en", "Feline")));
       assertTrue(catNames.contains(new SearchIndexStore.IndexedName("rdfs:label", "fr", "Chat")));

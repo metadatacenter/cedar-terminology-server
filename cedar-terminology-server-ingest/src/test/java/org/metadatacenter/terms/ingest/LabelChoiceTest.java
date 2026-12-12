@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -124,7 +125,7 @@ class LabelChoiceTest {
         """);
     Map<String, SnapshotProperties.Property> properties = new PropertyExtractor().extract(file).stream()
         .collect(Collectors.toMap(SnapshotProperties.Property::iri, Function.identity()));
-    assertEquals("Zeta", properties.get("urn:test:p").label());
+    assertEquals("Zeta", requireNonNull(properties.get("urn:test:p")).label());
     assertEquals(List.of("Alpha", "Mu", "Zeta"),
         properties.get("urn:test:p").literals().stream().map(SnapshotProperties.Literal::value).sorted().toList(),
         "every literal is kept beside the label chosen");

@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -138,7 +139,7 @@ public final class FakeBioPortal implements AutoCloseable {
       List.of(ONTOLOGY, VIRUSES, SUMMARY_ONLY, UNPARSED, CEDARVS, NLMVS, VS_COLLECTION);
 
   /** A class, value set, value or property. A null definition means the term has none. */
-  private record Term(String iri, String label, String ontology, String parent, String definition,
+  private record Term(String iri, String label, String ontology, @Nullable String parent, @Nullable String definition,
                       List<String> synonyms, Map<String, List<String>> properties) {
 
     Term with(Map<String, List<String>> properties) {
@@ -190,7 +191,7 @@ public final class FakeBioPortal implements AutoCloseable {
       new Term(HAS_HOST_RANGE, "has host range", VIRUSES, null, null, List.of(), Map.of()));
 
   /** One request the fake received: its method, its path and query as sent, and the API key it carried, or null. */
-  public record Request(String method, String target, String key) {
+  public record Request(String method, String target, @Nullable String key) {
 
     /** The request's path, without the query. */
     public String path() {
@@ -199,7 +200,7 @@ public final class FakeBioPortal implements AutoCloseable {
     }
 
     /** The decoded value of one query parameter, or null when the request does not send it. */
-    public String parameter(String name) {
+    public @Nullable String parameter(String name) {
       int question = target.indexOf('?');
       return question < 0 ? null : query(target.substring(question + 1)).get(name);
     }
@@ -244,7 +245,7 @@ public final class FakeBioPortal implements AutoCloseable {
   }
 
   /** A class or value whose definition is drawn from its label, as every class and value here is. */
-  private static Term term(String iri, String label, String ontology, String parent, String... synonyms) {
+  private static Term term(String iri, String label, String ontology, @Nullable String parent, String... synonyms) {
     return new Term(iri, label, ontology, parent, "The " + label.toLowerCase(Locale.ROOT) + ".", List.of(synonyms),
         Map.of());
   }
@@ -297,7 +298,7 @@ public final class FakeBioPortal implements AutoCloseable {
     }
   }
 
-  private Object answer(List<String> path, Map<String, String> query) {
+  private @Nullable Object answer(List<String> path, Map<String, String> query) {
     String first = path.get(0);
     if (first.equals("search")) {
       return search(query);
@@ -351,7 +352,7 @@ public final class FakeBioPortal implements AutoCloseable {
     }
   }
 
-  private Object classes(String acronym, List<String> rest, Map<String, String> query) {
+  private @Nullable Object classes(String acronym, List<String> rest, Map<String, String> query) {
     List<Term> inOntology = CLASSES.stream().filter(t -> t.ontology().equals(acronym)).toList();
     if (rest.isEmpty()) {
       return paged(inOntology.stream().map(t -> bpClass(t, query)).toList(), query);
@@ -375,7 +376,7 @@ public final class FakeBioPortal implements AutoCloseable {
     };
   }
 
-  private Object properties(String acronym, List<String> rest) {
+  private @Nullable Object properties(String acronym, List<String> rest) {
     List<Term> inOntology = PROPERTIES.stream().filter(p -> p.ontology().equals(acronym)).toList();
     if (rest.isEmpty()) {
       return array(inOntology.stream().map(this::property).toList());
@@ -400,7 +401,7 @@ public final class FakeBioPortal implements AutoCloseable {
    * A search by text, within a subtree, or for a collection's value sets. An ontology type keeps the ontologies'
    * classes or the collections' terms; value-set roots are kept alone or left out on request.
    */
-  private Object search(Map<String, String> query) {
+  private @Nullable Object search(Map<String, String> query) {
     List<String> sources = sources(query.containsKey("ontology") ? query.get("ontology") : query.get("ontologies"));
     if (sources != null && !SOURCES.containsAll(sources)) {
       return null;
@@ -433,7 +434,7 @@ public final class FakeBioPortal implements AutoCloseable {
   }
 
   /** A property search, held to an exact match of the label or to properties with a definition on request. */
-  private Object propertySearch(Map<String, String> query) {
+  private @Nullable Object propertySearch(Map<String, String> query) {
     List<String> sources = sources(query.get("ontologies"));
     if (sources != null && !SOURCES.containsAll(sources)) {
       return null;
@@ -448,11 +449,11 @@ public final class FakeBioPortal implements AutoCloseable {
     return paged(results, query);
   }
 
-  private static List<String> sources(String acronyms) {
+  private static @Nullable List<String> sources(@Nullable String acronyms) {
     return acronyms == null ? null : Arrays.asList(acronyms.split(","));
   }
 
-  private static List<Term> matching(List<Term> terms, String q, List<String> sources, boolean alsoProperties) {
+  private static List<Term> matching(List<Term> terms, @Nullable String q, @Nullable List<String> sources, boolean alsoProperties) {
     Predicate<Term> inSources = t -> sources == null || sources.contains(t.ontology());
     Predicate<Term> matches = t -> q == null || q.isEmpty() || contains(t.label(), q)
         || t.synonyms().stream().anyMatch(s -> contains(s, q))
@@ -568,7 +569,7 @@ public final class FakeBioPortal implements AutoCloseable {
     return node;
   }
 
-  private ObjectNode provisionalClassFor(String id) {
+  private @Nullable ObjectNode provisionalClassFor(String id) {
     for (ObjectNode provisional : provisionalClasses()) {
       String iri = provisional.get("@id").asText();
       if (id.equals(shortId(iri)) || id.equals(iri)) {

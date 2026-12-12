@@ -57,7 +57,7 @@ public class SearchIndexStore implements AutoCloseable {
   public record IndexedTerm(
       String acronym,
       String iri,
-      String prefLabel,
+      @Nullable String prefLabel,
       boolean obsolete,
       @Nullable String replacedBy,
       boolean hasChildren,
@@ -66,14 +66,14 @@ public class SearchIndexStore implements AutoCloseable {
       @Nullable String parentLabel,
       @Nullable String definition) {
 
-    public IndexedTerm(String acronym, String iri, String prefLabel, boolean obsolete, String replacedBy,
+    public IndexedTerm(String acronym, String iri, @Nullable String prefLabel, boolean obsolete, @Nullable String replacedBy,
                        boolean hasChildren, int descendantCount) {
       this(acronym, iri, prefLabel, obsolete, replacedBy, hasChildren, descendantCount, null, null, null);
     }
   }
 
   /** A searchable name of a term: its preferred label, a synonym, or a label in another language. */
-  public record IndexedName(String property, String lang, String value) {}
+  public record IndexedName(String property, @Nullable String lang, String value) {}
 
   /** A hit: the term, and the names of it that matched. */
   public record IndexHit(IndexedTerm term, List<IndexedName> matched) {}

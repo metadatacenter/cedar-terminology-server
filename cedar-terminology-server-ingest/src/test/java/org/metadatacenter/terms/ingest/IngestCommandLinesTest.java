@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,7 +71,7 @@ class IngestCommandLinesTest {
     assertTrue(printed.contains(ACRONYM), printed);
     try (CatalogStore store = CatalogStore.openFile(catalog.toString())) {
       CatalogStore.SnapshotInfo latest = store.resolveLatest(ACRONYM).orElseThrow();
-      try (SnapshotStore snapshot = SnapshotStore.openFile(latest.filePath())) {
+      try (SnapshotStore snapshot = SnapshotStore.openFile(requireNonNull(latest.filePath()))) {
         assertTrue(snapshot.contains(BASE + "melanoma"), "the snapshot holds the ontology's classes");
       }
     }

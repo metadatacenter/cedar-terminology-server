@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.dropwizard.testing.DropwizardTestSupport;
@@ -74,7 +75,7 @@ class LocalSearchCompatibilityTest {
   @AfterAll static void stop() {
     try { SERVER.after(); } finally { BIOPORTAL.close(); LocalStoreTestProperties.clear(); }
   }
-  private JsonNode send(String path, String body) throws Exception {
+  private JsonNode send(String path, @Nullable String body) throws Exception {
     var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + SERVER.getLocalPort() + path))
         .header("Authorization", auth);
     if (body != null) request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));

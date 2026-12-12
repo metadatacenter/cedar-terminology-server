@@ -1,5 +1,6 @@
 package org.metadatacenter.terms;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -20,6 +21,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -31,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * exposed under the ontology acronym "EX".
  */
 public class SqliteTerminologyServiceTest {
+  private static final String UNUSED_API_KEY = "unused";
 
   private static final String EX = "EX";
   private SnapshotStore store;
@@ -86,12 +89,12 @@ public class SqliteTerminologyServiceTest {
     store.addLabels(List.of(new SnapshotStore.LabelRow(iri("dog"), "ncit:FULL_SYN", "en", "canine")));
     store.addDefinitions(List.of(new SnapshotStore.DefinitionRow(iri("dog"), "skos:definition", "en", "A domesticated canine.")));
     var result = service.search("canine", List.of("classes"), List.of(EX), false, null, null, 0,
-        1, 10, false, false, null, ValueSetIds.NONE).getCollection().get(0);
+        1, 10, false, false, UNUSED_API_KEY, ValueSetIds.NONE).getCollection().get(0);
     assertEquals(iri("dog"), result.getLdId());
     assertEquals("A domesticated canine.", result.getDefinition());
     assertEquals(List.of("canine"), result.getMatchedSynonyms());
-    assertEquals(List.of("A domesticated canine."), service.findClass(iri("dog"), EX, null).getDefinitions());
-    assertEquals(List.of("canine"), service.findClass(iri("dog"), EX, null).getSynonyms());
+    assertEquals(List.of("A domesticated canine."), requireNonNull(service.findClass(iri("dog"), EX, UNUSED_API_KEY)).getDefinitions());
+    assertEquals(List.of("canine"), requireNonNull(service.findClass(iri("dog"), EX, UNUSED_API_KEY)).getSynonyms());
   }
 
   @Test
@@ -103,65 +106,65 @@ public class SqliteTerminologyServiceTest {
 
   @Test
   public void findClass_mapsIdIriLabelAndHasChildren() throws Exception {
-    OntologyClass dog = service.findClass(iri("dog"), EX, null);
-    assertEquals("dog", dog.getId());
+    OntologyClass dog = service.findClass(iri("dog"), EX, UNUSED_API_KEY);
+    assertEquals("dog", requireNonNull(dog).getId());
     assertEquals(iri("dog"), dog.getLdId());
     assertEquals("Dog", dog.getPrefLabel());
     assertEquals(EX, dog.getOntology());
-    assertFalse(dog.getHasChildren());
+    assertEquals(false, dog.getHasChildren());
 
-    OntologyClass mammal = service.findClass(iri("mammal"), EX, null);
-    assertTrue(mammal.getHasChildren());
+    OntologyClass mammal = service.findClass(iri("mammal"), EX, UNUSED_API_KEY);
+    assertEquals(true, requireNonNull(mammal).getHasChildren());
   }
 
   @Test
   public void findClass_unknownConceptIsNull() throws Exception {
-    assertNull(service.findClass(iri("unicorn"), EX, null));
+    assertNull(service.findClass(iri("unicorn"), EX, UNUSED_API_KEY));
   }
 
   @Test
   public void getRootClasses_returnsTop() throws Exception {
-    assertEquals(List.of("thing"), ids(service.getRootClasses(EX, false, null)));
+    assertEquals(List.of("thing"), ids(service.getRootClasses(EX, false, UNUSED_API_KEY)));
   }
 
   @Test
   public void getClassChildren_arePagedDirectChildren() throws Exception {
-    PagedResults<OntologyClass> kids = service.getClassChildren(iri("mammal"), EX, 1, 50, null);
+    PagedResults<OntologyClass> kids = service.getClassChildren(iri("mammal"), EX, 1, 50, UNUSED_API_KEY);
     assertEquals(Integer.valueOf(2), kids.getTotalCount());
     assertEquals(List.of("cat", "dog"), ids(kids.getCollection()));
   }
 
   @Test
   public void getClassDescendants_areTransitive() throws Exception {
-    PagedResults<OntologyClass> desc = service.getClassDescendants(iri("thing"), EX, 1, 50, null);
+    PagedResults<OntologyClass> desc = service.getClassDescendants(iri("thing"), EX, 1, 50, UNUSED_API_KEY);
     assertEquals(List.of("animal", "cat", "dog", "mammal", "pet"), ids(desc.getCollection()));
   }
 
   @Test
   public void getClassParents_includeMultipleInheritance() throws Exception {
-    assertEquals(List.of("mammal", "pet"), ids(service.getClassParents(iri("dog"), EX, null)));
+    assertEquals(List.of("mammal", "pet"), ids(service.getClassParents(iri("dog"), EX, UNUSED_API_KEY)));
   }
 
   @Test
   public void unavailableOntologyThrows() {
-    assertThrows(UnsupportedOperationException.class, () -> service.findClass(iri("dog"), "NOPE", null));
+    assertThrows(UnsupportedOperationException.class, () -> service.findClass(iri("dog"), "NOPE", UNUSED_API_KEY));
   }
 
   @Test
   public void unsupportedOperationsThrow() {
-    assertThrows(UnsupportedOperationException.class, () -> service.getClassTree(iri("dog"), EX, false, null));
-    assertThrows(UnsupportedOperationException.class, () -> service.findProperty(iri("dog"), EX, null));
+    assertThrows(UnsupportedOperationException.class, () -> service.getClassTree(iri("dog"), EX, false, UNUSED_API_KEY));
+    assertThrows(UnsupportedOperationException.class, () -> service.findProperty(iri("dog"), EX, UNUSED_API_KEY));
   }
 
   @Test
   public void getClassChildren_paginates() throws Exception {
     // mammal has two children: cat, dog (ordered by iri)
-    PagedResults<OntologyClass> page1 = service.getClassChildren(iri("mammal"), EX, 1, 1, null);
+    PagedResults<OntologyClass> page1 = service.getClassChildren(iri("mammal"), EX, 1, 1, UNUSED_API_KEY);
     assertEquals(Integer.valueOf(2), page1.getTotalCount());
     assertTrue(page1.hasNextPage());
     assertEquals(List.of("cat"), ids(page1.getCollection()));
 
-    PagedResults<OntologyClass> page2 = service.getClassChildren(iri("mammal"), EX, 2, 1, null);
+    PagedResults<OntologyClass> page2 = service.getClassChildren(iri("mammal"), EX, 2, 1, UNUSED_API_KEY);
     assertEquals(List.of("dog"), ids(page2.getCollection()));
   }
 
@@ -173,7 +176,7 @@ public class SqliteTerminologyServiceTest {
 
   private PagedResults<SearchResult> classSearch(String q, int page, int pageSize) throws Exception {
     return service.search(q, List.of("classes"), List.of(EX), false, null, null, 0, page, pageSize,
-        false, false, null, ValueSetIds.NONE);
+        false, false, UNUSED_API_KEY, ValueSetIds.NONE);
   }
 
   @Test
@@ -216,36 +219,36 @@ public class SqliteTerminologyServiceTest {
   public void search_branchScopedRestrictsToSubtree() throws Exception {
     // Within the mammal branch (descendants cat + dog; the root mammal is excluded), labels
     // containing "a": Cat.
-    PagedResults<SearchResult> r = service.search("a", List.of("classes"), null, false, EX, iri("mammal"),
-        0, 1, 50, false, false, null, ValueSetIds.NONE);
+    PagedResults<SearchResult> r = service.search("a", List.of("classes"), List.of(), false, EX, iri("mammal"),
+        0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE);
     assertEquals(List.of(iri("cat")), ldIds(r.getCollection()));
   }
 
   @Test
   public void search_nonClassScopeIsNotServedLocally() {
     assertThrows(UnsupportedOperationException.class, () -> service.search("a", List.of("value_sets"),
-        List.of(EX), false, null, null, 0, 1, 50, false, false, null, ValueSetIds.NONE));
+        List.of(EX), false, null, null, 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE));
     // "all" would also need value sets, so it is not served locally either.
     assertThrows(UnsupportedOperationException.class, () -> service.search("a", List.of("all"),
-        List.of(EX), false, null, null, 0, 1, 50, false, false, null, ValueSetIds.NONE));
+        List.of(EX), false, null, null, 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE));
   }
 
   @Test
   public void search_multiSourceIsNotServedLocally() {
     assertThrows(UnsupportedOperationException.class, () -> service.search("a", List.of("classes"),
-        List.of(EX, "OTHER"), false, null, null, 0, 1, 50, false, false, null, ValueSetIds.NONE));
+        List.of(EX, "OTHER"), false, null, null, 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE));
   }
 
   @Test
   public void findAllClassesInOntology_enumeratesEveryClassOrderedByIri() throws Exception {
-    PagedResults<OntologyClass> all = service.findAllClassesInOntology(EX, 1, 50, null);
+    PagedResults<OntologyClass> all = service.findAllClassesInOntology(EX, 1, 50, UNUSED_API_KEY);
     assertEquals(Integer.valueOf(6), all.getTotalCount());
     assertEquals(List.of("animal", "cat", "dog", "mammal", "pet", "thing"), ids(all.getCollection()));
   }
 
   @Test
   public void findAllClassesInOntology_unavailableOntologyThrows() {
-    assertThrows(UnsupportedOperationException.class, () -> service.findAllClassesInOntology("NOPE", 1, 50, null));
+    assertThrows(UnsupportedOperationException.class, () -> service.findAllClassesInOntology("NOPE", 1, 50, UNUSED_API_KEY));
   }
 
   /* integratedSearch — the CEE's single call. valueConstraints built via a field-visible mapper. */
@@ -254,7 +257,7 @@ public class SqliteTerminologyServiceTest {
       .setVisibility(new ObjectMapper().getVisibilityChecker().withFieldVisibility(JsonAutoDetect.Visibility.ANY));
 
   private PagedResults<SearchResult> integrated(Optional<String> q, String vcJson) throws Exception {
-    return service.integratedSearch(q, VC_MAPPER.readValue(vcJson, ValueConstraints.class), 1, 50, null);
+    return service.integratedSearch(q, VC_MAPPER.readValue(vcJson, ValueConstraints.class), 1, 50, UNUSED_API_KEY);
   }
 
 
@@ -267,8 +270,8 @@ public class SqliteTerminologyServiceTest {
     String escaped = label.replace("\"", "\\\"");
     for (String query : List.of(label, escaped)) {
       assertEquals(List.of(iri("quoted")), ldIds(classSearch(query, 1, 50).getCollection()));
-      assertEquals(List.of(iri("quoted")), ldIds(service.search(query, List.of("classes"), null, false,
-          EX, iri("mammal"), 0, 1, 50, false, false, null, ValueSetIds.NONE).getCollection()));
+      assertEquals(List.of(iri("quoted")), ldIds(service.search(query, List.of("classes"), List.of(), false,
+          EX, iri("mammal"), 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE).getCollection()));
       for (String constraints : List.of(
           "{\"ontologies\":[{\"acronym\":\"EX\"}]}",
           "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/mammal\",\"maxDepth\":1}]}",
@@ -292,12 +295,12 @@ public class SqliteTerminologyServiceTest {
       for (String pin : List.of("", ",\"version\":{\"id\":\"v1\"}")) {
         var constraints = VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"" + pin + "}]}", ValueConstraints.class);
         assertEquals(List.of(iri("quoted")), ldIds(routed.integratedSearch(Optional.of("4\\\"-O-methyl"),
-            constraints, 1, 50, null).getCollection()));
+            constraints, 1, 50, UNUSED_API_KEY).getCollection()));
       }
       // This term exists only in the snapshot, proving the unpinned query really uses the index.
       assertEquals(0, routed.integratedSearch(Optional.of("Mammal"),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}]}", ValueConstraints.class),
-          1, 50, null).getTotalCount());
+          1, 50, UNUSED_API_KEY).getTotalCount());
     }
   }
 
@@ -331,7 +334,7 @@ public class SqliteTerminologyServiceTest {
   private SqliteTerminologyService routing(SearchIndexStore index, String servedVersion, long above) {
     SqliteTerminologyService.SnapshotProvider provider = new SqliteTerminologyService.SnapshotProvider() {
       @Override
-      public Optional<SnapshotStore> forOntology(String ontology) {
+      public Optional<SnapshotStore> forOntology(@Nullable String ontology) {
         return EX.equals(ontology) ? Optional.of(store) : Optional.empty();
       }
 
@@ -352,11 +355,11 @@ public class SqliteTerminologyServiceTest {
       // Mammal is in the snapshot and not in the index, so an empty answer proves the index answered.
       PagedResults<SearchResult> mammal = routed.integratedSearch(Optional.of("Mammal"),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}],\"branches\":[],"
-              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, null);
+              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, UNUSED_API_KEY);
       assertEquals(0, mammal.getCollection().size(), "the index has no Mammal, and it answered");
       PagedResults<SearchResult> r = routed.integratedSearch(Optional.of("Cat"),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}],\"branches\":[],"
-              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, null);
+              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, UNUSED_API_KEY);
       assertEquals("Cat", r.getCollection().get(0).getPrefLabel());
     }
   }
@@ -368,7 +371,7 @@ public class SqliteTerminologyServiceTest {
       SqliteTerminologyService routed = routing(index, "v1", 1_000_000);
       PagedResults<SearchResult> r = routed.integratedSearch(Optional.empty(),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}],\"branches\":[],"
-              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, null);
+              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, UNUSED_API_KEY);
       assertEquals(Integer.valueOf(6), r.getTotalCount(), "all six, so the snapshot answered");
     }
   }
@@ -382,7 +385,7 @@ public class SqliteTerminologyServiceTest {
       index.rebuildFullText();
       SearchResult result = routing(index, "v1", 1).integratedSearch(Optional.of("feline"),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}]}", ValueConstraints.class),
-          1, 50, null).getCollection().get(0);
+          1, 50, UNUSED_API_KEY).getCollection().get(0);
       assertEquals("Cat", result.getPrefLabel());
       assertEquals(List.of("Feline"), result.getMatchedSynonyms());
     }
@@ -396,7 +399,7 @@ public class SqliteTerminologyServiceTest {
       SqliteTerminologyService routed = routing(index, "v2", 1);
       PagedResults<SearchResult> r = routed.integratedSearch(Optional.empty(),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}],\"branches\":[],"
-              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, null);
+              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, UNUSED_API_KEY);
       assertEquals(Integer.valueOf(6), r.getTotalCount(), "the snapshot answered, not the stale index");
     }
   }
@@ -410,7 +413,7 @@ public class SqliteTerminologyServiceTest {
       // Mammal is in the snapshot and not in the index, so finding it proves which store answered.
       PagedResults<SearchResult> r = routed.integratedSearch(Optional.of("Mammal"),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}],\"branches\":[],"
-              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, null, "fr");
+              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 50, UNUSED_API_KEY, "fr");
       assertEquals(1, r.getCollection().size(), "answered where the languages are");
       assertEquals("Mammal", r.getCollection().get(0).getPrefLabel());
     }
@@ -424,7 +427,7 @@ public class SqliteTerminologyServiceTest {
       SqliteTerminologyService routed = routing(index, "v1", 1);
       PagedResults<SearchResult> r = routed.integratedSearch(Optional.of("o"),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}],\"branches\":[],"
-              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 1, null);
+              + "\"valueSets\":[],\"classes\":[]}", ValueConstraints.class), 1, 1, UNUSED_API_KEY);
       assertTrue(r.getCollection().size() <= 1, "a page of one holds at most one");
     }
   }
@@ -439,12 +442,12 @@ public class SqliteTerminologyServiceTest {
       // Mammal is in the snapshot and not in the index, so finding it proves which store answered.
       PagedResults<SearchResult> pinned = routed.integratedSearch(Optional.of("Mammal"),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\",\"version\":\"v1\"}]}",
-              ValueConstraints.class), 1, 50, null);
+              ValueConstraints.class), 1, 50, UNUSED_API_KEY);
       assertEquals(1, pinned.getCollection().size(), "a pinned release was answered from the index");
       for (String latest : new String[]{"latest", " LATEST "}) {
         PagedResults<SearchResult> current = routed.integratedSearch(Optional.of("Mammal"),
             VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\",\"version\":\"" + latest + "\"}]}",
-                ValueConstraints.class), 1, 50, null);
+                ValueConstraints.class), 1, 50, UNUSED_API_KEY);
         assertEquals(0, current.getCollection().size(), "'" + latest + "' was taken for a pin");
       }
     }
@@ -550,12 +553,12 @@ public class SqliteTerminologyServiceTest {
     try {
       SqliteTerminologyService.SnapshotProvider versioned = new SqliteTerminologyService.SnapshotProvider() {
         @Override
-        public Optional<SnapshotStore> forOntology(String o) {
+        public Optional<SnapshotStore> forOntology(@Nullable String o) {
           return EX.equals(o) ? Optional.of(store) : Optional.empty();
         }
 
         @Override
-        public Optional<SnapshotStore> forOntology(String o, String v) {
+        public Optional<SnapshotStore> forOntology(@Nullable String o, @Nullable String v) {
           if (!EX.equals(o)) {
             return Optional.empty();
           }
@@ -565,10 +568,10 @@ public class SqliteTerminologyServiceTest {
       SqliteTerminologyService svc = new SqliteTerminologyService(versioned);
       assertEquals(Integer.valueOf(6), svc.integratedSearch(Optional.empty(),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\"}]}", ValueConstraints.class),
-          1, 50, null).getTotalCount());
+          1, 50, UNUSED_API_KEY).getTotalCount());
       assertEquals(Integer.valueOf(1), svc.integratedSearch(Optional.empty(),
           VC_MAPPER.readValue("{\"ontologies\":[{\"acronym\":\"EX\",\"version\":\"v-old\"}]}", ValueConstraints.class),
-          1, 50, null).getTotalCount());
+          1, 50, UNUSED_API_KEY).getTotalCount());
     } finally {
       old.close();
     }
@@ -647,9 +650,9 @@ public class SqliteTerminologyServiceTest {
   @Test
   public void descendantPagesOfTwoHoldTwoAndTheLastPageSaysItIsTheLast() throws Exception {
     // thing has five descendants: animal, cat, dog, mammal, pet.
-    PagedResults<OntologyClass> p1 = service.getClassDescendants(iri("thing"), EX, 1, 2, null);
-    PagedResults<OntologyClass> p2 = service.getClassDescendants(iri("thing"), EX, 2, 2, null);
-    PagedResults<OntologyClass> p3 = service.getClassDescendants(iri("thing"), EX, 3, 2, null);
+    PagedResults<OntologyClass> p1 = service.getClassDescendants(iri("thing"), EX, 1, 2, UNUSED_API_KEY);
+    PagedResults<OntologyClass> p2 = service.getClassDescendants(iri("thing"), EX, 2, 2, UNUSED_API_KEY);
+    PagedResults<OntologyClass> p3 = service.getClassDescendants(iri("thing"), EX, 3, 2, UNUSED_API_KEY);
     assertEquals(Integer.valueOf(5), p1.getTotalCount());
     assertEquals(2, p1.getCollection().size());
     assertEquals(2, p2.getCollection().size());
@@ -667,7 +670,7 @@ public class SqliteTerminologyServiceTest {
 
   @Test
   public void descendantsWithNoPageSizeAreOnePageOfAll() throws Exception {
-    PagedResults<OntologyClass> all = service.getClassDescendants(iri("thing"), EX, 1, 0, null);
+    PagedResults<OntologyClass> all = service.getClassDescendants(iri("thing"), EX, 1, 0, UNUSED_API_KEY);
     assertEquals(5, all.getCollection().size());
     assertFalse(all.hasNextPage());
   }
@@ -679,8 +682,8 @@ public class SqliteTerminologyServiceTest {
         + "{\"uri\":\"" + iri("b") + "\",\"prefLabel\":\"Boa\",\"type\":\"OntologyClass\",\"source\":\"EX\"},"
         + "{\"uri\":\"" + iri("a") + "\",\"prefLabel\":\"Adder\",\"type\":\"OntologyClass\",\"source\":\"EX\"}]}";
     ValueConstraints constraints = VC_MAPPER.readValue(json, ValueConstraints.class);
-    PagedResults<SearchResult> p1 = service.integratedSearch(Optional.empty(), constraints, 1, 2, null);
-    PagedResults<SearchResult> p2 = service.integratedSearch(Optional.empty(), constraints, 2, 2, null);
+    PagedResults<SearchResult> p1 = service.integratedSearch(Optional.empty(), constraints, 1, 2, UNUSED_API_KEY);
+    PagedResults<SearchResult> p2 = service.integratedSearch(Optional.empty(), constraints, 2, 2, UNUSED_API_KEY);
     assertEquals(List.of(iri("a"), iri("b")), ldIds(p1.getCollection()));
     assertTrue(p1.hasNextPage());
     assertEquals(List.of(iri("c")), ldIds(p2.getCollection()));
@@ -722,8 +725,8 @@ public class SqliteTerminologyServiceTest {
   @Test
   public void classDetailListsSynonymsOnlyWhereTheConceptHasThem() throws Exception {
     store.addLabels(List.of(new SnapshotStore.LabelRow(iri("cat"), "skos:altLabel", "en", "Feline")));
-    assertEquals(List.of("Feline"), service.findClass(iri("cat"), EX, null).getSynonyms());
-    assertNull(service.findClass(iri("dog"), EX, null).getSynonyms());
+    assertEquals(List.of("Feline"), requireNonNull(service.findClass(iri("cat"), EX, UNUSED_API_KEY)).getSynonyms());
+    assertNull(requireNonNull(service.findClass(iri("dog"), EX, UNUSED_API_KEY)).getSynonyms());
   }
 
   /** Three cats, so a page of two from the index has a page after it. */
@@ -747,7 +750,7 @@ public class SqliteTerminologyServiceTest {
     try (SearchIndexStore index = indexOf(EX, "v1")) {
       SqliteTerminologyService routed = routing(index, "v1", 2);
       PagedResults<SearchResult> mammal = routed.integratedSearch(Optional.of("Mammal"),
-          VC_MAPPER.readValue(WHOLE_EX, ValueConstraints.class), 1, 50, null);
+          VC_MAPPER.readValue(WHOLE_EX, ValueConstraints.class), 1, 50, UNUSED_API_KEY);
       assertEquals(0, mammal.getCollection().size(), "the index holds two terms, and it answered");
     }
   }
@@ -757,8 +760,8 @@ public class SqliteTerminologyServiceTest {
     try (SearchIndexStore index = catIndex()) {
       SqliteTerminologyService routed = routing(index, "v1", 1);
       ValueConstraints constraints = VC_MAPPER.readValue(WHOLE_EX, ValueConstraints.class);
-      PagedResults<SearchResult> p1 = routed.integratedSearch(Optional.of("cat"), constraints, 1, 2, null);
-      PagedResults<SearchResult> p2 = routed.integratedSearch(Optional.of("cat"), constraints, 2, 2, null);
+      PagedResults<SearchResult> p1 = routed.integratedSearch(Optional.of("cat"), constraints, 1, 2, UNUSED_API_KEY);
+      PagedResults<SearchResult> p2 = routed.integratedSearch(Optional.of("cat"), constraints, 2, 2, UNUSED_API_KEY);
       assertEquals(2, p1.getCollection().size());
       assertTrue(p1.hasNextPage());
       assertEquals(Integer.valueOf(3), p1.getTotalCount());
@@ -766,7 +769,7 @@ public class SqliteTerminologyServiceTest {
       assertFalse(p2.hasNextPage());
       assertEquals(List.of(), p1.getCollection().get(0).getMatchedSynonyms(),
           "a term found by its own label reports no synonym");
-      PagedResults<SearchResult> none = routed.integratedSearch(Optional.of("zebra"), constraints, 1, 2, null);
+      PagedResults<SearchResult> none = routed.integratedSearch(Optional.of("zebra"), constraints, 1, 2, UNUSED_API_KEY);
       assertEquals(Integer.valueOf(0), none.getTotalCount());
       assertFalse(none.hasNextPage());
     }

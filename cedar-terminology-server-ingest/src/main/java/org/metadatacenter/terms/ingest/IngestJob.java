@@ -1,5 +1,7 @@
 package org.metadatacenter.terms.ingest;
 
+import static java.util.Objects.requireNonNull;
+
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.OntologyIri;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -236,7 +238,7 @@ public class IngestJob {
       catalog.inSnapshotTransaction(() -> {
         var current = catalog.resolveLatest(acronym);
         String incomingIri = ownNamespaceFinal != null ? OntologyIri.canonical(ownNamespaceFinal)
-            : headerIri == null ? null : OntologyIri.canonical(headerIri);
+            : headerIri == null ? null : requireNonNull(OntologyIri.canonical(headerIri));
         if (setAsLatest && current.isPresent() && !current.get().versionId().equals(versionId)) {
           var previousIdentity = catalog.snapshotIdentity(acronym, current.get().versionId());
           var previousSource = catalog.snapshotProvenance(current.get().versionId(), acronym);
@@ -275,7 +277,7 @@ public class IngestJob {
         // namespace is stable across versions, so re-setting is idempotent. Runs after the latest tag so
         // the de-confliction below sees this ontology's own content.
         if (ownNamespaceFinal != null && (setAsLatest || catalog.ontologyIri(acronym).isEmpty())) {
-          String canonicalIri = OntologyIri.canonical(ownNamespaceFinal);
+          String canonicalIri = requireNonNull(OntologyIri.canonical(ownNamespaceFinal));
           catalog.setOntologyIri(acronym, canonicalIri, ownNamespaceFinal);
           // Enforce the identity invariant: a placeholder/host base or a merely-imported namespace is
           // shared with a content-distinct ontology. Decline it here (and any importer this ingest
@@ -289,7 +291,7 @@ public class IngestJob {
         // class-derived, source-independent iri always wins. De-conflict it too — a header IRI shared by
         // two content-distinct ontologies is still not a merge.
         if (headerIri != null && catalog.ontologyIri(acronym).isEmpty()) {
-          String headerCanonical = OntologyIri.canonical(headerIri);
+          String headerCanonical = requireNonNull(OntologyIri.canonical(headerIri));
           catalog.setOntologyIri(acronym, headerCanonical, headerIri);
           IriDeconfliction.reconcile(catalog, headerCanonical);
           catalog.pruneOrphanIdentities();
@@ -1135,7 +1137,7 @@ public class IngestJob {
           log.info("[{}/{}] {}: no owl:Ontology header IRI", i, targets.size(), acronym);
           continue;
         }
-        catalog.setOntologyIri(acronym, OntologyIri.canonical(header.get()), header.get());
+        catalog.setOntologyIri(acronym, requireNonNull(OntologyIri.canonical(header.get())), header.get());
         // Persist the declared IRI in the served snapshot too, so a later re-derivation keeps it.
         for (CatalogStore.SnapshotInfo snap : catalog.listSnapshots(acronym)) {
           Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));

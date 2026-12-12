@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -262,7 +264,7 @@ public class IngestJobTest {
   }
 
   /** Reads the file_path column exactly as stored, bypassing the store's resolution. */
-  private static String rawStoredPath(Path catalogFile, String versionId) throws Exception {
+  private static @Nullable String rawStoredPath(Path catalogFile, String versionId) throws Exception {
     try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + catalogFile);
          var ps = conn.prepareStatement("SELECT file_path FROM snapshot WHERE version_id = ?")) {
       ps.setString(1, versionId);
@@ -344,7 +346,7 @@ public class IngestJobTest {
     IOException refused = assertThrows(IOException.class, () -> new IngestJob(fakeSource())
         .ingestSubmission(catalog, "EX", submission(), tempDir.resolve("snapshots"), true));
 
-    assertTrue(refused.getMessage().contains("restore it before ingesting EX"), refused.getMessage());
+    assertTrue(requireNonNull(refused.getMessage()).contains("restore it before ingesting EX"), refused.getMessage());
     assertFalse(Files.exists(first.snapshotFile()), "a later download must not replace the original observation");
     assertEquals(catalogued, catalog.resolveVersion("EX", first.versionId()).orElseThrow());
     assertEquals(1, catalog.listSnapshots("EX").size());
@@ -900,7 +902,7 @@ public class IngestJobTest {
     assertEquals("DOID", IngestJob.acronymOrRefuse("DOID"));
     IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
         () -> IngestJob.acronymOrRefuse("--valueset"));
-    assertTrue(refused.getMessage().contains("--valueset"), refused.getMessage());
+    assertTrue(requireNonNull(refused.getMessage()).contains("--valueset"), refused.getMessage());
     assertTrue(IngestJob.USAGE.contains("--valuesets"), "the usage should list the option meant");
   }
 
@@ -975,7 +977,7 @@ public class IngestJobTest {
   }
 
   /** Builds the fixture ontology with {@code ontologyIri} in its header, or with no header IRI when null. */
-  private static void buildOntology(Path file, IRI ontologyIri) throws Exception {
+  private static void buildOntology(Path file, @Nullable IRI ontologyIri) throws Exception {
     OWLOntologyManager m = OWLManager.createOWLOntologyManager();
     OWLDataFactory df = m.getOWLDataFactory();
     OWLOntology ont = ontologyIri == null ? m.createOntology() : m.createOntology(ontologyIri);

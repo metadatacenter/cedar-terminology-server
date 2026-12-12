@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -299,15 +300,15 @@ public class RankingIngestTest {
       Map<String, OntologyPrior> byAcr = new java.util.HashMap<>();
       for (var p : p99) byAcr.put(p.acronym(), p);
 
-      assertTrue(byAcr.get("NCIT").priorScore() > byAcr.get("NDFRT").priorScore(),
+      assertTrue(requireNonNull(byAcr.get("NCIT")).priorScore() > requireNonNull(byAcr.get("NDFRT")).priorScore(),
           "Retired NDFRT should drop well below active NCIT");
       assertTrue(byAcr.get("NDFRT").retired());
       assertFalse(byAcr.get("NCIT").retired());
-      assertTrue(byAcr.get("DOID").componentsJson().contains("\"cedar\":"));
-      assertTrue(byAcr.get("LOCALONLY").componentsJson().contains("\"adoptionFallback\":true"));
+      assertTrue(requireNonNull(byAcr.get("DOID")).componentsJson().contains("\"cedar\":"));
+      assertTrue(requireNonNull(byAcr.get("LOCALONLY")).componentsJson().contains("\"adoptionFallback\":true"));
       assertTrue(byAcr.get("LOCALONLY").priorScore() < 0.75,
           "Local-only ontology with 100% defs should be anchored by neutral adoption prior");
-      assertFalse(byAcr.get("DOID_MIRROR").componentsJson().contains("visitsInheritedFrom"));
+      assertFalse(requireNonNull(byAcr.get("DOID_MIRROR")).componentsJson().contains("visitsInheritedFrom"));
 
       // With inheritVisitsByCanonicalIri = true, DOID_MIRROR inherits DOID's visit score
       RankingWeights withInherit = new RankingWeights(

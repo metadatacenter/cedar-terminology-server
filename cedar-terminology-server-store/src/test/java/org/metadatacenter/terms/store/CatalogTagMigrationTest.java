@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.store;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
@@ -109,7 +110,7 @@ class CatalogTagMigrationTest {
     var snapshots = rows(path, "SELECT * FROM snapshot ORDER BY acronym,version_id");
     try (CatalogStore catalog = CatalogStore.openFile(path.toString())) {
       SQLException failure = assertThrows(SQLException.class, catalog::initSchema);
-      assertTrue(failure.getMessage().contains("outside its vocabulary"), failure.toString());
+      assertTrue(requireNonNull(failure.getMessage()).contains("outside its vocabulary"), failure.toString());
     }
     assertEquals(schema, rows(path, "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"));
     assertEquals(tags, rows(path, "SELECT rowid,* FROM version_tag ORDER BY rowid"));

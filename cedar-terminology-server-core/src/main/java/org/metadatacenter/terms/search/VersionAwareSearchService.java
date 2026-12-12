@@ -608,7 +608,7 @@ public class VersionAwareSearchService {
    * obsolete flag alone. Resolve the more expensive tie-breaks across the full tied group,
    * including any members outside the page, then load display details only for the winners.
    */
-  private TypeResults snapshotPage(String query, List<Resolved> sources, String lang, boolean branches,
+  private TypeResults snapshotPage(String query, List<Resolved> sources, @Nullable String lang, boolean branches,
                                    int offset, int limit) throws SQLException {
     List<SnapshotMatch> matches = new ArrayList<>();
     boolean truncated = false;
@@ -766,6 +766,8 @@ public class VersionAwareSearchService {
         index().namesOf(found.stream().map(hit -> hit.term().iri()).toList());
     for (SearchIndexStore.IndexHit hit : found) {
       SearchIndexStore.IndexedTerm term = hit.term();
+      // The label-page join excludes null labels, even when their names match.
+      String label = Objects.requireNonNull(term.prefLabel());
       // What matched, and only when the label on screen does not already say it — the same rule the
       // snapshot path applies, for the same reason. A search reaches a concept through every name it
       // captured, so a term whose preferred label answers the query answers it through the synonyms
@@ -774,9 +776,9 @@ public class VersionAwareSearchService {
       // the outer one, because matching folds diacritics: `aquifere` reaches a term labelled
       // `aquifère`, whose label does not contain the query but whose matched names include itself.
       List<MatchedLabel> matched = new ArrayList<>();
-      if (!containsIgnoreCase(term.prefLabel(), query)) {
+      if (!containsIgnoreCase(label, query)) {
         for (SearchIndexStore.IndexedName name : hit.matched()) {
-          if (name.value() != null && !name.value().equalsIgnoreCase(term.prefLabel())) {
+          if (name.value() != null && !name.value().equalsIgnoreCase(label)) {
             matched.add(new MatchedLabel(name.value(), blankToNull(name.lang())));
           }
         }
@@ -797,17 +799,17 @@ public class VersionAwareSearchService {
               ? null
               : List.of(new TermRef(term.parentIri(), term.parentLabel())));
       List<MatchedLabel> names = otherNames(
-          namesByTerm.get(SearchIndexStore.nameKey(term.acronym(), term.iri())), term.prefLabel());
+          namesByTerm.get(SearchIndexStore.nameKey(term.acronym(), term.iri())), label);
       Boolean imported = DefiningOntologyMatcher.isImported(
           term.acronym(), term.iri(), ranking.basePrefixes()) ? Boolean.TRUE : null;
       if (branchesOnly) {
         hits.add(new BranchHit(SearchRequest.TYPE_BRANCH, defaultSystem(term.acronym(), systems), term.acronym(),
-            term.iri(), term.prefLabel(), term.descendantCount(), matchType,
+            term.iri(), label, term.descendantCount(), matchType,
             matched.isEmpty() ? null : matched, term.obsolete(), parent, null,
             names.isEmpty() ? null : names).withImported(imported));
       } else {
         hits.add(new ClassHit(SearchRequest.TYPE_CLASS, defaultSystem(term.acronym(), systems), term.acronym(),
-            term.iri(), SearchRequest.TYPE_CLASS, term.prefLabel(), matchType,
+            term.iri(), SearchRequest.TYPE_CLASS, label, matchType,
             matched.isEmpty() ? null : matched, term.obsolete(),
             term.replacedBy() == null ? null : new TermRef(term.replacedBy(), null),
             term.hasChildren(), term.descendantCount(), parent, names.isEmpty() ? null : names,
@@ -877,13 +879,13 @@ public class VersionAwareSearchService {
    * different things to tell an author and some of them are not about the term at all. See
    * {@link HierarchyLookup}.
    */
-  public HierarchyLookup hierarchy(String acronym, String termIri, String versionId,
+  public HierarchyLookup hierarchy(String acronym, String termIri, @Nullable String versionId,
                                    int offset) throws SQLException {
     return hierarchy(acronym, termIri, versionId, offset, CHILD_LIMIT);
   }
 
   /** The hierarchy, with at most {@code limit} children from {@code offset} on. */
-  public HierarchyLookup hierarchy(String acronym, String termIri, String versionId,
+  public HierarchyLookup hierarchy(String acronym, String termIri, @Nullable String versionId,
                                    int offset, int limit) throws SQLException {
     return hierarchy(acronym, termIri, versionId, offset, limit, false);
   }
@@ -896,7 +898,7 @@ public class VersionAwareSearchService {
    * found, so a value, or a class of an ontology, passed for a value set. A value-set constraint
    * pinned to such a release resolves to no values for everyone who reads it later.
    */
-  public HierarchyLookup hierarchy(String acronym, String termIri, String versionId,
+  public HierarchyLookup hierarchy(String acronym, String termIri, @Nullable String versionId,
                                    int offset, int limit, boolean valueSet) throws SQLException {
     if (acronym == null || acronym.isBlank() || termIri == null || termIri.isBlank()) {
       return new HierarchyLookup.TermNotHeld(acronym, termIri);
@@ -904,14 +906,14 @@ public class VersionAwareSearchService {
     if (valueSet && !provider.catalog().isValueSetCollection(acronym)) {
       return new HierarchyLookup.NotValueSetCollection(acronym, termIri);
     }
-    boolean pinned = versionId != null && !versionId.isBlank();
-    Resolved resolved = pinned ? resolveSource(
-        new SourceSelector(null, acronym, new SearchRequest.VersionSelector(versionId)))
+    String pin = blankToNull(versionId);
+    Resolved resolved = pin != null ? resolveSource(
+        new SourceSelector(null, acronym, new SearchRequest.VersionSelector(pin)))
         : currentRelease(acronym);
     if (!resolved.isLocal()) {
       // Either no release answers to this identifier or the source is proxied. Nothing was read,
       // so nothing is known here about whether the term exists.
-      return pinned ? new HierarchyLookup.ReleaseNotHeld(acronym, versionId)
+      return pin != null ? new HierarchyLookup.ReleaseNotHeld(acronym, pin)
           : new HierarchyLookup.TermNotHeld(acronym, termIri);
     }
     SnapshotStore store = resolved.servedStore();
@@ -921,7 +923,7 @@ public class VersionAwareSearchService {
       // predates its import of MONDO, so `MONDO_0000001` is absent there and present in the three
       // releases after it. A concept with no values beneath it is a value, so a release holding only
       // that holds no value set of that IRI.
-      return pinned ? new HierarchyLookup.TermNotInRelease(acronym, termIri, versionId)
+      return pin != null ? new HierarchyLookup.TermNotInRelease(acronym, termIri, pin)
           : new HierarchyLookup.TermNotHeld(acronym, termIri);
     }
     int from = Math.max(0, offset);
@@ -1045,7 +1047,7 @@ public class VersionAwareSearchService {
         .orElse(null);
   }
 
-  private static @Nullable String blankToNull(String s) {
+  private static @Nullable String blankToNull(@Nullable String s) {
     return s == null || s.isBlank() ? null : s;
   }
 
@@ -1059,7 +1061,7 @@ public class VersionAwareSearchService {
    * Hit detail
    * ------------------------------------------------------------------------------------------- */
 
-  private static String displayLabel(SnapshotStore store, SnapshotStore.Concept concept, String lang)
+  private static String displayLabel(SnapshotStore store, SnapshotStore.Concept concept, @Nullable String lang)
       throws SQLException {
     if (lang == null || lang.isBlank()) {
       return concept.prefLabel();

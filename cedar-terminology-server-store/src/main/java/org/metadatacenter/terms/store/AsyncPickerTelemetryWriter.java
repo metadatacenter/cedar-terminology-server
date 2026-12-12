@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.store;
 
+import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent;
 
 import java.sql.SQLException;
@@ -43,7 +44,7 @@ public final class AsyncPickerTelemetryWriter implements AutoCloseable {
   }
 
   /** Non-blocking enqueue; returns {@code false} and increments {@link #droppedCount()} if full or closed. */
-  public boolean enqueue(SelectionEvent event) {
+  public boolean enqueue(@Nullable SelectionEvent event) {
     if (!running.get() || event == null) {
       droppedCount.incrementAndGet();
       return false;

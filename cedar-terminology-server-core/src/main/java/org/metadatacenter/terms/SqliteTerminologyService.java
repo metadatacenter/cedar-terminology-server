@@ -1,5 +1,7 @@
 package org.metadatacenter.terms;
 
+import static java.util.Objects.requireNonNull;
+
 import java.util.Locale;
 
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchValueConstraint;
@@ -166,7 +168,7 @@ public class SqliteTerminologyService implements ITerminologyService {
   private final long routeAbove;
 
   /** Whether this backend currently serves the given ontology. */
-  public boolean isAvailable(String ontology) {
+  public boolean isAvailable(@Nullable String ontology) {
     return ontology != null && provider.forOntology(ontology).isPresent();
   }
 
@@ -292,7 +294,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       }
       SearchIndexStore.IndexedTerm t = hit.term();
       SearchResult result = ObjectConverter.toSearchResult(toClass(
-          new SnapshotStore.Concept(t.iri(), t.prefLabel(), t.obsolete(), t.hasChildren()), acronym));
+          new SnapshotStore.Concept(t.iri(), requireNonNull(t.prefLabel()), t.obsolete(), t.hasChildren()), acronym));
       result.setDefinition(t.definition());
       result.setMatchedSynonyms(hit.matched().stream().map(SearchIndexStore.IndexedName::value)
           .filter(name -> !name.equalsIgnoreCase(t.prefLabel())).distinct().toList());

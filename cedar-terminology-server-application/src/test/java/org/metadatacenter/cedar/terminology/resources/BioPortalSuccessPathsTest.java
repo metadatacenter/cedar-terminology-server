@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -335,7 +336,7 @@ public class BioPortalSuccessPathsTest {
     return constraints;
   }
 
-  private static JsonNode integrated(String route, String text, ObjectNode valueConstraints) {
+  private static JsonNode integrated(String route, @Nullable String text, ObjectNode valueConstraints) {
     ObjectNode body = JSON.createObjectNode();
     body.set("valueConstraints", valueConstraints);
     if (!route.equals("integrated-retrieve") && text != null) {

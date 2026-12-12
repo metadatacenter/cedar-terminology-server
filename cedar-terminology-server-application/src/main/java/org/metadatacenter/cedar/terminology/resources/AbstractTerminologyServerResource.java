@@ -47,7 +47,7 @@ public abstract class AbstractTerminologyServerResource extends CedarMicroservic
     apiKey = cedarConfig.getTerminologyConfig().getBioPortal().getApiKey();
   }
 
-  public static void injectTerminologyService(ITerminologyService terminologyService) {
+  public static void injectTerminologyService(@Nullable ITerminologyService terminologyService) {
     AbstractTerminologyServerResource.terminologyService = terminologyService;
   }
 

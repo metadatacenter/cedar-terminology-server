@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.metadatacenter.cedar.terminology.resources.FakeBioPortal.*;
 import static org.metadatacenter.cedar.terminology.utils.Constants.*;
 
@@ -32,7 +33,8 @@ public class ClassResourceTest extends AbstractTerminologyServerResourceTest {
     Assertions.assertEquals(4, classes.getCollection().size(), "The limit was not applied");
     Assertions.assertEquals(9, classes.getTotalCount(), "VIRONT holds nine classes");
     assertPaging(classes, 9, 4, 0);
-    Assertions.assertTrue(classes.getPaging().get("next").contains("offset=4"));
+    String nextLink = requireNonNull(requireNonNull(classes.getPaging()).get("next"));
+    Assertions.assertTrue(nextLink.contains("offset=4"));
   }
 
   @Test
@@ -45,7 +47,7 @@ public class ClassResourceTest extends AbstractTerminologyServerResourceTest {
     // Only the branch down to the class is expanded, so the other root is listed with its children unread.
     TreeNode vaccine = tree.get(1);
     Assertions.assertTrue(vaccine.getHasChildren(), "Vaccine should report that it has children");
-    Assertions.assertTrue(vaccine.getChildren().isEmpty(), "A root off the branch was expanded");
+    Assertions.assertTrue(requireNonNull(vaccine.getChildren()).isEmpty(), "A root off the branch was expanded");
   }
 
   @Test
@@ -63,7 +65,7 @@ public class ClassResourceTest extends AbstractTerminologyServerResourceTest {
         read(baseUrlBp + "/" + BP_PROVISIONAL_CLASSES + "?limit=1", new GenericType<>() {});
     Assertions.assertEquals(2, classes.getTotalCount());
     Assertions.assertEquals(1, classes.getCollection().size(), "The limit was not applied");
-    Assertions.assertTrue(classes.getPaging().containsKey("next"), "A one-class page over two classes has a next page");
+    Assertions.assertTrue(requireNonNull(classes.getPaging()).containsKey("next"), "A one-class page over two classes has a next page");
     Assertions.assertTrue(classes.getCollection().get(0).isProvisional());
   }
 
@@ -75,7 +77,7 @@ public class ClassResourceTest extends AbstractTerminologyServerResourceTest {
         classes.getCollection().stream().map(OntologyClass::getLdId).toList());
     for (OntologyClass c : classes.getCollection()) {
       Assertions.assertTrue(c.isProvisional(), "A provisional listing returned a published class: " + c.getLdId());
-      Assertions.assertEquals(ONTOLOGY, Util.getShortIdentifier(c.getOntology()),
+      Assertions.assertEquals(ONTOLOGY, Util.getShortIdentifier(requireNonNull(c.getOntology())),
           "A listing scoped to " + ONTOLOGY + " returned a class from another ontology: " + c.getLdId());
     }
   }
