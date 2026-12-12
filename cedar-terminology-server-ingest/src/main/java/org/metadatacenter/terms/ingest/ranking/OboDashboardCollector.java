@@ -195,14 +195,13 @@ public final class OboDashboardCollector {
     Map<String, List<String>> map = new HashMap<>();
     for (OntologyRankingMetadata row : rows) {
       String acr = row.acronym();
-      var oboId = OntologyIri.oboId(row.iri());
-      if (oboId.isPresent() && OntologyIri.isOboOwner(acr, row.iri())) {
-        map.computeIfAbsent(oboId.get(), k -> new ArrayList<>()).add(acr);
-      } else {
-        // Fallback by normalized/lowercase acronym for OBO entries whose canonical IRI is absent or differs.
-        String lc = acr.toLowerCase(Locale.ROOT);
-        map.computeIfAbsent(lc, k -> new ArrayList<>()).add(acr);
+      String iri = row.iri();
+      // Catalog rows without a canonical IRI still match by lowercase acronym.
+      String key = acr.toLowerCase(Locale.ROOT);
+      if (iri != null && OntologyIri.isOboOwner(acr, iri)) {
+        key = OntologyIri.oboId(iri).orElse(key);
       }
+      map.computeIfAbsent(key, k -> new ArrayList<>()).add(acr);
     }
     return map;
   }

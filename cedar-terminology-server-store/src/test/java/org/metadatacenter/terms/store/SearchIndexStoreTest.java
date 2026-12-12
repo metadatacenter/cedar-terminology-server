@@ -76,6 +76,10 @@ public class SearchIndexStoreTest {
           hits.get(0).matched().stream().map(SearchIndexStore.IndexedName::value).toList());
       assertEquals(4, visited.size(), "one evaluation per matching candidate, including rejected names");
       visited.clear();
+      var single = store.searchLabelPage("D-mannitol", List.of("CHEM"), false, 0, 1, 10, null);
+      assertEquals(4, visited.size(), "one residual pass including both single-type counts");
+      assertEquals(new SearchIndexStore.LabelPage(hits, 1, 1), single);
+      visited.clear();
       var pages = store.searchLabelPages("D-mannitol", List.of("CHEM"), 0, 1, 10, null, null);
       assertEquals(4, visited.size(), "one residual pass for both pages and all four counts");
       assertEquals(new SearchIndexStore.LabelPage(hits, 1, 1), pages.classes());
@@ -111,7 +115,7 @@ public class SearchIndexStoreTest {
         assertEquals(pages.branches(), shared.branches());
         for (boolean branch : List.of(false, true)) {
           var actual = branch ? pages.branches() : pages.classes();
-          assertEquals(index.searchByLabelRange(q, scope, branch, offset, 2), actual.hits());
+          assertEquals(index.searchLabelPage(q, scope, branch, offset, 2, 4, null), actual);
           assertEquals(index.matchCount(q, scope, false, branch, 4), actual.terms());
           assertEquals(index.matchCount(q, scope, true, branch, 4), actual.labels());
         }
@@ -512,6 +516,21 @@ public class SearchIndexStoreTest {
       assertEquals(7, index.matchCount("asthma", scope, false, branchesOnly, 100));
       assertEquals(7, index.matchCount("asthma", scope, true, branchesOnly, 100));
     }
+  }
+
+  @Test
+  public void wordEndShortcutKeepsEverySeparatorAndFindsALaterCompleteWord() throws Exception {
+    var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
+    for (char separator : " ,-()/;:.'[]".toCharArray()) {
+      terms.add(new SearchIndexStore.IndexedTerm("SEP", "id-" + (int) separator,
+          "cellular" + separator + "CELL" + separator + "type", false, null, true, 1, null, null, null));
+    }
+    terms.add(new SearchIndexStore.IndexedTerm("SEP", "prefix", "cellular", false, null, true, 1, null, null, null));
+    index.replaceOntology("SEP", "v1", "now", terms, Map.of());
+    var page = index.searchLabelPages("cell", List.of("SEP"), 0, 30, 50, null, null, true);
+    assertEquals(terms.size(), page.classes().hits().size());
+    assertEquals("prefix", page.classes().hits().get(terms.size() - 1).term().iri());
+    assertEquals(page.classes().hits(), page.branches().hits());
   }
 
   @Test

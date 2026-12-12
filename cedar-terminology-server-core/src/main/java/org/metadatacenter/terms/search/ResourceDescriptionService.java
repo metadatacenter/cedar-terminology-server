@@ -42,6 +42,14 @@ public final class ResourceDescriptionService {
     return new ResourceDescriptionService(provider, new HashMap<>());
   }
 
+  void remember(CatalogStore.IndexedRelease release, Optional<SourcePresentation> profile) {
+    var snapshot = release.snapshot();
+    if (releases != null) {
+      releases.put(new Release(snapshot.acronym(), snapshot.versionId()),
+          new Metadata(profile, release.iri(), snapshot));
+    }
+  }
+
   private @Nullable Metadata cached(String acronym, @Nullable String version) {
     return releases == null || version == null ? null : releases.get(new Release(acronym, version));
   }

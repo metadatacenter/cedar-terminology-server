@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest.ranking;
 
+import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.CatalogStore.OntologyBasePrefix;
 import org.metadatacenter.terms.store.CatalogStore.OntologyRankingMetadata;
@@ -55,7 +56,7 @@ public final class SnapshotSignalExtractor {
     Map<String, Set<String>> nsToIdentities = new HashMap<>();
     for (OntologyRankingMetadata m : catalogMeta) {
       String ns = m.rawNamespace();
-      if (DefiningOntologyMatcher.isPlaceholderNamespace(ns)) {
+      if (ns == null || DefiningOntologyMatcher.isPlaceholderNamespace(ns)) {
         continue;
       }
       String identity = m.iri() != null ? m.iri() : ("acronym:" + m.acronym());
@@ -70,7 +71,7 @@ public final class SnapshotSignalExtractor {
     for (OntologyRankingMetadata m : catalogMeta) {
       knownAcronyms.add(m.acronym());
       String ns = m.rawNamespace();
-      if (DefiningOntologyMatcher.isPlaceholderNamespace(ns)) {
+      if (ns == null || DefiningOntologyMatcher.isPlaceholderNamespace(ns)) {
         continue;
       }
       String canonicalNs = OntologyIri.canonical(ns);
@@ -158,7 +159,7 @@ public final class SnapshotSignalExtractor {
     return new OntologySignal(acronym, RankingSignalKinds.AUTHORITY_LOCAL, kind, "", value, fetchedAt);
   }
 
-  private static String stripOntologyExtension(String ns) {
+  private static @Nullable String stripOntologyExtension(String ns) {
     String lower = ns.toLowerCase(Locale.ROOT);
     for (String ext : List.of(".owl", ".obo", ".rdf", ".ttl")) {
       if (lower.endsWith(ext) && ns.length() > ext.length() + 8) {

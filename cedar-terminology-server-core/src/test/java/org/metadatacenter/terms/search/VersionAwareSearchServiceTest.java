@@ -22,6 +22,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -345,6 +346,30 @@ public class VersionAwareSearchServiceTest {
     assertEquals(List.of(BASE + "cat", "http://tie/cat", "http://tie/cattle", "http://tie/catalase",
             "http://tie/bobcat", "http://tie/ocicat", "http://tie/wildcat"),
         hits.stream().map(ClassHit::termIri).toList());
+  }
+
+  @Test
+  public void pinnedPagesBreakTiesBeforeSlicingAndRetainSelectedDetails() throws Exception {
+    var sources = List.of(new SourceSelector(null, "OTHER", new VersionSelector("hash-o1")), ex("hash-v1"));
+    for (boolean ranking : List.of(true, false)) {
+      var search = new VersionAwareSearchService(provider, null, ranking, false);
+      for (String type : List.of("class", "branch")) {
+        var whole = requireNonNull(search.search(SearchRequest.paged("", List.of(type), sources, "en", 100, 0))
+            .results().get(type));
+        for (int offset = 0; offset <= whole.totalCount(); offset++) {
+          var page = requireNonNull(search.search(SearchRequest.paged("", List.of(type), sources, "en", 1, offset))
+              .results().get(type));
+          assertEquals(whole.totalCount(), page.totalCount());
+          assertEquals(whole.countCapped(), page.countCapped());
+          assertEquals(whole.collection().stream().skip(offset).limit(1).toList(), page.collection());
+        }
+      }
+      var first = search.search(SearchRequest.paged("cat", List.of("class"), sources, "en", 1, 0));
+      ClassHit hit = (ClassHit) hits(first, "class").get(0);
+      assertEquals(BASE + "cat", hit.termIri());
+      assertEquals("A small domesticated feline.", hit.definition());
+      assertTrue(hit.path() != null && !hit.path().isEmpty());
+    }
   }
 
   @Test

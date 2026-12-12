@@ -1537,6 +1537,9 @@ public class SnapshotStore implements AutoCloseable {
   /** Characters that separate the words of a name, besides white space. */
   private static final String WORD_SEPARATORS = ",-()/;:.'[]";
 
+  // SQLite GLOB treats ] and - literally at the beginning and end of a character class.
+  static final String WORD_END_GLOB = "[] " + WORD_SEPARATORS.replace("]", "").replace("-", "") + "-]";
+
   /** The words of a query, split as {@link #wordForm} splits a name. */
   static List<String> searchWords(String query) {
     List<String> out = new ArrayList<>();

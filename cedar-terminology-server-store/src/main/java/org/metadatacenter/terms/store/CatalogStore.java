@@ -10,6 +10,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import org.sqlite.SQLiteOpenMode;
@@ -776,15 +778,17 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
+  private boolean hasSnapshotIdentities() throws SQLException {
+    try (Statement s = connection().createStatement();
+         ResultSet r = s.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_identity'")) {
+      return r.next();
+    }
+  }
+
   /** Resolve identity for an exact held version. Older read-only catalogs need no migration. */
   public Optional<SnapshotIdentity> snapshotIdentity(String acronym, String versionId) throws SQLException {
     if (resolveVersion(acronym, versionId).isEmpty()) return Optional.empty();
-    boolean hasIdentity;
-    try (Statement s = connection().createStatement();
-         ResultSet r = s.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_identity'")) {
-      hasIdentity = r.next();
-    }
-    if (hasIdentity) {
+    if (hasSnapshotIdentities()) {
       try (PreparedStatement p = connection().prepareStatement(
           "SELECT name,iri,raw_namespace FROM snapshot_identity WHERE acronym=? AND version_id=?")) {
         p.setString(1, acronym); p.setString(2, versionId);
@@ -1150,6 +1154,76 @@ public class CatalogStore implements AutoCloseable {
   /* --------------------------------------------------------------------------------------------
    * Resolution
    * ------------------------------------------------------------------------------------------ */
+
+  /** Exact release metadata used by a corpus search. No open snapshot handles are retained. */
+  public record IndexedRelease(SnapshotInfo snapshot, String name, @Nullable String iri,
+                               @Nullable String authority, int versionCount, boolean superseded) {}
+
+  /**
+   * Resolve the index inventory in bounded batches. The content hash alone can identify snapshots
+   * in different ontologies. Match both keys and omit missing pairs, even if a newer release exists.
+   * A reviewed identity overrides the entire source identity, including an intentionally absent IRI.
+   */
+  public Map<String, IndexedRelease> indexedReleases(Map<String, String> versions) throws SQLException {
+    Map<String, IndexedRelease> out = new LinkedHashMap<>();
+    if (versions.isEmpty()) return out;
+    boolean identities = hasSnapshotIdentities();
+    String identity = identities
+        ? "CASE WHEN i.acronym IS NULL THEN o.name ELSE i.name END, CASE WHEN i.acronym IS NULL THEN o.iri ELSE i.iri END"
+        : "o.name, o.iri";
+    String join = identities
+        ? "LEFT JOIN snapshot_identity i ON i.acronym = s.acronym AND i.version_id = s.version_id" : "";
+    var pairs = new ArrayList<>(versions.entrySet());
+    // Two parameters per pair, below the older SQLite limit of 999.
+    for (int start = 0; start < pairs.size(); start += 400) {
+      var batch = pairs.subList(start, Math.min(start + 400, pairs.size()));
+      String sql = """
+          WITH requested(acronym, version_id) AS (VALUES %s)
+          SELECT %s, s.*,
+                 (SELECT COUNT(DISTINCT v.file_hash) FROM snapshot v WHERE v.acronym = s.acronym) release_count,
+                 EXISTS (SELECT 1 FROM snapshot v WHERE v.acronym = s.acronym AND v.file_hash = s.file_hash
+                         AND (v.ingested_at > s.ingested_at
+                           OR (v.ingested_at = s.ingested_at AND v.version_id > s.version_id))) superseded
+          FROM requested r
+          JOIN snapshot s ON s.acronym = r.acronym AND s.version_id = r.version_id
+          JOIN ontology_source o ON o.acronym = s.acronym
+          %s
+          """.formatted(String.join(",", java.util.Collections.nCopies(batch.size(), "(?,?)")), identity, join);
+      try (PreparedStatement ps = connection().prepareStatement(sql)) {
+        int n = 1;
+        for (var pair : batch) {
+          ps.setString(n++, pair.getKey());
+          ps.setString(n++, pair.getValue());
+        }
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            SnapshotInfo snapshot = readSnapshot(rs);
+            out.put(snapshot.acronym(), new IndexedRelease(snapshot, rs.getString(1), rs.getString(2),
+                rs.getString("backend"), rs.getInt("release_count"), rs.getBoolean("superseded")));
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Catalog name discovery follows the latest tag even when the searchable index is behind it. */
+  public Map<String, String> latestSnapshotPaths() throws SQLException {
+    Map<String, String> paths = new LinkedHashMap<>();
+    try (PreparedStatement ps = connection().prepareStatement("""
+        SELECT s.acronym, s.file_path FROM version_tag t
+        JOIN snapshot s ON s.acronym = t.acronym AND s.version_id = t.version_id
+        WHERE t.tag = ?""")) {
+      ps.setString(1, TAG_LATEST);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          String path = resolvePath(rs.getString(2));
+          if (path != null) paths.put(rs.getString(1), path);
+        }
+      }
+    }
+    return paths;
+  }
 
   /** Resolves the snapshot a tag points to for an ontology. */
   public Optional<SnapshotInfo> resolve(@Nullable String acronym, @Nullable String tag) throws SQLException {

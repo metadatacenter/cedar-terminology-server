@@ -246,18 +246,19 @@ public final class OntologyPriorCalculator {
       if (byPeriod.isEmpty()) {
         continue;
       }
-      List<String> allPeriods = new ArrayList<>(byPeriod.keySet());
+      var allPeriods = new ArrayList<>(byPeriod.values());
       int startIdx = Math.max(0, allPeriods.size() - weights.trailingMonths());
-      List<String> window = allPeriods.subList(startIdx, allPeriods.size());
+      var window = allPeriods.subList(startIdx, allPeriods.size());
 
-      Map<String, Double> periodTotals = new LinkedHashMap<>();
+      record Month(Map<String, Double> visits, double total) {}
+      List<Month> months = new ArrayList<>();
       List<Double> positiveTotals = new ArrayList<>();
-      for (String p : window) {
+      for (var visits : window) {
         double sum = 0.0;
-        for (double v : byPeriod.get(p).values()) {
+        for (double v : visits.values()) {
           if (v > 0) sum += v;
         }
-        periodTotals.put(p, sum);
+        months.add(new Month(visits, sum));
         if (sum > 0) {
           positiveTotals.add(sum);
         }
@@ -268,21 +269,16 @@ public final class OntologyPriorCalculator {
       double medianTotal = median(positiveTotals);
       double minAccepted = medianTotal * weights.minMonthShareOfMedian();
 
-      List<String> validPeriods = new ArrayList<>();
-      for (String p : window) {
-        if (periodTotals.getOrDefault(p, 0.0) >= minAccepted) {
-          validPeriods.add(p);
-        }
-      }
+      List<Month> validPeriods = months.stream().filter(m -> m.total() >= minAccepted).toList();
       if (validPeriods.isEmpty()) {
-        validPeriods = window;
+        validPeriods = months;
       }
 
       Map<String, Double> sumNorm = new HashMap<>();
       Map<String, Double> sumRaw = new HashMap<>();
 
-      for (String p : validPeriods) {
-        Map<String, Double> monthMap = byPeriod.get(p);
+      for (var period : validPeriods) {
+        Map<String, Double> monthMap = period.visits();
         Map<String, Double> monthNorm = normalizeSingleMonth(monthMap, weights.monthlyNormMode());
         for (var e : monthMap.entrySet()) {
           sumRaw.merge(e.getKey(), e.getValue(), Double::sum);
@@ -374,24 +370,15 @@ public final class OntologyPriorCalculator {
       if (dash == null && imp == null) {
         continue;
       }
-      Double impactPart = null;
-      if (imp != null || ext != null) {
-        double impScore = imp != null ? clamp01(Math.log10(1.0 + imp) / p99Imp) : 0.0;
-        double extScore = ext != null ? clamp01(Math.log10(1.0 + ext) / p99Ext) : 0.0;
-        if (imp != null && ext != null) {
-          impactPart = 0.5 * impScore + 0.5 * extScore;
-        } else {
-          impactPart = imp != null ? impScore : extScore;
-        }
+      if (dash != null && imp == null && ext == null) {
+        out.put(entry.getKey(), clamp01(dash));
+        continue;
       }
-      double score;
-      if (dash != null && impactPart != null) {
-        score = 0.5 * clamp01(dash) + 0.5 * impactPart;
-      } else if (dash != null) {
-        score = clamp01(dash);
-      } else {
-        score = impactPart;
-      }
+      // At least one impact measure exists. A missing measure must not dilute the other.
+      double impScore = imp != null ? clamp01(Math.log10(1.0 + imp) / p99Imp) : 0.0;
+      double extScore = ext != null ? clamp01(Math.log10(1.0 + ext) / p99Ext) : 0.0;
+      double impact = imp != null && ext != null ? 0.5 * impScore + 0.5 * extScore : impScore + extScore;
+      double score = dash == null ? impact : 0.5 * clamp01(dash) + 0.5 * impact;
       out.put(entry.getKey(), clamp01(score));
     }
     return out;
@@ -500,8 +487,8 @@ public final class OntologyPriorCalculator {
       List<OntologyRankingMetadata> catalogMeta,
       Map<String, Map<String, Double>> pointSignals,
       VisitComputation visitComp) {
-    Map<String, List<double[]>> byAuthXY = new HashMap<>();
-    Map<String, List<String>> byAuthAcr = new HashMap<>();
+    record Observation(String acronym, double logSize, double logVisits) {}
+    Map<String, List<Observation>> byAuthority = new HashMap<>();
     for (OntologyRankingMetadata m : catalogMeta) {
       String acr = m.acronym();
       Double v = visitComp.visits12mo().get(acr);
@@ -509,35 +496,32 @@ public final class OntologyPriorCalculator {
       if (v == null || v <= 0 || auth == null) continue;
       double size = sizeForResidual(m, pointSignals.get(acr));
       if (size <= 0) continue;
-      byAuthXY.computeIfAbsent(auth, k -> new ArrayList<>())
-          .add(new double[] {Math.log10(1.0 + size), Math.log10(1.0 + v)});
-      byAuthAcr.computeIfAbsent(auth, k -> new ArrayList<>()).add(acr);
+      byAuthority.computeIfAbsent(auth, k -> new ArrayList<>())
+          .add(new Observation(acr, Math.log10(1.0 + size), Math.log10(1.0 + v)));
     }
 
     Map<String, Double> out = new HashMap<>();
-    for (var entry : byAuthXY.entrySet()) {
-      List<double[]> pts = entry.getValue();
+    for (var pts : byAuthority.values()) {
       if (pts.size() < 3) continue;
       double mx = 0.0, my = 0.0;
-      for (double[] p : pts) {
-        mx += p[0];
-        my += p[1];
+      for (var p : pts) {
+        mx += p.logSize();
+        my += p.logVisits();
       }
       mx /= pts.size();
       my /= pts.size();
       double sxx = 0.0, sxy = 0.0;
-      for (double[] p : pts) {
-        double dx = p[0] - mx;
+      for (var p : pts) {
+        double dx = p.logSize() - mx;
         sxx += dx * dx;
-        sxy += dx * (p[1] - my);
+        sxy += dx * (p.logVisits() - my);
       }
       if (sxx <= 1e-9) continue;
       double slope = sxy / sxx;
       double intercept = my - slope * mx;
-      List<String> acrs = byAuthAcr.get(entry.getKey());
-      for (int i = 0; i < pts.size(); i++) {
-        double expected = slope * pts.get(i)[0] + intercept;
-        out.put(acrs.get(i), pts.get(i)[1] - expected);
+      for (var p : pts) {
+        double expected = slope * p.logSize() + intercept;
+        out.put(p.acronym(), p.logVisits() - expected);
       }
     }
     return out;

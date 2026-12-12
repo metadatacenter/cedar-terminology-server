@@ -182,6 +182,50 @@ public class RankingIngestTest {
   }
 
   @Test
+  public void rankingTreatsMissingSignalsAsAbsentAndKeepsVisitsWithTheirOntology() throws Exception {
+    try (var catalog = CatalogStore.openInMemory(); var index = SearchIndexStore.openInMemory()) {
+      catalog.initSchema();
+      index.initSchema();
+      String ts = "2026-12-11T00:00:00Z";
+      for (String acr : List.of("DASH", "IMPORT", "USAGE", "BOTH")) {
+        catalog.upsertOntology(new OntologyInfo(acr, acr, null, "OWL"));
+      }
+      index.replaceOntology("DASH", "v1", ts, List.of(
+          new IndexedTerm("DASH", "urn:d", "term", false, null, false, 0, null, null, null)), Map.of());
+      var result = new SnapshotSignalExtractor().extract(catalog, index);
+      assertEquals(0, result.prefixesWritten());
+      assertEquals(1, result.termsScanned());
+
+      List<OntologySignal> signals = List.of(
+          new OntologySignal("DASH", "obofoundry", RankingSignalKinds.OBO_DASHBOARD_SCORE, "", 0.6, ts),
+          new OntologySignal("IMPORT", "obofoundry", RankingSignalKinds.OBO_IMPORTER_COUNT, "", 8, ts),
+          new OntologySignal("USAGE", "obofoundry", RankingSignalKinds.OBO_EXTERNAL_USES, "", 8, ts),
+          new OntologySignal("BOTH", "obofoundry", RankingSignalKinds.OBO_DASHBOARD_SCORE, "", 0.4, ts),
+          new OntologySignal("BOTH", "obofoundry", RankingSignalKinds.OBO_EXTERNAL_USES, "", 8, ts),
+          new OntologySignal("DASH", "local", RankingSignalKinds.SNAPSHOT_NATIVE_COUNT, "", 9, ts),
+          new OntologySignal("IMPORT", "local", RankingSignalKinds.SNAPSHOT_NATIVE_COUNT, "", 99, ts),
+          new OntologySignal("USAGE", "local", RankingSignalKinds.SNAPSHOT_NATIVE_COUNT, "", 999, ts),
+          new OntologySignal("USAGE", "portal", RankingSignalKinds.PORTAL_VISITS_MONTHLY, "2026-11", 999, ts),
+          new OntologySignal("DASH", "portal", RankingSignalKinds.PORTAL_VISITS_MONTHLY, "2026-11", 9, ts),
+          new OntologySignal("IMPORT", "portal", RankingSignalKinds.PORTAL_VISITS_MONTHLY, "2026-11", 999, ts));
+      var priors = new OntologyPriorCalculator().compute(catalog.listOntologyRankingMetadata(),
+          signals, RankingWeights.defaults(), YearMonth.of(2026, 12), ts);
+      var json = new com.fasterxml.jackson.databind.ObjectMapper();
+      var parts = json.createObjectNode();
+      for (var prior : priors) parts.set(prior.acronym(), json.readTree(prior.componentsJson()));
+      assertEquals(0.6, parts.required("DASH").required("obo").asDouble());
+      assertEquals(1.0, parts.required("IMPORT").required("obo").asDouble());
+      assertFalse(parts.required("USAGE").has("obo"));
+      assertEquals(0.7, parts.required("BOTH").required("obo").asDouble());
+      // log10(1 + size) = [1,2,3], log10(1 + visits) = [1,3,3].
+      assertEquals(-0.333, parts.required("DASH").required("sizeResidual").asDouble());
+      assertEquals(0.667, parts.required("IMPORT").required("sizeResidual").asDouble());
+      assertEquals(-0.333, parts.required("USAGE").required("sizeResidual").asDouble());
+      assertFalse(parts.required("BOTH").has("sizeResidual"));
+    }
+  }
+
+  @Test
   public void priorCalculatorHandlesOutagesPartialMonthsRetirementInheritanceAndZeroCedarWeight(@TempDir Path dir)
       throws Exception {
     try (CatalogStore catalog = CatalogStore.openInMemory()) {
