@@ -198,6 +198,11 @@ public class SearchIndexStore implements AutoCloseable {
    */
   private static final int READ_CONNECTION_LIMIT = 64;
 
+  // Broad grouped pages read scattered name and term rows across the whole index.
+  // Let readers share the OS file cache. This is a virtual address ceiling, limited
+  // further by the actual file length and SQLite build, not a private page cache.
+  private static final long READ_MAP_BYTES = 12L << 30;
+
   /** How the index splits and folds a name. {@link #fold} mirrors it for a held-back token. */
   static final String TOKENIZER = "unicode61 remove_diacritics 2";
 
@@ -210,7 +215,8 @@ public class SearchIndexStore implements AutoCloseable {
 
   private SearchIndexStore(Connection connection, @Nullable String readPath) throws SQLException {
     this.connection = connection;
-    registerResidualFunction(connection);
+    if (readPath == null) registerResidualFunction(connection);
+    else prepareRead(connection);
     this.reads = readPath == null ? null
         : ReadConnections.single(readPath, connection, SearchIndexStore::prepareRead,
             READ_CONNECTION_LIMIT);
@@ -219,6 +225,9 @@ public class SearchIndexStore implements AutoCloseable {
   /** Everything a freshly opened reading connection needs before it answers a query. */
   private static void prepareRead(Connection fresh) throws SQLException {
     registerResidualFunction(fresh);
+    try (Statement st = fresh.createStatement()) {
+      st.execute("PRAGMA main.mmap_size = " + READ_MAP_BYTES);
+    }
   }
 
   public PropertySearchIndex properties() { return new PropertySearchIndex(this::connection); }

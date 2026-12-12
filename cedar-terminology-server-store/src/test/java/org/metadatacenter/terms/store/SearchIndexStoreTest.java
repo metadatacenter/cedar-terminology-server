@@ -680,6 +680,39 @@ public class SearchIndexStoreTest {
     assertFalse(Files.exists(missing), "opening for read created the missing file");
   }
 
+  @Test
+  public void fileReadersSeeReplacedGroupsAndFacetCountsOnEveryConnection(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("search-index.sqlite");
+    writeIndex(file);
+    try (var served = SearchIndexStore.openForRead(file.toString());
+         var writer = SearchIndexStore.openFile(file.toString())) {
+      var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+      try {
+        java.util.concurrent.Callable<SearchIndexStore.LabelPages> page =
+            () -> served.searchLabelPages("melanoma", List.of(), 0, 10, 100, null, null, true);
+        var before = page.call();
+        assertEquals(List.of(new SearchIndexStore.VocabularyMatch("EX", 1)), before.vocabulary());
+        assertEquals(0, before.branches().terms());
+        assertEquals(before, worker.submit(page).get());
+
+        writer.replaceOntology("EX", "hash-v2", "2026-08-14T00:00:00Z", List.of(
+            new SearchIndexStore.IndexedTerm("EX", "root", "Melanoma", false, null, true, 2),
+            new SearchIndexStore.IndexedTerm("EX", "leaf", "Melanoma", false, null, false, 0)),
+            Map.of("root", List.of(new SearchIndexStore.IndexedName("synonym", "en", "Melanoma type"))));
+        var after = worker.submit(page).get();
+        assertEquals(after, page.call());
+        assertEquals(List.of(new SearchIndexStore.VocabularyMatch("EX", 2)), after.vocabulary());
+        assertEquals(1, after.classes().labels());
+        assertEquals(2, after.classes().terms());
+        assertEquals(1, after.branches().terms());
+        assertEquals("root", after.branches().hits().get(0).term().iri());
+        assertEquals(2, after.branches().hits().get(0).matched().size());
+      } finally {
+        worker.shutdownNow();
+      }
+    }
+  }
+
   /** An index opened to serve it cannot be written, on whichever connection a thread reads. */
   @Test
   public void anIndexOpenedForReadRefusesWrites(@TempDir Path dir) throws Exception {
