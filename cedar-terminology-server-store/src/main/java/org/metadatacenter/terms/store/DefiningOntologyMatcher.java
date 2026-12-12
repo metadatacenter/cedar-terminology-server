@@ -49,6 +49,10 @@ public final class DefiningOntologyMatcher {
       return true;
     }
     String lower = namespace.toLowerCase(Locale.ROOT);
+    // The OBO resolver root is shared by every publisher under it.
+    if (lower.equals("http://purl.obolibrary.org/obo/") || lower.equals("https://purl.obolibrary.org/obo/")) {
+      return true;
+    }
     for (String marker : PLACEHOLDER_SUBSTRINGS) {
       if (lower.contains(marker)) {
         return true;
@@ -102,7 +106,13 @@ public final class DefiningOntologyMatcher {
         owner = entry.getKey();
       }
     }
-    return owner != null;
+    if (owner == null || OntologyIri.normalizeAcronym(owner).equals(OntologyIri.normalizeAcronym(acronym))) {
+      return false;
+    }
+    // BioPortal PSIMOD and OLS MOD both distribute the MOD vocabulary. Suppress a false
+    // import without merging their releases or granting either source extra ranking weight.
+    return !(acronym.equals("PSIMOD") && owner.equals("MOD"))
+        && !(acronym.equals("MOD") && owner.equals("PSIMOD"));
   }
 
   private static boolean matchesOwnedPrefix(String termIri, Set<String> owned) {

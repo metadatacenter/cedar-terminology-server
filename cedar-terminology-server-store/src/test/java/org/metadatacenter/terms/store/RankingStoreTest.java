@@ -329,7 +329,15 @@ public class RankingStoreTest {
       assertFalse(DefiningOntologyMatcher.isImported("NCIT", "http://other.org/term/1", prefixes));
       assertTrue(DefiningOntologyMatcher.isImported("WRAPPER",
           "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C1", prefixes));
-      String alias = "http://purl.obolibrary.org/obo/MOD_";
+      String root = "http://purl.obolibrary.org/obo/";
+      String alias = root + "MOD_";
+      var shared = Map.of("NND_CH", Set.of(root), "MOD", Set.of(alias),
+          "APOLLO_SV", Set.of(root + "APOLLO_SV_"));
+      assertFalse(DefiningOntologyMatcher.isDefining("NND_CH", alias + "1", shared));
+      assertFalse(DefiningOntologyMatcher.isImported("PSIMOD", alias + "1", shared));
+      assertFalse(DefiningOntologyMatcher.isImported("APOLLO-SV", root + "APOLLO_SV_1", shared));
+      assertTrue(DefiningOntologyMatcher.isImported("GO-PLUS", alias + "1", shared));
+      assertFalse(DefiningOntologyMatcher.isImported("GO-PLUS", root + "UNSEEN_1", shared));
       assertFalse(DefiningOntologyMatcher.isImported("PSIMOD", alias + "1", prefixes));
       assertFalse(DefiningOntologyMatcher.isImported("PSIMOD", alias + "1",
           Map.of("PSIMOD", Set.of(alias))));
