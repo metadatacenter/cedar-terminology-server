@@ -502,6 +502,33 @@ public class SnapshotStore implements AutoCloseable {
                          WHERE concept_id = c.id AND value IS NOT c.pref_label), '')
         FROM concept c
         """);
+    // Some large releases capture only the preferred name again. Prove that
+    // skipping the second lookup is safe while building the index, off the read path.
+    s.executeUpdate("""
+        CREATE TABLE IF NOT EXISTS main.label_index_info (
+          id INTEGER PRIMARY KEY CHECK(id = 1), preferred_only INTEGER NOT NULL
+        )
+        """);
+    s.executeUpdate("""
+        INSERT OR REPLACE INTO main.label_index_info
+        SELECT 1, NOT EXISTS (
+          SELECT 1 FROM label l JOIN concept c ON c.id = l.concept_id
+          WHERE l.value IS NOT c.pref_label)
+        """);
+  }
+
+  // The caller has already checked the embedded invalidation marker or verified
+  // the companion against the exact snapshot bytes. Older indexes have no proof.
+  private boolean preferredOnly(String schema) throws SQLException {
+    try (Statement s = connection().createStatement()) {
+      try (ResultSet rs = s.executeQuery("SELECT 1 FROM " + schema
+          + ".sqlite_master WHERE type='table' AND name='label_index_info'")) {
+        if (!rs.next()) return false;
+      }
+      try (ResultSet rs = s.executeQuery("SELECT preferred_only FROM " + schema + ".label_index_info WHERE id=1")) {
+        return rs.next() && rs.getInt(1) == 1;
+      }
+    }
   }
 
   /** An explicit index check waits for verification. A live search never waits for it. */
@@ -1580,11 +1607,12 @@ public class SnapshotStore implements AutoCloseable {
     } else {
       sql.append("WHERE ");
     }
-    // Rooted queries are already bounded. Use the original scan for terms without
-    // a usable trigram, or while an optional index is still being verified.
-    String schema = rootIri == null && searchNames && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
-        ? labelIndexSchema(false) : null;
-    String grams = schema == null ? "" : candidateTrigrams(query, commonIriPrefix());
+    // Even a query too short for a trigram can reuse a verified name profile.
+    // Rooted queries are already bounded and keep the ordinary predicates.
+    String schema = rootIri == null && searchNames ? labelIndexSchema(false) : null;
+    if (schema != null && preferredOnly(schema)) searchNames = false;
+    String grams = schema != null && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
+        ? candidateTrigrams(query, commonIriPrefix()) : "";
     if (!grams.isEmpty()) {
       sql.append("c.id IN (SELECT rowid FROM ").append(schema)
           .append(".label_trigram WHERE label_trigram MATCH ?) AND ");
@@ -1606,7 +1634,6 @@ public class SnapshotStore implements AutoCloseable {
     // "asthmalgine" above both. A browse has no query to rank against, so it keeps the plain order.
     if (query != null && !query.isEmpty()) {
       List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
-      String wordForm = wordForm("c.pref_label");
       sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params)).append(" THEN -2\n")
           .append(" WHEN lower(c.pref_label) = lower(?) THEN -1\n");
       params.add(query);
@@ -1615,12 +1642,12 @@ public class SnapshotStore implements AutoCloseable {
         params.add(query);
       }
       if (!rankWords.isEmpty()) {
-        sql.append("              WHEN ").append(allLike(wordForm, rankWords, "% ", " %", params)).append(" THEN 1\n");
+        sql.append("              WHEN ").append(rankWords(rankWords, true, params)).append(" THEN 1\n");
       }
       sql.append("              WHEN c.pref_label LIKE ? ESCAPE '\\' THEN 2\n");
       params.add(escaped + "%");
       if (!rankWords.isEmpty()) {
-        sql.append("              WHEN ").append(allLike(wordForm, rankWords, "% ", "%", params)).append(" THEN 3\n");
+        sql.append("              WHEN ").append(rankWords(rankWords, false, params)).append(" THEN 3\n");
       }
       sql.append("              WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
           .append("              ELSE 5 END, c.obsolete,\n")
@@ -1668,6 +1695,17 @@ public class SnapshotStore implements AutoCloseable {
 
   // SQLite GLOB treats ] and - literally at the beginning and end of a character class.
   static final String WORD_END_GLOB = "[] " + WORD_SEPARATORS.replace("]", "").replace("-", "") + "-]";
+
+  // A common short word can rank nearly every row. For literal ASCII tokens,
+  // check the separators directly instead of running eleven replacements twice
+  // per label. Longer expressions and wildcard characters keep the LIKE path.
+  static String rankWords(List<String> words, boolean whole, List<Object> params) {
+    if (words.size() == 1 && words.get(0).matches("[a-z0-9]{1,3}")) {
+      params.add("*" + WORD_END_GLOB + words.get(0) + (whole ? WORD_END_GLOB : "") + "*");
+      return "(' ' || lower(COALESCE(c.pref_label, '')) || ' ') GLOB ?";
+    }
+    return allLike(wordForm("c.pref_label"), words, "% ", whole ? " %" : "%", params);
+  }
 
   /** The words of a query, split as {@link #wordForm} splits a name. */
   static List<String> searchWords(String query) {

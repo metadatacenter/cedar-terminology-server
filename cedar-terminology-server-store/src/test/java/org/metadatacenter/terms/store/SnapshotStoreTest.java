@@ -882,6 +882,63 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void shortWordRanksKeepTheSameBoundariesAsNormalizedLike() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:")) {
+      for (String word : List.of("a", "ce", "the", "12")) {
+        for (boolean whole : List.of(true, false)) {
+          var bindings = new ArrayList<Object>();
+          String predicate = SnapshotStore.rankWords(List.of(word), whole, bindings);
+          String sql = "SELECT (" + predicate + ") IS (" + SnapshotStore.wordForm("c.pref_label")
+              + " LIKE ?) FROM (SELECT ? pref_label) c";
+          try (var ps = db.prepareStatement(sql)) {
+            ps.setObject(1, bindings.get(0));
+            ps.setString(2, "% " + word + (whole ? " %" : "%"));
+            for (String boundary : List.of("", " ", ",", "-", "(", ")", "/", ";", ":", ".", "'", "[", "]",
+                "_", "%", "?", "*", "β", "x", "\n", "\t", "\0")) {
+              String value = boundary + word.toUpperCase(java.util.Locale.ROOT) + boundary;
+              ps.setString(3, value);
+              try (var rs = ps.executeQuery()) {
+                assertTrue(rs.next() && rs.getBoolean(1), value);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  public void preferredOnlyProofExpiresOnNameRepairAndIsOptionalOnOldIndexes(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("short.sqlite");
+    try (var db = SnapshotStore.openFile(file.toString())) {
+      db.initSchema();
+      db.addConcept("root", "The cell");
+      db.addConcept("leaf", "Axle");
+      db.addConcept("bare", null);
+      db.addEdge("leaf", "root", "rdfs:subClassOf");
+      db.addLabels(List.of(new SnapshotStore.LabelRow("root", "rdfs:label", "en", "The cell")));
+      db.materialize();
+      var scan = db.searchClassAndBranchLabels("ce", 10, 10);
+      db.buildLabelIndex();
+      assertEquals(scan, db.searchClassAndBranchLabels("ce", 10, 10));
+      db.addLabels(List.of(new SnapshotStore.LabelRow("bare", "skos:altLabel", "fr", "ce")));
+      assertFalse(db.hasLabelIndex());
+      assertEquals(List.of("bare", "root"), iris(db.searchByLabel("ce", false, 10)));
+      db.buildLabelIndex();
+      assertEquals(List.of("bare", "root"), iris(db.searchByLabel("ce", false, 10)));
+    }
+    try (var older = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+         var sql = older.createStatement()) {
+      sql.executeUpdate("DROP TABLE label_index_info");
+    }
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertTrue(reader.hasLabelIndex());
+      assertEquals(List.of("bare", "root"), iris(reader.searchByLabel("ce", false, 10)));
+      assertEquals(List.of("root"), iris(reader.searchBranchesByLabel("ce", false, 10)));
+    }
+  }
+
+  @Test
   public void companionServesIndependentReadersWithoutChangingTheSnapshot(@TempDir Path dir) throws Exception {
     Path file = dir.resolve("release #1.sqlite");
     SnapshotStore.LabelMatches expected;
