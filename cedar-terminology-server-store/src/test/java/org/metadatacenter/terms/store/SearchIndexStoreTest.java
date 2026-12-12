@@ -74,6 +74,36 @@ public class SearchIndexStoreTest {
       assertEquals(List.of("D-mannitol", "Mannitol D"),
           hits.get(0).matched().stream().map(SearchIndexStore.IndexedName::value).toList());
       assertEquals(4, visited.size(), "one evaluation per matching candidate, including rejected names");
+      visited.clear();
+      var pages = store.searchLabelPages("D-mannitol", List.of("CHEM"), 0, 1, 10, null, null);
+      assertEquals(4, visited.size(), "one residual pass for both pages and all four counts");
+      assertEquals(new SearchIndexStore.LabelPage(hits, 1, 1), pages.classes());
+      assertEquals(pages.classes(), pages.branches());
+    }
+  }
+
+  @Test
+  public void sharedLabelPagesMatchSinglePagesIncludingMissingLabelsAndEmptyOffsets() throws Exception {
+    index.replaceOntology("TEST", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("TEST", "null", null, false, null, true, 11),
+        new SearchIndexStore.IndexedTerm("TEST", "long", "cellular", false, null, true, 7),
+        new SearchIndexStore.IndexedTerm("TEST", "word", "blood cell", false, null, true, 10),
+        new SearchIndexStore.IndexedTerm("TEST", "multi", "BLOOD CELL", true, null, false, 0),
+        new SearchIndexStore.IndexedTerm("TEST", "short", "T-cell", false, null, false, 0)),
+        Map.of("null", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell")),
+            "word", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell variant")),
+            "multi", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell"))));
+    var scope = List.of("TEST");
+    for (String q : List.of("cell", "t cell", "nonexistent", "???")) {
+      for (int offset : List.of(0, 1, 3, 99)) {
+        var pages = index.searchLabelPages(q, scope, offset, 2, 4, null, null);
+        for (boolean branch : List.of(false, true)) {
+          var actual = branch ? pages.branches() : pages.classes();
+          assertEquals(index.searchByLabelRange(q, scope, branch, offset, 2), actual.hits());
+          assertEquals(index.matchCount(q, scope, false, branch, 4), actual.terms());
+          assertEquals(index.matchCount(q, scope, true, branch, 4), actual.labels());
+        }
+      }
     }
   }
 

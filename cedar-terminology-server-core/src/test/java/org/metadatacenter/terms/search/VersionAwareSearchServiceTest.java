@@ -501,6 +501,52 @@ public class VersionAwareSearchServiceTest {
   }
 
   @Test
+  public void scopedDiscoverySkipsUnrelatedSnapshotsAndKeepsAPinnedSource() throws Exception {
+    var reads = new java.util.ArrayList<String>();
+    try (var observed = new CatalogSnapshotProvider(catalog, Set.of("EX", "OTHER", "VSC")) {
+      @Override
+      public java.util.Optional<CatalogStore.SnapshotInfo> snapshotInfo(String acronym, String version)
+          throws java.sql.SQLException {
+        reads.add(acronym);
+        return super.snapshotInfo(acronym, version);
+      }
+    }) {
+      var scoped = new VersionAwareSearchService(observed);
+      var response = scoped.search(request("mammal", List.of("ontology"),
+          List.of(new SourceSelector("agroportal", "EX", new VersionSelector("hash-v1")))));
+      assertEquals(1, response.results().get("ontology").totalCount());
+      assertEquals("agroportal", response.sources().get(0).sourceSystem());
+      assertEquals("hash-v1", response.sources().get(0).version().id());
+      assertEquals(Set.of("EX"), Set.copyOf(reads));
+    }
+  }
+
+  @Test
+  public void indexedHitsReuseTheDefaultSystemOnlyWithinOneRequestAndKeepTheIndexedRelease() throws Exception {
+    var lookups = new java.util.ArrayList<String>();
+    try (var observed = new CatalogSnapshotProvider(catalog, Set.of("EX")) {
+      @Override
+      public java.util.Optional<SnapshotStore> forOntology(String acronym) {
+        lookups.add(acronym);
+        return super.forOntology(acronym);
+      }
+    }; var index = SearchIndexStore.openInMemory()) {
+      index.initSchema();
+      index.replaceOntology("EX", "hash-v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", BASE + "animal", "Mammal group", false, null, true, 3),
+          new SearchIndexStore.IndexedTerm("EX", BASE + "mammal", "Mammal", false, null, true, 2)), java.util.Map.of());
+      var indexed = new VersionAwareSearchService(observed, index);
+      for (int i = 1; i <= 2; i++) {
+        var answer = indexed.search(request("mammal", List.of("ontology", "class", "branch"), List.of()));
+        assertEquals("hash-v1", answer.sources().get(0).version().id());
+        assertEquals(2, answer.results().get("branch").totalCount());
+        assertEquals(2, answer.results().get("class").totalCount());
+        assertEquals(i, lookups.size());
+      }
+    }
+  }
+
+  @Test
   public void combinedIndexPagesKeepIndependentBranchRanksCountsAndCompleteClassFolds() throws Exception {
     try (var index = SearchIndexStore.openInMemory()) {
       index.initSchema();
