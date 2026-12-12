@@ -451,6 +451,71 @@ public class SnapshotStore implements AutoCloseable {
       "'skos:altLabel','skos:hiddenLabel','oboInOwl:hasExactSynonym','oboInOwl:hasRelatedSynonym',"
           + "'oboInOwl:hasBroadSynonym','oboInOwl:hasNarrowSynonym','oboInOwl:hasSynonym','ncit:FULL_SYN','ncit:P90'";
 
+  private static final java.util.regex.Pattern ASCII_RUN = java.util.regex.Pattern.compile("[A-Za-z0-9]{3,}");
+
+  /**
+   * Build on a completed, unpublished snapshot. Store only postings keyed by concept ID.
+   * The original name and identifier predicates still decide membership, including whether
+   * all the query words appear in a single synonym. Derived data stays outside the content hash.
+   */
+  public void buildLabelIndex() throws SQLException {
+    Connection db = connection();
+    try (Statement s = db.createStatement()) {
+      s.executeUpdate("SAVEPOINT build_label_index");
+      try {
+        s.executeUpdate("DROP TABLE IF EXISTS label_trigram");
+        s.executeUpdate("""
+            CREATE VIRTUAL TABLE label_trigram USING fts5(
+              body, tokenize='trigram', content='', detail=none, columnsize=0)
+            """);
+        s.executeUpdate("""
+            INSERT INTO label_trigram(rowid, body)
+            SELECT c.id, c.iri || char(10) || ifnull(c.pref_label, '') || char(10) ||
+                   coalesce((SELECT group_concat(value, char(10)) FROM label
+                             WHERE concept_id = c.id AND value IS NOT c.pref_label), '')
+            FROM concept c
+            """);
+        // A backfill or repair can change the names without changing the snapshot's identity.
+        // Invalidate in the same transaction so readers never rely on stale postings.
+        for (String table : List.of("concept", "label")) {
+          for (String event : List.of("INSERT", "UPDATE", "DELETE")) {
+            s.executeUpdate("CREATE TRIGGER IF NOT EXISTS invalidate_label_index_" + table + "_" + event
+                + " AFTER " + event + " ON " + table
+                + " BEGIN DELETE FROM meta WHERE key = 'label_trigram_ready'; END");
+          }
+        }
+        setMeta("label_trigram_ready", "1");
+        s.executeUpdate("RELEASE build_label_index");
+      } catch (SQLException e) {
+        s.executeUpdate("ROLLBACK TO build_label_index");
+        s.executeUpdate("RELEASE build_label_index");
+        throw e;
+      }
+    }
+  }
+
+  boolean hasLabelIndex() throws SQLException {
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='label_trigram'")) {
+      return rs.next() && getMeta("label_trigram_ready").isPresent();
+    }
+  }
+
+  // Every literal ASCII run must occur in a matching name or identifier. CURIE expansion
+  // only changes punctuation. Three-character terms work with positionless FTS postings.
+  // Bound expression size for long IRIs and never pass input syntax through to MATCH.
+  private static String candidateTrigrams(String query) {
+    if (query.indexOf(0) >= 0) return "";
+    var runs = ASCII_RUN.matcher(query);
+    var terms = new java.util.LinkedHashSet<String>();
+    while (terms.size() < 8 && runs.find()) {
+      String run = runs.group();
+      terms.add("\"" + run.substring(0, 3) + "\"");
+      terms.add("\"" + run.substring(run.length() - 3) + "\"");
+    }
+    return String.join(" AND ", terms);
+  }
+
   /** Whether this snapshot has a {@code label} table. A snapshot ingested before multilingual capture
    *  (and never backfilled) has none; the read paths that consult labels must tolerate its absence rather
    *  than fail with "no such table: label". Cached per connection. */
@@ -1479,6 +1544,14 @@ public class SnapshotStore implements AutoCloseable {
       params.add(rootIri);
     } else {
       sql.append("WHERE ");
+    }
+    // A rooted query already has a bounded candidate set. Short terms and old snapshots
+    // have no usable postings and continue to search the original tables.
+    String grams = rootIri == null && searchNames ? candidateTrigrams(query) : "";
+    boolean indexed = !grams.isEmpty() && hasLabelIndex();
+    if (indexed) {
+      sql.append("c.id IN (SELECT rowid FROM label_trigram WHERE label_trigram MATCH ?) AND ");
+      params.add(grams);
     }
     // The match, used identically in the rooted and unrooted forms.
     sql.append('(');

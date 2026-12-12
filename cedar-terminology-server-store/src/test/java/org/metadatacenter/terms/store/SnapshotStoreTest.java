@@ -811,6 +811,73 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void indexedCandidateSearchMatchesTheOriginalQueriesOnReadOnlyFiles(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("labels.sqlite");
+    var queries = List.of("cell", "CELL", "cel", "c", "ce", "", "cell type", "type-cell", "cellular",
+        "x_cell", "x%cell", "célula", "σημείο", "lobule", "nucleus", "test:1234",
+        "http://example/TEST_1234", "TEST_1234", "ab*cd", "unmatched", "long name", "x\0cell");
+    var expected = new ArrayList<SnapshotStore.LabelMatches>();
+    var prefixes = new ArrayList<List<SnapshotStore.Concept>>();
+    String hash;
+    try (var writer = SnapshotStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.addConcept("http://example/TEST_1234", "Blood CELL type");
+      writer.addConcept("leaf", "cellular");
+      writer.addConcept("other", "Cell type", true, null);
+      writer.addConcept("unlabeled", null);
+      writer.addConcept("split", "long");
+      writer.addConcept("grams", "lob...ule");
+      writer.addEdge("leaf", "http://example/TEST_1234", "rdfs:subClassOf");
+      writer.addLabels(List.of(
+          new SnapshotStore.LabelRow("unlabeled", "skos:altLabel", "es", "célula"),
+          new SnapshotStore.LabelRow("unlabeled", "skos:altLabel", "el", "σημείο"),
+          new SnapshotStore.LabelRow("unlabeled", "skos:altLabel", "en", "lobule"),
+          new SnapshotStore.LabelRow("leaf", "skos:altLabel", "en", "x_cell"),
+          new SnapshotStore.LabelRow("leaf", "skos:altLabel", "en", "x%cell"),
+          new SnapshotStore.LabelRow("leaf", "skos:altLabel", "en", "ab*cd"),
+          new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "name"),
+          new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "a\0z"),
+          new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "nucleus")));
+      writer.materialize();
+      hash = writer.normalizedContentHash(true);
+      assertFalse(writer.hasLabelIndex());
+      for (String query : queries) {
+        expected.add(writer.searchClassAndBranchLabels(query, 10, 11));
+        prefixes.add(writer.searchByLabel(query, true, 0));
+      }
+      writer.buildLabelIndex();
+    }
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertTrue(reader.hasLabelIndex());
+      assertEquals(hash, reader.normalizedContentHash(true));
+      for (int i = 0; i < queries.size(); i++) {
+        String query = queries.get(i);
+        assertEquals(expected.get(i), reader.searchClassAndBranchLabels(query, 10, 11), query);
+        assertEquals(prefixes.get(i), reader.searchByLabel(query, true, 0), query);
+        assertEquals(expected.get(i).branches(), reader.searchBranchesByLabel(query, false, 0), query);
+      }
+      assertTrue(reader.searchByLabel("long name", false, 10).isEmpty(), "two names cannot supply one match");
+      assertEquals(List.of("unlabeled"), iris(reader.searchByLabel("lobule", false, 10)));
+      assertEquals(List.of("leaf"), iris(reader.searchByLabelUnderRoot("http://example/TEST_1234", "cell", false, 10)));
+    }
+  }
+
+  @Test
+  public void labelAndConceptChangesInvalidatePostingsUntilRebuilt() throws Exception {
+    store.buildLabelIndex();
+    assertTrue(store.hasLabelIndex());
+    store.addLabels(List.of(new SnapshotStore.LabelRow("dog", "skos:altLabel", "es", "perro")));
+    assertFalse(store.hasLabelIndex());
+    assertEquals(List.of("dog"), iris(store.searchByLabel("perro", false, 10)));
+    store.buildLabelIndex();
+    assertTrue(store.hasLabelIndex());
+    assertEquals(List.of("dog"), iris(store.searchByLabel("perro", false, 10)));
+    store.addConcept("owl", "Snowy owl");
+    assertFalse(store.hasLabelIndex());
+    assertEquals(List.of("owl"), iris(store.searchByLabel("snowy", false, 10)));
+  }
+
+  @Test
   public void combinedLabelSearchMatchesIndependentWindowsForIdentifiersNamesAndTies() throws Exception {
     store.addConcept("http://ex/EX_123", "Cat");
     store.addEdge("cat", "http://ex/EX_123", "rdfs:subClassOf");
