@@ -51,6 +51,75 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void aLabelPageReusesMatchingNamesWithoutScanningCandidatesAgain() throws Exception {
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+         var store = new SearchIndexStore(connection)) {
+      store.initSchema();
+      store.replaceOntology("CHEM", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("CHEM", "d", "D-mannitol", false, null, true, 3),
+          new SearchIndexStore.IndexedTerm("CHEM", "l", "L-mannitol", false, null, false, 0)),
+          Map.of("d", List.of(new SearchIndexStore.IndexedName("synonym", "en", "Mannitol D"),
+              new SearchIndexStore.IndexedName("synonym", "en", "Mannitol L"))));
+      // Count visits to the residual predicate, independent of the machine's speed.
+      var visited = new java.util.ArrayList<String>();
+      org.sqlite.Function.create(connection, SearchIndexStore.RESIDUAL_FN, new org.sqlite.Function() {
+        @Override
+        protected void xFunc() throws SQLException {
+          visited.add(value_text(0));
+          result(SearchIndexStore.carriesResidual(value_text(0), List.of(value_text(1))) ? 1 : 0);
+        }
+      });
+      var hits = store.searchByLabelRange("D-mannitol", List.of("CHEM"), false, 0, 1);
+      assertEquals(List.of("d"), orderedIris(hits));
+      assertEquals(List.of("D-mannitol", "Mannitol D"),
+          hits.get(0).matched().stream().map(SearchIndexStore.IndexedName::value).toList());
+      assertEquals(4, visited.size(), "one evaluation per matching candidate, including rejected names");
+    }
+  }
+
+  @Test
+  public void ancestorLookupFollowsOnlyTheRequestedOntologyAndHonoursDepth() throws Exception {
+    for (String acronym : List.of("ONE", "TWO")) {
+      index.replaceOntology(acronym, "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm(acronym, "root-" + acronym, "Root", false, null, true, 2),
+          new SearchIndexStore.IndexedTerm(acronym, "middle", "Middle", false, null, true, 1,
+              "root-" + acronym, "Root", null),
+          new SearchIndexStore.IndexedTerm(acronym, "child", "Child", false, null, false, 0,
+              "middle", "Middle", null)), Map.of());
+    }
+    assertEquals(List.of("root-TWO", "middle"), index.ancestors("TWO", "child", 8).stream()
+        .map(SearchIndexStore.IndexedTerm::iri).toList());
+    assertEquals(List.of("ONE"), index.ancestors("ONE", "child", 1).stream()
+        .map(SearchIndexStore.IndexedTerm::acronym).toList());
+    assertTrue(index.ancestors("ONE", "root-ONE", 8).isEmpty());
+  }
+
+  @Test
+  public void wholeWordRankUsesLiteralPunctuationAndOnlyTheSnapshotWordBoundaries() throws Exception {
+    String separators = " ,-()/;:.'[]";
+    var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
+    for (char separator : separators.toCharArray()) {
+      terms.add(new SearchIndexStore.IndexedTerm("WORDS", "boundary-" + (int) separator,
+          "long" + separator + "cell" + separator + "name", false, null, false, 0));
+    }
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "prefix", "cells", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "underscore", "A_cell", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "tab", "A\tcell", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "dash", "ab-cd", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "star", "X ab*cd", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "question", "X ab?cd", false, null, false, 0));
+    index.replaceOntology("WORDS", "v1", "now", terms, Map.of());
+
+    var scope = List.of("WORDS");
+    var rows = orderedIris(index.searchByLabelRange("cell", scope, false, 0, 30));
+    assertEquals(separators.length(), rows.indexOf("prefix"));
+    assertTrue(rows.indexOf("underscore") > rows.indexOf("prefix"));
+    assertTrue(rows.indexOf("tab") > rows.indexOf("prefix"));
+    assertEquals("star", index.search("ab*cd", scope, 1).get(0).term().iri());
+    assertEquals("question", index.search("ab?cd", scope, 1).get(0).term().iri());
+  }
+
+  @Test
   public void aScopeCoveringMostOfTheIndexStillFiltersCountsAndWholeLabelGroups() throws Exception {
     index.replaceOntology("EXCLUDED", "v1", "now",
         List.of(new SearchIndexStore.IndexedTerm("EXCLUDED", "http://excluded/melanoma", "melanoma",

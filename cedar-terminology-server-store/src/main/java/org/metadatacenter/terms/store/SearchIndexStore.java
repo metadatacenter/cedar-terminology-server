@@ -117,6 +117,8 @@ public class SearchIndexStore implements AutoCloseable {
    * cycle, which some SKOS vocabularies carry, would otherwise recurse until the process died.
    */
   public List<IndexedTerm> ancestors(String acronym, String iri, int maxDepth) throws SQLException {
+    // SQLite keeps the left side of a CROSS JOIN outermost. Look up the handful of ancestor
+    // IRIs rather than scanning every term in the ontology once for each hit on the page.
     String sql = """
         WITH RECURSIVE up(iri, depth) AS (
           SELECT parent_iri, 1 FROM term WHERE acronym = ? AND iri = ? AND parent_iri IS NOT NULL
@@ -126,7 +128,7 @@ public class SearchIndexStore implements AutoCloseable {
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, t.parent_iri, t.parent_label, t.definition, up.depth
-        FROM up JOIN term t ON t.iri = up.iri AND t.acronym = ?
+        FROM up CROSS JOIN term t ON t.iri = up.iri AND t.acronym = ?
         ORDER BY up.depth DESC""";
     List<IndexedTerm> chain = new ArrayList<>();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
@@ -727,7 +729,6 @@ public class SearchIndexStore implements AutoCloseable {
         : " AND t.acronym IN (" + String.join(",", java.util.Collections.nCopies(acronyms.size(), "?")) + ")";
     String branchFilter = branchesOnly ? " AND t.has_children = 1" : "";
 
-    List<String> labels = new ArrayList<>();
     // A label ranks by the best of its names, so a term reached through an exact synonym is not
     // pushed below one reached through a long label that merely contains the query.
     // Match rank comes first for both terms and branches. Within a rank, branches order by how much
@@ -741,19 +742,39 @@ public class SearchIndexStore implements AutoCloseable {
     boolean consensusTieBreak = intraFoldOrder != null;
     String labelOrder = branchesOnly
         ? (consensusTieBreak
-            ? "ORDER BY rank, beneath DESC, obsolete, ont_count DESC, label"
-            : "ORDER BY rank, beneath DESC, obsolete, label")
+            ? "ORDER BY rank, beneath DESC, is_obsolete, ont_count DESC, label"
+            : "ORDER BY rank, beneath DESC, is_obsolete, label")
         : (consensusTieBreak
-            ? "ORDER BY rank, obsolete, len, ont_count DESC, label"
-            : "ORDER BY rank, obsolete, len, label");
+            ? "ORDER BY rank, is_obsolete, len, ont_count DESC, label"
+            : "ORDER BY rank, is_obsolete, len, label");
     String consensusSelect = consensusTieBreak ? ", COUNT(DISTINCT t.acronym) ont_count" : "";
+    // Keep the matching name IDs with each group. Only the selected groups are expanded,
+    // using primary-key lookups in the same statement. Repeating MATCH to recover these rows
+    // would also repeat the scope and residual filters across the whole candidate set.
     String labelSql = "SELECT LOWER(t.pref_label) label, MIN(" + ranking.sql() + ") rank,"
-        + " MIN(t.obsolete) obsolete, MIN(LENGTH(n.value)) len, MAX(t.descendant_count) beneath"
+        + " MIN(t.obsolete) is_obsolete, "
+        + (branchesOnly ? "MAX(t.descendant_count) beneath," : "MIN(LENGTH(n.value)) len,")
+        + " json_group_array(n.name_id) member_ids"
         + consensusSelect
         + " FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN term t ON t.term_id = n.term_id"
         + " WHERE name_fts MATCH ?" + branchFilter + acronymFilter + residualFilter
         + " GROUP BY LOWER(t.pref_label) " + labelOrder + " LIMIT ? OFFSET ?";
-    try (PreparedStatement ps = connection().prepareStatement(labelSql)) {
+
+    // A null label still occupies its original page position but, like the former IN filter,
+    // cannot supply a hit. Preserve FTS rowid order for the matching names of each term.
+    String hitSql = "WITH page AS (" + labelSql + ") " + """
+        SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
+               t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
+               t.definition, page.label
+        FROM page
+        JOIN json_each(page.member_ids) m
+        JOIN name n ON n.name_id = m.value
+        JOIN term t ON t.term_id = n.term_id
+        WHERE page.label IS NOT NULL
+        """ + labelOrder + ", n.name_id";
+    Map<Long, IndexHit> byTerm = new LinkedHashMap<>();
+    Map<String, Integer> order = new LinkedHashMap<>();
+    try (PreparedStatement ps = connection().prepareStatement(hitSql)) {
       int p = 1;
       for (String parameter : ranking.parameters()) {
         ps.setString(p++, parameter);
@@ -771,41 +792,7 @@ public class SearchIndexStore implements AutoCloseable {
       ps.setInt(p, Math.max(offset, 0));
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
-          labels.add(rs.getString(1));
-        }
-      }
-    }
-    if (labels.isEmpty()) {
-      return List.of();
-    }
-
-    String hitSql = """
-        SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
-               t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition
-        FROM name_fts f
-        JOIN name n ON n.name_id = f.rowid
-        JOIN term t ON t.term_id = n.term_id
-        WHERE name_fts MATCH ?"""
-        + branchFilter + acronymFilter + residualFilter
-        + " AND LOWER(t.pref_label) IN (" + String.join(",", java.util.Collections.nCopies(labels.size(), "?")) + ")";
-    Map<Long, IndexHit> byTerm = new LinkedHashMap<>();
-    try (PreparedStatement ps = connection().prepareStatement(hitSql)) {
-      int p = 1;
-      ps.setString(p++, match);
-      if (acronyms != null) {
-        for (String acronym : acronyms) {
-          ps.setString(p++, acronym);
-        }
-      }
-      if (!plan.residual().isEmpty()) {
-        ps.setString(p++, heldTokens);
-      }
-      for (String label : labels) {
-        ps.setString(p++, label);
-      }
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
+          order.putIfAbsent(rs.getString(15), order.size());
           long termId = rs.getLong(11);
           IndexHit hit = byTerm.get(termId);
           if (hit == null) {
@@ -819,10 +806,6 @@ public class SearchIndexStore implements AutoCloseable {
       }
     }
     // Returned in the label order the ranking chose, so a client folds contiguous runs.
-    Map<String, Integer> order = new LinkedHashMap<>();
-    for (int i = 0; i < labels.size(); i++) {
-      order.put(labels.get(i), i);
-    }
     List<IndexHit> hits = new ArrayList<>(byTerm.values());
     Comparator<IndexHit> byLabel = Comparator.comparingInt((IndexHit h) -> order.getOrDefault(
         h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE));
@@ -853,15 +836,12 @@ public class SearchIndexStore implements AutoCloseable {
    */
   private static final String MATCH_RANK = """
       CASE
-        WHEN n.property = 'skos:hiddenLabel'                          THEN 9
-        WHEN n.property = 'prefLabel' AND LOWER(n.value) = ?          THEN 0
-        WHEN LOWER(n.value) = ? AND n.property LIKE '%ExactSynonym'   THEN 1
-        WHEN LOWER(n.value) = ?                                       THEN 2
-        WHEN n.property = 'prefLabel' AND {wholeWords}                 THEN 3
-        WHEN {wholeWords}                                            THEN 4
-        WHEN n.property = 'prefLabel' AND LOWER(n.value) LIKE ? ESCAPE '\\' THEN 5
-        WHEN LOWER(n.value) LIKE ? ESCAPE '\\'                         THEN 6
-        WHEN n.property = 'prefLabel'                                 THEN 7
+        WHEN n.property = 'skos:hiddenLabel' THEN 9
+        WHEN LOWER(n.value) = ? THEN
+          CASE WHEN n.property = 'prefLabel' THEN 0 WHEN n.property LIKE '%ExactSynonym' THEN 1 ELSE 2 END
+        WHEN {wholeWords} THEN CASE WHEN n.property = 'prefLabel' THEN 3 ELSE 4 END
+        WHEN LOWER(n.value) LIKE ? ESCAPE '\\' THEN CASE WHEN n.property = 'prefLabel' THEN 5 ELSE 6 END
+        WHEN n.property = 'prefLabel' THEN 7
         ELSE 8
       END""";
 
@@ -874,15 +854,12 @@ public class SearchIndexStore implements AutoCloseable {
     String wordPredicate = SnapshotStore.wordForm("n.value") + " LIKE ? ESCAPE '\\'";
     String wholeWords = words.isEmpty() ? "0" : "(" + String.join(" AND ",
         java.util.Collections.nCopies(words.size(), wordPredicate)) + ")";
-    List<String> parameters = new ArrayList<>(List.of(needle, needle, needle));
-    for (int tier = 0; tier < 2; tier++) {
-      for (String word : words) {
-        parameters.add("% " + escapeRankLike(word) + " %");
-      }
+    List<String> parameters = new ArrayList<>();
+    parameters.add(needle);
+    for (String word : words) {
+      parameters.add("% " + escapeRankLike(word) + " %");
     }
-    String prefix = escapeRankLike(needle) + "%";
-    parameters.add(prefix);
-    parameters.add(prefix);
+    parameters.add(escapeRankLike(needle) + "%");
     return new MatchRank(MATCH_RANK.replace("{wholeWords}", wholeWords), List.copyOf(parameters));
   }
 
@@ -954,6 +931,7 @@ public class SearchIndexStore implements AutoCloseable {
       }
       ps.setInt(p, cap);
       try (ResultSet rs = ps.executeQuery()) {
+
         return rs.next() ? rs.getInt(1) : 0;
       }
     }

@@ -865,13 +865,15 @@ public class VersionAwareSearchService {
    */
   private TypeResults facetedPage(String query, boolean branchesOnly, List<? extends Hit> hits,
                                   int offset, int limit, List<String> scope) throws SQLException {
-    int total = scope.isEmpty() ? 0 : index().matchCount(query, scope, false, branchesOnly, FACET_CAP);
-    // Count distinct labels for both terms and branches, matching the label-grouped paging.
-    Integer labels = scope.isEmpty() ? 0 : index().matchCount(query, scope, true, branchesOnly, FACET_CAP);
+    // Each term has one preferred label. Reaching the label cap proves the term cap too,
+    // even when many terms share a label. Below it, count terms independently of the page.
+    int labels = scope.isEmpty() ? 0 : index().matchCount(query, scope, true, branchesOnly, FACET_CAP);
+    int total = labels == 0 || labels >= FACET_CAP ? labels
+        : index().matchCount(query, scope, false, branchesOnly, FACET_CAP);
     // Already the page: it holds every hit of the page's labels, which is more rows than limit on
     // purpose. Slicing again would cut a label in half and leave a client folding a partial group.
     return TypeResults.at(total, total >= FACET_CAP,
-        labels, labels == null ? null : labels >= FACET_CAP,
+        labels, labels >= FACET_CAP,
         offset, limit, List.copyOf(hits));
   }
 

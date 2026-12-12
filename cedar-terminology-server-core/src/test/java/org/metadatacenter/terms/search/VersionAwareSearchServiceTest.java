@@ -501,6 +501,84 @@ public class VersionAwareSearchServiceTest {
   }
 
   @Test
+  public void combinedIndexPagesKeepIndependentBranchRanksCountsAndCompleteClassFolds() throws Exception {
+    try (var index = SearchIndexStore.openInMemory()) {
+      index.initSchema();
+      // The leaf's exact synonym wins the class page for the shared label. It must not
+      // improve the branch's rank, enter its fold, or contribute to its counts.
+      index.replaceOntology("EX", "hash-v2", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", BASE + "leaf", "Alpha", false, null, false, 0),
+          new SearchIndexStore.IndexedTerm("EX", BASE + "wide", "Blood cell", false, null, true, 90),
+          new SearchIndexStore.IndexedTerm("EX", BASE + "narrow", "T cell", false, null, true, 5)),
+          java.util.Map.of(BASE + "leaf", List.of(
+              new SearchIndexStore.IndexedName("synonym", "en", "cell"),
+              new SearchIndexStore.IndexedName("synonym", "en", "special cell"),
+              new SearchIndexStore.IndexedName("synonym", "en", "unrelated"))));
+      index.replaceOntology("OTHER", "hash-o1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("OTHER", "http://other/root", "ALPHA", false, null, true, 500)),
+          java.util.Map.of("http://other/root", List.of(
+              new SearchIndexStore.IndexedName("synonym", "en", "cellular"))));
+      var indexed = new VersionAwareSearchService(provider, index);
+      var classPages = List.of(List.of(BASE + "leaf", "http://other/root"),
+          List.of(BASE + "narrow"), List.of(BASE + "wide"), List.<String>of());
+      var branchPages = List.of(List.of(BASE + "wide"), List.of(BASE + "narrow"),
+          List.of("http://other/root"), List.<String>of());
+      for (int offset = 0; offset < classPages.size(); offset++) {
+        var response = indexed.search(SearchRequest.paged("cell", SearchRequest.ALL_TYPES, List.of(), null, 1, offset));
+        var classes = response.results().get("class");
+        var branches = response.results().get("branch");
+        assertEquals(4, classes.totalCount());
+        assertEquals(3, branches.totalCount());
+        for (var page : List.of(classes, branches)) {
+          assertEquals(3, page.distinctLabelCount());
+          assertFalse(page.countCapped());
+          assertFalse(page.distinctLabelCountCapped());
+          assertEquals(offset, page.currentOffset());
+        }
+        List<ClassHit> terms = hits(response, "class");
+        List<BranchHit> roots = hits(response, "branch");
+        assertEquals(classPages.get(offset), terms.stream().map(ClassHit::termIri).toList());
+        assertEquals(branchPages.get(offset), roots.stream().map(BranchHit::termBaseIri).toList());
+        if (offset == 0) {
+          assertEquals(List.of("cell", "special cell"), terms.get(0).matchedLabels().stream()
+              .map(SearchResponse.MatchedLabel::label).toList());
+        }
+        for (String type : List.of("class", "branch", "ontology")) {
+          var single = indexed.search(SearchRequest.paged("cell", List.of(type), List.of(), null, 1, offset));
+          assertEquals(single.results().get(type), response.results().get(type));
+        }
+      }
+    }
+  }
+
+  @Test
+  public void labelAndTermFacetsCapIndependentlyEvenPastTheLastPage() throws Exception {
+    int cap = VersionAwareSearchService.FACET_CAP;
+    try (var index = SearchIndexStore.openInMemory()) {
+      index.initSchema();
+      // One repeated branch label, plus enough different leaves to reach the class label cap.
+      var terms = java.util.stream.IntStream.range(0, cap * 2)
+          .mapToObj(i -> new SearchIndexStore.IndexedTerm("EX", BASE + i,
+              i < cap ? "Cell" : "Cell " + i, false, null, i < cap, i < cap ? 1 : 0)).toList();
+      index.replaceOntology("EX", "hash-v2", "now", terms, java.util.Map.of());
+      var indexed = new VersionAwareSearchService(provider, index);
+      var response = indexed.search(SearchRequest.paged("cell", List.of("class", "branch"),
+          List.of(ex(null)), null, 1, cap + 1));
+      var classes = response.results().get("class");
+      var branches = response.results().get("branch");
+      for (var page : List.of(classes, branches)) {
+        assertTrue(page.collection().isEmpty());
+        assertEquals(cap, page.totalCount());
+        assertTrue(page.countCapped());
+      }
+      assertEquals(cap, classes.distinctLabelCount());
+      assertTrue(classes.distinctLabelCountCapped());
+      assertEquals(1, branches.distinctLabelCount());
+      assertFalse(branches.distinctLabelCountCapped());
+    }
+  }
+
+  @Test
   public void withAnIndexASearchNeedsNoSource() throws Exception {
     SearchResponse response = withIndex().search(request("cat", List.of("class"), List.of()));
     assertEquals(2, response.results().get("class").totalCount(), "across every served, indexed ontology");
