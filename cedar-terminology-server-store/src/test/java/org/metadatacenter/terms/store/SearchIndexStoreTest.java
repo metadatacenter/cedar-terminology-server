@@ -519,6 +519,21 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void exactNameGuardPreservesAsciiCaseAndTheDistinctionBetweenExactAndFoldedNames() throws Exception {
+    var scope = List.of("EX");
+    index.replaceOntology("EX", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("EX", "accent", "Café", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("EX", "literal", "CAFE", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("EX", "alias", "Coffee", false, null, true, 1)),
+        Map.of("alias", List.of(new SearchIndexStore.IndexedName("hasExactSynonym", "en", "Cafe"))));
+    var expected = List.of("literal", "alias", "accent");
+    assertEquals(expected, orderedIris(index.search("cAfE", scope, 5)));
+    assertEquals(expected, orderedIris(index.searchLabelPage("cAfE", scope, false, 0, 5, 10, null).hits()));
+    assertEquals(expected, orderedIris(index.searchLabelPages("cAfE", scope, 0, 5, 10, null, null).branches().hits()));
+    assertEquals("accent", index.search("café", scope, 1).get(0).term().iri());
+  }
+
+  @Test
   public void wordEndShortcutKeepsEverySeparatorAndFindsALaterCompleteWord() throws Exception {
     var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
     for (char separator : " ,-()/;:.'[]".toCharArray()) {

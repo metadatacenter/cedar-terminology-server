@@ -985,7 +985,7 @@ public class SearchIndexStore implements AutoCloseable {
   private static final String MATCH_RANK = """
       CASE
         WHEN n.property = 'skos:hiddenLabel' THEN 9
-        WHEN LOWER(n.value) = ? THEN
+        WHEN n.value = ? COLLATE NOCASE AND LOWER(n.value) = ? THEN
           CASE WHEN n.property = 'prefLabel' THEN 0 WHEN n.property LIKE '%ExactSynonym' THEN 1 ELSE 2 END
         WHEN {wholeWords} THEN CASE WHEN n.property = 'prefLabel' THEN 3 ELSE 4 END
         WHEN LOWER(n.value) LIKE ? ESCAPE '\\' THEN CASE WHEN n.property = 'prefLabel' THEN 5 ELSE 6 END
@@ -1002,6 +1002,9 @@ public class SearchIndexStore implements AutoCloseable {
     String wordPredicate = SnapshotStore.wordForm("n.value") + " LIKE ? ESCAPE '\\'";
     List<String> predicates = new ArrayList<>();
     List<String> parameters = new ArrayList<>();
+    // NOCASE and lower() both fold ASCII in SQLite. Reject unequal names before allocating
+    // their lowercase text. Keep the binary check because NOCASE stops at an embedded NUL.
+    parameters.add(needle);
     parameters.add(needle);
     for (String word : words) {
       // A space on both sides proves a whole word. Before normalising punctuation, rule out
