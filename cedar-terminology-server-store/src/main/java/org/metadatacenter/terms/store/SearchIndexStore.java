@@ -767,7 +767,7 @@ public class SearchIndexStore implements AutoCloseable {
         ORDER BY %s, n.name_id
         """.formatted(branchesOnly ? "MAX(descendant_count) breadth" : "MIN(len) shortest",
             intraFoldOrder == null ? "0" : "COUNT(DISTINCT acronym)",
-            branchesOnly ? "json_group_array(id)" : memberIds(false),
+            branchesOnly ? "json_group_array(id)" : "'[' || group_concat(ids) || ']'",
             branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, order);
     LabelRows rows = new LabelRows();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
@@ -900,9 +900,10 @@ public class SearchIndexStore implements AutoCloseable {
     // sorting so the sort carries only integers, even for long preferred labels and synonyms.
     // Group the matching names by term before joining the wider metadata. Each term then
     // contributes exactly once both to its label and to any requested vocabulary counts.
-    // Materialize only when the vocabulary query needs a second pass over the terms.
+    // Let SQLite stream namesByTerm into the join even when two consumers share candidates.
+    // Only the latter needs to be materialized for the vocabulary counts.
     return """
-        WITH namesByTerm AS (
+        WITH namesByTerm AS NOT MATERIALIZED (
           SELECT term_id, MIN(score) score, MIN(len) len, group_concat(name_id) ids
           FROM (SELECT n.term_id, n.name_id, LENGTH(n.value) len, %s score
                 FROM name_fts f JOIN name n ON n.name_id = f.rowid
@@ -919,6 +920,9 @@ public class SearchIndexStore implements AutoCloseable {
   private static String labelPagesSql(String rank, String scope, String residual, boolean shareVocabulary,
                                       boolean classVotes, boolean branchVotes) {
     String candidates = groupedCandidates(rank, scope, residual, shareVocabulary);
+    // Store one list of matching name IDs per label. Keep eligibility in every branch
+    // aggregate, then discard leaves when expanding the selected branch labels. Only those
+    // selected lists need the JSON delimiters. The IDs are integer primary keys.
     // The extra rows have no member IDs. Keep them in the final ORDER BY so neither page order
     // nor the vocabulary tie-break depends on the order SQLite happens to emit UNION ALL inputs.
     String vocabulary = shareVocabulary ? """
@@ -929,19 +933,19 @@ public class SearchIndexStore implements AutoCloseable {
     return candidates + """
         , folds AS MATERIALIZED (
           SELECT label, MIN(score) class_rank, MIN(obsolete) class_obsolete, MIN(len) shortest,
-                 %s class_votes, %s class_ids, COUNT(*) terms,
+                 %s class_votes, group_concat(ids) ids, COUNT(*) terms,
                  MIN(score) FILTER (WHERE has_children = 1) branch_rank,
                  MIN(obsolete) FILTER (WHERE has_children = 1) branch_obsolete,
                  MAX(descendant_count) FILTER (WHERE has_children = 1) breadth,
-                 %s branch_votes, %s branch_ids, COUNT(*) FILTER (WHERE has_children = 1) branches
+                 %s branch_votes, COUNT(*) FILTER (WHERE has_children = 1) branches
           FROM candidates GROUP BY label
         ), classes AS (
           SELECT 0 kind, label, class_rank score, 0 beneath, class_obsolete outdated,
-                 shortest len, class_votes votes, class_ids member_ids
+                 shortest len, class_votes votes, ids member_ids
           FROM folds ORDER BY score, outdated, len, votes DESC, label LIMIT ? OFFSET ?
         ), roots AS (
           SELECT 1 kind, label, branch_rank score, breadth beneath, branch_obsolete outdated,
-                 0 len, branch_votes votes, branch_ids member_ids
+                 0 len, branch_votes votes, ids member_ids
           FROM folds WHERE branches > 0
           ORDER BY score, beneath DESC, outdated, votes DESC, label LIMIT ? OFFSET ?
         ), page AS (
@@ -956,21 +960,15 @@ public class SearchIndexStore implements AutoCloseable {
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
                t.definition, page.label, page.kind, totals.*, page.vocabulary, page.matches
         FROM totals LEFT JOIN page ON page.label IS NOT NULL OR page.kind = 2
-        LEFT JOIN json_each(page.member_ids) m ON true
+        LEFT JOIN json_each('[' || page.member_ids || ']') m ON true
         LEFT JOIN name n ON n.name_id = m.value
         LEFT JOIN term t ON t.term_id = n.term_id
+        WHERE page.kind IS NOT 1 OR t.has_children = 1
         ORDER BY page.kind, page.score, page.beneath DESC, page.outdated, page.len,
                  page.votes DESC, page.label, n.name_id, page.matches DESC, page.vocabulary
-        """.formatted(classVotes ? "COUNT(DISTINCT acronym)" : "0", memberIds(false),
+        """.formatted(classVotes ? "COUNT(DISTINCT acronym)" : "0",
             branchVotes ? "COUNT(DISTINCT acronym) FILTER (WHERE has_children = 1)" : "0",
-            memberIds(true), vocabulary);
-  }
-
-  private static String memberIds(boolean branchesOnly) {
-    String filter = branchesOnly ? " FILTER (WHERE has_children = 1)" : "";
-    // The per-term lists contain integer primary keys only. Flatten them into one JSON array
-    // per label so both types can expand just the selected pages and restore name ID order.
-    return "'[' || group_concat(ids)" + filter + " || ']'";
+            vocabulary);
   }
 
   /**
@@ -996,7 +994,7 @@ public class SearchIndexStore implements AutoCloseable {
         WHEN n.value = ? COLLATE NOCASE AND LOWER(n.value) = ? THEN
           CASE WHEN n.property = 'prefLabel' THEN 0 WHEN n.property LIKE '%ExactSynonym' THEN 1 ELSE 2 END
         WHEN {wholeWords} THEN CASE WHEN n.property = 'prefLabel' THEN 3 ELSE 4 END
-        WHEN LOWER(n.value) LIKE ? ESCAPE '\\' THEN CASE WHEN n.property = 'prefLabel' THEN 5 ELSE 6 END
+        WHEN n.value LIKE ? ESCAPE '\\' THEN CASE WHEN n.property = 'prefLabel' THEN 5 ELSE 6 END
         WHEN n.property = 'prefLabel' THEN 7
         ELSE 8
       END""";
@@ -1015,17 +1013,23 @@ public class SearchIndexStore implements AutoCloseable {
     parameters.add(needle);
     parameters.add(needle);
     for (String word : words) {
-      // A space on both sides proves a whole word. Before normalising punctuation, rule out
-      // prefixes such as "cellular" that have no occurrence ending at a word boundary.
-      // Restrict the GLOB shortcut to literal ASCII tokens. LIKE still checks both boundaries.
-      parameters.add(" " + word + " ");
-      String fallback = wordPredicate;
+      String literal = "instr(' ' || lower(n.value) || ' ', ?) > 0";
+      String pattern = "% " + escapeRankLike(word) + " %";
       if (word.matches("[a-z0-9]{3,}")) {
-        fallback = "(lower(n.value) || ' ') GLOB ? AND " + fallback;
+        // SQLite LIKE folds ASCII as lower() does. Check literal spaces without allocating
+        // lowercase text, then normalize punctuation only for possible word endings.
+        // LIKE stops at NUL, so keep the byte-length-aware literal check for that case.
+        predicates.add("((' ' || n.value || ' ') LIKE ? OR ((lower(n.value) || ' ') GLOB ? AND "
+            + wordPredicate + ") OR (instr(n.value, char(0)) > 0 AND " + literal + "))");
+        parameters.add(pattern);
         parameters.add("*" + word + SnapshotStore.WORD_END_GLOB + "*");
+        parameters.add(pattern);
+        parameters.add(" " + word + " ");
+      } else {
+        predicates.add("(" + literal + " OR " + wordPredicate + ")");
+        parameters.add(" " + word + " ");
+        parameters.add(pattern);
       }
-      predicates.add("(instr(' ' || lower(n.value) || ' ', ?) > 0 OR (" + fallback + "))");
-      parameters.add("% " + escapeRankLike(word) + " %");
     }
     String wholeWords = predicates.isEmpty() ? "0" : "(" + String.join(" AND ", predicates) + ")";
     parameters.add(escapeRankLike(needle) + "%");

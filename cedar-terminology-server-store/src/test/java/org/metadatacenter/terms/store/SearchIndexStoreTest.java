@@ -124,6 +124,27 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void mixedLabelMembersRetainOnlyEligibleAliasesOnTheBranchPage() throws Exception {
+    var names = List.of(new SearchIndexStore.IndexedName("synonym", "en", "blood cell"),
+        new SearchIndexStore.IndexedName("synonym", "fr", "cellule"));
+    index.replaceOntology("A", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("A", "leaf", "Cell", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("A", "parent", "CELL", true, null, true, 7)),
+        Map.of("leaf", names, "parent", names));
+    index.replaceOntology("B", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("B", "other", "cell", false, null, false, 0)), Map.of());
+    var scope = List.of("A", "B");
+    var paired = index.searchLabelPages("cell", scope, 0, 1, 10, null, null, true);
+    assertEquals(index.searchLabelPage("cell", scope, false, 0, 1, 10, null), paired.classes());
+    assertEquals(index.searchLabelPage("cell", scope, true, 0, 1, 10, null), paired.branches());
+    assertEquals(3, paired.classes().terms());
+    assertEquals(1, paired.branches().terms());
+    assertEquals(List.of("parent"), orderedIris(paired.branches().hits()));
+    assertEquals(3, paired.branches().hits().get(0).matched().size());
+    assertEquals(index.vocabularyFacet("cell"), paired.vocabulary());
+  }
+
+  @Test
   public void classPageKeepsEachMatchingAliasInOrderAndCountsEachTermOnce() throws Exception {
     var names = List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell growth"),
         new SearchIndexStore.IndexedName("hasExactSynonym", "en", "cell"),
@@ -550,6 +571,20 @@ public class SearchIndexStoreTest {
     assertEquals(expected, orderedIris(index.searchLabelPage("cAfE", scope, false, 0, 5, 10, null).hits()));
     assertEquals(expected, orderedIris(index.searchLabelPages("cAfE", scope, 0, 5, 10, null, null).branches().hits()));
     assertEquals("accent", index.search("café", scope, 1).get(0).term().iri());
+  }
+
+  @Test
+  public void asciiSpaceCheckKeepsWholeWordsAfterEmbeddedNullsAheadOfShortPrefixes() throws Exception {
+    index.replaceOntology("WORDS", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("WORDS", "prefix", "CELLs", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("WORDS", "after", "cellular\0 CELL ", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("WORDS", "upper", "Some CELL type", false, null, true, 1)), Map.of());
+    var scope = List.of("WORDS");
+    var expected = List.of("after", "upper", "prefix");
+    assertEquals(expected, orderedIris(index.search("ceLL", scope, 3)));
+    var pages = index.searchLabelPages("ceLL", scope, 0, 3, 10, null, null);
+    assertEquals(expected, orderedIris(pages.classes().hits()));
+    assertEquals(expected, orderedIris(pages.branches().hits()));
   }
 
   @Test
