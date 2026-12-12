@@ -882,6 +882,89 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void companionServesIndependentReadersWithoutChangingTheSnapshot(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("release #1.sqlite");
+    SnapshotStore.LabelMatches expected;
+    try (var writer = SnapshotStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.addConcept("http://ex/1234", "Blood cell");
+      writer.addConcept("http://ex/1235", "Leaf");
+      writer.addLabels(List.of(new SnapshotStore.LabelRow("http://ex/1235", "skos:altLabel", "en", "Cell")));
+      writer.addEdge("http://ex/1235", "http://ex/1234", "rdfs:subClassOf");
+      writer.materialize();
+      expected = writer.searchClassAndBranchLabels("cell", 20, 20);
+    }
+    byte[] original = Files.readAllBytes(file);
+    Path index = SnapshotLabelIndex.build(file);
+    assertTrue(Files.isRegularFile(index));
+    assertArrayEquals(original, Files.readAllBytes(file));
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      // First request may still be scanning while the file hashes are checked.
+      assertEquals(expected, reader.searchClassAndBranchLabels("cell", 20, 20));
+      assertTrue(reader.hasLabelIndex());
+      assertEquals(expected, reader.searchClassAndBranchLabels("cell", 20, 20));
+      assertEquals(List.of("http://ex/1234"), iris(reader.searchByLabel("1234", false, 10)));
+      var workers = java.util.concurrent.Executors.newFixedThreadPool(4);
+      try {
+        var results = new ArrayList<java.util.concurrent.Future<SnapshotStore.LabelMatches>>();
+        for (int i = 0; i < 24; i++) {
+          results.add(workers.submit(() -> {
+            assertTrue(reader.hasLabelIndex());
+            return reader.searchClassAndBranchLabels("cell", 20, 20);
+          }));
+        }
+        for (var result : results) assertEquals(expected, result.get());
+      } finally {
+        workers.shutdownNow();
+      }
+      SnapshotLabelIndex.build(file);
+      assertFalse(reader.hasLabelIndex(), "a replacement is adopted only on reopen");
+      assertEquals(expected, reader.searchClassAndBranchLabels("cell", 20, 20));
+    }
+    assertArrayEquals(original, Files.readAllBytes(file));
+  }
+
+  @Test
+  public void invalidOrMissingCompanionsFallBackToTheOriginalPredicates(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("old.sqlite");
+    try (var writer = SnapshotStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.addConcept("dog", "Animal");
+    }
+    Path index = SnapshotLabelIndex.build(file);
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertTrue(reader.hasLabelIndex());
+      try (var writer = SnapshotStore.openFile(file.toString())) {
+        writer.addLabels(List.of(new SnapshotStore.LabelRow("dog", "skos:altLabel", "es", "perro")));
+      }
+      assertFalse(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+    }
+    // A new store cannot trust a stale index under the same release name either.
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertFalse(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+    }
+    SnapshotLabelIndex.build(file);
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertTrue(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+    }
+    Files.writeString(index, "broken");
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertFalse(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+    }
+    Files.delete(index);
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertFalse(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+      assertFalse(Files.exists(index));
+    }
+    assertThrows(java.io.IOException.class, () -> SnapshotLabelIndex.build(dir.resolve("absent.sqlite")));
+  }
+
+  @Test
   public void labelAndConceptChangesInvalidatePostingsUntilRebuilt() throws Exception {
     store.buildLabelIndex();
     assertTrue(store.hasLabelIndex());

@@ -99,6 +99,7 @@ public class SnapshotStore implements AutoCloseable {
   public SnapshotProperties properties() { return new SnapshotProperties(this::connection); }
 
   private final Connection connection;
+  private final @Nullable SnapshotLabelIndex companion;
   private @Nullable Boolean labelTablePresent; // cached: a snapshot ingested before label capture has no label table
 
   /**
@@ -120,10 +121,12 @@ public class SnapshotStore implements AutoCloseable {
   private static final int READ_CONNECTION_LIMIT = 16;
 
   private SnapshotStore(Connection connection) {
-    this(connection, null);
+    this(connection, null, null);
   }
 
-  private SnapshotStore(Connection connection, @Nullable ReadConnections reads) {
+  private SnapshotStore(Connection connection, @Nullable ReadConnections reads,
+                        @Nullable SnapshotLabelIndex companion) {
+    this.companion = companion;
     this.connection = connection;
     this.reads = reads;
   }
@@ -158,9 +161,10 @@ public class SnapshotStore implements AutoCloseable {
       throw new SQLException("Snapshot file is empty: " + path);
     }
     String readOnly = path + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
+    SnapshotLabelIndex index = SnapshotLabelIndex.find(file.toPath());
     Connection first = DriverManager.getConnection("jdbc:sqlite:" + readOnly);
     return new SnapshotStore(first,
-        ReadConnections.of(readOnly, first, c -> { }, READ_CONNECTION_LIMIT));
+        ReadConnections.of(readOnly, first, c -> { }, READ_CONNECTION_LIMIT), index);
   }
 
   /** Opens an in-memory snapshot store, useful for tests and transient ingestion. */
@@ -464,17 +468,7 @@ public class SnapshotStore implements AutoCloseable {
       s.executeUpdate("SAVEPOINT build_label_index");
       try {
         s.executeUpdate("DROP TABLE IF EXISTS label_trigram");
-        s.executeUpdate("""
-            CREATE VIRTUAL TABLE label_trigram USING fts5(
-              body, tokenize='trigram', content='', detail=none, columnsize=0)
-            """);
-        s.executeUpdate("""
-            INSERT INTO label_trigram(rowid, body)
-            SELECT c.id, c.iri || char(10) || ifnull(c.pref_label, '') || char(10) ||
-                   coalesce((SELECT group_concat(value, char(10)) FROM label
-                             WHERE concept_id = c.id AND value IS NOT c.pref_label), '')
-            FROM concept c
-            """);
+        createLabelPostings(s);
         // A backfill or repair can change the names without changing the snapshot's identity.
         // Invalidate in the same transaction so readers never rely on stale postings.
         for (String table : List.of("concept", "label")) {
@@ -494,11 +488,30 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  // The offline builder runs this in an empty database with the snapshot attached
+  // read-only. In both cases concept and label come from the same snapshot.
+  static void createLabelPostings(Statement s) throws SQLException {
+    s.executeUpdate("""
+        CREATE VIRTUAL TABLE label_trigram USING fts5(
+          body, tokenize='trigram', content='', detail=none, columnsize=0)
+        """);
+    s.executeUpdate("""
+        INSERT INTO label_trigram(rowid, body)
+        SELECT c.id, c.iri || char(10) || ifnull(c.pref_label, '') || char(10) ||
+               coalesce((SELECT group_concat(value, char(10)) FROM label
+                         WHERE concept_id = c.id AND value IS NOT c.pref_label), '')
+        FROM concept c
+        """);
+  }
+
+  /** An explicit index check waits for verification. A live search never waits for it. */
   boolean hasLabelIndex() throws SQLException {
-    try (Statement s = connection().createStatement();
-         ResultSet rs = s.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='label_trigram'")) {
-      return rs.next() && getMeta("label_trigram_ready").isPresent();
-    }
+    return labelIndexSchema(true) != null;
+  }
+
+  private @Nullable String labelIndexSchema(boolean waitForVerification) throws SQLException {
+    if (hasTable("label_trigram") && getMeta("label_trigram_ready").isPresent()) return "main";
+    return companion != null && companion.available(connection(), waitForVerification) ? "postings" : null;
   }
 
   // The ends of the unique IRI index bound the common prefix of every identifier.
@@ -1567,12 +1580,14 @@ public class SnapshotStore implements AutoCloseable {
     } else {
       sql.append("WHERE ");
     }
-    // A rooted query already has a bounded candidate set. Short terms and old snapshots
-    // have no usable postings and continue to search the original tables.
-    String grams = rootIri == null && searchNames && query.length() >= 3 && hasLabelIndex()
-        ? candidateTrigrams(query, commonIriPrefix()) : "";
+    // Rooted queries are already bounded. Use the original scan for terms without
+    // a usable trigram, or while an optional index is still being verified.
+    String schema = rootIri == null && searchNames && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
+        ? labelIndexSchema(false) : null;
+    String grams = schema == null ? "" : candidateTrigrams(query, commonIriPrefix());
     if (!grams.isEmpty()) {
-      sql.append("c.id IN (SELECT rowid FROM label_trigram WHERE label_trigram MATCH ?) AND ");
+      sql.append("c.id IN (SELECT rowid FROM ").append(schema)
+          .append(".label_trigram WHERE label_trigram MATCH ?) AND ");
       params.add(grams);
     }
     // The match, used identically in the rooted and unrooted forms.
