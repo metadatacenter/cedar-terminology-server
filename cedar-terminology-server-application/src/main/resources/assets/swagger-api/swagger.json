@@ -132,7 +132,7 @@
               }
             }
           },
-          "description" : "Object that encapsulates the information needed to run the search query. The \"valueConstraints\" field specification is based on CEDAR's \"_valueConstraints\" field. See https://more.metadatacenter.org/tools-training/outreach/cedar-template-model for more details.",
+          "description" : "The `valueConstraints` object is based on a controlled-term field's `_valueConstraints`. See [Controlled Terms in the CEDAR JSON Schema Specification](https://metadatacenter.readthedocs.io/en/latest/json-schema-spec/controlled-terms/).",
           "required" : true
         },
         "responses" : {
@@ -224,7 +224,7 @@
               }
             }
           },
-          "description" : "Object that encapsulates the information needed to run the search query. The \"valueConstraints\" field specification is based on CEDAR's \"_valueConstraints\" field. See https://more.metadatacenter.org/tools-training/outreach/cedar-template-model for more details.",
+          "description" : "The `valueConstraints` object is based on a controlled-term field's `_valueConstraints`. See [Controlled Terms in the CEDAR JSON Schema Specification](https://metadatacenter.readthedocs.io/en/latest/json-schema-spec/controlled-terms/).",
           "required" : true
         },
         "responses" : {
