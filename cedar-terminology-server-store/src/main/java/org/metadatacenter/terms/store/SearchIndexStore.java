@@ -590,36 +590,58 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
+  /** A normal slice build can reuse the order maintained during ontology replacement. */
+  public boolean maintainsLabelOrder() throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      return hasColumn(st, "term_fold_live", "label_order");
+    }
+  }
+
   /**
-   * Build a compact covering table offline. Dense ranks use precisely the same SQLite
-   * expression and collation as the page query, so ties and label order are lossless.
-   * A missing label still contributes to totals and occupies a position but yields no hit.
-   * Older writers also invalidate the entire projection when terms change. No partial
-   * set of ranks can be compared with a newly inserted label.
+   * Freeze the order of the initial folded labels, even if the terms disappear later.
+   * Existing labels retain integer keys. A new label stores its predecessor's rank, a
+   * colon and its folded text. The first rank is one, leaving zero for earlier labels.
+   * This preserves exact SQLite order without running out of gaps or renumbering terms.
+   * Null labels retain their separate SQL semantics for totals and pagination.
    */
   public int rebuildLabelOrder() throws SQLException {
     Connection db = connection();
     if (!db.getAutoCommit()) throw new SQLException("Label order rebuild requires its own transaction");
     db.setAutoCommit(false);
     try (Statement st = db.createStatement()) {
+      for (String event : List.of("INSERT", "DELETE", "UPDATE")) {
+        st.executeUpdate("DROP TRIGGER IF EXISTS invalidate_fold_" + event);
+        st.executeUpdate("DROP TRIGGER IF EXISTS maintain_fold_" + event);
+      }
+      // Older readers must fall back to label text if they cannot order new keys.
+      st.executeUpdate("DROP TABLE IF EXISTS term_fold_ready");
+      st.executeUpdate("DROP TABLE IF EXISTS term_fold");
+      st.executeUpdate("DROP TABLE IF EXISTS term_fold_live");
+      st.executeUpdate("DROP TABLE IF EXISTS fold_anchor");
       st.executeUpdate("""
-          CREATE TABLE IF NOT EXISTS term_fold (
+          CREATE TABLE fold_anchor (
+            label TEXT PRIMARY KEY, position INTEGER NOT NULL
+          ) WITHOUT ROWID""");
+      st.executeUpdate("""
+          INSERT INTO fold_anchor
+          SELECT LOWER(pref_label), ROW_NUMBER() OVER (ORDER BY LOWER(pref_label))
+          FROM term WHERE pref_label IS NOT NULL GROUP BY LOWER(pref_label) ORDER BY LOWER(pref_label)
+          """);
+      st.executeUpdate("""
+          CREATE TABLE term_fold_live (
             term_id INTEGER PRIMARY KEY, acronym TEXT NOT NULL, label_order INTEGER,
             has_children INTEGER NOT NULL, obsolete INTEGER NOT NULL, descendant_count INTEGER NOT NULL
           )""");
-      st.executeUpdate("CREATE TABLE IF NOT EXISTS term_fold_ready (ready INTEGER PRIMARY KEY)");
-      for (String event : List.of("INSERT", "DELETE", "UPDATE")) {
-        st.executeUpdate("CREATE TRIGGER IF NOT EXISTS invalidate_fold_" + event + " AFTER " + event
-            + " ON term BEGIN DELETE FROM term_fold_ready; END");
-      }
-      st.executeUpdate("DELETE FROM term_fold");
+      // Generate the same positions in a sequential pass, avoiding a random seek per term.
       int rows = st.executeUpdate("""
-          INSERT INTO term_fold (term_id, acronym, label_order, has_children, obsolete, descendant_count)
-          SELECT term_id, acronym,
-                 CASE WHEN pref_label IS NOT NULL THEN DENSE_RANK() OVER (ORDER BY LOWER(pref_label)) END,
+          INSERT INTO term_fold_live
+          SELECT term_id, acronym, CASE WHEN pref_label IS NOT NULL THEN
+                 DENSE_RANK() OVER (ORDER BY pref_label IS NULL, LOWER(pref_label)) END,
                  has_children, obsolete, descendant_count FROM term ORDER BY term_id
           """);
-      st.executeUpdate("INSERT OR IGNORE INTO term_fold_ready VALUES (1)");
+      // Empty on a fresh build. This lets readers choose integer sorting in constant time.
+      st.executeUpdate("CREATE INDEX fold_additions ON term_fold_live(term_id) WHERE typeof(label_order)='text'");
+      installFoldTriggers(st);
       db.commit();
       return rows;
     } catch (SQLException | RuntimeException | Error e) {
@@ -628,6 +650,25 @@ public class SearchIndexStore implements AutoCloseable {
     } finally {
       db.setAutoCommit(true);
     }
+  }
+
+  private static void installFoldTriggers(Statement st) throws SQLException {
+    // Use built-in SQLite operations so a writer outside this process maintains the same keys.
+    String insert = """
+        INSERT INTO term_fold_live VALUES (NEW.term_id, NEW.acronym,
+          CASE WHEN NEW.pref_label IS NOT NULL THEN COALESCE(
+            (SELECT CASE WHEN label = LOWER(NEW.pref_label) THEN position
+                         ELSE position || ':' || LOWER(NEW.pref_label) END
+             FROM fold_anchor WHERE label <= LOWER(NEW.pref_label) ORDER BY label DESC LIMIT 1),
+            '0:' || LOWER(NEW.pref_label)) END,
+          NEW.has_children, NEW.obsolete, NEW.descendant_count)
+        ON CONFLICT(term_id) DO UPDATE SET acronym=excluded.acronym, label_order=excluded.label_order,
+          has_children=excluded.has_children, obsolete=excluded.obsolete, descendant_count=excluded.descendant_count;
+        """;
+    String delete = "DELETE FROM term_fold_live WHERE term_id=OLD.term_id;";
+    st.executeUpdate("CREATE TRIGGER maintain_fold_INSERT AFTER INSERT ON term BEGIN " + insert + " END");
+    st.executeUpdate("CREATE TRIGGER maintain_fold_DELETE AFTER DELETE ON term BEGIN " + delete + " END");
+    st.executeUpdate("CREATE TRIGGER maintain_fold_UPDATE AFTER UPDATE ON term BEGIN " + delete + insert + " END");
   }
 
   /**
@@ -857,9 +898,15 @@ public class SearchIndexStore implements AutoCloseable {
     return pages.read(key, db, () -> withFoldSource(load));
   }
 
-  private record FoldSource(String table, String key) {
-    static final FoldSource TERMS = new FoldSource("term", "LOWER(t.pref_label)");
-    static final FoldSource COMPACT = new FoldSource("term_fold", "t.label_order");
+  private record FoldSource(String table, String key, boolean mixed) {
+    static final FoldSource TERMS = new FoldSource("term", "LOWER(t.pref_label)", false);
+    static final FoldSource LEGACY = new FoldSource("term_fold", "t.label_order", false);
+
+    // For a shared position SQLite sorts the integer anchor before every text key.
+    // Those text keys have identical decimal prefixes, so only the folded label breaks ties.
+    String order(String label) {
+      return mixed ? "CAST(" + label + " AS INTEGER), " + label : label;
+    }
   }
 
   @FunctionalInterface
@@ -869,12 +916,18 @@ public class SearchIndexStore implements AutoCloseable {
 
   private <T> T withFoldSource(FoldQuery<T> query) throws SQLException {
     try (Statement st = connection().createStatement()) {
+      // Keep the cursor open so the mode and the page see the same SQLite snapshot,
+      // even across a concurrent WAL commit. The partial index covers only new labels.
+      if (hasColumn(st, "term_fold_live", "label_order")) {
+        try (ResultSet rs = st.executeQuery(
+            "SELECT EXISTS(SELECT 1 FROM term_fold_live INDEXED BY fold_additions WHERE typeof(label_order)='text')")) {
+          if (!rs.next()) throw new SQLException("Missing label order mode");
+          return query.read(new FoldSource("term_fold_live", "t.label_order", rs.getBoolean(1)));
+        }
+      }
       if (!hasColumn(st, "term_fold_ready", "ready")) return query.read(FoldSource.TERMS);
-      // Keep the cursor on the marker row for the duration of the query. SQLite holds
-      // the same read snapshot on this connection, even if another writer commits a
-      // replacement in WAL mode between selecting the source and reading its rows.
       try (ResultSet ready = st.executeQuery("SELECT ready FROM term_fold_ready")) {
-        return query.read(ready.next() ? FoldSource.COMPACT : FoldSource.TERMS);
+        return query.read(ready.next() ? FoldSource.LEGACY : FoldSource.TERMS);
       }
     }
   }
@@ -925,9 +978,8 @@ public class SearchIndexStore implements AutoCloseable {
     String scope = acronymFilter(acronyms);
     PageNames names = pageNames();
     String residual = names.filter() + residualFilter(plan);
-    String order = branchesOnly
-        ? "score, breadth DESC, outdated, votes DESC, label"
-        : "score, outdated, shortest, votes DESC, label";
+    String order = (branchesOnly ? "score, breadth DESC, outdated, votes DESC, "
+        : "score, outdated, shortest, votes DESC, ") + source.order("label");
     // Branch searches benefit from rejecting leaves before scoring. Class searches keep all
     // matches, so combine synonyms by term before joining the same metadata for every name.
     String candidates = branchesOnly ? """
@@ -1169,12 +1221,12 @@ public class SearchIndexStore implements AutoCloseable {
         ), classes AS (
           SELECT 0 kind, label, class_rank score, 0 beneath, class_obsolete outdated,
                  shortest len, class_votes votes, ids member_ids
-          FROM folds ORDER BY score, outdated, len, votes DESC, label LIMIT ? OFFSET ?
+          FROM folds ORDER BY score, outdated, len, votes DESC, %s LIMIT ? OFFSET ?
         ), roots AS (
           SELECT 1 kind, label, branch_rank score, breadth beneath, branch_obsolete outdated,
                  0 len, branch_votes votes, ids member_ids
           FROM folds WHERE branches > 0
-          ORDER BY score, beneath DESC, outdated, votes DESC, label LIMIT ? OFFSET ?
+          ORDER BY score, beneath DESC, outdated, votes DESC, %s LIMIT ? OFFSET ?
         ), page AS (
           SELECT *, NULL vocabulary, NULL matches FROM classes
           UNION ALL SELECT *, NULL, NULL FROM roots
@@ -1193,12 +1245,13 @@ public class SearchIndexStore implements AutoCloseable {
         LEFT JOIN term t ON t.term_id = n.term_id
         WHERE page.kind IS NOT 1 OR t.has_children = 1
         ORDER BY page.kind, page.score, page.beneath DESC, page.outdated, page.len,
-                 page.votes DESC, page.label, n.name_id, page.matches DESC, page.vocabulary
+                 page.votes DESC, %s, n.name_id, page.matches DESC, page.vocabulary
         """.formatted(classVotes ? "COUNT(DISTINCT acronym)" : "0",
             shareVocabulary ? "NULL" : "group_concat(ids)",
             branchVotes ? "COUNT(DISTINCT acronym) FILTER (WHERE has_children = 1)" : "0",
-            vocabulary, selected, shareVocabulary ? "LEFT JOIN selected ON selected.label = page.label" : "",
-            members, names.expansion());
+            source.order("label"), source.order("label"), vocabulary, selected,
+            shareVocabulary ? "LEFT JOIN selected ON selected.label = page.label" : "",
+            members, names.expansion(), source.order("page.label"));
   }
 
   /**

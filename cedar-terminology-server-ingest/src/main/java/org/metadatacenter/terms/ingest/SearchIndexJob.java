@@ -275,7 +275,9 @@ public class SearchIndexJob {
 
       System.out.println("building the full-text index…");
       index.rebuildFullText();
-      System.out.printf("Built label order for %,d terms%n", index.rebuildLabelOrder());
+      if (!index.maintainsLabelOrder()) {
+        System.out.printf("Built label order for %,d terms%n", index.rebuildLabelOrder());
+      }
       index.optimize();
 
       System.out.printf("%nindexed %d ontologies, %,d terms, %,d names in %ds%n",

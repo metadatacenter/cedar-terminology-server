@@ -158,7 +158,7 @@ public class SearchIndexStoreTest {
   }
 
   @Test
-  public void independentTermWritesInvalidateRanksOnlyOnCommit() throws Exception {
+  public void independentTermWritesMaintainRanksAndRollBackTogether() throws Exception {
     try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
          var store = new SearchIndexStore(db);
          var st = db.createStatement()) {
@@ -168,7 +168,7 @@ public class SearchIndexStoreTest {
           new SearchIndexStore.IndexedTerm("CHEM", "one", "Cell", false, null, true, 2),
           new SearchIndexStore.IndexedTerm("CHEM", "two", "cell", false, null, false, 0)), Map.of());
       assertEquals(2, store.rebuildLabelOrder());
-      try (var rs = st.executeQuery("SELECT count(DISTINCT label_order) FROM term_fold")) {
+      try (var rs = st.executeQuery("SELECT count(DISTINCT label_order) FROM term_fold_live")) {
         assertTrue(rs.next());
         assertEquals(1, rs.getInt(1));
       }
@@ -177,20 +177,87 @@ public class SearchIndexStoreTest {
       assertEquals(0, store.searchLabelPage("cell", scope, true, 0, 5, 9, null).terms());
       db.rollback();
       db.setAutoCommit(true);
-      try (var rs = st.executeQuery("SELECT ready FROM term_fold_ready")) {
-        assertTrue(rs.next());
-      }
+      assertTrue(store.maintainsLabelOrder());
       assertEquals(1, store.searchLabelPage("cell", scope, true, 0, 5, 9, null).terms());
       st.executeUpdate("UPDATE term SET pref_label='Cell type' WHERE iri='two'");
       assertEquals(2, store.searchLabelPages("cell", scope, 0, 5, 9, null, null).classes().labels());
-      assertEquals(2, store.rebuildLabelOrder());
+      assertTrue(store.maintainsLabelOrder());
       store.replaceOntology("MORE", "v2", "now", List.of(
           new SearchIndexStore.IndexedTerm("MORE", "three", "cell", false, null, true, 4)), Map.of());
       assertEquals(2, store.vocabularyFacet("cell").size());
-      assertEquals(3, store.rebuildLabelOrder());
+      assertTrue(store.maintainsLabelOrder());
       store.replaceOntology("MORE", "v3", "now", List.of(), Map.of());
-      try (var rs = st.executeQuery("SELECT ready FROM term_fold_ready")) {
+      assertTrue(store.maintainsLabelOrder());
+      try (var rs = st.executeQuery("SELECT COUNT(*) FROM term_fold_live")) {
+        assertTrue(rs.next());
+        assertEquals(2, rs.getInt(1));
+      }
+    }
+  }
+
+  @Test
+  public void upgradesLegacyRanksAndKeepsDirectSqlReplacementsInOrder() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+         var store = new SearchIndexStore(db);
+         var st = db.createStatement()) {
+      store.initSchema();
+      store.replaceOntology("EX", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", "old", "Cell", false, null, true, 1)), Map.of());
+      st.executeUpdate("CREATE TABLE term_fold_ready(ready INTEGER PRIMARY KEY)");
+      st.executeUpdate("INSERT INTO term_fold_ready VALUES(1)");
+      st.executeUpdate("CREATE TABLE term_fold AS SELECT term_id, acronym, 1 AS label_order, " +
+          "has_children, obsolete, descendant_count FROM term");
+      st.executeUpdate("CREATE TRIGGER invalidate_fold_UPDATE AFTER UPDATE ON term " +
+          "BEGIN DELETE FROM term_fold_ready; END");
+      var scope = List.of("EX");
+      assertFalse(store.maintainsLabelOrder());
+      var legacy = store.searchLabelPages("cell", scope, 0, 3, 4, null, null, true);
+      st.executeUpdate("UPDATE term SET has_children=0");
+      assertEquals(0, store.searchLabelPages("cell", scope, 0, 3, 4, null, null, true).branches().terms());
+      st.executeUpdate("UPDATE term SET has_children=1");
+      assertEquals(1, store.rebuildLabelOrder());
+      assertTrue(store.maintainsLabelOrder());
+      assertEquals(legacy, store.searchLabelPages("cell", scope, 0, 3, 4, null, null, true));
+      st.executeUpdate("UPDATE term SET term_id=77, pref_label='Cell type'");
+      st.executeUpdate("INSERT OR REPLACE INTO term(term_id, acronym, iri, pref_label) VALUES(77,'EX','new','CELL')");
+      try (var rs = st.executeQuery("SELECT term_id, label_order, has_children FROM term_fold_live")) {
+        assertTrue(rs.next());
+        assertEquals(77, rs.getLong(1));
+        assertEquals(1, rs.getInt(2));
+        assertEquals(0, rs.getInt(3));
         assertFalse(rs.next());
+      }
+    }
+  }
+
+  @Test
+  public void incrementalLabelsBetweenDeletedAnchorsMatchTextPaging() throws Exception {
+    var scope = List.of("TEST");
+    var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
+    var names = new java.util.HashMap<String, List<SearchIndexStore.IndexedName>>();
+    for (String label : java.util.Arrays.asList("c", "cat", "d", "f", "g", "i", "m", "n", "p", "q", "x", "z", null)) {
+      terms.add(new SearchIndexStore.IndexedTerm("TEST", "old:" + terms.size(), label, false, null, false, 0));
+    }
+    index.replaceOntology("TEST", "old", "now", terms, Map.of());
+    assertFalse(index.maintainsLabelOrder());
+    index.rebuildLabelOrder();
+    terms.clear();
+    for (String label : java.util.Arrays.asList("caz", "CA", "c", "cat", null, "", "ca", "ca-b",
+        "0", "010", "2", "Ä", "ä", "Z", "ca\0x", "ca\0y", "cazz", "caa", "pa", "qa", "xa", "q:42", "123:abc")) {
+      String iri = "new:" + terms.size();
+      terms.add(new SearchIndexStore.IndexedTerm("TEST", iri, label, false, null, true, 1));
+      names.put(iri, List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell")));
+    }
+    try (var plain = SearchIndexStore.openInMemory()) {
+      plain.initSchema();
+      plain.replaceOntology("TEST", "new", "now", terms, names);
+      index.replaceOntology("TEST", "new", "now", terms, names);
+      assertTrue(index.maintainsLabelOrder());
+      for (int offset = 0; offset <= terms.size(); offset++) {
+        var expected = plain.searchLabelPages("cell", scope, offset, 3, 5, null, null, true);
+        assertEquals(expected, index.searchLabelPages("cell", scope, offset, 3, 5, null, null, true));
+        assertEquals(expected.classes(), index.searchLabelPage("cell", scope, false, offset, 3, 5, null));
+        assertEquals(expected.branches(), index.searchLabelPage("cell", scope, true, offset, 3, 5, null));
       }
     }
   }

@@ -25,7 +25,7 @@ class SearchIndexJobTest {
   @TempDir Path dir;
 
   @Test
-  void offlineLabelOrderServesAnExistingIndexAndFallsBackAfterReplacement() throws Exception {
+  void offlineLabelOrderServesAnExistingIndexAndStaysCurrentAfterReplacement() throws Exception {
     String path = dir.resolve("order.sqlite").toString();
     try (var writer = SearchIndexStore.openFile(path)) {
       writer.initSchema();
@@ -43,6 +43,7 @@ class SearchIndexJobTest {
       var replaced = reader.searchLabelPages("cell", scope, 0, 5, 10, null, null, true);
       assertEquals(0, replaced.branches().terms());
       assertEquals("b", replaced.classes().hits().get(0).term().iri());
+      assertTrue(writer.maintainsLabelOrder());
       assertEquals(1, writer.rebuildLabelOrder());
       assertEquals(replaced, reader.searchLabelPages("cell", scope, 0, 5, 10, null, null, true));
     }
