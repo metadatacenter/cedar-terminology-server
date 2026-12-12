@@ -827,74 +827,45 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   public record LabelPage(List<IndexHit> hits, int terms, int labels) {}
-  public record LabelPages(LabelPage classes, LabelPage branches) {}
+  /** Vocabulary counts are exact over the entire eligible scope, or absent if a separate facet is needed. */
+  public record LabelPages(LabelPage classes, LabelPage branches, @Nullable List<VocabularyMatch> vocabulary) {
+    public LabelPages(LabelPage classes, LabelPage branches) { this(classes, branches, null); }
+  }
 
-  /**
-   * Compute the two independently ordered pages and their counts from the same matching names.
-   * Each term belongs to one label, so per-label distinct term counts can be summed exactly.
-   */
   public LabelPages searchLabelPages(String query, Collection<String> acronyms, int offset, int limit,
                                      int cap, @Nullable Comparator<IndexHit> classOrder,
                                      @Nullable Comparator<IndexHit> branchOrder) throws SQLException {
+    return searchLabelPages(query, acronyms, offset, limit, cap, classOrder, branchOrder, false);
+  }
+
+  /**
+   * Compute two independently ordered pages and their counts from the same matching names.
+   * Only a corpus search using the same residual plan can also answer vocabulary discovery.
+   * A narrower scope can move a short token out of FTS, so compare plans before sharing.
+   */
+  public LabelPages searchLabelPages(String query, Collection<String> acronyms, int offset, int limit,
+                                     int cap, @Nullable Comparator<IndexHit> classOrder,
+                                     @Nullable Comparator<IndexHit> branchOrder, boolean includeVocabulary)
+      throws SQLException {
     MatchPlan plan = planFor(query, acronyms);
+    boolean share = includeVocabulary && plan.equals(planFor(query, List.of()));
     if (plan.match().isEmpty()) {
       LabelPage empty = new LabelPage(List.of(), 0, 0);
-      return new LabelPages(empty, empty);
+      return new LabelPages(empty, empty, share ? List.of() : null);
     }
     String match = scopedMatch(plan.match(), acronyms);
     MatchRank ranking = matchRank(query);
     String scope = acronyms == null || acronyms.isEmpty() ? ""
         : " AND t.acronym IN (" + String.join(",", java.util.Collections.nCopies(acronyms.size(), "?")) + ")";
-    // OFFSET 0 prevents SQLite from flattening the projection. Score once per matching name
-    // and sort narrow rows. A leaf cannot contribute to any of the branch aggregates.
-    String sql = """
-        WITH candidates AS (
-          SELECT n.name_id id, t.term_id tid, t.acronym, LOWER(t.pref_label) label,
-                 t.has_children, t.obsolete, t.descendant_count, LENGTH(n.value) len, %s score
-          FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN term t ON t.term_id = n.term_id
-          WHERE name_fts MATCH ?%s
-          LIMIT -1 OFFSET 0
-        ), folds AS MATERIALIZED (
-          SELECT label, MIN(score) class_rank, MIN(obsolete) class_obsolete, MIN(len) shortest,
-                 %s class_votes, json_group_array(id) class_ids, COUNT(DISTINCT tid) terms,
-                 MIN(score) FILTER (WHERE has_children = 1) branch_rank,
-                 MIN(obsolete) FILTER (WHERE has_children = 1) branch_obsolete,
-                 MAX(descendant_count) FILTER (WHERE has_children = 1) breadth,
-                 %s branch_votes,
-                 json_group_array(id) FILTER (WHERE has_children = 1) branch_ids,
-                 COUNT(DISTINCT tid) FILTER (WHERE has_children = 1) branches
-          FROM candidates GROUP BY label
-        ), classes AS (
-          SELECT 0 kind, label, class_rank score, 0 beneath, class_obsolete outdated,
-                 shortest len, class_votes votes, class_ids member_ids
-          FROM folds ORDER BY score, outdated, len, votes DESC, label LIMIT ? OFFSET ?
-        ), roots AS (
-          SELECT 1 kind, label, branch_rank score, breadth beneath, branch_obsolete outdated,
-                 0 len, branch_votes votes, branch_ids member_ids
-          FROM folds WHERE branches > 0
-          ORDER BY score, beneath DESC, outdated, votes DESC, label LIMIT ? OFFSET ?
-        ), page AS (
-          SELECT * FROM classes UNION ALL SELECT * FROM roots
-        ), totals AS (
-          SELECT SUM(terms) class_terms, COUNT(*) class_labels,
-                 SUM(branches) branch_terms, COUNT(*) FILTER (WHERE branches > 0) branch_labels FROM folds
-        )
-        SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
-               t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition, page.label, page.kind, totals.*
-        FROM totals LEFT JOIN page ON page.label IS NOT NULL
-        LEFT JOIN json_each(page.member_ids) m ON true
-        LEFT JOIN name n ON n.name_id = m.value
-        LEFT JOIN term t ON t.term_id = n.term_id
-        ORDER BY page.kind, page.score, page.beneath DESC, page.outdated, page.len,
-                 page.votes DESC, page.label, n.name_id
-        """.formatted(ranking.sql(), scope + residualFilter(plan),
-            classOrder == null ? "0" : "COUNT(DISTINCT acronym)",
-            branchOrder == null ? "0" : "COUNT(DISTINCT acronym) FILTER (WHERE has_children = 1)");
+    String sql = labelPagesSql(ranking.sql(), scope, residualFilter(plan), share, classOrder != null, branchOrder != null);
     LabelRows classes = new LabelRows();
     LabelRows branches = new LabelRows();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
+      // With per-term grouping, the name filter precedes the term join and its scope parameters.
+      int p = bindLabelMatch(ps, ranking, match, share ? List.of() : acronyms, plan);
+      if (share && acronyms != null) {
+        for (String acronym : acronyms) ps.setString(p++, acronym);
+      }
       for (int i = 0; i < 2; i++) {
         ps.setInt(p++, Math.max(limit, 1));
         ps.setInt(p++, Math.max(offset, 0));
@@ -906,13 +877,101 @@ public class SearchIndexStore implements AutoCloseable {
         int classLabels = (int) Math.min(cap, rs.getLong("class_labels"));
         int branchTerms = (int) Math.min(cap, rs.getLong("branch_terms"));
         int branchLabels = (int) Math.min(cap, rs.getLong("branch_labels"));
+        List<VocabularyMatch> vocabulary = new ArrayList<>();
         do {
-          if (rs.getString(15) != null) (rs.getInt(16) == 0 ? classes : branches).add(rs);
+          if (rs.getInt(16) == 2) {
+            vocabulary.add(new VocabularyMatch(rs.getString("vocabulary"), rs.getInt("matches")));
+          } else if (rs.getString(15) != null) {
+            (rs.getInt(16) == 0 ? classes : branches).add(rs);
+          }
         } while (rs.next());
         return new LabelPages(new LabelPage(classes.ordered(classOrder), classTerms, classLabels),
-            new LabelPage(branches.ordered(branchOrder), branchTerms, branchLabels));
+            new LabelPage(branches.ordered(branchOrder), branchTerms, branchLabels),
+            share ? List.copyOf(vocabulary) : null);
       }
     }
+  }
+
+  private static String labelPagesSql(String rank, String scope, String residual, boolean shareVocabulary,
+                                      boolean classVotes, boolean branchVotes) {
+    // OFFSET 0 prevents SQLite from flattening the projection. Compute rank and length before
+    // sorting so the sort carries only integers, even for long preferred labels and synonyms.
+    // When the facet is needed, fold matching names by term before joining the wider metadata.
+    // Each term then contributes exactly once both to its label and to its vocabulary.
+    String candidates = shareVocabulary ? """
+        WITH namesByTerm AS (
+          SELECT term_id, MIN(score) score, MIN(len) len, group_concat(name_id) ids
+          FROM (SELECT n.term_id, n.name_id, LENGTH(n.value) len, %s score
+                FROM name_fts f JOIN name n ON n.name_id = f.rowid
+                WHERE name_fts MATCH ?%s LIMIT -1 OFFSET 0)
+          GROUP BY term_id
+        ), candidates AS MATERIALIZED (
+          SELECT m.score, m.len, m.ids, t.acronym, LOWER(t.pref_label) label,
+                 t.has_children, t.obsolete, t.descendant_count
+          FROM namesByTerm m JOIN term t ON t.term_id = m.term_id WHERE 1%s
+        )
+        """.formatted(rank, residual, scope) : """
+        WITH candidates AS (
+          SELECT n.name_id id, t.term_id tid, t.acronym, LOWER(t.pref_label) label,
+                 t.has_children, t.obsolete, t.descendant_count, LENGTH(n.value) len, %s score
+          FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN term t ON t.term_id = n.term_id
+          WHERE name_fts MATCH ?%s%s
+          LIMIT -1 OFFSET 0
+        )
+        """.formatted(rank, scope, residual);
+    String terms = shareVocabulary ? "COUNT(*)" : "COUNT(DISTINCT tid)";
+    // The extra rows have no member IDs. Keep them in the final ORDER BY so neither page order
+    // nor the vocabulary tie-break depends on the order SQLite happens to emit UNION ALL inputs.
+    String vocabulary = shareVocabulary ? """
+          UNION ALL
+          SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, acronym, COUNT(*)
+          FROM candidates GROUP BY acronym
+        """ : "";
+    return candidates + """
+        , folds AS MATERIALIZED (
+          SELECT label, MIN(score) class_rank, MIN(obsolete) class_obsolete, MIN(len) shortest,
+                 %s class_votes, %s class_ids, %s terms,
+                 MIN(score) FILTER (WHERE has_children = 1) branch_rank,
+                 MIN(obsolete) FILTER (WHERE has_children = 1) branch_obsolete,
+                 MAX(descendant_count) FILTER (WHERE has_children = 1) breadth,
+                 %s branch_votes, %s branch_ids, %s FILTER (WHERE has_children = 1) branches
+          FROM candidates GROUP BY label
+        ), classes AS (
+          SELECT 0 kind, label, class_rank score, 0 beneath, class_obsolete outdated,
+                 shortest len, class_votes votes, class_ids member_ids
+          FROM folds ORDER BY score, outdated, len, votes DESC, label LIMIT ? OFFSET ?
+        ), roots AS (
+          SELECT 1 kind, label, branch_rank score, breadth beneath, branch_obsolete outdated,
+                 0 len, branch_votes votes, branch_ids member_ids
+          FROM folds WHERE branches > 0
+          ORDER BY score, beneath DESC, outdated, votes DESC, label LIMIT ? OFFSET ?
+        ), page AS (
+          SELECT *, NULL vocabulary, NULL matches FROM classes
+          UNION ALL SELECT *, NULL, NULL FROM roots
+          %s
+        ), totals AS (
+          SELECT SUM(terms) class_terms, COUNT(*) class_labels,
+                 SUM(branches) branch_terms, COUNT(*) FILTER (WHERE branches > 0) branch_labels FROM folds
+        )
+        SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
+               t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
+               t.definition, page.label, page.kind, totals.*, page.vocabulary, page.matches
+        FROM totals LEFT JOIN page ON page.label IS NOT NULL OR page.kind = 2
+        LEFT JOIN json_each(page.member_ids) m ON true
+        LEFT JOIN name n ON n.name_id = m.value
+        LEFT JOIN term t ON t.term_id = n.term_id
+        ORDER BY page.kind, page.score, page.beneath DESC, page.outdated, page.len,
+                 page.votes DESC, page.label, n.name_id, page.matches DESC, page.vocabulary
+        """.formatted(classVotes ? "COUNT(DISTINCT acronym)" : "0", memberIds(shareVocabulary, false), terms,
+            branchVotes ? "COUNT(DISTINCT acronym) FILTER (WHERE has_children = 1)" : "0",
+            memberIds(shareVocabulary, true), terms, vocabulary);
+  }
+
+  private static String memberIds(boolean groupedByTerm, boolean branchesOnly) {
+    String filter = branchesOnly ? " FILTER (WHERE has_children = 1)" : "";
+    // The per-term lists contain integer primary keys only. Flatten them into one JSON array
+    // per label so both plans can expand just the selected pages and restore name ID order.
+    return groupedByTerm ? "'[' || group_concat(ids)" + filter + " || ']'" : "json_group_array(id)" + filter;
   }
 
   /**

@@ -14,6 +14,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -79,6 +80,13 @@ public class SearchIndexStoreTest {
       assertEquals(4, visited.size(), "one residual pass for both pages and all four counts");
       assertEquals(new SearchIndexStore.LabelPage(hits, 1, 1), pages.classes());
       assertEquals(pages.classes(), pages.branches());
+
+      visited.clear();
+      var shared = store.searchLabelPages("D-mannitol", List.of("CHEM"), 0, 1, 10, null, null, true);
+      assertEquals(4, visited.size(), "the vocabulary must reuse the residual pass");
+      assertEquals(pages.classes(), shared.classes());
+      assertEquals(pages.branches(), shared.branches());
+      assertEquals(List.of(new SearchIndexStore.VocabularyMatch("CHEM", 1)), shared.vocabulary());
     }
   }
 
@@ -97,12 +105,37 @@ public class SearchIndexStoreTest {
     for (String q : List.of("cell", "t cell", "nonexistent", "???")) {
       for (int offset : List.of(0, 1, 3, 99)) {
         var pages = index.searchLabelPages(q, scope, offset, 2, 4, null, null);
+        var shared = index.searchLabelPages(q, scope, offset, 2, 4, null, null, true);
+        assertEquals(index.vocabularyFacet(q), shared.vocabulary());
+        assertEquals(pages.classes(), shared.classes());
+        assertEquals(pages.branches(), shared.branches());
         for (boolean branch : List.of(false, true)) {
           var actual = branch ? pages.branches() : pages.classes();
           assertEquals(index.searchByLabelRange(q, scope, branch, offset, 2), actual.hits());
           assertEquals(index.matchCount(q, scope, false, branch, 4), actual.terms());
           assertEquals(index.matchCount(q, scope, true, branch, 4), actual.labels());
         }
+      }
+    }
+  }
+
+  @Test
+  public void vocabularyCountsAllEligibleTermsOnceEvenBeyondCappedPages() throws Exception {
+    index.replaceOntology("ALPHA", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("ALPHA", "a", "Melanoma", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("ALPHA", "b", "Melanoma type", false, null, true, 8)),
+        Map.of("a", List.of(new SearchIndexStore.IndexedName("synonym", "en", "skin melanoma"))));
+    var expected = List.of(new SearchIndexStore.VocabularyMatch("ALPHA", 2),
+        new SearchIndexStore.VocabularyMatch("EX", 1), new SearchIndexStore.VocabularyMatch("OTHER", 1));
+    for (var scope : List.of(List.<String>of(), List.of("EX", "ALPHA"))) {
+      var eligible = expected.stream().filter(v -> scope.isEmpty() || scope.contains(v.acronym())).toList();
+      for (int offset : List.of(0, 1, 10)) {
+        var shared = index.searchLabelPages("melanoma", scope, offset, 1, 1, null, null, true);
+        var separate = index.searchLabelPages("melanoma", scope, offset, 1, 1, null, null);
+        assertEquals(eligible, shared.vocabulary());
+        assertEquals(1, shared.classes().terms());
+        assertEquals(separate.classes(), shared.classes());
+        assertEquals(separate.branches(), shared.branches());
       }
     }
   }
@@ -365,6 +398,9 @@ public class SearchIndexStoreTest {
 
     // The limit counts the names in the scope asked for, so a scope with nothing in it holds back.
     assertEquals(List.of("d"), index.planFor("vitamin d", List.of("EX")).residual());
+    var scoped = index.searchLabelPages("vitamin d", List.of("EX"), 0, 1, 10, null, null, true);
+    assertNull(scoped.vocabulary(),
+        "a different corpus match plan requires the standalone vocabulary facet");
   }
 
   private static List<String> iris(List<SearchIndexStore.IndexHit> hits) {

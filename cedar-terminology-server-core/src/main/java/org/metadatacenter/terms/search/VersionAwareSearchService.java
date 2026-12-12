@@ -283,7 +283,8 @@ public class VersionAwareSearchService {
     SearchIndexStore.LabelPages pages = useIndex && !scope.isEmpty() && types.contains(SearchRequest.TYPE_CLASS)
         && types.contains(SearchRequest.TYPE_BRANCH)
         ? index().searchLabelPages(query, scope, offset, limit, FACET_CAP,
-            foldOrder(query, false, ranking), foldOrder(query, true, ranking)) : null;
+            foldOrder(query, false, ranking), foldOrder(query, true, ranking),
+            corpusWide && types.contains(SearchRequest.TYPE_ONTOLOGY)) : null;
     // Cache only the default namespace of indexed hits for this request. Versioned
     // source blocks still use their own snapshot, identity and presentation.
     Map<String, String> systems = new LinkedHashMap<>();
@@ -300,7 +301,8 @@ public class VersionAwareSearchService {
       BranchMatches branches = SearchRequest.TYPE_BRANCH.equals(type) && !useIndex
           ? branchHits(query, searchable, request.lang()) : null;
       List<? extends Hit> all = switch (type) {
-        case SearchRequest.TYPE_ONTOLOGY -> ontologyHits(query, resolved, request.ordersOntologiesByMatches(), scope, systems);
+        case SearchRequest.TYPE_ONTOLOGY -> ontologyHits(query, resolved, request.ordersOntologiesByMatches(), scope, systems,
+            pages == null ? null : pages.vocabulary());
         case SearchRequest.TYPE_CLASS -> useIndex
             ? corpusHits(query, false, offset, limit, scope, ranking, page, systems) : classHits(query, searchable, request.lang());
         case SearchRequest.TYPE_BRANCH -> branches != null
@@ -342,18 +344,15 @@ public class VersionAwareSearchService {
   }
 
   private SearchResponse describeResponse(SearchResponse response) throws SQLException {
-    var descriptions = new ResourceDescriptionService(provider);
+    var descriptions = ResourceDescriptionService.forSearchResponse(provider);
     Map<String, SourceBlock> sources = new LinkedHashMap<>();
     for (var source : response.sources()) {
       if (SourceBlock.SERVED_LOCAL.equals(source.served())) {
         var ref = reference(source, "ontology", source.sourceIri());
         source = source.withLinks(descriptions.linksFor(ref));
-        var store = provider.forOntology(source.sourceAcronym(), source.version() == null ? null : source.version().id());
-        if (store.isPresent()) {
-          var profile = ResourceDescriptionService.presentation(store.get());
-          if (profile.isPresent() && Objects.equals(source.authority(), profile.get().sourceSystem()))
-            source = source.withAuthorityLabel(profile.get().authorityLabel());
-        }
+        var profile = descriptions.presentationFor(ref);
+        if (profile.isPresent() && Objects.equals(source.authority(), profile.get().sourceSystem()))
+          source = source.withAuthorityLabel(profile.get().authorityLabel());
       }
       sources.put(source.sourceAcronym(), source);
     }
@@ -507,7 +506,8 @@ public class VersionAwareSearchService {
    * returned.
    */
   private List<OntologyHit> ontologyHits(String query, List<Resolved> resolved, boolean byMatches,
-                                          List<String> indexScope, Map<String, String> systems)
+                                          List<String> indexScope, Map<String, String> systems,
+                                          @Nullable List<SearchIndexStore.VocabularyMatch> shared)
       throws SQLException {
     if (query.isEmpty()) {
       return List.of();
@@ -552,7 +552,7 @@ public class VersionAwareSearchService {
     java.util.Set<String> eligible = java.util.Set.copyOf(indexScope);
     Map<String, Integer> matches = index == null || !resolved.isEmpty() || eligible.isEmpty()
         ? Map.of()
-        : index.vocabularyFacet(query).stream()
+        : (shared == null ? index.vocabularyFacet(query) : shared).stream()
             .filter(match -> eligible.contains(match.acronym()))
             .collect(java.util.stream.Collectors.toMap(
                 SearchIndexStore.VocabularyMatch::acronym, SearchIndexStore.VocabularyMatch::matchCount,

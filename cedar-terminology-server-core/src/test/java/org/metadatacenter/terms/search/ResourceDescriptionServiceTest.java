@@ -60,6 +60,61 @@ class ResourceDescriptionServiceTest {
     }
   }
 
+  @Test void searchMetadataIsLocalToTheResponseAndNeverSubstitutesForResourceChecks() throws Exception {
+    try (var catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      catalog.initSchema();
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("FUTURE", "Future", null, "custom"));
+      for (String version : List.of("v1", "v2")) {
+        Path file = dir.resolve(version + ".sqlite");
+        try (var store = SnapshotStore.openFile(file.toString())) {
+          store.initSchema();
+          store.addConcept("urn:" + version, "Term");
+          store.setMeta(SourcePresentation.META_KEY, JSON.writeValueAsString(
+              new SourcePresentation("future-registry", version, Map.of(), Map.of())));
+        }
+        catalog.addSnapshot(new CatalogStore.SnapshotInfo(version, "FUTURE", null, null, "2026-01-01",
+            "custom", "membership", 1, 0, file.toString(), version, "public"));
+      }
+      catalog.setTag("FUTURE", CatalogStore.TAG_LATEST, "v1");
+      try (var provider = new CatalogSnapshotProvider(catalog, Set.of("FUTURE")) {
+        int reads;
+        boolean available = true;
+        @Override public Optional<CatalogStore.SnapshotIdentity> sourceIdentity(String acronym, String version)
+            throws java.sql.SQLException {
+          reads++;
+          return super.sourceIdentity(acronym, version);
+        }
+        @Override public Optional<SnapshotStore> forOntology(String acronym, String version) {
+          return available ? super.forOntology(acronym, version) : Optional.empty();
+        }
+      }) {
+        var search = ResourceDescriptionService.forSearchResponse(provider);
+        var first = ref("class", "urn:v1", "v1");
+        search.describe(first);
+        assertEquals("v1", search.presentationFor(first).orElseThrow().authorityLabel());
+        search.describe(ref("branch", "urn:v1", "v1"));
+        assertThrows(ResourceDescriptionService.NotFoundException.class,
+            () -> search.describe(ref("class", "urn:missing", "v1")));
+        assertThrows(ResourceDescriptionService.NotFoundException.class,
+            () -> search.describe(new ResourceDescription.Reference("class", "wrong", "FUTURE", null,
+                "urn:v1", null, first.version())));
+        assertThrows(ResourceDescriptionService.NotFoundException.class,
+            () -> search.describe(new ResourceDescription.Reference("class", "future-registry", "FUTURE",
+                "urn:wrong-source", "urn:v1", null, first.version())));
+        assertEquals(1, provider.reads);
+        ResourceDescriptionService.forSearchResponse(provider).describe(first);
+        assertEquals(2, provider.reads);
+        search.describe(ref("class", "urn:v2", "v2"));
+        assertEquals(3, provider.reads);
+        search.describe(ref("class", "urn:v1", "latest"));
+        catalog.setTag("FUTURE", CatalogStore.TAG_LATEST, "v2");
+        assertEquals("v2", search.describe(ref("class", "urn:v2", "latest")).constraint().version().id());
+        provider.available = false;
+        assertThrows(ResourceDescriptionService.NotFoundException.class, () -> search.describe(first));
+      }
+    }
+  }
+
   @Test void validatesLinksAndDoesNotInventPagesForUnknownProviders() throws Exception {
     for (String href : List.of("javascript:alert(1)", "/relative", "https://user:secret@example.org/",
         "https://example.org/{unknown}", "https://example.org/{resourceIri}", "{resourceIriRaw}",
