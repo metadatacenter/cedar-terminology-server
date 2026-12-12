@@ -766,7 +766,7 @@ public class SearchIndexStore implements AutoCloseable {
         LEFT JOIN term t ON t.term_id = n.term_id
         ORDER BY %s, n.name_id
         """.formatted(branchesOnly ? "MAX(descendant_count) breadth" : "MIN(len) shortest",
-            intraFoldOrder == null ? "0" : "COUNT(DISTINCT acronym)",
+            countVotes(acronyms, intraFoldOrder) ? "COUNT(DISTINCT acronym)" : "0",
             branchesOnly ? "json_group_array(id)" : "'[' || group_concat(ids) || ']'",
             branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, order);
     LabelRows rows = new LabelRows();
@@ -784,6 +784,12 @@ public class SearchIndexStore implements AutoCloseable {
         return new LabelPage(rows.ordered(intraFoldOrder), terms, labels);
       }
     }
+  }
+
+  // A group has exactly one vote when scoped to one ontology, including a branch
+  // group after leaves are removed. A constant gives the same ties without DISTINCT.
+  private static boolean countVotes(Collection<String> acronyms, @Nullable Comparator<IndexHit> order) {
+    return order != null && (acronyms == null || acronyms.size() != 1);
   }
 
   private static String acronymFilter(Collection<String> acronyms) {
@@ -864,7 +870,8 @@ public class SearchIndexStore implements AutoCloseable {
     String match = scopedMatch(plan.match(), acronyms);
     MatchRank ranking = matchRank(query);
     String scope = acronymFilter(acronyms);
-    String sql = labelPagesSql(ranking.sql(), scope, residualFilter(plan), share, classOrder != null, branchOrder != null);
+    String sql = labelPagesSql(ranking.sql(), scope, residualFilter(plan), share,
+        countVotes(acronyms, classOrder), countVotes(acronyms, branchOrder));
     LabelRows classes = new LabelRows();
     LabelRows branches = new LabelRows();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
@@ -920,9 +927,16 @@ public class SearchIndexStore implements AutoCloseable {
   private static String labelPagesSql(String rank, String scope, String residual, boolean shareVocabulary,
                                       boolean classVotes, boolean branchVotes) {
     String candidates = groupedCandidates(rank, scope, residual, shareVocabulary);
-    // Store one list of matching name IDs per label. Keep eligibility in every branch
-    // aggregate, then discard leaves when expanding the selected branch labels. Only those
-    // selected lists need the JSON delimiters. The IDs are integer primary keys.
+    // Vocabulary counts already materialize candidates. In that case keep name ID
+    // lists out of the label sort and collect them only for labels on either page.
+    // Without the facet we can stream candidates directly into the groups instead.
+    String selected = shareVocabulary ? """
+        , selected AS MATERIALIZED (
+          SELECT label, ids FROM candidates
+          WHERE label IN (SELECT label FROM page WHERE label IS NOT NULL)
+        )
+        """ : "";
+    String members = shareVocabulary ? "selected.ids" : "page.member_ids";
     // The extra rows have no member IDs. Keep them in the final ORDER BY so neither page order
     // nor the vocabulary tie-break depends on the order SQLite happens to emit UNION ALL inputs.
     String vocabulary = shareVocabulary ? """
@@ -933,7 +947,7 @@ public class SearchIndexStore implements AutoCloseable {
     return candidates + """
         , folds AS MATERIALIZED (
           SELECT label, MIN(score) class_rank, MIN(obsolete) class_obsolete, MIN(len) shortest,
-                 %s class_votes, group_concat(ids) ids, COUNT(*) terms,
+                 %s class_votes, %s ids, COUNT(*) terms,
                  MIN(score) FILTER (WHERE has_children = 1) branch_rank,
                  MIN(obsolete) FILTER (WHERE has_children = 1) branch_obsolete,
                  MAX(descendant_count) FILTER (WHERE has_children = 1) breadth,
@@ -952,7 +966,7 @@ public class SearchIndexStore implements AutoCloseable {
           SELECT *, NULL vocabulary, NULL matches FROM classes
           UNION ALL SELECT *, NULL, NULL FROM roots
           %s
-        ), totals AS (
+        ) %s, totals AS (
           SELECT SUM(terms) class_terms, COUNT(*) class_labels,
                  SUM(branches) branch_terms, COUNT(*) FILTER (WHERE branches > 0) branch_labels FROM folds
         )
@@ -960,15 +974,17 @@ public class SearchIndexStore implements AutoCloseable {
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
                t.definition, page.label, page.kind, totals.*, page.vocabulary, page.matches
         FROM totals LEFT JOIN page ON page.label IS NOT NULL OR page.kind = 2
-        LEFT JOIN json_each('[' || page.member_ids || ']') m ON true
+        %s
+        LEFT JOIN json_each('[' || %s || ']') m ON true
         LEFT JOIN name n ON n.name_id = m.value
         LEFT JOIN term t ON t.term_id = n.term_id
         WHERE page.kind IS NOT 1 OR t.has_children = 1
         ORDER BY page.kind, page.score, page.beneath DESC, page.outdated, page.len,
                  page.votes DESC, page.label, n.name_id, page.matches DESC, page.vocabulary
         """.formatted(classVotes ? "COUNT(DISTINCT acronym)" : "0",
+            shareVocabulary ? "NULL" : "group_concat(ids)",
             branchVotes ? "COUNT(DISTINCT acronym) FILTER (WHERE has_children = 1)" : "0",
-            vocabulary);
+            vocabulary, selected, shareVocabulary ? "LEFT JOIN selected ON selected.label = page.label" : "", members);
   }
 
   /**

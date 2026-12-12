@@ -145,6 +145,32 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void sharedFacetExpandsBothPagesIndependentlyAcrossLabelAndSourceTies() throws Exception {
+    var aliases = List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell"),
+        new SearchIndexStore.IndexedName("synonym", "fr", "cellule"));
+    for (String source : List.of("X", "Y")) {
+      index.replaceOntology(source, "now", "today", List.of(
+          new SearchIndexStore.IndexedTerm(source, "leaf", "Cell", false, null, false, 0),
+          new SearchIndexStore.IndexedTerm(source, "root", "CELL", false, null, true, 0),
+          new SearchIndexStore.IndexedTerm(source, "broad", "Cell B", false, null, true, 40),
+          new SearchIndexStore.IndexedTerm(source, "only", "Cell A", false, null, false, 0)),
+          Map.of("leaf", aliases, "root", aliases, "broad", aliases));
+    }
+    var byIri = java.util.Comparator.comparing((SearchIndexStore.IndexHit h) -> h.term().iri());
+    for (var scope : List.of(List.of("X"), List.of("X", "Y"))) {
+      for (int offset : List.of(0, 1, 2, 3)) {
+        var pages = index.searchLabelPages("cell", scope, offset, 1, 100, byIri, byIri, true);
+        assertEquals(index.searchLabelPage("cell", scope, false, offset, 1, 100, byIri), pages.classes());
+        assertEquals(index.searchLabelPage("cell", scope, true, offset, 1, 100, byIri), pages.branches());
+        assertEquals(scope.stream().map(a -> new SearchIndexStore.VocabularyMatch(a, 4)).toList(),
+            pages.vocabulary());
+        assertEquals(3, pages.classes().labels());
+        assertEquals(2, pages.branches().labels());
+      }
+    }
+  }
+
+  @Test
   public void classPageKeepsEachMatchingAliasInOrderAndCountsEachTermOnce() throws Exception {
     var names = List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell growth"),
         new SearchIndexStore.IndexedName("hasExactSynonym", "en", "cell"),
