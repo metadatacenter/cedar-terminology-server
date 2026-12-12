@@ -277,11 +277,17 @@ public class VersionAwareSearchService {
       blocks.putIfAbsent(collection.acronym(), collection.block());
     }
 
-    // Only unpinned searches using the same index and scope can share a label pass.
+    boolean bothLabels = types.contains(SearchRequest.TYPE_CLASS) && types.contains(SearchRequest.TYPE_BRANCH);
+    // Keep the two bounded SQL queries for browsing, where every concept matches.
+    Map<Resolved, SnapshotStore.LabelMatches> snapshotLabels = new LinkedHashMap<>();
+    if (!useIndex && bothLabels && !query.isEmpty()) {
+      for (Resolved source : searchable) {
+        snapshotLabels.put(source, source.servedStore().searchClassAndBranchLabels(query, COUNT_CAP, COUNT_CAP + 1));
+      }
+    }
     RankingSnapshot ranking = useIndex && (types.contains(SearchRequest.TYPE_CLASS)
         || types.contains(SearchRequest.TYPE_BRANCH)) && !scope.isEmpty() ? rankingSnapshot() : RankingSnapshot.EMPTY;
-    SearchIndexStore.LabelPages pages = useIndex && !scope.isEmpty() && types.contains(SearchRequest.TYPE_CLASS)
-        && types.contains(SearchRequest.TYPE_BRANCH)
+    SearchIndexStore.LabelPages pages = useIndex && !scope.isEmpty() && bothLabels
         ? index().searchLabelPages(query, scope, offset, limit, FACET_CAP,
             foldOrder(query, false, ranking), foldOrder(query, true, ranking),
             corpusWide && types.contains(SearchRequest.TYPE_ONTOLOGY)) : null;
@@ -294,8 +300,8 @@ public class VersionAwareSearchService {
         continue;
       }
       if (!useIndex && (SearchRequest.TYPE_CLASS.equals(type) || SearchRequest.TYPE_BRANCH.equals(type))) {
-        results.put(type, snapshotPage(query, searchable, request.lang(), SearchRequest.TYPE_BRANCH.equals(type),
-            offset, limit));
+        results.put(type, snapshotPage(query, searchable, snapshotLabels, request.lang(),
+            SearchRequest.TYPE_BRANCH.equals(type), offset, limit));
         continue;
       }
       boolean branch = SearchRequest.TYPE_BRANCH.equals(type);
@@ -608,15 +614,21 @@ public class VersionAwareSearchService {
    * obsolete flag alone. Resolve the more expensive tie-breaks across the full tied group,
    * including any members outside the page, then load display details only for the winners.
    */
-  private TypeResults snapshotPage(String query, List<Resolved> sources, @Nullable String lang, boolean branches,
-                                   int offset, int limit) throws SQLException {
+  private TypeResults snapshotPage(String query, List<Resolved> sources,
+                                   Map<Resolved, SnapshotStore.LabelMatches> snapshotLabels,
+                                   @Nullable String lang, boolean branches, int offset, int limit) throws SQLException {
     List<SnapshotMatch> matches = new ArrayList<>();
     boolean truncated = false;
     for (Resolved source : sources) {
       SnapshotStore store = source.servedStore();
-      List<SnapshotStore.Concept> found = branches
-          ? store.searchBranchesByLabel(query, false, COUNT_CAP + 1)
-          : store.searchByLabel(query, false, COUNT_CAP);
+      var shared = snapshotLabels.get(source);
+      List<SnapshotStore.Concept> found;
+      if (shared != null) {
+        found = branches ? shared.branches() : shared.classes();
+      } else {
+        found = branches ? store.searchBranchesByLabel(query, false, COUNT_CAP + 1)
+            : store.searchByLabel(query, false, COUNT_CAP);
+      }
       truncated |= found.size() > COUNT_CAP;
       for (var concept : found.subList(0, Math.min(COUNT_CAP, found.size()))) {
         matches.add(new SnapshotMatch(source, concept, displayLabel(store, concept, lang)));

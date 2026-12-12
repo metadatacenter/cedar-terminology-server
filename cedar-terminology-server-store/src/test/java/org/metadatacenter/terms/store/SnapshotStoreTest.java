@@ -811,6 +811,21 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void combinedLabelSearchMatchesIndependentWindowsForIdentifiersNamesAndTies() throws Exception {
+    store.addConcept("http://ex/EX_123", "Cat");
+    store.addEdge("cat", "http://ex/EX_123", "rdfs:subClassOf");
+    store.addLabels(List.of(new SnapshotStore.LabelRow("mammal", "oboInOwl:hasExactSynonym", "fr", "chat-noir")));
+    store.materialize();
+    for (String query : List.of("a", "Cat", "EX:123", "chat-noir", "no match", "dog")) {
+      for (int classLimit : List.of(1, 5)) {
+        var both = store.searchClassAndBranchLabels(query, classLimit, 2);
+        assertEquals(store.searchByLabel(query, false, classLimit), both.classes(), query);
+        assertEquals(store.searchBranchesByLabel(query, false, 2), both.branches(), query);
+      }
+    }
+  }
+
+  @Test
   public void searchByLabel_containsMatchIsCaseInsensitiveAndRanked() throws Exception {
     // Labels containing "a": Animal starts with it, so it leads. Cat and Mammal contain it inside a word,
     // and among them the shorter label comes first.

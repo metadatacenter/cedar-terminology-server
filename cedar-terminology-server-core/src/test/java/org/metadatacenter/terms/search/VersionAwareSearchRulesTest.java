@@ -193,6 +193,32 @@ public class VersionAwareSearchRulesTest {
     assertFalse(partial.countCapped(), "a source answering with fewer hits than the cap has been counted");
   }
 
+  @Test
+  public void pinnedBranchesBeyondTheClassWindowKeepTheirOwnLookaheadAndPage() throws Exception {
+    int cap = VersionAwareSearchService.COUNT_CAP;
+    ontology("EX", "Example", "hash-pin", store -> {
+      for (int i = 0; i < cap; i++) {
+        store.addConcept("http://ex/leaf/" + i, "Item " + i);
+        parent(store, "http://ex/parent/" + i, "Item parent " + i, false);
+      }
+      parent(store, "http://ex/extra", "Item extended", false);
+    });
+    var service = service();
+    var sources = List.of(source("EX", "hash-pin"));
+    var types = List.of(SearchRequest.TYPE_CLASS, SearchRequest.TYPE_BRANCH);
+    for (String query : List.of("item", "item parent")) {
+      var paired = service.search(SearchRequest.paged(query, types, sources, "en", 5, cap - 2));
+      for (String type : types) {
+        var single = service.search(SearchRequest.paged(query, List.of(type), sources, "en", 5, cap - 2));
+        assertEquals(single.results().get(type), paired.results().get(type), query + " " + type);
+      }
+      var branches = requireNonNull(paired.results().get(SearchRequest.TYPE_BRANCH));
+      assertEquals(cap, branches.totalCount());
+      assertEquals(2, branches.collection().size());
+      assertEquals(query.equals("item"), branches.countCapped());
+    }
+  }
+
   /* Versions */
 
   @Test

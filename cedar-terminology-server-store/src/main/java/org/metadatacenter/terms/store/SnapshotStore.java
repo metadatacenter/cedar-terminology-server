@@ -1385,7 +1385,15 @@ public class SnapshotStore implements AutoCloseable {
 
   /** Matching branches only; apply child eligibility before the bounded result window. */
   public List<Concept> searchBranchesByLabel(String query, boolean prefixOnly, int limit) throws SQLException {
-    return labelSearch(null, query, prefixOnly, limit, 0, true);
+    return labelSearch(null, query, prefixOnly, 0, limit == 0 ? -1 : limit, 0).branches();
+  }
+
+  public record LabelMatches(List<Concept> classes, List<Concept> branches) {}
+
+  /** Take independent windows from the same ranked snapshot, including branches after the class cutoff. */
+  public LabelMatches searchClassAndBranchLabels(String query, int classLimit, int branchLimit) throws SQLException {
+    if (classLimit <= 0 || branchLimit <= 0) throw new IllegalArgumentException("Both limits must be positive");
+    return labelSearch(null, query, false, classLimit, branchLimit, 0);
   }
 
   /** As {@link #searchByLabel}, but restricted to the strict descendants of {@code rootIri}; the
@@ -1411,11 +1419,13 @@ public class SnapshotStore implements AutoCloseable {
 
   private List<Concept> labelSearch(@Nullable String rootIri, String query, boolean prefixOnly, int limit, int maxDepth)
       throws SQLException {
-    return labelSearch(rootIri, query, prefixOnly, limit, maxDepth, false);
+    return labelSearch(rootIri, query, prefixOnly, limit == 0 ? -1 : limit, 0, maxDepth).classes();
   }
 
-  private List<Concept> labelSearch(@Nullable String rootIri, String query, boolean prefixOnly, int limit, int maxDepth,
-                                   boolean branchesOnly) throws SQLException {
+  // Internally a zero window omits that type. A negative limit retains the uncapped single-type API.
+  private LabelMatches labelSearch(@Nullable String rootIri, String query, boolean prefixOnly,
+                                   int classLimit, int branchLimit, int maxDepth) throws SQLException {
+    boolean branchesOnly = classLimit == 0;
     String escaped = escapeLike(query == null ? "" : query);
     // A search finds a name holding every word of the query, as BioPortal does: "breast carcinoma" finds
     // "Breast Ductal Carcinoma". Type-ahead keeps the query whole, since its last word is still being typed.
@@ -1508,19 +1518,28 @@ public class SnapshotStore implements AutoCloseable {
     } else {
       sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
     }
-    if (limit > 0) {
-      sql.append(" LIMIT ").append(limit);
-    }
+    // Only single-type scans can push their limit into SQL. In a combined scan an arbitrary
+    // number of leaves may precede the last eligible branch. Stop the cursor once both windows fill.
+    if (branchesOnly && branchLimit > 0) sql.append(" LIMIT ").append(branchLimit);
+    if (branchLimit == 0 && classLimit > 0) sql.append(" LIMIT ").append(classLimit);
     try (PreparedStatement ps = connection().prepareStatement(sql.toString())) {
       for (int i = 0; i < params.size(); i++) {
         ps.setObject(i + 1, params.get(i));
       }
       try (ResultSet rs = ps.executeQuery()) {
-        List<Concept> out = new ArrayList<>();
+        List<Concept> classes = new ArrayList<>();
+        List<Concept> branches = new ArrayList<>();
         while (rs.next()) {
-          out.add(new Concept(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, rs.getInt(4) != 0));
+          boolean hasChildren = rs.getInt(4) != 0;
+          boolean takeClass = classes.size() != classLimit;
+          boolean takeBranch = hasChildren && branches.size() != branchLimit;
+          if (!takeClass && !takeBranch) continue;
+          var concept = new Concept(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, hasChildren);
+          if (takeClass) classes.add(concept);
+          if (takeBranch) branches.add(concept);
+          if (classes.size() == classLimit && branches.size() == branchLimit) break;
         }
-        return out;
+        return new LabelMatches(classes, branches);
       }
     }
   }
