@@ -23,6 +23,7 @@ public final class RefreshManager implements AutoCloseable {
   private final Clock clock;
   private final Check probe;
   private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+  private @Nullable ScheduledFuture<?> scheduledSweep;
   private final ExecutorService workers;
   // Only the coordinator accesses this map. Retire completed work before reading its saved state.
   private final Map<String, Future<Void>> inFlight = new HashMap<>();
@@ -81,7 +82,7 @@ public final class RefreshManager implements AutoCloseable {
         throw e;
       }
     }
-    timer.scheduleWithFixedDelay(() -> {
+    scheduledSweep = timer.scheduleWithFixedDelay(() -> {
       try {
         sweep(writer);
       } catch (InterruptedException e) {
@@ -174,6 +175,7 @@ public final class RefreshManager implements AutoCloseable {
   }
 
   @Override public void close() throws Exception {
+    if (scheduledSweep != null) scheduledSweep.cancel(true);
     timer.shutdownNow();
     workers.shutdownNow();
     if (!workers.awaitTermination(60, TimeUnit.SECONDS) || !timer.awaitTermination(60, TimeUnit.SECONDS))
