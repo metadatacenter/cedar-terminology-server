@@ -9,6 +9,7 @@ from historical import exclude
 from independence import evidence, partition
 from review import cases, requests
 from ownership import claims, classify
+from repeat import verify
 
 
 class ReplayTests(unittest.TestCase):
@@ -52,6 +53,16 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(classify(tree, "GO-PLUS", root + "MOD_1"), "import")
         self.assertEqual(classify(tree, "GO-PLUS", root + "XYZ_1"), "unknown")
         self.assertEqual(classify(tree, "C", "https://shared/1"), "ambiguous")
+
+    def test_replay_drift(self):
+        query = {"query": "heart"}
+        row = dict(request=query, results={"class": ["a", "b"]}, ms=2)
+        run = [row] * 6
+        self.assertEqual(verify(run, run, [query]*6)["timed"], 1)
+        with self.assertRaises(ValueError):
+            verify(run, run[:-1], [query]*6)
+        with self.assertRaises(ValueError):
+            verify(run, [dict(row, results={"class": ["b", "a"]})]*6, [query]*6)
 
     def test_bank(self):
         bank = list(cases())
