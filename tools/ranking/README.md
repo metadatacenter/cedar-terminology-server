@@ -238,3 +238,255 @@ A publisher's explicit stable release status is non-retired evidence. An empty s
 missing submission or unrecognized value stays unknown. Reconcile anomalies against the
 source's latest submission before considering collector changes. Never use age, a 404,
 a portal analytics count or an inactive mirror as a substitute for publisher status.
+
+## Context, concept use and external annotations
+
+Run these offline from this directory with Python 3.11 or newer, the sibling
+`cedar-development` checkout and `zstd`. Use an access-controlled directory outside Git.
+Both the harvest and the comparisons are private, including hashes of schema paths.
+Set `WORK` to the frozen benchmark directory containing `tasks.json`, `groups.json`
+and `allowed.txt`. Set `STORE` and `REPLAY` to the matching frozen store and
+picker replay. Use dated snapshot filenames in chronological order. The earlier
+archive supplies counts and the later archive supplies saved field contexts.
+
+```sh
+umask 077
+mkdir -p "$OUT"
+python3 usage_evidence.py "$EARLIER" "$REPLAY" --history > "$OUT/history.json"
+python3 usage_evidence.py "$LATER" "$REPLAY" > "$OUT/contexts.json"
+python3 annotation_evidence.py "$OUT" "$STORE" > "$OUT/annotations.json"
+python3 signal_replay.py "$WORK" "$REPLAY" "$STORE" "$OUT/history.json" \
+  "$OUT/contexts.json" "$OUT/annotations.json" > "$OUT/scores.json"
+python3 telemetry_audit.py "$CEDAR_HOME/cedar-term/telemetry.sqlite" > "$OUT/telemetry.json"
+python3 -B -m unittest discover
+```
+
+For the annotation pass, save these public JSON responses with the indicated names.
+Use `Accept: application/json`. These endpoints need no input from a CEDAR artifact.
+Treat the raw responses as restricted because they may include contact or sample metadata.
+
+- [collections.json](https://api.cellxgene.cziscience.com/curation/v1/collections) covers public
+  CELLxGENE collection and dataset metadata. Count one vote per DOI, falling back to collection
+  ID. Require an exact live IRI and preferred-label agreement in the matching source.
+  Split paired disease IDs and labels together. Keep field-level support separate in
+  `by_context`. The replay tests pooled support only as a sensitivity check.
+- [biosamples.json](https://www.ebi.ac.uk/biosamples/samples?size=100) uses only explicit
+  identifiers from characteristics. A sample accession cannot establish study independence
+  or distinguish submitted metadata from later [curation](https://www.ebi.ac.uk/biosamples/docs/guides/curation).
+- [quickgo.json](https://www.ebi.ac.uk/QuickGO/services/annotation/search?limit=100) excludes
+  negations and reports evidence codes separately. A GO annotation relates a gene product to
+  a function, process or component. It does not measure an author's choice of vocabulary.
+
+The last two are small coverage probes and receive no weight. Do not merge repositories
+or extrapolate first pages to population counts. Preserve the response hashes and retrieval
+date. Review source permissions, attribution and dataset overlap before any reuse or redistribution.
+See the [CELLxGENE schema](https://github.com/chanzuckerberg/single-cell-curation/tree/main/schema),
+[EMBL-EBI terms](https://www.ebi.ac.uk/about/terms-of-use/) and
+[GO citation policy](https://geneontology.org/page/use-and-license).
+
+### How to interpret the replay
+
+- Each distinct target has one vote. Count an exact source, release and IRI within the
+  intended label. Retain the original rows beyond five and preserve inaccessible, retired,
+  obsolete, uncertain and different ownership or match tiers. The runner only accepts the
+  frozen unscoped exact-label experiment. It does not exercise live search or pagination.
+- `peer06` and `peer12` add 0.06 and 0.12 to the first matching source. `peer_top` moves
+  that row to the front of its own verified tier. `third_only` protects positions one
+  and two and only admits a move from fourth or fifth into third within the same tier.
+  Use only earlier entries in the field,
+  remove every copy of the target IRI and abstain unless the remaining sources agree across
+  occurrences. `one_field` samples one saved context deterministically without requiring
+  cross-template agreement. `third_one_field` applies the same check to the protected variant.
+  `neighbor` uses the previous field in schema order. Saved order
+  approximates edit history. `shuffled_top` tests the strong hint against 1,000 permutations
+  preserving the marginal frequency of every hint, including missing ones.
+- Count explicit choices by source and IRI. Separately count exact IRIs in instances whose
+  schema allows branches or ontologies, excluding fixed lists, defaults, actions and
+  unresolved fields. Collapse identical field-path sets and exclude the evaluated path
+  family. These are structural proxies. Copies with renamed paths may remain, and independent
+  projects can share a structure. Use reviewed project and lineage splits before tuning.
+- Counts below two contribute zero. Otherwise the exploratory bonus is `0.12 n / (n + 3)`.
+  Instance and external counts lack enclosing-source evidence, so only defining candidates
+  receive these bonuses. Report Terms and Branches separately. `unseen_target` measures
+  novelty against the earlier archive, without claiming independence of authors or projects.
+  A gain on historical targets is insufficient for deployment.
+
+### Telemetry readiness
+
+`telemetry_audit.py` reads a SQLite file in read-only mode. It emits counts per surface,
+checks rank bounds, reports missing session, formula and concept fields, and reproduces
+monthly deduplication without emitting queries, sessions, source names or concept identifiers.
+Check restricted counts after filtering or sorting alphabetically. Keep unrestricted results
+separate from constrained traffic. A queued event can still be lost before persistence.
+
+The selection API stores free text and potentially private IRIs. Restrict access to operators,
+exclude bodies from logs and review retention and deletion with each host. A host can disable
+reporting through the picker's `disableSelectionTelemetry` input. Test opt-out and endpoint
+changes on the actual host before enabling collection. The current stream lacks the denominator
+for position correction. Do not turn selection frequency into a ranking weight.
+
+For a future consented experiment, record visible label rows, opened groups and visible child
+rows separately. Join them only within a short-lived, host-specific presentation using an
+opaque ID, displayed rank, scope, sort, formula and catalog revision. Keep query text and
+template content out of the new stream. Separate a click from Apply, removal and a host-confirmed
+save. Count cancellations, missing outcomes, dropped events and duplicates. Approve and test
+expiry and deletion before collecting anything new. Estimate position bias only where actual
+exposures provide variation. Report effective sample sizes and uncertainty per surface.
+
+## Local shadow test of the third Terms result
+
+Use an isolated built picker and the local terminology server. Keep all inputs and outputs in
+a private directory. The test makes read-only searches against loopback port 9004, refuses
+redirects and never requires a hosted service or credentials. Check the active store before
+starting. Stop if the store changes during the sample.
+
+```sh
+umask 077
+mkdir -p "$OUT"
+python3 -B shadow_search.py "$WORK" "$OUT/live.jsonl"
+python3 -B shadow_search.py "$WORK" "$OUT/pins.jsonl" --pins "$OUT/live.jsonl"
+python3 -B shadow_cohort.py "$WORK" "$LATER" "$STORE" "$OUT/live.jsonl" "$OUT/pins.jsonl" > "$OUT/run.json"
+node shadow_picker.mjs "$BROWSER_DIST" "$STORE" > "$OUT/browser.json"
+```
+
+`WORK` needs the benchmark files above and `preflight/candidate-results.jsonl`.
+`LATER` is the snapshot containing those field choices. `STORE` is the live local store.
+`BROWSER_DIST` points to the picker build directory containing `main.js`. The browser
+test imports the sibling picker's Playwright installation and uses Chromium. The capture
+commands require fresh output paths and limit each pass to 1,000 distinct requests.
+
+The browser test delivers the untouched response to CETP before sending its copy to a
+separate Python process. It uses the actual applied field state before each query and
+blocks selection reports. The worker never returns data to CETP. It can suggest moving
+the fourth or fifth hit into third within one verified tier. Scope, pins, mixed sources,
+unknown releases, errors, different match types and non-Terms searches cause abstention.
+The browser checks rendered source order and emitted choices, including scripted switches.
+
+The larger replay compares saved field prefixes against freshly captured responses. Its
+timings exclude browser rendering, serialization and network costs from the comparison.
+Scope is restricted to first-page, unscoped, exact ASCII labels of three characters or more.
+Treat saved ordering as a proxy for editing order. Keep exact historical release agreement
+separate from source and IRI agreement under newer releases. Pinned requests are independent
+retrieval checks. The test has no effect on other sessions and exits after the sample.
+
+### Graduated same-field preference
+
+The local cohort and browser commands above also test a graduated alternative.
+It uses +0.06 after one prior concept and +0.12 after two or more distinct prior IRIs
+from the same ontology. A duplicate never adds support. Empty, mixed or pinned history
+receives no bonus. Only the first occurrence of that source in the first five is eligible.
+The first two rows stay fixed. Promote a fourth or fifth row only when the boosted score
+beats third after quantization within the verified tier. Preserve ties and ignore moves
+that would only exchange fourth and fifth.
+
+In the cohort JSON, compare `policies.targets` first. The same hash-selected earlier
+history is used for every policy for a given target. `all` weights saved occurrences,
+`distinct_prefixes` counts each target and ordered earlier history once, and `switches`
+restricts the comparison to consistent histories followed by a different source.
+`protected` is the earlier unconditional within-tier promotion. `repeat_only` requires
+two distinct earlier concepts before that promotion. `smaller_first` tests +0.03 then
++0.12. `strong_repeat` tests +0.06 then full promotion. Only `graduated` is the primary
+alternative. The browser records both shadow ranks for the same actual control selection.
+Matched scripted switches test whether a loss is possible. They cannot estimate its frequency.
+
+### Field names and semantic properties
+
+Use the same frozen work directory, store and local captures as the graduated comparison.
+Use two dated production archives in chronological order. Keep all outputs private and
+outside the checkout. The harvested rows contain field text, mappings, saved choices
+and hashed provenance. Only the original search labels go to the local service.
+
+```sh
+umask 077
+python3 -B field_evidence.py "$EARLIER" > "$OUT/oct.jsonl"
+python3 -B field_evidence.py "$LATER" > "$OUT/nov.jsonl"
+python3 -B field_replay.py "$WORK" "$STORE" "$OUT/oct.jsonl" "$OUT/nov.jsonl" \
+  "$OUT/live.jsonl" "$OUT/pins.jsonl" > "$OUT/final.json"
+node shadow_picker.mjs "$BROWSER_DIST" "$STORE" --field > "$OUT/field-browser.json"
+python3 -B -m unittest discover -v
+```
+
+Each occurrence uses its immediate containing schema's JSON-LD property mapping.
+Normalize the schema name separately from the displayed label. Exclude earlier records
+with overlapping known creators, lineage IDs, identical sets of controlled paths, or an
+IRI in the query's exact matches or benchmark answers. A missing field creator prevents
+a learned vote. Require two independent field creators and two-thirds support among
+creators with one unambiguous source. These filters reduce copying bias but cannot
+establish independence. Check `new_associations` before interpreting any gain as predictive.
+
+- `targets` chooses one history per source and IRI by lowest prefix hash, retaining the
+  first occurrence on ties. `distinct` collapses identical target, prefix, name and mapping.
+  `all` counts repetitions. `switches` requires an unpinned, uniform previous source.
+- `combined_policy` uses an unopposed learned name or external property vote for a
+  +0.12 first-choice bonus or to suppress a conflicting graduated promotion. The
+  `indexed` diagnostic uses a property's sole provider. The provider need not supply
+  values. An external mapping can also resolve to a class. `class_ancestor` checks
+  strict ancestry in the candidate's served snapshot, without inferring a declared range.
+- The lexical diagnostics require a unique best overlap among the first five exact
+  candidates, excluding query words. `definition_first`, `parent_first` and
+  `ancestor_first` use +0.12 on empty history and the graduated policy thereafter.
+  `field_*` tests full promotion independently, `veto_*` only suppresses conflicting
+  graduated decisions, and `first_*` alone leaves all subsequent choices unchanged.
+  Policy wins and losses compare with the untouched order. `vs_graduated` uses
+  paired, query-clustered resampling on the primary targets.
+- Browser mode supplies fixed example metadata only to a separate local worker.
+  It exercises the full standalone preferences on identical histories with opposing
+  final choices. The picker sees original responses and sends no selection reports.
+
+### Prospective local picker study
+
+Use the same local bundle, frozen cohort, November harvest and local search captures as
+above. Keep the active catalog and index fixed. Use a private output directory outside
+Git. Run from this directory with the picker's Playwright dependency installed.
+
+```sh
+umask 077
+python3 -B switch_availability.py "$WORK" "$OUT/nov.jsonl" "$OUT/live.jsonl" "$STORE" > "$OUT/availability.json"
+node prospective_picker.mjs "$BROWSER_DIST" "$STORE" > "$OUT/paired.json"
+node prospective_picker.mjs "$BROWSER_DIST" "$STORE" --fresh > "$OUT/fresh.json"
+python3 -B -m unittest discover -v
+```
+
+The first command reads local telemetry in read-only mode. Session pairs are consecutive
+eligible term picks within a picker session, split on formula changes, other surfaces
+or invalid events. A session alone provides no field boundary or accepted outcome.
+The separate replay compares the previously consistent source with the saved choice's
+exact label group in the current response. For missing sources, look for an active
+exact preferred label or other exact name in the current search index. Neither the
+saved order nor today's alternative set proves historical exposure or intent.
+
+The two browser commands run scripted challenges. The default includes matched pairs,
+removal, correction and cancellation. The second uses a fixed list of additional terms
+and preferred sources. It skips a task when the source is absent. Neither run samples
+human behavior. For an explicitly participating local tester, run a single empty field
+in a visible, isolated Chromium context with this command.
+
+```sh
+node prospective_picker.mjs "$BROWSER_DIST" "$STORE" --interactive
+```
+
+Enter a field label at the terminal, then use the Terms picker. Choose Done to apply
+or Escape to cancel. The study ends after one field or times out after ten minutes.
+It does not save a template. Search text goes to localhost on port 9004. The label
+stays in the study process. The harness intercepts selection reports before they
+reach the server, verifies the displayed source sequence, position, IRI and final
+constraint list, and outputs counts only. The picker receives the original results.
+An unsupported selection, ambiguous join, changed session, or mismatched applied
+draft excludes the field. A page prefetch cannot replace a first-page presentation.
+A separate worker handles study data in memory and exits with the browser.
+
+Only the first-ever selection can receive +0.12 for a unique definition overlap.
+After removal of all choices, a correction gets no bonus. Otherwise apply the
+graduated comparison with the current draft. A gain or loss crosses the top-three
+boundary. `initial_*` counters describe first picks before outcomes are known.
+`first_gain` and `first_loss` count retained choices only. The source comparison
+uses the draft at selection time. `switch_present` means the earlier source appeared
+in the expanded group. This cannot establish that the person saw or preferred a
+specific row. Done confirms picker acceptance only. The host may still discard it.
+
+For picks with a prior source in the group, `switch_pick_prior_visible` counts
+whether the center of at least one earlier-source acronym passed the browser hit
+test at selection time, including picks later removed or cancelled. This measures
+exposure, not attention. In interactive mode a field with exactly one retained
+switch offers an optional terminal question about the reason. The output stores
+only a fixed category or a skip. Scripted runs never generate self-reports.
