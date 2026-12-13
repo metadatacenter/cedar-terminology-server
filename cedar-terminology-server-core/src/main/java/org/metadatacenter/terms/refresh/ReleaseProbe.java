@@ -17,7 +17,10 @@ final class ReleaseProbe implements RefreshManager.Check {
   private final String portal;
   private final String key;
 
-  ReleaseProbe(String portal, String key) throws IOException {
+  private final PublisherMetadata metadata;
+
+  ReleaseProbe(String portal, String key, java.nio.file.Path snapshots) throws IOException {
+    this.metadata = new PublisherMetadata(snapshots);
     this.portal = portal.replaceFirst("/+$", "");
     this.key = key;
     try (var in = ReleaseProbe.class.getResourceAsStream("/refresh-sources.properties")) {
@@ -38,6 +41,10 @@ final class ReleaseProbe implements RefreshManager.Check {
         URLEncoder.encode(source.acronym(), StandardCharsets.UTF_8) +
         "/submissions?display=submissionId,submissionStatus" : publisher(source);
     if (url == null) return Result.of("Unsupported", null);
+    if (!portalRequest) {
+      String hash = metadata.digest(source, url);
+      if (hash != null) return Result.of(hash.equals(source.rawHash()) ? "Current" : "Changed", hash);
+    }
     HttpURLConnection request = (HttpURLConnection) URI.create(url).toURL().openConnection();
     request.setConnectTimeout(15000);
     request.setReadTimeout(30000);

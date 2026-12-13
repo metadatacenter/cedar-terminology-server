@@ -11,6 +11,8 @@ import java.io.*;
 import java.nio.file.Path;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -53,14 +55,14 @@ class RefreshManagerTest {
     assertEquals("Current", ReleaseProbe.compareFile(new ByteArrayInputStream(bytes), 3,
         Objects.requireNonNull(first.upstream())).status());
     assertThrows(EOFException.class, () -> ReleaseProbe.compareFile(new ByteArrayInputStream(bytes), 4, "old"));
-    var probe = new ReleaseProbe("https://example.org", "");
+    var probe = new ReleaseProbe("https://example.org", "", root);
     assertEquals("https://purl.obolibrary.org/obo/to.owl", probe.publisher(new Source("PTO","obofoundry","v","h",0,"OWL")));
     assertEquals("https://www.informatics.jax.org/downloads/reports/mp.owl",
         probe.publisher(new Source("MP","obofoundry","v","h",0,"OWL")));
     assertEquals("Unsupported", probe.check(new Source("OTHER","other","v","h",0,"OWL")).status());
   }
 
-  @Test void restartRespectsRetryTimeAndDoesNotCheckPausedSources() throws Exception {
+  private Path makeCatalog() throws Exception {
     Path file = root.resolve("catalog.sqlite");
     try (var c = CatalogStore.openFile(file.toString())) {
       c.initSchema();
@@ -71,6 +73,46 @@ class RefreshManagerTest {
         c.setTag(a,"latest","v");
       }
     }
+    return file;
+  }
+
+  @Test void aSlowPublisherCannotBlockOrDuplicateOtherChecks() throws Exception {
+    Path file = makeCatalog();
+    var policy = new TerminologyPolicy(new TerminologyPolicy.Refresh(true, Duration.minutes(5),2,Duration.days(1)),
+        new TerminologyPolicy.Ingestion(false,"",512,1,Set.of(),512,1,7,Map.of()), Map.of(), Map.of());
+    var release = new CountDownLatch(1);
+    var calls = new AtomicInteger();
+    try (var state = new RefreshState(root);
+         var manager = new RefreshManager(file, Set.of("A","B","C"), policy, Clock.systemUTC(), source -> {
+           if (calls.incrementAndGet() == 1) release.await();
+           return Result.of("Current","2");
+         })) {
+      try {
+        assertEquals(2, manager.sweep(state).size());
+        waitForResults(state, 1);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (calls.get() < 3 && System.nanoTime() < deadline) {
+          manager.sweep(state);
+          Thread.sleep(10);
+        }
+        waitForResults(state, 2);
+        for (int i = 0; i < 3; i++) manager.sweep(state);
+        assertEquals(3, calls.get());
+      } finally {
+        release.countDown();
+      }
+      waitForResults(state, 3);
+    }
+  }
+
+  private static void waitForResults(RefreshState state, int count) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (state.read().size() < count && System.nanoTime() < deadline) Thread.sleep(10);
+    assertEquals(count, state.read().size());
+  }
+
+  @Test void restartRespectsRetryTimeAndDoesNotCheckPausedSources() throws Exception {
+    Path file = makeCatalog();
     var policy = new TerminologyPolicy(new TerminologyPolicy.Refresh(true, Duration.minutes(5),2,Duration.days(1)),
         new TerminologyPolicy.Ingestion(false,"",512,1,Set.of(),512,1,7,Map.of()), Map.of(), Map.of("B",new TerminologyPolicy.Rule(false,null)));
     var count = new AtomicInteger();
@@ -81,7 +123,7 @@ class RefreshManagerTest {
                  if (count.incrementAndGet()==1) throw new IOException("secret");
                  return Result.of("Current","2");
                })) {
-        manager.sweep(state);
+        for (var job : manager.sweep(state)) job.get();
         assertEquals(hour == 0 ? 1 : 2, count.get());
         assertEquals("Paused", manager.statuses().get("B").status());
         assertFalse(manager.statuses().containsKey("C"));

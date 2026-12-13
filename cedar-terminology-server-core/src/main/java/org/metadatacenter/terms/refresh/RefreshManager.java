@@ -10,7 +10,7 @@ import org.metadatacenter.config.TerminologyPolicy;
 import org.metadatacenter.terms.refresh.RefreshState.*;
 import org.slf4j.LoggerFactory;
 
-/** One coordinator per catalog. Workers never run on request threads or overlap a previous sweep. */
+/** One coordinator per catalog. A slow publisher occupies one worker, never the timer. */
 public final class RefreshManager implements AutoCloseable {
   @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
   public record TerminologyCheck(String status, @Nullable String lastChecked, @Nullable String nextCheck,
@@ -24,6 +24,8 @@ public final class RefreshManager implements AutoCloseable {
   private final Check probe;
   private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
   private final ExecutorService workers;
+  // Only the coordinator accesses this map. Retire completed work before reading its saved state.
+  private final Map<String, Future<Void>> inFlight = new HashMap<>();
   private final ConcurrentMap<String, TerminologyCheck> visible = new ConcurrentHashMap<>();
   private @Nullable RefreshState state;
   private @Nullable CandidateRunner runner;
@@ -31,7 +33,7 @@ public final class RefreshManager implements AutoCloseable {
   public RefreshManager(Path catalog, Set<String> served, TerminologyPolicy policy, String portal, String key,
                         String epaKey, @Nullable Path index)
       throws java.io.IOException {
-    this(catalog, served, policy, Clock.systemUTC(), new ReleaseProbe(portal, key));
+    this(catalog, served, policy, Clock.systemUTC(), new ReleaseProbe(portal, key, catalog.resolveSibling("snapshots")));
     if (policy.ingestion().enabled()) {
       runner = new CandidateRunner(this.catalog,index,policy.ingestion(),portal,key,epaKey,(ReleaseProbe) probe);
     }
@@ -90,13 +92,21 @@ public final class RefreshManager implements AutoCloseable {
     }, 0, policy.refresh().checkEvery().toMilliseconds(), TimeUnit.MILLISECONDS);
   }
 
-  void sweep(RefreshState writer) throws Exception {
+  Collection<Future<Void>> sweep(RefreshState writer) throws Exception {
+    for (var iterator = inFlight.values().iterator(); iterator.hasNext();) {
+      var job = iterator.next();
+      if (job.isDone()) {
+        iterator.remove();
+        job.get();
+      }
+    }
     var entries = writer.read();
     var current = RefreshState.inventory(catalog);
     current.keySet().retainAll(served);
     visible.keySet().retainAll(current.keySet());
     long now = clock.millis();
-    var due = new TreeMap<Long, List<Callable<Void>>>();
+    record Work(String name, Callable<Void> task) {}
+    var due = new TreeMap<Long, List<Work>>();
     // Spread a new installation over multiple ticks. Always admit overdue retries before
     // unchecked sources, and leave enough capacity for the configured steady-state rate.
     double expected = 0;
@@ -114,6 +124,7 @@ public final class RefreshManager implements AutoCloseable {
         continue;
       }
       expected += (double) policy.refresh().checkEvery().toMilliseconds() / interval;
+      if (inFlight.containsKey(name)) continue;
       visible.put(name, last == null ? new TerminologyCheck("Pending", null, time(next), null, null, 0, null, null)
           : status(last, next));
       var ingest = policy.ingestion().stages(name) ? runner : null;
@@ -122,7 +133,7 @@ public final class RefreshManager implements AutoCloseable {
       if (next > now && !stageNow) continue;
       Entry previous = last;
       int failures = last == null ? 0 : last.failures();
-      due.computeIfAbsent(stageNow ? now - 1 : next, ignored -> new ArrayList<>()).add(() -> {
+      due.computeIfAbsent(stageNow ? now - 1 : next, ignored -> new ArrayList<>()).add(new Work(name, () -> {
         Result result;
         try {
           result = ingest != null && source.provider().equals("epa")
@@ -145,11 +156,13 @@ public final class RefreshManager implements AutoCloseable {
         writer.save(saved);
         visible.put(name, status(saved, saved.next()));
         return null;
-      });
+      }));
     }
     long limit = Math.max(policy.refresh().maxConcurrentChecks(), (long) Math.ceil(expected * 2));
-    var tasks = due.values().stream().flatMap(Collection::stream).limit(limit).toList();
-    for (var future : workers.invokeAll(tasks)) future.get();
+    var tasks = due.values().stream().flatMap(Collection::stream)
+        .limit(Math.max(0, limit - inFlight.size())).toList();
+    for (var work : tasks) inFlight.put(work.name(), workers.submit(work.task()));
+    return List.copyOf(inFlight.values());
   }
 
   private static String time(long millis) { return Instant.ofEpochMilli(millis).toString(); }
