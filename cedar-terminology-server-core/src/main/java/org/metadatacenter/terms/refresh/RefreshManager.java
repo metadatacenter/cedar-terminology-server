@@ -12,7 +12,8 @@ import org.slf4j.LoggerFactory;
 
 /** One coordinator per catalog. Workers never run on request threads or overlap a previous sweep. */
 public final class RefreshManager implements AutoCloseable {
-  public record Status(String status, @Nullable String lastChecked, @Nullable String nextCheck,
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  public record TerminologyCheck(String status, @Nullable String lastChecked, @Nullable String nextCheck,
       @Nullable String upstream, @Nullable String reason, int failures, @Nullable String candidate,
       @Nullable String approval) {}
   interface Check { Result check(Source source) throws Exception; }
@@ -23,7 +24,7 @@ public final class RefreshManager implements AutoCloseable {
   private final Check probe;
   private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
   private final ExecutorService workers;
-  private final ConcurrentMap<String, Status> visible = new ConcurrentHashMap<>();
+  private final ConcurrentMap<String, TerminologyCheck> visible = new ConcurrentHashMap<>();
   private @Nullable RefreshState state;
 
   public RefreshManager(Path catalog, Set<String> served, TerminologyPolicy policy, String portal, String key)
@@ -40,7 +41,7 @@ public final class RefreshManager implements AutoCloseable {
     workers = Executors.newFixedThreadPool(policy.refresh().maxConcurrentChecks());
   }
 
-  public Map<String, Status> statuses() { return Map.copyOf(visible); }
+  public Map<String, TerminologyCheck> statuses() { return Map.copyOf(visible); }
 
   public void start() throws Exception {
     if (!policy.refresh().enabled()) return;
@@ -74,10 +75,10 @@ public final class RefreshManager implements AutoCloseable {
           : last.checked() + interval;
       String checked = last == null ? null : time(last.checked());
       if (!schedule.enabled()) {
-        visible.put(name, new Status("Paused", checked, null, null, null, 0, null, null));
+        visible.put(name, new TerminologyCheck("Paused", checked, null, null, null, 0, null, null));
         continue;
       }
-      visible.put(name, last == null ? new Status("Pending", null, time(next), null, null, 0, null, null)
+      visible.put(name, last == null ? new TerminologyCheck("Pending", null, time(next), null, null, 0, null, null)
           : status(last, next));
       if (next > now) continue;
       int failures = last == null ? 0 : last.failures();
@@ -107,9 +108,9 @@ public final class RefreshManager implements AutoCloseable {
 
   private static String time(long millis) { return Instant.ofEpochMilli(millis).toString(); }
 
-  private static Status status(Entry entry, long next) {
+  private static TerminologyCheck status(Entry entry, long next) {
     Result r = entry.result();
-    return new Status(r.status(), time(entry.checked()), time(next), r.upstream(), r.reason(), entry.failures(),
+    return new TerminologyCheck(r.status(), time(entry.checked()), time(next), r.upstream(), r.reason(), entry.failures(),
         r.candidate(), r.approval());
   }
 

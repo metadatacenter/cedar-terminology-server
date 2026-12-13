@@ -3,6 +3,7 @@ package org.metadatacenter.terms;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.refresh.RefreshManager;
 import org.metadatacenter.terms.store.SearchIndexStore;
 
 import java.nio.file.Path;
@@ -22,7 +23,13 @@ public final class TerminologyMonitor {
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record TerminologyReport(String measuredAt, boolean indexAvailable, long indexedTerms,
       List<String> indexOnly, List<String> uncataloguedRoutes, List<TerminologyAttempt> failedIngests,
-      @Nullable String lastSuccess, TerminologyStorage storage, List<TerminologySource> sources) {}
+      @Nullable String lastSuccess, TerminologyStorage storage, List<TerminologySource> sources,
+      boolean refreshEnabled, Map<String, RefreshManager.TerminologyCheck> checks) {
+    public TerminologyReport withChecks(RefreshManager manager) {
+      return new TerminologyReport(measuredAt, indexAvailable, indexedTerms, indexOnly, uncataloguedRoutes,
+          failedIngests, lastSuccess, storage, sources, true, manager.statuses());
+    }
+  }
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record TerminologySource(String acronym, @Nullable String name, String kind, @Nullable String authority,
@@ -141,7 +148,7 @@ public final class TerminologyMonitor {
     }
     var report = new TerminologyReport(now.toString(), index != null, terms, List.copyOf(indexed.keySet()),
         List.copyOf(routes), failures, successes.values().stream().findFirst().orElse(null),
-        storage.measure(catalogFile, indexFile, telemetryFile), List.copyOf(sources));
+        storage.measure(catalogFile, indexFile, telemetryFile), List.copyOf(sources), false, Map.of());
     cached = new Measurement(now.plusSeconds(300), report, versions);
     return cached;
   }

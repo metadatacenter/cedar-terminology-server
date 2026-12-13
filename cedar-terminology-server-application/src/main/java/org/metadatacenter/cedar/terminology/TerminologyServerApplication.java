@@ -321,7 +321,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
         @Override public void stop() throws Exception { manager.close(); }
       });
     }
-    environment.jersey().register(new TerminologyReportResource(cedarConfig, monitor));
+    environment.jersey().register(new TerminologyReportResource(cedarConfig, monitor, manager));
     environment.jersey().register(new SearchResource(cedarConfig));
     environment.jersey().register(new VersionAwareSearchResource(cedarConfig, environment.metrics()));
     environment.jersey().register(new VersionedPropertyResource());

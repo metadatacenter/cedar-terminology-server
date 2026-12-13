@@ -23,6 +23,7 @@ import org.metadatacenter.util.http.CedarResponse;
 import org.jspecify.annotations.Nullable;
 import org.metadatacenter.exception.CedarDependencyUnavailableException;
 import org.metadatacenter.terms.TerminologyMonitor;
+import org.metadatacenter.terms.refresh.RefreshManager;
 
 import java.sql.SQLException;
 
@@ -36,8 +37,12 @@ import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
 public class TerminologyReportResource extends AbstractTerminologyServerResource {
   private final @Nullable TerminologyMonitor monitor;
 
-  public TerminologyReportResource(CedarConfig cedarConfig, @Nullable TerminologyMonitor monitor) {
+  private final @Nullable RefreshManager refresh;
+
+  public TerminologyReportResource(CedarConfig cedarConfig, @Nullable TerminologyMonitor monitor,
+      @Nullable RefreshManager refresh) {
     super(cedarConfig);
+    this.refresh = refresh;
     this.monitor = monitor;
   }
 
@@ -60,7 +65,8 @@ public class TerminologyReportResource extends AbstractTerminologyServerResource
     authorize();
     if (monitor == null) return CedarResponse.status(503).message("Local terminology store unavailable").build();
     try {
-      return Response.ok(monitor.report()).build();
+      var report = monitor.report();
+      return Response.ok(refresh == null ? report : report.withChecks(refresh)).build();
     } catch (SQLException e) {
       throw new CedarDependencyUnavailableException("Cannot read the local terminology store", e);
     }

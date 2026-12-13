@@ -4914,6 +4914,26 @@ components:
           type: string
         errorType:
           type: string
+    TerminologyCheck:
+      type: object
+      properties:
+        approval:
+          type: string
+        candidate:
+          type: string
+        failures:
+          type: integer
+          format: int32
+        lastChecked:
+          type: string
+        nextCheck:
+          type: string
+        reason:
+          type: string
+        status:
+          type: string
+        upstream:
+          type: string
     TerminologyEvent:
       type: object
       properties:
@@ -4957,6 +4977,10 @@ components:
     TerminologyReport:
       type: object
       properties:
+        checks:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/TerminologyCheck"
         failedIngests:
           type: array
           items:
@@ -4974,6 +4998,8 @@ components:
           type: string
         measuredAt:
           type: string
+        refreshEnabled:
+          type: boolean
         sources:
           type: array
           items:
