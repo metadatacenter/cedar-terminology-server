@@ -10,6 +10,7 @@ from independence import evidence, partition
 from review import cases, requests
 from ownership import claims, classify
 from repeat import verify
+from release_review import summarize
 
 
 class ReplayTests(unittest.TestCase):
@@ -51,6 +52,18 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(rank(order, ("B", "z")), 4)
         self.assertEqual(rank(order, ("X", "z")), 0)
         self.assertEqual(metrics([1, 4, 0])["top3"], 1)
+
+    def test_release_review_counts_missing_rows_and_repeated_sources(self):
+        rows = [dict(query="same", source="A", old=2, new=0,
+                     leaders={"old": ["A", "A", "B"], "new": []}),
+                dict(query="other", source="B", old=4, new=1,
+                     leaders={"old": ["B"], "new": ["B"]})]
+        result = summarize(rows, ["old", "new"])
+        self.assertEqual(result["losses"], rows[:1])
+        self.assertEqual(result["scores"]["old"]["mean_distinct_top3"], 1.5)
+        self.assertEqual(result["scores"]["old"]["first_hhi"], .5)
+        self.assertEqual(result["scores"]["new"]["source_macro_top3"], .5)
+        self.assertEqual(result["incremental"]["new"]["wins"], 1)
 
     def test_paired(self):
         result = paired([dict(query="same", a=0, b=1), dict(query="same", a=2, b=7)], "a", "b", 20)

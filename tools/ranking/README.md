@@ -142,3 +142,25 @@ as `repeat-base` and `repeat-repair` with the same queries and flags. Run
 `python3 -B "$T/repeat.py" "$W"`. It checks complete ordered groups including releases and
 branch paths, drops the first five timings from each run, and reports the paired request counts.
 These are embedded service timings, excluding HTTP, JSON output and the browser.
+
+## Review a release candidate
+
+Run the same scoped Java and picker replays against each private copy. Keep the original
+binary for the baseline. For attribution, build the intermediate copy with all candidate
+repairs and recomputed priors before collecting publisher status. Use a fresh copy of
+that intermediate store for the final status refresh and recomputation. Keep the saved
+visit rows, dates, version selection, allowlist and requests fixed. Use different file stems.
+
+```bash
+python3 -B "$T/release_review.py" "$W" "$W/served-base.jsonl" \
+  "$W/without-status.jsonl" "$W/candidate.jsonl" > "$W/release-review.json"
+```
+
+The comparison uses the retained multi-source tasks from scope.py. Each row represents a
+historical choice within the matching label. First-place shares and the sum of their squares
+(first_hhi) are conditional on the fold being present. A missing fold contributes zero to
+top-three success and distinct source count. The macro rate gives each historically chosen
+source equal weight. Inspect every lost top-three choice with its original source, version
+and identifier. Try narrowing to that source and check that it still returns the exact target.
+A historical choice is a retrieval check. Only independent judgments can establish relevance.
+Keep the output private.
