@@ -66,7 +66,13 @@ final class RefreshState implements AutoCloseable {
     Map<String, Source> sources = new HashMap<>();
     try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + catalog.toUri() + "?mode=ro");
          Statement s = c.createStatement(); ResultSet rs = s.executeQuery("""
-        SELECT s.acronym,coalesce(s.backend,'unknown'),s.version_id,s.file_hash,
+        -- A repackaged release can keep its normalized version. The snapshot holds the
+        -- original hash, while the last successful ingest records the bytes now accepted.
+        SELECT s.acronym,coalesce(s.backend,'unknown'),s.version_id,
+          coalesce((SELECT e.raw_file_hash FROM ingest_event e
+            WHERE e.acronym=s.acronym AND e.version_id=s.version_id AND e.backend=s.backend
+              AND e.kind='ingest' AND e.status='succeeded' AND e.raw_file_hash IS NOT NULL
+            ORDER BY rtrim(e.completed_at,'Z') DESC, e.rowid DESC LIMIT 1),s.file_hash),
           max(coalesce(s.submission_id,0), coalesce((SELECT max(e.submission_id) FROM ingest_event e
             WHERE e.acronym=s.acronym AND e.version_id=s.version_id AND e.backend=s.backend
               AND e.kind='ingest' AND e.status='succeeded'),0)),coalesce(s.format,'OWL')
