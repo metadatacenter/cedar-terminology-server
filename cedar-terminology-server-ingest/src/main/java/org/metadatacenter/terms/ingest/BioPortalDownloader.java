@@ -109,24 +109,34 @@ public class BioPortalDownloader implements SubmissionSource {
     String url = baseUrl + "/ontologies/" + acronym + "/submissions/" + submissionId + "/download";
     HttpRequest req = request(url).GET().build();
     HttpResponse<InputStream> resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
-    int status = resp.statusCode();
-    if (status == 403) {
-      throw new IOException("Download not permitted for " + acronym
-          + " submission " + submissionId + " (licensed ontology?)");
-    }
-    if (status / 100 != 2) {
-      throw new IOException("HTTP " + status + " downloading " + acronym + " submission " + submissionId);
-    }
-    String filename = resp.headers().firstValue("Content-Disposition")
-        .map(BioPortalDownloader::filenameFrom)
-        .filter(f -> !f.isBlank())
-        .orElse(acronym + "_sub" + submissionId);
-    Files.createDirectories(targetDir);
-    Path target = targetDir.resolve(filename);
     try (InputStream in = resp.body()) {
-      Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+      int status = resp.statusCode();
+      if (status == 403) {
+        throw new IOException("Download not permitted for " + acronym
+            + " submission " + submissionId + " (licensed ontology?)");
+      }
+      if (status != 200 || resp.headers().firstValue("Content-Range").isPresent()) {
+        throw new IOException("HTTP " + status + " downloading " + acronym + " submission " + submissionId);
+      }
+      String filename = resp.headers().firstValue("Content-Disposition")
+          .map(BioPortalDownloader::filenameFrom)
+          .filter(f -> !f.isBlank())
+          .orElse(acronym + "_sub" + submissionId);
+      Files.createDirectories(targetDir);
+      Path target = targetDir.resolve(filename);
+      // A dropped connection must leave neither a partial submission nor a damaged prior file.
+      Path pending = Files.createTempFile(targetDir, ".download-", ".part");
+      try {
+        long bytes = Files.copy(in, pending, StandardCopyOption.REPLACE_EXISTING);
+        if (bytes == 0 || bytes != resp.headers().firstValueAsLong("Content-Length").orElse(bytes)) {
+          throw new IOException("Incomplete download for " + acronym + " submission " + submissionId);
+        }
+        Files.move(pending, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        return target;
+      } finally {
+        Files.deleteIfExists(pending);
+      }
     }
-    return target;
   }
 
   /** Parses a BioPortal submissions JSON array into {@link Submission} records. Package-visible for tests. */

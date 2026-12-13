@@ -14,6 +14,20 @@ class PropertyExtractorTest {
   @TempDir Path dir;
 
   @Test
+  void malformedVersionInAnUnreviewedDocumentStillFails() throws Exception {
+    String turtle = """
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:ontology> a owl:Ontology ; owl:versionInfo "2019-05-01"^^xsd:dateTime .
+        <urn:example> a owl:ObjectProperty .
+        """;
+    for (int length : List.of(236889, 295118)) {
+      Path file = Files.writeString(dir.resolve("test.ttl"), turtle + " ".repeat(length - turtle.length()));
+      assertThrows(org.openrdf.rio.RDFParseException.class, () -> new PropertyExtractor().extract(file));
+    }
+  }
+
+  @Test
   void extractsEachKindAndMultipleParentsWithoutMixingInClasses() throws Exception {
     var m = OWLManager.createOWLOntologyManager();
     var o = m.createOntology();
