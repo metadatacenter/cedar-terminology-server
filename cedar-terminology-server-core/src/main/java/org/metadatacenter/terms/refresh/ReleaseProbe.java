@@ -48,6 +48,8 @@ final class ReleaseProbe implements RefreshManager.Check {
     }
     try {
       int code = request.getResponseCode();
+      if (portalRequest && code == 422)
+        return new Result("Failed", null, "HTTP 422: BioPortal rejected the submission request for this acronym", null, null);
       if (code != 200 || request.getHeaderField("Content-Range") != null)
         return new Result("Failed", null, "HTTP " + code, null, null);
       try (InputStream in = new BufferedInputStream(request.getInputStream())) {
@@ -79,6 +81,7 @@ final class ReleaseProbe implements RefreshManager.Check {
   static Result searchable(JsonNode rows, int local) {
     int parsed = 0, indexed = 0;
     boolean blocked = false;
+    boolean parseFailure = false;
     if (rows.isArray()) for (JsonNode row : rows) {
       int id = row.path("submissionId").asInt(0);
       var status = row.path("submissionStatus");
@@ -86,6 +89,7 @@ final class ReleaseProbe implements RefreshManager.Check {
       Set<String> flags = new HashSet<>();
       for (var flag : status) if (flag.isTextual()) flags.add(flag.asText());
       if (flags.contains("ARCHIVED") || flags.size() != status.size()) continue;
+      if (flags.contains("ERROR_RDF")) parseFailure = true;
       if (flags.contains("INDEXED")) indexed = Math.max(indexed, id);
       if (flags.contains("RDF") && id > parsed) {
         parsed = id;
@@ -93,9 +97,18 @@ final class ReleaseProbe implements RefreshManager.Check {
         blocked = flags.stream().anyMatch(f -> f.startsWith("ERROR"));
       }
     }
-    if (parsed == 0 || indexed != parsed || blocked)
-      return new Result("Unverified", null, "No matching parsed and indexed release", null, null);
-    return Result.of(local <= 0 || local > parsed ? "Unverified" : local == parsed ? "Current" : "Changed",
-        Integer.toString(parsed));
+    if (parsed == 0)
+      return new Result("Unverified", null, parseFailure ? "BioPortal RDF parsing failed" :
+          "No active parsed BioPortal submission", null, null);
+    String release = Integer.toString(parsed);
+    if (indexed != parsed)
+      return new Result("Unverified", null, indexed == 0 ? "No active indexed BioPortal submission" :
+          "Parsed and indexed BioPortal submissions differ", null, null);
+    if (blocked)
+      return new Result("Unverified", null, "BioPortal reports a processing error", null, null);
+    if (local <= 0 || local > parsed)
+      return new Result("Unverified", release, local <= 0 ? "Local submission ID unknown" :
+          "Searchable submission predates the local release", null, null);
+    return Result.of(local == parsed ? "Current" : "Changed", release);
   }
 }

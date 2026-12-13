@@ -35,6 +35,17 @@ class RefreshManagerTest {
     assertEquals("Current", verify(rows.replace(":3", ":2")).status());
   }
 
+  @Test void explainsWhySubmissionEvidenceCannotEstablishFreshness() throws Exception {
+    String row = "[{\"submissionId\":3,\"submissionStatus\":[\"RDF\",\"INDEXED\"]}]";
+    var rows = new ObjectMapper().readTree(row);
+    assertEquals("Local submission ID unknown", ReleaseProbe.searchable(rows, 0).reason());
+    assertEquals("Searchable submission predates the local release", ReleaseProbe.searchable(rows, 4).reason());
+    assertEquals("BioPortal RDF parsing failed", verify(row.replace("RDF","ERROR_RDF")).reason());
+    assertEquals("No active indexed BioPortal submission", verify(row.replace("INDEXED","ERROR_INDEXED")).reason());
+    assertEquals("BioPortal reports a processing error",
+        verify(row.replace("INDEXED","INDEXED\",\"ERROR_RDF_LABELS")).reason());
+  }
+
   @Test void comparesCompletePublisherFilesOnly() throws Exception {
     var bytes = "owl".getBytes();
     var first = ReleaseProbe.compareFile(new ByteArrayInputStream(bytes), -1, "old");
@@ -44,6 +55,8 @@ class RefreshManagerTest {
     assertThrows(EOFException.class, () -> ReleaseProbe.compareFile(new ByteArrayInputStream(bytes), 4, "old"));
     var probe = new ReleaseProbe("https://example.org", "");
     assertEquals("https://purl.obolibrary.org/obo/to.owl", probe.publisher(new Source("PTO","obofoundry","v","h",0,"OWL")));
+    assertEquals("https://www.informatics.jax.org/downloads/reports/mp.owl",
+        probe.publisher(new Source("MP","obofoundry","v","h",0,"OWL")));
     assertEquals("Unsupported", probe.check(new Source("OTHER","other","v","h",0,"OWL")).status());
   }
 
