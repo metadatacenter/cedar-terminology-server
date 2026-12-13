@@ -1,0 +1,123 @@
+package org.metadatacenter.terms.refresh;
+
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import org.jspecify.annotations.Nullable;
+import org.metadatacenter.config.TerminologyPolicy;
+import org.metadatacenter.terms.refresh.RefreshState.*;
+import org.slf4j.LoggerFactory;
+
+/** One coordinator per catalog. Workers never run on request threads or overlap a previous sweep. */
+public final class RefreshManager implements AutoCloseable {
+  public record Status(String status, @Nullable String lastChecked, @Nullable String nextCheck,
+      @Nullable String upstream, @Nullable String reason, int failures, @Nullable String candidate,
+      @Nullable String approval) {}
+  interface Check { Result check(Source source) throws Exception; }
+  private final Path catalog;
+  private final Set<String> served;
+  private final TerminologyPolicy policy;
+  private final Clock clock;
+  private final Check probe;
+  private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+  private final ExecutorService workers;
+  private final ConcurrentMap<String, Status> visible = new ConcurrentHashMap<>();
+  private @Nullable RefreshState state;
+
+  public RefreshManager(Path catalog, Set<String> served, TerminologyPolicy policy, String portal, String key)
+      throws java.io.IOException {
+    this(catalog, served, policy, Clock.systemUTC(), new ReleaseProbe(portal, key));
+  }
+
+  RefreshManager(Path catalog, Set<String> served, TerminologyPolicy policy, Clock clock, Check probe) {
+    this.catalog = catalog.toAbsolutePath();
+    this.served = Set.copyOf(served);
+    this.policy = policy;
+    this.clock = clock;
+    this.probe = probe;
+    workers = Executors.newFixedThreadPool(policy.refresh().maxConcurrentChecks());
+  }
+
+  public Map<String, Status> statuses() { return Map.copyOf(visible); }
+
+  public void start() throws Exception {
+    if (!policy.refresh().enabled()) return;
+    var writer = new RefreshState(catalog.resolveSibling(catalog.getFileName() + ".refresh"));
+    state = writer;
+    timer.scheduleWithFixedDelay(() -> {
+      try {
+        sweep(writer);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      } catch (Exception e) {
+        LoggerFactory.getLogger(RefreshManager.class).error("Release checks failed: {}", e.getClass().getSimpleName());
+      }
+    }, 0, policy.refresh().checkEvery().toMilliseconds(), TimeUnit.MILLISECONDS);
+  }
+
+  void sweep(RefreshState writer) throws Exception {
+    var entries = writer.read();
+    var current = RefreshState.inventory(catalog);
+    current.keySet().retainAll(served);
+    visible.keySet().retainAll(current.keySet());
+    long now = clock.millis();
+    var due = new TreeMap<Long, List<Callable<Void>>>();
+    for (Source source : current.values()) {
+      String name = source.acronym();
+      var schedule = policy.scheduleFor(source.provider(), name);
+      Entry last = entries.get(name);
+      if (last != null && !source.equals(last.source())) last = null;
+      long interval = schedule.pollEvery().toMilliseconds();
+      long next = last == null ? now : last.failures() > 0 ? Math.min(last.next(), last.checked() + interval)
+          : last.checked() + interval;
+      String checked = last == null ? null : time(last.checked());
+      if (!schedule.enabled()) {
+        visible.put(name, new Status("Paused", checked, null, null, null, 0, null, null));
+        continue;
+      }
+      visible.put(name, last == null ? new Status("Pending", null, time(next), null, null, 0, null, null)
+          : status(last, next));
+      if (next > now) continue;
+      int failures = last == null ? 0 : last.failures();
+      due.computeIfAbsent(next, ignored -> new ArrayList<>()).add(() -> {
+        Result result;
+        try {
+          result = probe.check(source);
+        } catch (InterruptedException e) {
+          throw e;
+        } catch (Exception e) {
+          // Never expose arbitrary exception text, paths or credentials.
+          result = new Result("Failed", null, e.getClass().getSimpleName(), null, null);
+        }
+        int attempts = result.status().equals("Failed") ? failures + 1 : 0;
+        long delay = attempts == 0 ? interval : Math.min(interval,
+            TimeUnit.HOURS.toMillis(Math.min(24, 1L << Math.min(5, attempts - 1))));
+        long completed = clock.millis();
+        var saved = new Entry(source, completed, completed + delay, attempts, result);
+        writer.save(saved);
+        visible.put(name, status(saved, saved.next()));
+        return null;
+      });
+    }
+    var tasks = due.values().stream().flatMap(Collection::stream).toList();
+    for (var future : workers.invokeAll(tasks)) future.get();
+  }
+
+  private static String time(long millis) { return Instant.ofEpochMilli(millis).toString(); }
+
+  private static Status status(Entry entry, long next) {
+    Result r = entry.result();
+    return new Status(r.status(), time(entry.checked()), time(next), r.upstream(), r.reason(), entry.failures(),
+        r.candidate(), r.approval());
+  }
+
+  @Override public void close() throws Exception {
+    timer.shutdownNow();
+    workers.shutdownNow();
+    if (!workers.awaitTermination(60, TimeUnit.SECONDS) || !timer.awaitTermination(60, TimeUnit.SECONDS))
+      throw new IllegalStateException("Refresh workers are still running");
+    if (state != null) state.close();
+  }
+}

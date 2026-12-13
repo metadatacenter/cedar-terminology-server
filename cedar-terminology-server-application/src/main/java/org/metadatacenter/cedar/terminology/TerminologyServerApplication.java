@@ -21,6 +21,7 @@ import org.metadatacenter.terms.RoutingTerminologyService;
 import org.metadatacenter.terms.SqliteTerminologyService;
 import org.metadatacenter.terms.TerminologyService;
 import org.metadatacenter.terms.TerminologyMonitor;
+import org.metadatacenter.terms.refresh.RefreshManager;
 import org.metadatacenter.cedar.terminology.resources.TerminologyReportResource;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
 import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
@@ -71,6 +72,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   static final String PROP_TELEMETRY_PATH = "terminologyStore.telemetryPath";
 
   private @Nullable TerminologyMonitor monitor;
+  private @Nullable RefreshManager refresh;
   // The configured cross-snapshot index, and why it could not be opened. Both are null when no index
   // is configured; the failure is null when it opened.
   private @Nullable String searchIndexPath;
@@ -134,6 +136,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     // Every service a catalog opens is static, so a start without one must clear what an earlier start in the same
     // JVM opened, or it serves that store instead of answering that none is configured.
     monitor = null;
+    refresh = null;
     searchIndexPath = null;
     searchIndexFailure = null;
     versionAwareSearchService = null;
@@ -199,6 +202,11 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       monitor = new TerminologyMonitor(catalog, index, localOntologies, rootsOntologies, Path.of(catalogPath),
           index == null ? null : Path.of(System.getProperty(PROP_SEARCH_INDEX_PATH)), telemetryPath(catalogPath),
           java.time.Clock.systemUTC());
+      if (cedarConfig.getTerminologyPolicy().refresh().enabled()) {
+        var portal = cedarConfig.getTerminologyConfig().getBioPortal();
+        refresh = new RefreshManager(Path.of(catalogPath), served, cedarConfig.getTerminologyPolicy(),
+            portal.getBasePath(), portal.getApiKey());
+      }
       return new RoutingTerminologyService(bioPortalService, local, search, browse, localOnly);
     } catch (Exception e) {
       log.error("Failed to enable local terminology store from {}; serving via BioPortal only",
@@ -306,6 +314,13 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new RetiredTerminologyQueryFilter());
     environment.jersey().register(index);
     // Register resources
+    var manager = refresh;
+    if (manager != null) {
+      environment.lifecycle().manage(new io.dropwizard.lifecycle.Managed() {
+        @Override public void start() throws Exception { manager.start(); }
+        @Override public void stop() throws Exception { manager.close(); }
+      });
+    }
     environment.jersey().register(new TerminologyReportResource(cedarConfig, monitor));
     environment.jersey().register(new SearchResource(cedarConfig));
     environment.jersey().register(new VersionAwareSearchResource(cedarConfig, environment.metrics()));
