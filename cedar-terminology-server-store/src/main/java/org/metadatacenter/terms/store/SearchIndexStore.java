@@ -2,6 +2,8 @@ package org.metadatacenter.terms.store;
 
 import org.sqlite.SQLiteOpenMode;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -287,6 +289,36 @@ public class SearchIndexStore implements AutoCloseable {
   public static SearchIndexStore openForRead(String path) throws SQLException {
     String readOnly = path + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
     return new SearchIndexStore(DriverManager.getConnection("jdbc:sqlite:" + readOnly), readOnly);
+  }
+
+  /**
+   * Brings an existing index to the current schema, then opens it for queries.
+   *
+   * <p>A schema change, such as a new column, writes, and {@link #openForRead} cannot. The
+   * migration therefore runs through a brief writing open, as the catalog's does, and the server
+   * then holds the index read-only. Each migration step adds only what is missing, so an index
+   * already current is not written, and a read-only mount still opens. The writing open is made
+   * only for a file that exists, because it would otherwise create an empty index. Building the
+   * label-order tables is not part of the schema: it takes the better part of a minute over the full
+   * corpus, so it stays an offline step, and readers group by label text until it has run.
+   *
+   * <p>An index that needs a migration it cannot receive, because the file or its mount is
+   * read-only, fails here rather than serving a schema its queries do not match.
+   */
+  public static SearchIndexStore openForServing(String path) throws SQLException {
+    if (Files.isRegularFile(Path.of(path))) {
+      try (SearchIndexStore schema = openFile(path)) {
+        schema.initSchema();
+      }
+    }
+    SearchIndexStore index = openForRead(path);
+    try {
+      index.initSchema();
+    } catch (SQLException | RuntimeException e) {
+      index.close();
+      throw e;
+    }
+    return index;
   }
 
   public static SearchIndexStore openInMemory() throws SQLException {

@@ -9,6 +9,7 @@ import org.metadatacenter.cedar.terminology.resources.ResourceDescriptionResourc
 import org.metadatacenter.cedar.terminology.resources.VersionedPropertyResource;
 import org.metadatacenter.cedar.terminology.resources.bioportal.*;
 import org.metadatacenter.cedar.terminology.utils.logging.LogResponseFilter;
+import org.metadatacenter.cedar.util.dw.CedarDependencyHealthCheck;
 import org.metadatacenter.cedar.util.dw.CedarMicroserviceIndexResource;
 import org.metadatacenter.cedar.util.dw.CedarMicroserviceApplication;
 import org.metadatacenter.config.CedarConfig;
@@ -71,6 +72,10 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   static final String PROP_TELEMETRY_PATH = "terminologyStore.telemetryPath";
 
   private @Nullable TerminologyMonitor monitor;
+  // The configured cross-snapshot index, and why it could not be opened. Both are null when no index
+  // is configured; the failure is null when it opened.
+  private @Nullable String searchIndexPath;
+  private @Nullable Exception searchIndexFailure;
   protected static @Nullable ITerminologyService terminologyService;
   // Version-aware search needs the store itself rather than the routed service: it assumes the local
   // catalog and reports unavailable without one, so it cannot be expressed as a route to BioPortal.
@@ -130,6 +135,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     // Every service a catalog opens is static, so a start without one must clear what an earlier start in the same
     // JVM opened, or it serves that store instead of answering that none is configured.
     monitor = null;
+    searchIndexPath = null;
+    searchIndexFailure = null;
     versionAwareSearchService = null;
     pickerTelemetryWriter = null;
     VersionAwareSearchResource.injectTelemetryWriter(null);
@@ -213,7 +220,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
    *
    * Null is a working state rather than a failure: a search that names its sources is served from
    * the snapshots either way, and only a corpus-wide query needs this. It is logged either way, so
-   * "why does a corpus-wide search say it needs a source" has an answer in the startup log.
+   * "why does a corpus-wide search say it needs a source" has an answer in the startup log. A
+   * configured index that cannot be opened is also kept, and the health report names it.
    */
   private @Nullable SearchIndexStore openSearchIndex() {
     String path = System.getProperty(PROP_SEARCH_INDEX_PATH);
@@ -221,14 +229,15 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       log.info("No cross-snapshot search index configured; a version-aware search must name its sources");
       return null;
     }
+    searchIndexPath = path;
     try {
-      SearchIndexStore index = SearchIndexStore.openForRead(path);
-      index.initSchema();
+      SearchIndexStore index = SearchIndexStore.openForServing(path);
       log.info("Cross-snapshot search index opened from {}: {} ontologies, {} terms",
           path, index.indexedOntologyCount(), index.termCount());
       return index;
     } catch (Exception e) {
       log.error("Failed to open the cross-snapshot search index at {}; corpus-wide search is off", path, e);
+      searchIndexFailure = e;
       return null;
     }
   }
@@ -273,12 +282,35 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
         .collect(Collectors.toCollection(LinkedHashSet::new));
   }
 
+  /**
+   * Reports a configured cross-snapshot index that did not open.
+   *
+   * <p>Reporting rather than gating: the server keeps answering every request that names its
+   * sources, and only corpus-wide search is lost. Without this check the loss appeared only in the
+   * startup log, while the term picker's corpus-wide searches failed. The health message reaches
+   * Monitoring, where an operator reads it.
+   */
+  private void registerSearchIndexHealth(Environment environment) {
+    String path = searchIndexPath;
+    if (path == null) {
+      return;
+    }
+    Exception failure = searchIndexFailure;
+    environment.healthChecks().register("search-index", CedarDependencyHealthCheck.reporting(
+        "The cross-snapshot search index at " + path, () -> {
+          if (failure != null) {
+            throw failure;
+          }
+        }));
+  }
+
   @Override
   public void runApp(TerminologyServerConfiguration configuration, Environment environment) {
 
     final CedarMicroserviceIndexResource index =
         new CedarMicroserviceIndexResource(cedarConfig, getServerName());
 
+    registerSearchIndexHealth(environment);
     environment.jersey().register(new RetiredTerminologyQueryFilter());
     environment.jersey().register(index);
     // Register resources
