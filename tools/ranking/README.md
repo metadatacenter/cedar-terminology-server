@@ -164,3 +164,18 @@ source equal weight. Inspect every lost top-three choice with its original sourc
 and identifier. Try narrowing to that source and check that it still returns the exact target.
 A historical choice is a retrieval check. Only independent judgments can establish relevance.
 Keep the output private.
+
+Generate unpinned and explicitly pinned checks for every displaced term and branch.
+Run against the same candidate binary, store and allowlist used to produce the final column.
+
+```bash
+python3 -B "$T/narrowing.py" "$W/release-review.json" > "$W/narrow-requests.jsonl"
+java -Xmx4g -cp "$W/candidate.jar" "$T/SearchReplay.java" "$W/candidate" \
+  --allowlist "$W/allowed.txt" < "$W/narrow-requests.jsonl" | node "$W/fold.mjs" > "$W/narrowed.jsonl"
+python3 -B "$T/narrowing.py" "$W/release-review.json" "$W/narrowed.jsonl"
+```
+
+The check fails on an incomplete sequence, a source or release leak or a missing historical
+identifier. It reports the exact position after narrowing, since a single source can offer
+several rows with identical labels. Inspect any positions below first. A successful scoped
+check leaves the loss in the unscoped comparison.

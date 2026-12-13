@@ -11,6 +11,7 @@ from review import cases, requests
 from ownership import claims, classify
 from repeat import verify
 from release_review import summarize
+import narrowing
 
 
 class ReplayTests(unittest.TestCase):
@@ -64,6 +65,25 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(result["scores"]["old"]["first_hhi"], .5)
         self.assertEqual(result["scores"]["new"]["source_macro_top3"], .5)
         self.assertEqual(result["incremental"]["new"]["wins"], 1)
+
+    def test_narrowing_checks_identity_in_both_runs(self):
+        report = {"class": {"losses": []},
+                  "branch": {"losses": [{"query": "term", "target": ["S", "i", "v"]}]}}
+        hit = dict(source="S", iri="i", version="v")
+        rows = [dict(request=req, results={"branch": [{"hits": [hit.copy()]}]})
+                for req, _ in narrowing.cases(report)]
+        self.assertIsNone(rows[0]["request"]["sources"][0]["version"])
+        self.assertEqual(rows[1]["request"]["sources"][0]["version"], {"id": "v"})
+        self.assertEqual(narrowing.check(report, rows), {1: 2})
+        for bad in (rows[:1], rows[::-1], rows + rows):
+            with self.assertRaises(ValueError):
+                narrowing.check(report, bad)
+        rows[1]["results"]["branch"][0]["hits"].append(dict(hit, version="other"))
+        with self.assertRaisesRegex(ValueError, "release"):
+            narrowing.check(report, rows)
+        rows[1]["results"]["branch"][0]["hits"] = [dict(hit, iri="other")]
+        with self.assertRaisesRegex(ValueError, "missing"):
+            narrowing.check(report, rows)
 
     def test_paired(self):
         result = paired([dict(query="same", a=0, b=1), dict(query="same", a=2, b=7)], "a", "b", 20)
