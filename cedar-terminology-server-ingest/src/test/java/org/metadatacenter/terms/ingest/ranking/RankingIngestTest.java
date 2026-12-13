@@ -5,6 +5,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.ingest.ranking.OntologyPriorCalculator.MonthlyNormMode;
 import org.metadatacenter.terms.ingest.ranking.OntologyPriorCalculator.RankingWeights;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.DefiningOntologyMatcher;
 import org.metadatacenter.terms.store.CatalogStore.OntologyInfo;
 import org.metadatacenter.terms.store.CatalogStore.OntologyPrior;
 import org.metadatacenter.terms.store.CatalogStore.OntologySignal;
@@ -32,6 +33,22 @@ public class RankingIngestTest {
   private static SnapshotInfo snap(String acr, String ver, int classes) {
     return new SnapshotInfo(ver, acr, "1.0", "2026-01-01", "2026-01-02T00:00:00Z",
         "OWL", "subsumption", classes, classes, "/tmp/" + acr + ".sqlite", ver, "open");
+  }
+
+  @Test
+  public void reviewedOwnershipRequiresNamespaceAndRespectsSharedSchemes() {
+    String sio = "http://semanticscience.org/resource/";
+    String obo = "http://purl.obolibrary.org/obo/";
+    assertEquals(sio + "SIO_", SnapshotSignalExtractor.reviewedPrefix("SIO", sio));
+    assertEquals(sio + "CHEMINF_", SnapshotSignalExtractor.reviewedPrefix("CHEMINF", sio));
+    assertEquals("", SnapshotSignalExtractor.reviewedPrefix("SIO", "https://example.org/"));
+    assertEquals(obo + "APOLLO_SV_", SnapshotSignalExtractor.reviewedPrefix("APOLLO-SV", obo + "APOLLO_"));
+    assertEquals("", SnapshotSignalExtractor.reviewedPrefix("GFF-M4M", "http://purl.org/m4m/"));
+    String gdmt = DefiningOntologyMatcher.GDMT_SCHEME;
+    var prefixes = Map.of("FDC-GDMT", Set.of(SnapshotSignalExtractor.reviewedPrefix("FDC-GDMT", gdmt)));
+    assertTrue(DefiningOntologyMatcher.isDefining("FDC-GDMT", gdmt + "Distributor", prefixes));
+    assertFalse(DefiningOntologyMatcher.isDefining("FDC-GDMT", gdmt, prefixes));
+    assertFalse(DefiningOntologyMatcher.isImported("OPD-NAMBOBI", gdmt + "Noma", prefixes));
   }
 
   @Test

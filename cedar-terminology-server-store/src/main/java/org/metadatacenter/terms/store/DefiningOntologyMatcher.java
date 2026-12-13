@@ -23,6 +23,9 @@ import org.jspecify.annotations.Nullable;
  */
 public final class DefiningOntologyMatcher {
 
+  // OPD-NAMBOBI also uses this scheme IRI but its members form a disjoint vocabulary.
+  public static final String GDMT_SCHEME = "http://vocab.fairdatacollective.org/gdmt/";
+
   private static final Pattern OBO_TERM_IRI = Pattern.compile("(.*/obo/)([A-Za-z][A-Za-z0-9]*)_[^/#]*$");
 
   private static final List<String> PLACEHOLDER_SUBSTRINGS = List.of(
@@ -70,6 +73,7 @@ public final class DefiningOntologyMatcher {
     if (acronym == null || acronym.isBlank() || termIri == null || termIri.isBlank()) {
       return false;
     }
+    if (termIri.equals(GDMT_SCHEME)) return false;
     Set<String> owned = basePrefixes.getOrDefault(acronym, Set.of());
     Matcher obo = OBO_TERM_IRI.matcher(termIri);
     if (obo.matches()) {
@@ -92,7 +96,8 @@ public final class DefiningOntologyMatcher {
     if (acronym == null || acronym.isBlank() || termIri == null || termIri.isBlank()) {
       return false;
     }
-    if (isDefining(acronym, termIri, basePrefixes)) {
+    // Scheme membership in the defining source does not transfer to a different scheme user.
+    if (termIri.startsWith(GDMT_SCHEME) || isDefining(acronym, termIri, basePrefixes)) {
       return false;
     }
     // A miss against this source's own prefix says nothing about who issued the IRI.

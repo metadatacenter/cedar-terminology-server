@@ -35,6 +35,23 @@ public final class SnapshotSignalExtractor {
 
   public record Result(int prefixesWritten, int ontologiesScanned, long termsScanned, int signalsWritten) {}
 
+  // A catalog alias alone is insufficient. Require the reviewed raw namespace too.
+  // Never infer aliases for other publishers from a shared host or a similar acronym.
+  static String reviewedPrefix(String acronym, String ns) {
+    String obo = "http://purl.obolibrary.org/obo/";
+    String sio = "http://semanticscience.org/resource/";
+    if (ns.equals(sio) && (acronym.equals("SIO") || acronym.equals("CHEMINF"))) {
+      return ns + acronym + "_";
+    }
+    if (acronym.equals("APOLLO-SV") && ns.equals(obo + "APOLLO_")) return ns + "SV_";
+    if (acronym.equals("PSIMOD") && ns.equals(obo + "MOD_")) return ns;
+    if (acronym.equals("MIXSCV") && ns.equals(obo + "MVC_")) return ns;
+    if ((acronym.equals("VIVO") || acronym.equals("VIVO-ISF"))
+        && ns.equals("http://vivoweb.org/ontology/core#")) return ns;
+    if (acronym.equals("FDC-GDMT") && ns.equals(DefiningOntologyMatcher.GDMT_SCHEME)) return ns;
+    return "";
+  }
+
   private static final class Accumulator {
     long total;
     long nonObsolete;
@@ -72,6 +89,12 @@ public final class SnapshotSignalExtractor {
       knownAcronyms.add(m.acronym());
       String ns = m.rawNamespace();
       if (ns == null || DefiningOntologyMatcher.isPlaceholderNamespace(ns)) {
+        continue;
+      }
+      String reviewed = reviewedPrefix(m.acronym(), ns);
+      if (!reviewed.isEmpty()) {
+        rawPrefixes.add(new OntologyBasePrefix(m.acronym(), reviewed,
+            RankingSignalKinds.PREFIX_SOURCE_RAW_NAMESPACE, now));
         continue;
       }
       String canonicalNs = OntologyIri.canonical(ns);

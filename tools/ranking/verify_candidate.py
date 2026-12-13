@@ -27,7 +27,7 @@ def fingerprint(db, table):
     return digest.hexdigest()
 
 
-def verify(base, candidate):
+def verify(base, candidate, sources=("NCIT", "UBERON")):
     cat, other = (readonly(root / "catalog.sqlite") for root in (base, candidate))
     idx = readonly(candidate / "search-index.sqlite")
     verify_db(other, "catalog")
@@ -39,7 +39,8 @@ def verify(base, candidate):
     require(set(priors) == set(latest) and all(0 <= p <= 1 for p in priors.values()), "prior coverage")
     print(len(latest), min(priors.values()), max(priors.values()),
           idx.execute("SELECT sum(term_count) FROM indexed_snapshot").fetchone())
-    for a in ("NCIT", "UBERON"):
+    for a in sources:
+        require(a in latest, "unknown repair target " + a)
         for v, filename in cat.execute("SELECT version_id,file_path FROM snapshot WHERE acronym=?", (a,)):
             left, right = base / filename, candidate / filename
             if latest[a] != v:
@@ -64,4 +65,4 @@ def verify(base, candidate):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]), Path(sys.argv[2]))
+    verify(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:] or ("NCIT", "UBERON"))
