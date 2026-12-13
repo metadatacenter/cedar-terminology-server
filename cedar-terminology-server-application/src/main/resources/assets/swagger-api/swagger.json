@@ -3,7 +3,7 @@
   "info" : {
     "description" : "CEDAR Terminology Server API",
     "title" : "CEDAR Terminology Server API",
-    "version" : "3.0.7"
+    "version" : "3.0.8"
   },
   "paths" : {
     "/" : {
@@ -6575,6 +6575,36 @@
           }
         }
       },
+      "TerminologyCheck" : {
+        "type" : "object",
+        "properties" : {
+          "approval" : {
+            "type" : "string"
+          },
+          "candidate" : {
+            "type" : "string"
+          },
+          "failures" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "lastChecked" : {
+            "type" : "string"
+          },
+          "nextCheck" : {
+            "type" : "string"
+          },
+          "reason" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "upstream" : {
+            "type" : "string"
+          }
+        }
+      },
       "TerminologyEvent" : {
         "type" : "object",
         "properties" : {
@@ -6635,6 +6665,12 @@
       "TerminologyReport" : {
         "type" : "object",
         "properties" : {
+          "checks" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "$ref" : "#/components/schemas/TerminologyCheck"
+            }
+          },
           "failedIngests" : {
             "type" : "array",
             "items" : {
@@ -6659,6 +6695,9 @@
           },
           "measuredAt" : {
             "type" : "string"
+          },
+          "refreshEnabled" : {
+            "type" : "boolean"
           },
           "sources" : {
             "type" : "array",

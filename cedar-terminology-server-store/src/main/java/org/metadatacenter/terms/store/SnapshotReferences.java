@@ -100,7 +100,9 @@ public final class SnapshotReferences implements AutoCloseable {
         statement.execute("BEGIN IMMEDIATE");
       }
     }
-    Path base = file.getParent();
+    // A bare file name has no parent; its snapshot paths are relative to the working directory.
+    Path parent = file.getParent();
+    Path base = parent != null ? parent : Path.of("");
     for (Path path : CatalogStore.snapshotFiles(db)) {
       shared.add(resolve(base.resolve(path)));
       // A relocated backup may still use paths relative to the original store.

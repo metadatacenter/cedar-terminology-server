@@ -566,12 +566,26 @@ public class SearchIndexStore implements AutoCloseable {
   public void replaceOntology(String acronym, String versionId, String indexedAt,
                               Collection<IndexedTerm> terms, Map<String, List<IndexedName>> namesByIri,
                               @Nullable List<SnapshotProperties.Property> properties) throws SQLException {
+    replaceOntology(acronym, versionId, indexedAt, terms, namesByIri, properties, null);
+  }
+
+  /** Runs with the index write lock held. Throwing rolls back both attached catalog and index. */
+  @FunctionalInterface
+  public interface Publication {
+    void publish(Connection transaction) throws SQLException;
+  }
+
+  public void replaceOntology(String acronym, String versionId, String indexedAt,
+                              Collection<IndexedTerm> terms, Map<String, List<IndexedName>> namesByIri,
+                              @Nullable List<SnapshotProperties.Property> properties,
+                              @Nullable Publication publication) throws SQLException {
     if (!connection().getAutoCommit()) throw new SQLException("Nested ontology publication is not supported");
     connection().setAutoCommit(false);
     try {
       replaceOntology(acronym, versionId, indexedAt, terms, namesByIri);
       if (properties == null) properties().clear(acronym);
       else properties().replace(acronym, versionId, properties);
+      if (publication != null) publication.publish(connection());
       connection().commit();
     } catch (SQLException | RuntimeException | Error e) {
       connection().rollback();

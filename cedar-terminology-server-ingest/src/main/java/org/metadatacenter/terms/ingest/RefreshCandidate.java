@@ -1,0 +1,215 @@
+package org.metadatacenter.terms.ingest;
+
+import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.SearchIndexStore;
+import org.metadatacenter.terms.store.SnapshotStore;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.security.MessageDigest;
+import java.sql.*;
+import java.util.*;
+import static java.util.Objects.requireNonNull;
+
+/** Single-use child process. A stage has its own catalog. Only an exact approval can publish it. */
+public final class RefreshCandidate {
+  private RefreshCandidate() {}
+  record Outcome(String version, String status, String detail, String approval) {}
+
+  public static void main(String[] args) throws Exception {
+    // Paths and source identity are supplied by the server. Secrets never enter command arguments.
+    Path live = Path.of(args[0]), root = Path.of(args[1]);
+    String acronym = args[2], base = args[3], provider = args[4], target = args[5];
+    if (!acronym.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]*")) throw new IOException("Invalid acronym");
+    if (args[6].equals("activate")) {
+      activate(live, Path.of(args[7]), root, acronym, base, args[8]);
+      return;
+    }
+    SubmissionSource source = switch (provider) {
+      case "bioportal" -> new BioPortalDownloader(requireNonNull(System.getenv("CEDAR_BIOPORTAL_API_KEY")), args[7]);
+      case "epa" -> new EpaPfasSource(requireNonNull(System.getenv("CEDAR_COMP_TOX_API_KEY")));
+      default -> new DirectUrlSubmissionSource(args[7], args[8], provider);
+    };
+    Submission sub = provider.equals("bioportal")
+        ? source.listSubmissions(acronym).stream().filter(s -> String.valueOf(s.submissionId()).equals(target))
+            .findFirst().orElseThrow()
+        : source.latestSubmission(acronym);
+    Outcome result = stage(live, root, acronym, base, source, sub, target);
+    System.out.println(String.join("\t", result.version(), result.status(), result.detail(), result.approval()));
+  }
+
+  static Outcome stage(Path live, Path root, String a, String base, SubmissionSource source, Submission sub,
+                       String target) throws Exception {
+    Path work = Files.createTempDirectory(root, "stage-");
+    try {
+      return prepare(live, root, work, a, base, source, sub, target);
+    } finally {
+      // Only an unfinished private workspace remains here. Reviewed candidates were renamed.
+      if (Files.exists(work)) {
+        try (var paths = Files.walk(work)) {
+          for (Path file : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
+        }
+      }
+    }
+  }
+
+  private static Outcome prepare(Path live, Path root, Path work, String a, String base,
+                                 SubmissionSource source, Submission sub, String target) throws Exception {
+    Path db = work.resolve("catalog.sqlite");
+    IngestJob.IngestResult result;
+    try (var stage = CatalogStore.openFile(db.toString())) {
+      stage.initSchema();
+      result = new IngestJob(source).ingestSubmission(stage, a, sub, work.resolve("snapshots"), true);
+    }
+    String version = result.versionId();
+    String hold;
+    try (var old = CatalogStore.openForRead(live.toString());
+         var stage = CatalogStore.openForRead(db.toString());
+         var index = SearchIndexStore.openFile(work.resolve("index.sqlite").toString())) {
+      var original = old.resolveLatest(a).orElseThrow();
+      var next = stage.resolveLatest(a).orElseThrow();
+      if (!base.equals(original.versionId()) ||
+          !source.backendId().equals(old.snapshotProvenance(base,a).orElseThrow().backend()))
+        throw new IOException("Source changed");
+      if (!Set.of("bioportal", "epa").contains(source.backendId()) && !target.equals(next.fileHash()))
+        throw new IOException("Release changed during download");
+      index.initSchema();
+      var outcome = new SearchIndexJob(stage, index).indexOntology(a, true, 0);
+      if (!outcome.indexed() || outcome.terms() != result.classCount() || result.classCount() == 0)
+        throw new IOException("Incomplete search index");
+      try (var snapshot = SnapshotStore.openForRead(next.requireFilePath())) {
+        if (!version.equals(snapshot.normalizedContentHash(true))) throw new IOException("Snapshot identity mismatch");
+        for (var term : snapshot.allConceptsDetailed().stream().limit(5).toList()) {
+          if (!Objects.equals(index.term(a,term.iri()).orElseThrow().prefLabel(),term.prefLabel()))
+            throw new IOException("Search label mismatch");
+        }
+      }
+      hold = compatibility(Path.of(original.requireFilePath()), Path.of(next.requireFilePath()));
+      if (!old.ontologyIri(a).equals(stage.ontologyIri(a))) hold = "Ontology identity changed";
+      if (!original.licenseTier().equals(next.licenseTier())) hold = "License changed";
+      if (!base.equals(version) && old.resolveVersion(a,version).isPresent()) hold = "Already in history";
+    }
+    if (source.backendId().equals("epa") && version.equals(base))
+      return new Outcome(version, "Current", "Unchanged", "");
+    String id = fingerprint(work, a, base);
+    Files.move(work, root.resolve(id), StandardCopyOption.ATOMIC_MOVE);
+    return new Outcome(version, hold.isEmpty() ? "Ready" : "Review", hold, hold.isEmpty() ? id : "");
+  }
+
+  private static String compatibility(Path original, Path next) throws SQLException {
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + next.toUri() + "?mode=ro")) {
+      attach(c, original, "previous");
+      try (Statement s = c.createStatement()) {
+        // OWLAPI assigns these numbers per JVM. Two parses of identical input can
+        // therefore disagree on identity, or match an earlier snapshot by accident.
+        if (s.executeQuery("SELECT 1 FROM concept WHERE iri GLOB 'http://org.semanticweb.owlapi/error#*' LIMIT 1").next())
+          return "OWLAPI parse-error identifiers";
+        if (s.executeQuery("SELECT 1 FROM concept WHERE trim(coalesce(pref_label,''))='' LIMIT 1").next())
+          return "Missing preferred labels";
+        if (s.executeQuery("SELECT iri FROM previous.concept EXCEPT SELECT iri FROM main.concept LIMIT 1").next())
+          return "Removed identifiers";
+        if (s.executeQuery("SELECT iri FROM previous.ontology_property EXCEPT SELECT iri FROM main.ontology_property LIMIT 1").next())
+          return "Removed properties";
+        if (s.executeQuery("""
+            SELECT iri FROM previous.concept JOIN previous.definition ON concept.id=definition.concept_id
+            EXCEPT SELECT iri FROM main.concept JOIN main.definition ON concept.id=definition.concept_id LIMIT 1
+            """).next()) return "Lost definitions";
+        if (s.executeQuery("SELECT 1 FROM previous.edge WHERE NOT EXISTS(SELECT 1 FROM main.edge) LIMIT 1").next())
+          return "Hierarchy lost";
+      }
+    }
+    return "";
+  }
+
+  private static void attach(Connection c, Path path, String alias) throws SQLException {
+    try (var p = c.prepareStatement("ATTACH DATABASE ? AS " + alias)) {
+      p.setString(1, path.toString());
+      p.execute();
+    }
+  }
+
+  private static String fingerprint(Path work, String a, String base) throws Exception {
+    Path db = work.resolve("catalog.sqlite");
+    try (var stage = CatalogStore.openForRead(db.toString())) {
+      var snapshot = stage.resolveLatest(a).orElseThrow();
+      var event = stage.ingestHistory(a).get(0);
+      var text = String.join("\n",a, base, IngestJob.sha256(db), IngestJob.sha256(Path.of(snapshot.requireFilePath())),
+          IngestJob.sha256(Path.of(requireNonNull(event.rawFilePath()))));
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+    }
+  }
+
+  static void activate(Path live, Path indexFile, Path root, String a, String base, String approval) throws Exception {
+    if (!approval.matches("[a-f0-9]{64}") || !Files.isRegularFile(indexFile)) throw new IOException("Invalid approval");
+    Path work = root.resolve(approval);
+    if (!approval.equals(fingerprint(work, a, base))) throw new IOException("Stale or altered candidate");
+    Path db = work.resolve("catalog.sqlite");
+    try (var stage = CatalogStore.openForRead(db.toString());
+         var index = SearchIndexStore.openFile(indexFile.toString())) {
+      if (!index.indexedVersion(a).filter(base::equals).isPresent()) throw new IOException("Index changed");
+      var snapshot = stage.resolveLatest(a).orElseThrow();
+      Path archive = Path.of(requireNonNull(stage.ingestHistory(a).get(0).rawFilePath()));
+      Path dir = live.resolveSibling("snapshots").resolve(a);
+      Path raw = dir.resolve("raw").resolve(archive.getFileName());
+      Path file = dir.resolve(approval).resolve(snapshot.versionId() + ".sqlite");
+      publishFile(archive, raw);
+      if (!base.equals(snapshot.versionId())) publishFile(Path.of(snapshot.requireFilePath()), file);
+      var result = new SearchIndexJob(stage, index).indexOntology(a, true, 0, connection -> {
+        attach(connection, live, "served");
+        attach(connection, db, "candidate");
+        // SQLite's super-journal makes the tag, provenance and both search lanes one commit.
+        try (Statement s = connection.createStatement()) {
+          for (String schema : List.of("main","served")) {
+            if (!"delete".equalsIgnoreCase(s.executeQuery("PRAGMA " + schema + ".journal_mode").getString(1))
+                || s.executeQuery("PRAGMA " + schema + ".synchronous").getInt(1) < 2)
+              throw new SQLException("Publication requires DELETE journal and FULL synchronization");
+          }
+        }
+        Path parent = requireNonNull(live.toAbsolutePath().getParent());
+        if (!base.equals(snapshot.versionId())) {
+          one(connection, """
+              INSERT INTO served.snapshot(version_id,acronym,declared_version,released_at,ingested_at,format,
+                hierarchy_status,class_count,edge_count,file_path,file_hash,license_tier,backend,submission_id,source_date)
+              SELECT version_id,acronym,declared_version,released_at,ingested_at,format,hierarchy_status,class_count,
+                edge_count,?,file_hash,license_tier,backend,submission_id,source_date FROM candidate.snapshot WHERE acronym=?
+              """, parent.relativize(file).toString(),a);
+        }
+        one(connection, """
+            INSERT INTO served.ingest_event(id,acronym,version_id,kind,status,backend,submission_id,declared_version,
+              released_at,source_date,started_at,retrieved_at,completed_at,raw_file_path,raw_file_hash,error_type)
+            SELECT id,acronym,version_id,kind,status,backend,submission_id,declared_version,released_at,source_date,
+              started_at,retrieved_at,completed_at,?,raw_file_hash,error_type FROM candidate.ingest_event
+            WHERE acronym=? AND status='succeeded'
+            """,parent.relativize(raw).toString(),a);
+        one(connection,"UPDATE served.version_tag SET version_id=? WHERE acronym=? AND tag='latest' AND version_id=?",
+            snapshot.versionId(),a,base);
+      });
+      if (!result.indexed()) throw new IOException("Index publication skipped");
+    }
+  }
+
+  private static void one(Connection c, String sql, String... values) throws SQLException {
+    try (var p = c.prepareStatement(sql)) {
+      for (int i=0; i<values.length; i++) p.setString(i+1, values[i]);
+      if (p.executeUpdate()!=1) throw new SQLException("Unexpected catalog state");
+    }
+  }
+
+  private static void publishFile(Path source, Path target) throws IOException {
+    Files.createDirectories(target.getParent());
+    // A candidate is operator-reviewable. Its inode must never become a mutable alias of a served file.
+    Path tmp = Files.createTempFile(target.getParent(), ".publish-", ".tmp");
+    try {
+      Files.copy(source,tmp,StandardCopyOption.REPLACE_EXISTING);
+      try (var file = java.nio.channels.FileChannel.open(tmp,StandardOpenOption.WRITE)) {
+        file.force(true);
+      }
+      Files.createLink(target,tmp);
+    } catch (FileAlreadyExistsException existing) {
+      if (Files.mismatch(source,target)!=-1) throw existing;
+    } finally {
+      Files.deleteIfExists(tmp);
+    }
+  }
+}

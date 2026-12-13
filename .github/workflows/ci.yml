@@ -38,6 +38,17 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      # The fresh Docker stack serves a terminology store kept in cedar-development, read-only, so a
+      # schema change here that the store predates stops it from opening. E2eTermFixtureServingTest
+      # opens that store as the server does, and the property below makes it run rather than skip.
+      - name: Check out cedar-development for the e2e terminology fixture
+        uses: actions/checkout@v7
+        with:
+          repository: metadatacenter/cedar-development
+          ref: develop
+          path: cedar-development
+          sparse-checkout: ops/e2e/fixtures
+
       - name: Set up Java 17
         uses: actions/setup-java@v6
         with:
@@ -57,7 +68,9 @@ jobs:
           restore-keys: maven-${{ runner.os }}-
 
       - name: Run Maven verification
-        run: ./mvnw --batch-mode --no-transfer-progress --update-snapshots verify --settings .m2/nexus-settings.xml
+        run: >-
+          ./mvnw --batch-mode --no-transfer-progress --update-snapshots verify --settings .m2/nexus-settings.xml
+          -Dcedar.termFixture="$GITHUB_WORKSPACE/cedar-development/ops/e2e/fixtures/cedar-term-fixture.tar.gz"
 
       - name: Verify generated OpenAPI is committed
         run: |

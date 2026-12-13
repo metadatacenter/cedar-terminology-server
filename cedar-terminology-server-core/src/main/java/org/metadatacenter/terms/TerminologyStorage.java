@@ -72,7 +72,8 @@ public record TerminologyStorage(long catalog, long index, long telemetry, long 
     public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
       if (!attrs.isRegularFile() || !counted.add(identity(file, attrs))) return FileVisitResult.CONTINUE;
       String name = file.getFileName().toString();
-      boolean raw = file.getParent().endsWith("raw");
+      Path parent = file.getParent();
+      boolean raw = parent != null && parent.endsWith("raw");
       if (raw && (name.endsWith(".gz") || name.endsWith(".raw"))) downloads += attrs.size();
       else if (raw && (name.endsWith(".expanded") || name.endsWith(".noimports"))) workingCopies += attrs.size();
       else if (name.matches("[a-fA-F0-9]{64}\\.sqlite")) unreferenced += attrs.size();

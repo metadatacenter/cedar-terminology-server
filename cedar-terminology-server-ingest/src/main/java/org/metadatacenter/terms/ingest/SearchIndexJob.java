@@ -67,6 +67,11 @@ public class SearchIndexJob {
    * @param force index even when the version held is already the current one
    */
   public Outcome indexOntology(String acronym, boolean force, int skipLargerThan) throws SQLException {
+    return indexOntology(acronym, force, skipLargerThan, null);
+  }
+
+  Outcome indexOntology(String acronym, boolean force, int skipLargerThan,
+                        SearchIndexStore.@Nullable Publication publication) throws SQLException {
     Optional<CatalogStore.SnapshotInfo> latest = catalog.resolveLatest(acronym);
     if (latest.isEmpty()) {
       return new Outcome(acronym, null, 0, 0, "no current snapshot");
@@ -140,7 +145,7 @@ public class SearchIndexJob {
         nameCount++;
       }
     }
-    index.replaceOntology(acronym, snapshot.versionId(), Instant.now().toString(), terms, names, properties);
+    index.replaceOntology(acronym, snapshot.versionId(), Instant.now().toString(), terms, names, properties, publication);
     return new Outcome(acronym, snapshot.versionId(), terms.size(), nameCount, null);
   }
 

@@ -21,6 +21,7 @@ import org.metadatacenter.terms.RoutingTerminologyService;
 import org.metadatacenter.terms.SqliteTerminologyService;
 import org.metadatacenter.terms.TerminologyService;
 import org.metadatacenter.terms.TerminologyMonitor;
+import org.metadatacenter.terms.refresh.RefreshManager;
 import org.metadatacenter.cedar.terminology.resources.TerminologyReportResource;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
 import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
@@ -31,7 +32,6 @@ import org.metadatacenter.terms.util.HttpUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -72,6 +72,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   static final String PROP_TELEMETRY_PATH = "terminologyStore.telemetryPath";
 
   private @Nullable TerminologyMonitor monitor;
+  private @Nullable RefreshManager refresh;
   // The configured cross-snapshot index, and why it could not be opened. Both are null when no index
   // is configured; the failure is null when it opened.
   private @Nullable String searchIndexPath;
@@ -135,6 +136,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     // Every service a catalog opens is static, so a start without one must clear what an earlier start in the same
     // JVM opened, or it serves that store instead of answering that none is configured.
     monitor = null;
+    refresh = null;
     searchIndexPath = null;
     searchIndexFailure = null;
     versionAwareSearchService = null;
@@ -152,16 +154,9 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       // Bring the catalog to the current schema before serving. Idempotent and additive, so a catalog
       // built by the ingest tools is unchanged; a pre-re-key acronym-keyed catalog is migrated to the
       // iri-keyed identity + ontology_source split this server queries. Without this the server would
-      // query ontology_source against an unmigrated catalog that has none. A migration writes, so it
-      // runs through a writing open, and the server then holds the catalog read-only. The writing open
-      // is made only for a file that exists, since it would create one that does not. A catalog that
-      // needs no migration is not written, so this also succeeds on a read-only mount.
-      if (Files.isRegularFile(Path.of(catalogPath))) {
-        try (CatalogStore schema = CatalogStore.openFile(catalogPath)) {
-          schema.initSchema();
-        }
-      }
-      CatalogStore catalog = CatalogStore.openForRead(catalogPath);
+      // query ontology_source against an unmigrated catalog that has none. A catalog that needs no
+      // migration is not written, so this also succeeds on a read-only mount.
+      CatalogStore catalog = CatalogStore.openForServing(catalogPath);
       // Roots-browse allowlist: blank means browse everything local (same as search). Otherwise only
       // these ontologies browse locally; the rest are local for search but browse from BioPortal.
       Set<String> rootsOntologies = parseAllowlist(System.getProperty(PROP_LOCAL_ROOTS_ONTOLOGIES));
@@ -207,6 +202,12 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       monitor = new TerminologyMonitor(catalog, index, localOntologies, rootsOntologies, Path.of(catalogPath),
           index == null ? null : Path.of(System.getProperty(PROP_SEARCH_INDEX_PATH)), telemetryPath(catalogPath),
           java.time.Clock.systemUTC());
+      if (cedarConfig.getTerminologyPolicy().refresh().enabled()) {
+        var portal = cedarConfig.getTerminologyConfig().getBioPortal();
+        refresh = new RefreshManager(Path.of(catalogPath), served, cedarConfig.getTerminologyPolicy(),
+            portal.getBasePath(), portal.getApiKey(), cedarConfig.getExternalAuthorities().getEpaCompTox().getApiKey(),
+            index == null ? null : Path.of(System.getProperty(PROP_SEARCH_INDEX_PATH)));
+      }
       return new RoutingTerminologyService(bioPortalService, local, search, browse, localOnly);
     } catch (Exception e) {
       log.error("Failed to enable local terminology store from {}; serving via BioPortal only",
@@ -314,7 +315,14 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new RetiredTerminologyQueryFilter());
     environment.jersey().register(index);
     // Register resources
-    environment.jersey().register(new TerminologyReportResource(cedarConfig, monitor));
+    var manager = refresh;
+    if (manager != null) {
+      environment.lifecycle().manage(new io.dropwizard.lifecycle.Managed() {
+        @Override public void start() throws Exception { manager.start(); }
+        @Override public void stop() throws Exception { manager.close(); }
+      });
+    }
+    environment.jersey().register(new TerminologyReportResource(cedarConfig, monitor, manager));
     environment.jersey().register(new SearchResource(cedarConfig));
     environment.jersey().register(new VersionAwareSearchResource(cedarConfig, environment.metrics()));
     environment.jersey().register(new VersionedPropertyResource());
