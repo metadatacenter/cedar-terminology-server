@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources.bioportal;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
@@ -30,7 +31,7 @@ class TermVerificationRequestTest {
   private static final String TERM = "http://purl.obolibrary.org/obo/DOID_4";
   private static TermVerificationResource resource;
   private static String apiKey;
-  private ITerminologyService original;
+  private @Nullable ITerminologyService original;
   private final AtomicReference<String> verifiedIri = new AtomicReference<>();
 
   @BeforeAll static void build() {
@@ -62,7 +63,7 @@ class TermVerificationRequestTest {
     return json("{'termIri': '" + TERM + "', 'valueConstraints': " + constraints + "}");
   }
 
-  private static void assertRefused(JsonNode body) {
+  private static void assertRefused(@Nullable JsonNode body) {
     Response response = resource.verify(body);
     assertEquals(400, response.getStatus(), String.valueOf(body));
   }

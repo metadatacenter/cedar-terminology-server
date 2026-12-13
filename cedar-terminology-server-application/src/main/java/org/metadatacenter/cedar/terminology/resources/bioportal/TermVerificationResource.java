@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources.bioportal;
 
+import org.jspecify.annotations.Nullable;
 import org.metadatacenter.cedar.util.dw.AnonymousAccess;
 import com.codahale.metrics.annotation.Timed;
 import com.fasterxml.jackson.databind.*;
@@ -50,7 +51,7 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
   @ApiResponse(responseCode = "200", description = "Semantic verification facts", content = @Content(schema = @Schema(implementation = TermVerification.class)))
   @ApiResponse(responseCode = "400", description = "Malformed identifier or value-constraint shape", content = @Content(schema = @Schema(implementation = CedarError.class)))
   @ApiResponse(responseCode = "415", description = "Unsupported media type", content = @Content(schema = @Schema(implementation = CedarError.class)))
-  public Response verify(@Parameter(hidden = true) JsonNode body) {
+  public Response verify(@Parameter(hidden = true) @Nullable JsonNode body) {
     try {
       if (body == null || !body.isObject() || body.size() != 2 || !body.has("termIri")
           || !body.path("termIri").isTextual() || !body.path("valueConstraints").isObject()) {

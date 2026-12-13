@@ -1,5 +1,6 @@
 package org.metadatacenter.terms;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,8 +31,8 @@ class TermMembershipVerifierTest {
     old.addConcept(BASE + "root", "old label"); old.materialize();
     var provider = new SqliteTerminologyService.SnapshotProvider() {
       public boolean supportsVersionPins() { return true; }
-      public Optional<SnapshotStore> forOntology(String source) { return forOntology(source, null); }
-      public Optional<SnapshotStore> forOntology(String source, String version) {
+      public Optional<SnapshotStore> forOntology(@Nullable String source) { return forOntology(source, null); }
+      public Optional<SnapshotStore> forOntology(@Nullable String source, @Nullable String version) {
         if (!"EX".equals(source)) return Optional.empty();
         if (version == null || "latest".equals(version)) return Optional.of(current);
         return "old".equals(version) ? Optional.of(old) : Optional.empty();
@@ -206,8 +207,8 @@ class TermMembershipVerifierTest {
         });
     var pinnable = new SqliteTerminologyService.SnapshotProvider() {
       public boolean supportsVersionPins() { return true; }
-      public Optional<SnapshotStore> forOntology(String source) { return Optional.empty(); }
-      public Optional<SnapshotStore> forOntology(String source, String version) { return Optional.empty(); }
+      public Optional<SnapshotStore> forOntology(@Nullable String source) { return Optional.empty(); }
+      public Optional<SnapshotStore> forOntology(@Nullable String source, @Nullable String version) { return Optional.empty(); }
     };
     verifier = new TermMembershipVerifier(pinnable, remote);
     String branch = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\",\"version\":\"old\"}]}";
@@ -218,8 +219,8 @@ class TermMembershipVerifierTest {
   @Test void aMovedTermIsCheckedInTheSourceItsActionNamesAmongSeveral() throws Exception {
     var provider = new SqliteTerminologyService.SnapshotProvider() {
       public boolean supportsVersionPins() { return true; }
-      public Optional<SnapshotStore> forOntology(String source) { return forOntology(source, null); }
-      public Optional<SnapshotStore> forOntology(String source, String version) {
+      public Optional<SnapshotStore> forOntology(@Nullable String source) { return forOntology(source, null); }
+      public Optional<SnapshotStore> forOntology(@Nullable String source, @Nullable String version) {
         if ("EX".equals(source)) return Optional.of(current);
         return "EY".equals(source) ? Optional.of(old) : Optional.empty();
       }

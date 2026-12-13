@@ -19,5 +19,5 @@ import org.jspecify.annotations.Nullable;
  * draft template stores no triple and floats to {@code latest}. A branch, class, or value-set entry
  * inherits its ontology's triple — the snapshot is pinned per ontology, not per sub-entry.
  */
-public record VersionTriple(String id, String effectiveDate, @Nullable String declaredVersion) {
+public record VersionTriple(String id, @Nullable String effectiveDate, @Nullable String declaredVersion) {
 }

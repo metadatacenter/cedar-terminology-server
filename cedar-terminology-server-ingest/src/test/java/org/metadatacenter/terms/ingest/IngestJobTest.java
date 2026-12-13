@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -262,7 +264,7 @@ public class IngestJobTest {
   }
 
   /** Reads the file_path column exactly as stored, bypassing the store's resolution. */
-  private static String rawStoredPath(Path catalogFile, String versionId) throws Exception {
+  private static @Nullable String rawStoredPath(Path catalogFile, String versionId) throws Exception {
     try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + catalogFile);
          var ps = conn.prepareStatement("SELECT file_path FROM snapshot WHERE version_id = ?")) {
       ps.setString(1, versionId);
@@ -344,7 +346,7 @@ public class IngestJobTest {
     IOException refused = assertThrows(IOException.class, () -> new IngestJob(fakeSource())
         .ingestSubmission(catalog, "EX", submission(), tempDir.resolve("snapshots"), true));
 
-    assertTrue(refused.getMessage().contains("restore it before ingesting EX"), refused.getMessage());
+    assertTrue(requireNonNull(refused.getMessage()).contains("restore it before ingesting EX"), refused.getMessage());
     assertFalse(Files.exists(first.snapshotFile()), "a later download must not replace the original observation");
     assertEquals(catalogued, catalog.resolveVersion("EX", first.versionId()).orElseThrow());
     assertEquals(1, catalog.listSnapshots("EX").size());
@@ -705,6 +707,41 @@ public class IngestJobTest {
    * definition backfill finds one by hashing what the directory holds.
    */
   @Test
+  public void resolvesRelativeDefinitionSubjectsAgainstTheRecordedBase() throws Exception {
+    Files.writeString(sourceOwl, """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+            xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:s="http://www.w3.org/2004/02/skos/core#">
+          <owl:Class rdf:about="#dog"><s:definition>A canine</s:definition></owl:Class>
+        </rdf:RDF>""");
+    try (var tmp = SnapshotStore.openInMemory()) {
+      tmp.initSchema();
+      new OwlHierarchyExtractor().extractWithDocumentIri(sourceOwl.toFile(), "file:/original.owl", tmp);
+      assertEquals("file:/original.owl", tmp.uniqueFileDocumentIri().orElseThrow());
+      assertEquals("A canine", tmp.definitions("file:/original.owl#dog").get(0).value());
+      tmp.addConcept("file:/other.owl#cat", "cat");
+      assertTrue(tmp.uniqueFileDocumentIri().isEmpty());
+    }
+  }
+
+  @Test
+  public void definitionBackfillChecksBytesAndResumesEmptyReleases() throws Exception {
+    Path dir = tempDir.resolve("snapshots");
+    var result = new IngestJob(fakeSource()).ingestLatest(catalog, "EX", dir);
+    String hash = catalog.resolveLatest("EX").orElseThrow().fileHash();
+    var job = new IngestJob(null);
+    var raw = dir.resolve("EX/raw");
+    deleteRecursively(raw);
+    Files.createDirectories(raw);
+    Path input = raw.resolve(hash + ".raw");
+    Files.writeString(input, "wrong download");
+    assertEquals(1, job.backfillDefinitionsFromRaw(catalog, dir, Set.of()).failed());
+    Files.copy(sourceOwl, input, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    assertEquals(1, job.backfillDefinitionsFromRaw(catalog, dir, Set.of()).mismatched());
+    assertEquals(1, job.backfillDefinitionsFromRaw(catalog, dir, Set.of()).alreadyLabeled());
+    assertEquals(0, definitionCount(result.snapshotFile()));
+  }
+
+  @Test
   public void backfillDefinitionsFromRaw_findsADownloadKeptUnderItsSourceName() throws Exception {
     addDefinition(sourceOwl, "dog", "A domesticated canid.");
     Path snapshotDir = tempDir.resolve("snapshots");
@@ -716,8 +753,14 @@ public class IngestJobTest {
     Files.createDirectories(rawDir);
     Files.copy(sourceOwl, rawDir.resolve("doid.owl"));
 
-    IngestJob.BackfillSummary first = new IngestJob(null).backfillDefinitionsFromRaw(catalog, snapshotDir, Set.of());
+    try (SnapshotStore store = SnapshotStore.openFile(ingested.snapshotFile().toString())) {
+      store.setMeta("definitionsBackfilled", "0");
+    }
+    Path otherPass = rawDir.resolveSibling(ingested.versionId() + ".defbackfill.tmp");
+    Files.writeString(otherPass, "other pass");
+    IngestJob.BackfillSummary first = new IngestJob(null).backfillDefinitionsFromRaw(catalog, snapshotDir, Set.of(), true);
     assertEquals(1, first.filled());
+    assertEquals("other pass", Files.readString(otherPass));
     assertEquals(1, first.labelsAdded(), "the count of definitions added");
     assertEquals(1, definitionCount(ingested.snapshotFile()));
     assertEquals(ingested.versionId(), catalog.resolveLatest("EX").orElseThrow().versionId());
@@ -900,7 +943,7 @@ public class IngestJobTest {
     assertEquals("DOID", IngestJob.acronymOrRefuse("DOID"));
     IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
         () -> IngestJob.acronymOrRefuse("--valueset"));
-    assertTrue(refused.getMessage().contains("--valueset"), refused.getMessage());
+    assertTrue(requireNonNull(refused.getMessage()).contains("--valueset"), refused.getMessage());
     assertTrue(IngestJob.USAGE.contains("--valuesets"), "the usage should list the option meant");
   }
 
@@ -975,7 +1018,7 @@ public class IngestJobTest {
   }
 
   /** Builds the fixture ontology with {@code ontologyIri} in its header, or with no header IRI when null. */
-  private static void buildOntology(Path file, IRI ontologyIri) throws Exception {
+  private static void buildOntology(Path file, @Nullable IRI ontologyIri) throws Exception {
     OWLOntologyManager m = OWLManager.createOWLOntologyManager();
     OWLDataFactory df = m.getOWLDataFactory();
     OWLOntology ont = ontologyIri == null ? m.createOntology() : m.createOntology(ontologyIri);

@@ -2,6 +2,8 @@ package org.metadatacenter.terms.store;
 
 import org.sqlite.SQLiteOpenMode;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -21,6 +23,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -57,7 +62,7 @@ public class SearchIndexStore implements AutoCloseable {
   public record IndexedTerm(
       String acronym,
       String iri,
-      String prefLabel,
+      @Nullable String prefLabel,
       boolean obsolete,
       @Nullable String replacedBy,
       boolean hasChildren,
@@ -66,14 +71,14 @@ public class SearchIndexStore implements AutoCloseable {
       @Nullable String parentLabel,
       @Nullable String definition) {
 
-    public IndexedTerm(String acronym, String iri, String prefLabel, boolean obsolete, String replacedBy,
+    public IndexedTerm(String acronym, String iri, @Nullable String prefLabel, boolean obsolete, @Nullable String replacedBy,
                        boolean hasChildren, int descendantCount) {
       this(acronym, iri, prefLabel, obsolete, replacedBy, hasChildren, descendantCount, null, null, null);
     }
   }
 
   /** A searchable name of a term: its preferred label, a synonym, or a label in another language. */
-  public record IndexedName(String property, String lang, String value) {}
+  public record IndexedName(String property, @Nullable String lang, String value) {}
 
   /** A hit: the term, and the names of it that matched. */
   public record IndexHit(IndexedTerm term, List<IndexedName> matched) {}
@@ -117,6 +122,8 @@ public class SearchIndexStore implements AutoCloseable {
    * cycle, which some SKOS vocabularies carry, would otherwise recurse until the process died.
    */
   public List<IndexedTerm> ancestors(String acronym, String iri, int maxDepth) throws SQLException {
+    // SQLite keeps the left side of a CROSS JOIN outermost. Look up the handful of ancestor
+    // IRIs rather than scanning every term in the ontology once for each hit on the page.
     String sql = """
         WITH RECURSIVE up(iri, depth) AS (
           SELECT parent_iri, 1 FROM term WHERE acronym = ? AND iri = ? AND parent_iri IS NOT NULL
@@ -126,7 +133,7 @@ public class SearchIndexStore implements AutoCloseable {
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, t.parent_iri, t.parent_label, t.definition, up.depth
-        FROM up JOIN term t ON t.iri = up.iri AND t.acronym = ?
+        FROM up CROSS JOIN term t ON t.iri = up.iri AND t.acronym = ?
         ORDER BY up.depth DESC""";
     List<IndexedTerm> chain = new ArrayList<>();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
@@ -196,6 +203,11 @@ public class SearchIndexStore implements AutoCloseable {
    */
   private static final int READ_CONNECTION_LIMIT = 64;
 
+  // Broad grouped pages read scattered name and term rows across the whole index.
+  // Let readers share the OS file cache. This is a virtual address ceiling, limited
+  // further by the actual file length and SQLite build, not a private page cache.
+  private static final long READ_MAP_BYTES = 12L << 30;
+
   /** How the index splits and folds a name. {@link #fold} mirrors it for a held-back token. */
   static final String TOKENIZER = "unicode61 remove_diacritics 2";
 
@@ -208,7 +220,8 @@ public class SearchIndexStore implements AutoCloseable {
 
   private SearchIndexStore(Connection connection, @Nullable String readPath) throws SQLException {
     this.connection = connection;
-    registerResidualFunction(connection);
+    if (readPath == null) registerResidualFunction(connection);
+    else prepareRead(connection);
     this.reads = readPath == null ? null
         : ReadConnections.single(readPath, connection, SearchIndexStore::prepareRead,
             READ_CONNECTION_LIMIT);
@@ -217,6 +230,9 @@ public class SearchIndexStore implements AutoCloseable {
   /** Everything a freshly opened reading connection needs before it answers a query. */
   private static void prepareRead(Connection fresh) throws SQLException {
     registerResidualFunction(fresh);
+    try (Statement st = fresh.createStatement()) {
+      st.execute("PRAGMA main.mmap_size = " + READ_MAP_BYTES);
+    }
   }
 
   public PropertySearchIndex properties() { return new PropertySearchIndex(this::connection); }
@@ -275,6 +291,36 @@ public class SearchIndexStore implements AutoCloseable {
     return new SearchIndexStore(DriverManager.getConnection("jdbc:sqlite:" + readOnly), readOnly);
   }
 
+  /**
+   * Brings an existing index to the current schema, then opens it for queries.
+   *
+   * <p>A schema change, such as a new column, writes, and {@link #openForRead} cannot. The
+   * migration therefore runs through a brief writing open, as the catalog's does, and the server
+   * then holds the index read-only. Each migration step adds only what is missing, so an index
+   * already current is not written, and a read-only mount still opens. The writing open is made
+   * only for a file that exists, because it would otherwise create an empty index. Building the
+   * label-order tables is not part of the schema: it takes the better part of a minute over the full
+   * corpus, so it stays an offline step, and readers group by label text until it has run.
+   *
+   * <p>An index that needs a migration it cannot receive, because the file or its mount is
+   * read-only, fails here rather than serving a schema its queries do not match.
+   */
+  public static SearchIndexStore openForServing(String path) throws SQLException {
+    if (Files.isRegularFile(Path.of(path))) {
+      try (SearchIndexStore schema = openFile(path)) {
+        schema.initSchema();
+      }
+    }
+    SearchIndexStore index = openForRead(path);
+    try {
+      index.initSchema();
+    } catch (SQLException | RuntimeException e) {
+      index.close();
+      throw e;
+    }
+    return index;
+  }
+
   public static SearchIndexStore openInMemory() throws SQLException {
     return new SearchIndexStore(DriverManager.getConnection("jdbc:sqlite::memory:"));
   }
@@ -321,13 +367,18 @@ public class SearchIndexStore implements AutoCloseable {
             property TEXT,
             lang     TEXT,
             value    TEXT NOT NULL,
-            ont      TEXT
+            ont      TEXT,
+            pref_copy INTEGER NOT NULL DEFAULT 0
           )""");
       // An index built before the ontology was indexed alongside the text has no such column. It
       // keeps working: the column stays empty, and a scoped search then filters rows after the
       // match, which is what every scoped search used to do. Rebuilding the index fills it.
       if (!hasColumn(st, "name", "ont")) {
         st.executeUpdate("ALTER TABLE name ADD COLUMN ont TEXT");
+      }
+      // Old rows stay independently searchable until explicitly marked offline.
+      if (!hasColumn(st, "name", "pref_copy")) {
+        st.executeUpdate("ALTER TABLE name ADD COLUMN pref_copy INTEGER NOT NULL DEFAULT 0");
       }
       st.executeUpdate("CREATE INDEX IF NOT EXISTS name_by_term ON name(term_id)");
       // External-content FTS: the searchable text lives once, in `name`, and the index refers to it
@@ -413,6 +464,20 @@ public class SearchIndexStore implements AutoCloseable {
     return out;
   }
 
+  public record IndexEntry(String versionId, long terms, String indexedAt) {}
+
+  /** Read metadata only, including entries that have no matching catalog tag. */
+  public Map<String, IndexEntry> indexInventory() throws SQLException {
+    Map<String, IndexEntry> entries = new LinkedHashMap<>();
+    try (Statement st = connection().createStatement();
+         ResultSet rs = st.executeQuery("SELECT acronym, version_id, term_count, indexed_at FROM indexed_snapshot ORDER BY acronym")) {
+      while (rs.next()) {
+        entries.put(rs.getString(1), new IndexEntry(rs.getString(2), rs.getLong(3), rs.getString(4)));
+      }
+    }
+    return entries;
+  }
+
   public int indexedOntologyCount() throws SQLException {
     try (Statement st = connection().createStatement();
          ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM indexed_snapshot")) {
@@ -448,7 +513,7 @@ public class SearchIndexStore implements AutoCloseable {
                    + "VALUES (?,?,?,?,?,?,?,?,?,?)",
                Statement.RETURN_GENERATED_KEYS);
            PreparedStatement insertName = connection().prepareStatement(
-               "INSERT INTO name(term_id, property, lang, value, ont) VALUES (?,?,?,?,?)")) {
+               "INSERT INTO name(term_id, property, lang, value, ont, pref_copy) VALUES (?,?,?,?,?,?)")) {
         String ont = ontToken(acronym);
         for (IndexedTerm t : terms) {
           insertTerm.setString(1, acronym);
@@ -468,11 +533,13 @@ public class SearchIndexStore implements AutoCloseable {
           }
           // The preferred label is a searchable name like any other, so a plain label match needs no
           // separate query path.
-          if (t.prefLabel() != null && !t.prefLabel().isBlank()) {
-            addName(insertName, termId, "prefLabel", null, t.prefLabel(), ont);
+          String preferred = t.prefLabel();
+          if (preferred != null && !preferred.isBlank()) {
+            addName(insertName, termId, "prefLabel", null, preferred, ont, false);
           }
           for (IndexedName n : namesByIri.getOrDefault(t.iri(), List.of())) {
-            addName(insertName, termId, n.property(), n.lang(), n.value(), ont);
+            boolean copy = preferred != null && !preferred.isBlank() && preferred.equals(n.value());
+            addName(insertName, termId, n.property(), n.lang(), n.value(), ont, copy);
           }
         }
         insertName.executeBatch();
@@ -515,12 +582,13 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   private static void addName(PreparedStatement insertName, long termId, String property, @Nullable String lang,
-                              String value, String ont) throws SQLException {
+                              String value, String ont, boolean copy) throws SQLException {
     insertName.setLong(1, termId);
     insertName.setString(2, property);
     insertName.setString(3, lang);
     insertName.setString(4, value);
     insertName.setString(5, ont);
+    insertName.setInt(6, copy ? 1 : 0);
     insertName.addBatch();
   }
 
@@ -551,6 +619,102 @@ public class SearchIndexStore implements AutoCloseable {
       ps.setString(1, acronym);
       ps.executeUpdate();
     }
+  }
+
+  /**
+   * One offline pass for existing indexes. Only exact copies with the same term and FTS scope
+   * qualify. The first preferred name remains the representative even for several languages.
+   * No posting, source version or name ID changes.
+   */
+  public int markPreferredCopies() throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      return st.executeUpdate("""
+          UPDATE name SET pref_copy = 1 WHERE pref_copy = 0 AND name_id IN (
+            SELECT b.name_id FROM name a JOIN name b ON b.term_id = a.term_id AND b.name_id > a.name_id
+            WHERE a.property = 'prefLabel' AND b.value = a.value AND a.ont IS b.ont)
+          """);
+    }
+  }
+
+  /** A normal slice build can reuse the order maintained during ontology replacement. */
+  public boolean maintainsLabelOrder() throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      return hasColumn(st, "term_fold_live", "label_order");
+    }
+  }
+
+  /**
+   * Freeze the order of the initial folded labels, even if the terms disappear later.
+   * Existing labels retain integer keys. A new label stores its predecessor's rank, a
+   * colon and its folded text. The first rank is one, leaving zero for earlier labels.
+   * This preserves exact SQLite order without running out of gaps or renumbering terms.
+   * Null labels retain their separate SQL semantics for totals and pagination.
+   */
+  public int rebuildLabelOrder() throws SQLException {
+    Connection db = connection();
+    if (!db.getAutoCommit()) throw new SQLException("Label order rebuild requires its own transaction");
+    db.setAutoCommit(false);
+    try (Statement st = db.createStatement()) {
+      for (String event : List.of("INSERT", "DELETE", "UPDATE")) {
+        st.executeUpdate("DROP TRIGGER IF EXISTS invalidate_fold_" + event);
+        st.executeUpdate("DROP TRIGGER IF EXISTS maintain_fold_" + event);
+      }
+      // Older readers must fall back to label text if they cannot order new keys.
+      st.executeUpdate("DROP TABLE IF EXISTS term_fold_ready");
+      st.executeUpdate("DROP TABLE IF EXISTS term_fold");
+      st.executeUpdate("DROP TABLE IF EXISTS term_fold_live");
+      st.executeUpdate("DROP TABLE IF EXISTS fold_anchor");
+      st.executeUpdate("""
+          CREATE TABLE fold_anchor (
+            label TEXT PRIMARY KEY, position INTEGER NOT NULL
+          ) WITHOUT ROWID""");
+      st.executeUpdate("""
+          INSERT INTO fold_anchor
+          SELECT LOWER(pref_label), ROW_NUMBER() OVER (ORDER BY LOWER(pref_label))
+          FROM term WHERE pref_label IS NOT NULL GROUP BY LOWER(pref_label) ORDER BY LOWER(pref_label)
+          """);
+      st.executeUpdate("""
+          CREATE TABLE term_fold_live (
+            term_id INTEGER PRIMARY KEY, acronym TEXT NOT NULL, label_order INTEGER,
+            has_children INTEGER NOT NULL, obsolete INTEGER NOT NULL, descendant_count INTEGER NOT NULL
+          )""");
+      // Generate the same positions in a sequential pass, avoiding a random seek per term.
+      int rows = st.executeUpdate("""
+          INSERT INTO term_fold_live
+          SELECT term_id, acronym, CASE WHEN pref_label IS NOT NULL THEN
+                 DENSE_RANK() OVER (ORDER BY pref_label IS NULL, LOWER(pref_label)) END,
+                 has_children, obsolete, descendant_count FROM term ORDER BY term_id
+          """);
+      // Empty on a fresh build. This lets readers choose integer sorting in constant time.
+      st.executeUpdate("CREATE INDEX fold_additions ON term_fold_live(term_id) WHERE typeof(label_order)='text'");
+      installFoldTriggers(st);
+      db.commit();
+      return rows;
+    } catch (SQLException | RuntimeException | Error e) {
+      db.rollback();
+      throw e;
+    } finally {
+      db.setAutoCommit(true);
+    }
+  }
+
+  private static void installFoldTriggers(Statement st) throws SQLException {
+    // Use built-in SQLite operations so a writer outside this process maintains the same keys.
+    String insert = """
+        INSERT INTO term_fold_live VALUES (NEW.term_id, NEW.acronym,
+          CASE WHEN NEW.pref_label IS NOT NULL THEN COALESCE(
+            (SELECT CASE WHEN label = LOWER(NEW.pref_label) THEN position
+                         ELSE position || ':' || LOWER(NEW.pref_label) END
+             FROM fold_anchor WHERE label <= LOWER(NEW.pref_label) ORDER BY label DESC LIMIT 1),
+            '0:' || LOWER(NEW.pref_label)) END,
+          NEW.has_children, NEW.obsolete, NEW.descendant_count)
+        ON CONFLICT(term_id) DO UPDATE SET acronym=excluded.acronym, label_order=excluded.label_order,
+          has_children=excluded.has_children, obsolete=excluded.obsolete, descendant_count=excluded.descendant_count;
+        """;
+    String delete = "DELETE FROM term_fold_live WHERE term_id=OLD.term_id;";
+    st.executeUpdate("CREATE TRIGGER maintain_fold_INSERT AFTER INSERT ON term BEGIN " + insert + " END");
+    st.executeUpdate("CREATE TRIGGER maintain_fold_DELETE AFTER DELETE ON term BEGIN " + delete + " END");
+    st.executeUpdate("CREATE TRIGGER maintain_fold_UPDATE AFTER UPDATE ON term BEGIN " + delete + insert + " END");
   }
 
   /**
@@ -702,111 +866,438 @@ public class SearchIndexStore implements AutoCloseable {
   /** The labels from {@code offset} on, at most {@code limit} of them, with every hit of each. */
   public List<IndexHit> searchByLabelRange(String query, Collection<String> acronyms, boolean branchesOnly,
                                            int offset, int limit) throws SQLException {
+    return searchByLabelRange(query, acronyms, branchesOnly, offset, limit, null);
+  }
+
+  /**
+   * The labels from {@code offset} on, at most {@code limit} of them, with every hit of each.
+   * When {@code intraFoldOrder} is non-null, it orders hits that share the same folded preferred
+   * label instead of falling back to alphabetical acronym/IRI order; inter-label ordering and
+   * pagination remain unchanged.
+   */
+  public List<IndexHit> searchByLabelRange(String query, Collection<String> acronyms, boolean branchesOnly,
+                                           int offset, int limit,
+                                           @Nullable Comparator<IndexHit> intraFoldOrder) throws SQLException {
+    return searchLabelPage(query, acronyms, branchesOnly, offset, limit, Integer.MAX_VALUE, intraFoldOrder).hits();
+  }
+
+  // All the inputs to the SQL. The ranking snapshot and cap only affect how a caller
+  // consumes the rows. The single-type and paired queries have separate in-flight maps.
+  private record PageKey(String query, List<String> scope, MatchPlan plan, int offset, int limit,
+                         boolean branchesOnly, boolean classVotes, boolean branchVotes, boolean vocabulary) {}
+
+  private final ConcurrentPages<PageKey, PageRows> singlePages = new ConcurrentPages<>();
+  private final ConcurrentPages<PageKey, PairedRows> pairedPages = new ConcurrentPages<>();
+
+  @FunctionalInterface
+  interface PageRead<T> {
+    T read() throws SQLException;
+  }
+
+  /** Only simultaneous requests share work. Never leave a result attached to the store. */
+  static final class ConcurrentPages<K, T> {
+    private final Map<K, CompletableFuture<Optional<T>>> running = new ConcurrentHashMap<>();
+
+    T read(K key, Connection db, PageRead<T> load) throws SQLException {
+      var mine = new CompletableFuture<Optional<T>>();
+      var other = running.putIfAbsent(key, mine);
+      if (other != null) {
+        try {
+          Optional<T> shared = other.get();
+          return shared.isPresent() ? shared.get() : load.read();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new SQLException("Interrupted waiting for grouped search", e);
+        } catch (ExecutionException e) {
+          throw new SQLException("Grouped search failed", e.getCause());
+        }
+      }
+      Optional<T> shared = Optional.empty();
+      try {
+        long before = dataVersion(db);
+        T result = load.read();
+        // Close admission before checking for an intervening commit. Compare on this
+        // one connection, outside the result cursors. On change or failure, waiters
+        // read their own snapshot instead of receiving stale or partial rows.
+        running.remove(key, mine);
+        if (before == dataVersion(db)) shared = Optional.of(result);
+        return result;
+      } finally {
+        running.remove(key, mine);
+        mine.complete(shared);
+      }
+    }
+
+    private static long dataVersion(Connection db) throws SQLException {
+      try (Statement st = db.createStatement(); ResultSet rs = st.executeQuery("PRAGMA main.data_version")) {
+        if (!rs.next()) throw new SQLException("Missing SQLite data version");
+        return rs.getLong(1);
+      }
+    }
+  }
+
+  private <T> T groupedRead(ConcurrentPages<PageKey, T> pages, PageKey key, FoldQuery<T> load) throws SQLException {
+    Connection db = connection();
+    // A writer can see its own uncommitted changes. The overflow connection may be
+    // in another thread's read transaction. Neither can vouch for a fresh snapshot.
+    if (reads == null || db == connection) return withFoldSource(load);
+    return pages.read(key, db, () -> withFoldSource(load));
+  }
+
+  private record FoldSource(String table, String key, boolean mixed) {
+    static final FoldSource TERMS = new FoldSource("term", "LOWER(t.pref_label)", false);
+    static final FoldSource LEGACY = new FoldSource("term_fold", "t.label_order", false);
+
+    // For a shared position SQLite sorts the integer anchor before every text key.
+    // Those text keys have identical decimal prefixes, so only the folded label breaks ties.
+    String order(String label) {
+      return mixed ? "CAST(" + label + " AS INTEGER), " + label : label;
+    }
+  }
+
+  @FunctionalInterface
+  private interface FoldQuery<T> {
+    T read(FoldSource source) throws SQLException;
+  }
+
+  private <T> T withFoldSource(FoldQuery<T> query) throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      // Keep the cursor open so the mode and the page see the same SQLite snapshot,
+      // even across a concurrent WAL commit. The partial index covers only new labels.
+      if (hasColumn(st, "term_fold_live", "label_order")) {
+        try (ResultSet rs = st.executeQuery(
+            "SELECT EXISTS(SELECT 1 FROM term_fold_live INDEXED BY fold_additions WHERE typeof(label_order)='text')")) {
+          if (!rs.next()) throw new SQLException("Missing label order mode");
+          return query.read(new FoldSource("term_fold_live", "t.label_order", rs.getBoolean(1)));
+        }
+      }
+      if (!hasColumn(st, "term_fold_ready", "ready")) return query.read(FoldSource.TERMS);
+      try (ResultSet ready = st.executeQuery("SELECT ready FROM term_fold_ready")) {
+        return query.read(ready.next() ? FoldSource.LEGACY : FoldSource.TERMS);
+      }
+    }
+  }
+
+  // Identical text within one term passes the same residuals and has the same length.
+  // A preferred name always ranks at least as high as its copies. Keep the copies out
+  // of the term sort, then restore all their properties and languages in name_id order.
+  // Keep both halves together so an older read-only index can use the original query.
+  private record PageNames(String filter, String expansion) {}
+
+  private PageNames pageNames() throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      if (!hasColumn(st, "name", "pref_copy")) {
+        return new PageNames("", "LEFT JOIN name n ON n.name_id = m.value");
+      }
+    }
+    return new PageNames(" AND n.pref_copy = 0", """
+        LEFT JOIN name representative ON representative.name_id = m.value
+        LEFT JOIN name n ON n.term_id = representative.term_id AND (
+          n.name_id = representative.name_id OR
+          (representative.property = 'prefLabel' AND n.pref_copy = 1
+           AND n.value = representative.value AND n.ont IS representative.ont))
+        """);
+  }
+
+  /**
+   * One result type can filter leaves before ranking. Group once, then derive the two counts from
+   * those same groups. Every term has one preferred label, even if several names matched.
+   */
+  public LabelPage searchLabelPage(String query, Collection<String> acronyms, boolean branchesOnly, int offset,
+                                   int limit, int cap, @Nullable Comparator<IndexHit> intraFoldOrder)
+      throws SQLException {
     MatchPlan plan = planFor(query, acronyms);
-    String match = plan.match();
-    if (match.isEmpty()) {
-      return List.of();
-    }
-    match = scopedMatch(match, acronyms);
-    String residualFilter = residualFilter(plan);
-    String heldTokens = String.join(" ", plan.residual());
-    MatchRank ranking = matchRank(query);
-    String acronymFilter = acronyms == null || acronyms.isEmpty() ? ""
-        : " AND t.acronym IN (" + String.join(",", java.util.Collections.nCopies(acronyms.size(), "?")) + ")";
-    String branchFilter = branchesOnly ? " AND t.has_children = 1" : "";
+    if (plan.match().isEmpty()) return new LabelPage(List.of(), 0, 0);
+    boolean votes = countVotes(acronyms, intraFoldOrder);
+    var key = new PageKey(query, acronyms == null ? List.of() : List.copyOf(acronyms), plan, offset, limit,
+        branchesOnly, !branchesOnly && votes, branchesOnly && votes, false);
+    return groupedRead(singlePages, key, source -> labelPage(key, source)).page(cap, intraFoldOrder);
+  }
 
-    List<String> labels = new ArrayList<>();
-    // A label ranks by the best of its names, so a term reached through an exact synonym is not
-    // pushed below one reached through a long label that merely contains the query.
-    // Match rank comes first for both terms and branches. Within a rank, branches order by how much
-    // is under them (descendant count) before obsolete/label — a branch constraint is "everything
-    // under this", so among equal matches the broader branch leads — while terms order by
-    // obsolete, shortest match, and label.
-    String labelOrder = branchesOnly
-        ? "ORDER BY rank, beneath DESC, obsolete, label"
-        : "ORDER BY rank, obsolete, len, label";
-    String labelSql = "SELECT LOWER(t.pref_label) label, MIN(" + ranking.sql() + ") rank,"
-        + " MIN(t.obsolete) obsolete, MIN(LENGTH(n.value)) len, MAX(t.descendant_count) beneath"
-        + " FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN term t ON t.term_id = n.term_id"
-        + " WHERE name_fts MATCH ?" + branchFilter + acronymFilter + residualFilter
-        + " GROUP BY LOWER(t.pref_label) " + labelOrder + " LIMIT ? OFFSET ?";
-    try (PreparedStatement ps = connection().prepareStatement(labelSql)) {
-      int p = 1;
-      for (String parameter : ranking.parameters()) {
-        ps.setString(p++, parameter);
-      }
-      ps.setString(p++, match);
-      if (acronyms != null) {
-        for (String acronym : acronyms) {
-          ps.setString(p++, acronym);
-        }
-      }
-      if (!plan.residual().isEmpty()) {
-        ps.setString(p++, heldTokens);
-      }
-      ps.setInt(p++, Math.max(limit, 1));
-      ps.setInt(p, Math.max(offset, 0));
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          labels.add(rs.getString(1));
-        }
-      }
-    }
-    if (labels.isEmpty()) {
-      return List.of();
-    }
-
-    String hitSql = """
+  private PageRows labelPage(PageKey key, FoldSource source) throws SQLException {
+    boolean branchesOnly = key.branchesOnly();
+    boolean votes = branchesOnly ? key.branchVotes() : key.classVotes();
+    MatchPlan plan = key.plan();
+    List<String> acronyms = key.scope();
+    String match = scopedMatch(plan.match(), acronyms);
+    MatchRank ranking = matchRank(key.query());
+    String scope = acronymFilter(acronyms);
+    PageNames names = pageNames();
+    String residual = names.filter() + residualFilter(plan);
+    String order = (branchesOnly ? "score, breadth DESC, outdated, votes DESC, "
+        : "score, outdated, shortest, votes DESC, ") + source.order("label");
+    // Branch searches benefit from rejecting leaves before scoring. Class searches keep all
+    // matches, so combine synonyms by term before joining the same metadata for every name.
+    String candidates = branchesOnly ? """
+        WITH candidates AS (
+          SELECT n.name_id id, t.term_id tid, t.acronym, %s label, t.obsolete,
+                 t.descendant_count, %s score
+          FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN %s t ON t.term_id = n.term_id
+          WHERE name_fts MATCH ? AND t.has_children = 1%s%s LIMIT -1 OFFSET 0
+        )
+        """.formatted(source.key(), ranking.sql(), source.table(), residual, scope)
+        : groupedCandidates(ranking.sql(), scope, residual, false, source);
+    // Expand names in their original order only for selected labels. A null label occupies a
+    // position but cannot supply a hit.
+    String sql = candidates + """
+        , folds AS MATERIALIZED (
+          SELECT label, MIN(score) score, MIN(obsolete) outdated, %s, %s votes,
+                 %s member_ids, %s terms
+          FROM candidates GROUP BY label
+        ), page AS (
+          SELECT * FROM folds ORDER BY %s LIMIT ? OFFSET ?
+        ), totals AS (
+          SELECT SUM(terms) term_count, COUNT(*) label_count FROM folds
+        )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition
-        FROM name_fts f
-        JOIN name n ON n.name_id = f.rowid
-        JOIN term t ON t.term_id = n.term_id
-        WHERE name_fts MATCH ?"""
-        + branchFilter + acronymFilter + residualFilter
-        + " AND LOWER(t.pref_label) IN (" + String.join(",", java.util.Collections.nCopies(labels.size(), "?")) + ")";
-    Map<Long, IndexHit> byTerm = new LinkedHashMap<>();
-    try (PreparedStatement ps = connection().prepareStatement(hitSql)) {
-      int p = 1;
-      ps.setString(p++, match);
-      if (acronyms != null) {
-        for (String acronym : acronyms) {
-          ps.setString(p++, acronym);
-        }
+               t.definition, LOWER(t.pref_label), totals.*
+        FROM totals LEFT JOIN page ON page.label IS NOT NULL
+        LEFT JOIN json_each(page.member_ids) m ON true
+        %s
+        LEFT JOIN term t ON t.term_id = n.term_id
+        ORDER BY %s, n.name_id
+        """.formatted(branchesOnly ? "MAX(descendant_count) breadth" : "MIN(len) shortest",
+            votes ? "COUNT(DISTINCT acronym)" : "0",
+            branchesOnly ? "json_group_array(id)" : "'[' || group_concat(ids) || ']'",
+            branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, names.expansion(), order);
+    LabelRows rows = new LabelRows();
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
+      ps.setInt(p++, Math.max(key.limit(), 1));
+      ps.setInt(p, Math.max(key.offset(), 0));
+      try (ResultSet rs = ps.executeQuery()) {
+        if (!rs.next()) throw new SQLException("Missing label page totals");
+        long terms = rs.getLong("term_count");
+        long labels = rs.getLong("label_count");
+        do {
+          if (rs.getString(15) != null) rows.add(rs);
+        } while (rs.next());
+        return new PageRows(rows, terms, labels);
       }
-      if (!plan.residual().isEmpty()) {
-        ps.setString(p++, heldTokens);
+    }
+  }
+
+  // A group has exactly one vote when scoped to one ontology, including a branch
+  // group after leaves are removed. A constant gives the same ties without DISTINCT.
+  private static boolean countVotes(Collection<String> acronyms, @Nullable Comparator<IndexHit> order) {
+    return order != null && (acronyms == null || acronyms.size() != 1);
+  }
+
+  private static String acronymFilter(Collection<String> acronyms) {
+    return acronyms == null || acronyms.isEmpty() ? ""
+        : " AND t.acronym IN (" + String.join(",", java.util.Collections.nCopies(acronyms.size(), "?")) + ")";
+  }
+
+  private static int bindLabelMatch(PreparedStatement ps, MatchRank ranking, String match,
+                                    Collection<String> acronyms, MatchPlan plan) throws SQLException {
+    int p = 1;
+    for (String parameter : ranking.parameters()) ps.setString(p++, parameter);
+    ps.setString(p++, match);
+    if (!plan.residual().isEmpty()) ps.setString(p++, String.join(" ", plan.residual()));
+    if (acronyms != null) {
+      for (String acronym : acronyms) ps.setString(p++, acronym);
+    }
+    return p;
+  }
+
+  private static final class LabelRows {
+    private final Map<Long, IndexHit> byTerm = new LinkedHashMap<>();
+    private final Map<String, Integer> order = new LinkedHashMap<>();
+
+    void add(ResultSet rs) throws SQLException {
+      order.putIfAbsent(rs.getString(15), order.size());
+      long termId = rs.getLong(11);
+      IndexHit hit = byTerm.get(termId);
+      if (hit == null) {
+        hit = new IndexHit(new IndexedTerm(rs.getString(1), rs.getString(2), rs.getString(3),
+            rs.getInt(4) != 0, rs.getString(5), rs.getInt(6) != 0, rs.getInt(7),
+            rs.getString(12), rs.getString(13), rs.getString(14)), new ArrayList<>());
+        byTerm.put(termId, hit);
       }
-      for (String label : labels) {
-        ps.setString(p++, label);
+      hit.matched().add(new IndexedName(rs.getString(8), rs.getString(9), rs.getString(10)));
+    }
+
+    List<IndexHit> ordered(@Nullable Comparator<IndexHit> intraFoldOrder) {
+      // Returned in the label order the ranking chose, so a client folds contiguous runs.
+      // A comparator and its caller must only see their own mutable matched-name lists.
+      List<IndexHit> hits = new ArrayList<>(byTerm.size());
+      for (IndexHit hit : byTerm.values()) hits.add(new IndexHit(hit.term(), new ArrayList<>(hit.matched())));
+      Comparator<IndexHit> byLabel = Comparator.comparingInt((IndexHit h) -> order.getOrDefault(
+          h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE));
+      Comparator<IndexHit> withinLabel = intraFoldOrder != null
+          ? intraFoldOrder
+          : Comparator.comparing((IndexHit h) -> h.term().acronym())
+              .thenComparing(h -> h.term().iri());
+      hits.sort(byLabel.thenComparing(withinLabel));
+      return List.copyOf(hits);
+    }
+  }
+
+  private record PageRows(LabelRows rows, long terms, long labels) {
+    LabelPage page(int cap, @Nullable Comparator<IndexHit> order) {
+      return new LabelPage(rows.ordered(order), (int) Math.min(cap, terms), (int) Math.min(cap, labels));
+    }
+  }
+
+  private record PairedRows(PageRows classes, PageRows branches, @Nullable List<VocabularyMatch> vocabulary) {}
+
+  public record LabelPage(List<IndexHit> hits, int terms, int labels) {}
+  /** Vocabulary counts are exact over the entire eligible scope, or absent if a separate facet is needed. */
+  public record LabelPages(LabelPage classes, LabelPage branches, @Nullable List<VocabularyMatch> vocabulary) {
+    public LabelPages(LabelPage classes, LabelPage branches) { this(classes, branches, null); }
+  }
+
+  public LabelPages searchLabelPages(String query, Collection<String> acronyms, int offset, int limit,
+                                     int cap, @Nullable Comparator<IndexHit> classOrder,
+                                     @Nullable Comparator<IndexHit> branchOrder) throws SQLException {
+    return searchLabelPages(query, acronyms, offset, limit, cap, classOrder, branchOrder, false);
+  }
+
+  /**
+   * Compute two independently ordered pages and their counts from the same matching names.
+   * Only a corpus search using the same residual plan can also answer vocabulary discovery.
+   * A narrower scope can move a short token out of FTS, so compare plans before sharing.
+   */
+  public LabelPages searchLabelPages(String query, Collection<String> acronyms, int offset, int limit,
+                                     int cap, @Nullable Comparator<IndexHit> classOrder,
+                                     @Nullable Comparator<IndexHit> branchOrder, boolean includeVocabulary)
+      throws SQLException {
+    MatchPlan plan = planFor(query, acronyms);
+    boolean share = includeVocabulary && plan.equals(planFor(query, List.of()));
+    if (plan.match().isEmpty()) {
+      LabelPage empty = new LabelPage(List.of(), 0, 0);
+      return new LabelPages(empty, empty, share ? List.of() : null);
+    }
+    var key = new PageKey(query, acronyms == null ? List.of() : List.copyOf(acronyms), plan, offset, limit,
+        false, countVotes(acronyms, classOrder), countVotes(acronyms, branchOrder), share);
+    PairedRows rows = groupedRead(pairedPages, key, source -> labelPages(key, source));
+    return new LabelPages(rows.classes().page(cap, classOrder), rows.branches().page(cap, branchOrder),
+        rows.vocabulary());
+  }
+
+  private PairedRows labelPages(PageKey key, FoldSource source) throws SQLException {
+    MatchPlan plan = key.plan();
+    List<String> acronyms = key.scope();
+    String match = scopedMatch(plan.match(), acronyms);
+    MatchRank ranking = matchRank(key.query());
+    String sql = labelPagesSql(ranking.sql(), acronymFilter(acronyms), residualFilter(plan), pageNames(), source,
+        key.vocabulary(), key.classVotes(), key.branchVotes());
+    LabelRows classes = new LabelRows();
+    LabelRows branches = new LabelRows();
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
+      for (int i = 0; i < 2; i++) {
+        ps.setInt(p++, Math.max(key.limit(), 1));
+        ps.setInt(p++, Math.max(key.offset(), 0));
       }
       try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          long termId = rs.getLong(11);
-          IndexHit hit = byTerm.get(termId);
-          if (hit == null) {
-            hit = new IndexHit(new IndexedTerm(rs.getString(1), rs.getString(2), rs.getString(3),
-                rs.getInt(4) != 0, rs.getString(5), rs.getInt(6) != 0, rs.getInt(7),
-                rs.getString(12), rs.getString(13), rs.getString(14)), new ArrayList<>());
-            byTerm.put(termId, hit);
+        // The totals side of the left join survives even a request beyond both last pages.
+        if (!rs.next()) throw new SQLException("Missing label page totals");
+        long classTerms = rs.getLong("class_terms");
+        long classLabels = rs.getLong("class_labels");
+        long branchTerms = rs.getLong("branch_terms");
+        long branchLabels = rs.getLong("branch_labels");
+        List<VocabularyMatch> vocabulary = new ArrayList<>();
+        do {
+          if (rs.getInt(16) == 2) {
+            vocabulary.add(new VocabularyMatch(rs.getString("vocabulary"), rs.getInt("matches")));
+          } else if (rs.getString(15) != null) {
+            (rs.getInt(16) == 0 ? classes : branches).add(rs);
           }
-          hit.matched().add(new IndexedName(rs.getString(8), rs.getString(9), rs.getString(10)));
-        }
+        } while (rs.next());
+        return new PairedRows(new PageRows(classes, classTerms, classLabels),
+            new PageRows(branches, branchTerms, branchLabels), key.vocabulary() ? List.copyOf(vocabulary) : null);
       }
     }
-    // Returned in the label order the ranking chose, so a client folds contiguous runs.
-    Map<String, Integer> order = new LinkedHashMap<>();
-    for (int i = 0; i < labels.size(); i++) {
-      order.put(labels.get(i), i);
-    }
-    List<IndexHit> hits = new ArrayList<>(byTerm.values());
-    hits.sort(Comparator
-        .comparingInt((IndexHit h) -> order.getOrDefault(
-            h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE))
-        .thenComparing(h -> h.term().acronym())
-        .thenComparing(h -> h.term().iri()));
-    return List.copyOf(hits);
+  }
+
+  private static String groupedCandidates(String rank, String scope, String residual, boolean shareVocabulary,
+                                          FoldSource source) {
+    // OFFSET 0 prevents SQLite from flattening the projection. Compute rank and length before
+    // sorting so the sort carries only integers, even for long preferred labels and synonyms.
+    // Group the matching names by term before joining the wider metadata. Each term then
+    // contributes exactly once both to its label and to any requested vocabulary counts.
+    // Let SQLite stream namesByTerm into the join even when two consumers share candidates.
+    // Only the latter needs to be materialized for the vocabulary counts.
+    return """
+        WITH namesByTerm AS NOT MATERIALIZED (
+          SELECT term_id, MIN(score) score, MIN(len) len, group_concat(name_id) ids
+          FROM (SELECT n.term_id, n.name_id, LENGTH(n.value) len, %s score
+                FROM name_fts f JOIN name n ON n.name_id = f.rowid
+                WHERE name_fts MATCH ?%s LIMIT -1 OFFSET 0)
+          GROUP BY term_id
+        ), candidates AS %s (
+          SELECT m.score, m.len, m.ids, t.acronym, %s label,
+                 t.has_children, t.obsolete, t.descendant_count
+          FROM namesByTerm m JOIN %s t ON t.term_id = m.term_id WHERE 1%s
+        )
+        """.formatted(rank, residual, shareVocabulary ? "MATERIALIZED" : "", source.key(), source.table(), scope);
+  }
+
+  private static String labelPagesSql(String rank, String scope, String residual, PageNames names, FoldSource source,
+                                      boolean shareVocabulary, boolean classVotes, boolean branchVotes) {
+    String candidates = groupedCandidates(rank, scope, names.filter() + residual, shareVocabulary, source);
+    // Vocabulary counts already materialize candidates. In that case keep name ID
+    // lists out of the label sort and collect them only for labels on either page.
+    // Without the facet we can stream candidates directly into the groups instead.
+    String selected = shareVocabulary ? """
+        , selected AS MATERIALIZED (
+          SELECT label, ids FROM candidates
+          WHERE label IN (SELECT label FROM page WHERE label IS NOT NULL)
+        )
+        """ : "";
+    String members = shareVocabulary ? "selected.ids" : "page.member_ids";
+    // The extra rows have no member IDs. Keep them in the final ORDER BY so neither page order
+    // nor the vocabulary tie-break depends on the order SQLite happens to emit UNION ALL inputs.
+    String vocabulary = shareVocabulary ? """
+          UNION ALL
+          SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, acronym, COUNT(*)
+          FROM candidates GROUP BY acronym
+        """ : "";
+    return candidates + """
+        , folds AS MATERIALIZED (
+          SELECT label, MIN(score) class_rank, MIN(obsolete) class_obsolete, MIN(len) shortest,
+                 %s class_votes, %s ids, COUNT(*) terms,
+                 MIN(score) FILTER (WHERE has_children = 1) branch_rank,
+                 MIN(obsolete) FILTER (WHERE has_children = 1) branch_obsolete,
+                 MAX(descendant_count) FILTER (WHERE has_children = 1) breadth,
+                 %s branch_votes, COUNT(*) FILTER (WHERE has_children = 1) branches
+          FROM candidates GROUP BY label
+        ), classes AS (
+          SELECT 0 kind, label, class_rank score, 0 beneath, class_obsolete outdated,
+                 shortest len, class_votes votes, ids member_ids
+          FROM folds ORDER BY score, outdated, len, votes DESC, %s LIMIT ? OFFSET ?
+        ), roots AS (
+          SELECT 1 kind, label, branch_rank score, breadth beneath, branch_obsolete outdated,
+                 0 len, branch_votes votes, ids member_ids
+          FROM folds WHERE branches > 0
+          ORDER BY score, beneath DESC, outdated, votes DESC, %s LIMIT ? OFFSET ?
+        ), page AS (
+          SELECT *, NULL vocabulary, NULL matches FROM classes
+          UNION ALL SELECT *, NULL, NULL FROM roots
+          %s
+        ) %s, totals AS (
+          SELECT SUM(terms) class_terms, COUNT(*) class_labels,
+                 SUM(branches) branch_terms, COUNT(*) FILTER (WHERE branches > 0) branch_labels FROM folds
+        )
+        SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
+               t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
+               t.definition, LOWER(t.pref_label), page.kind, totals.*, page.vocabulary, page.matches
+        FROM totals LEFT JOIN page ON page.label IS NOT NULL OR page.kind = 2
+        %s
+        LEFT JOIN json_each('[' || %s || ']') m ON true
+        %s
+        LEFT JOIN term t ON t.term_id = n.term_id
+        WHERE page.kind IS NOT 1 OR t.has_children = 1
+        ORDER BY page.kind, page.score, page.beneath DESC, page.outdated, page.len,
+                 page.votes DESC, %s, n.name_id, page.matches DESC, page.vocabulary
+        """.formatted(classVotes ? "COUNT(DISTINCT acronym)" : "0",
+            shareVocabulary ? "NULL" : "group_concat(ids)",
+            branchVotes ? "COUNT(DISTINCT acronym) FILTER (WHERE has_children = 1)" : "0",
+            source.order("label"), source.order("label"), vocabulary, selected,
+            shareVocabulary ? "LEFT JOIN selected ON selected.label = page.label" : "",
+            members, names.expansion(), source.order("page.label"));
   }
 
   /**
@@ -828,15 +1319,12 @@ public class SearchIndexStore implements AutoCloseable {
    */
   private static final String MATCH_RANK = """
       CASE
-        WHEN n.property = 'skos:hiddenLabel'                          THEN 9
-        WHEN n.property = 'prefLabel' AND LOWER(n.value) = ?          THEN 0
-        WHEN LOWER(n.value) = ? AND n.property LIKE '%ExactSynonym'   THEN 1
-        WHEN LOWER(n.value) = ?                                       THEN 2
-        WHEN n.property = 'prefLabel' AND {wholeWords}                 THEN 3
-        WHEN {wholeWords}                                            THEN 4
-        WHEN n.property = 'prefLabel' AND LOWER(n.value) LIKE ? ESCAPE '\\' THEN 5
-        WHEN LOWER(n.value) LIKE ? ESCAPE '\\'                         THEN 6
-        WHEN n.property = 'prefLabel'                                 THEN 7
+        WHEN n.property = 'skos:hiddenLabel' THEN 9
+        WHEN n.value = ? COLLATE NOCASE AND LOWER(n.value) = ? THEN
+          CASE WHEN n.property = 'prefLabel' THEN 0 WHEN n.property LIKE '%ExactSynonym' THEN 1 ELSE 2 END
+        WHEN {wholeWords} THEN CASE WHEN n.property = 'prefLabel' THEN 3 ELSE 4 END
+        WHEN n.value LIKE ? ESCAPE '\\' THEN CASE WHEN n.property = 'prefLabel' THEN 5 ELSE 6 END
+        WHEN n.property = 'prefLabel' THEN 7
         ELSE 8
       END""";
 
@@ -847,17 +1335,33 @@ public class SearchIndexStore implements AutoCloseable {
     String needle = query.trim().toLowerCase(Locale.ROOT);
     List<String> words = SnapshotStore.searchWords(needle);
     String wordPredicate = SnapshotStore.wordForm("n.value") + " LIKE ? ESCAPE '\\'";
-    String wholeWords = words.isEmpty() ? "0" : "(" + String.join(" AND ",
-        java.util.Collections.nCopies(words.size(), wordPredicate)) + ")";
-    List<String> parameters = new ArrayList<>(List.of(needle, needle, needle));
-    for (int tier = 0; tier < 2; tier++) {
-      for (String word : words) {
-        parameters.add("% " + escapeRankLike(word) + " %");
+    List<String> predicates = new ArrayList<>();
+    List<String> parameters = new ArrayList<>();
+    // NOCASE and lower() both fold ASCII in SQLite. Reject unequal names before allocating
+    // their lowercase text. Keep the binary check because NOCASE stops at an embedded NUL.
+    parameters.add(needle);
+    parameters.add(needle);
+    for (String word : words) {
+      String literal = "instr(' ' || lower(n.value) || ' ', ?) > 0";
+      String pattern = "% " + escapeRankLike(word) + " %";
+      if (word.matches("[a-z0-9]{3,}")) {
+        // SQLite LIKE folds ASCII as lower() does. Check literal spaces without allocating
+        // lowercase text, then normalize punctuation only for possible word endings.
+        // LIKE stops at NUL, so keep the byte-length-aware literal check for that case.
+        predicates.add("((' ' || n.value || ' ') LIKE ? OR ((lower(n.value) || ' ') GLOB ? AND "
+            + wordPredicate + ") OR (instr(n.value, char(0)) > 0 AND " + literal + "))");
+        parameters.add(pattern);
+        parameters.add("*" + word + SnapshotStore.WORD_END_GLOB + "*");
+        parameters.add(pattern);
+        parameters.add(" " + word + " ");
+      } else {
+        predicates.add("(" + literal + " OR " + wordPredicate + ")");
+        parameters.add(" " + word + " ");
+        parameters.add(pattern);
       }
     }
-    String prefix = escapeRankLike(needle) + "%";
-    parameters.add(prefix);
-    parameters.add(prefix);
+    String wholeWords = predicates.isEmpty() ? "0" : "(" + String.join(" AND ", predicates) + ")";
+    parameters.add(escapeRankLike(needle) + "%");
     return new MatchRank(MATCH_RANK.replace("{wholeWords}", wholeWords), List.copyOf(parameters));
   }
 
@@ -929,6 +1433,7 @@ public class SearchIndexStore implements AutoCloseable {
       }
       ps.setInt(p, cap);
       try (ResultSet rs = ps.executeQuery()) {
+
         return rs.next() ? rs.getInt(1) : 0;
       }
     }
@@ -954,6 +1459,10 @@ public class SearchIndexStore implements AutoCloseable {
     if (match.isEmpty()) {
       return List.of();
     }
+    return withFoldSource(source -> vocabularyFacet(plan, source));
+  }
+
+  private List<VocabularyMatch> vocabularyFacet(MatchPlan plan, FoldSource source) throws SQLException {
     List<VocabularyMatch> out = new ArrayList<>();
     try (PreparedStatement ps = connection().prepareStatement("""
         SELECT t.acronym, COUNT(*) c FROM (
@@ -963,11 +1472,11 @@ public class SearchIndexStore implements AutoCloseable {
           WHERE name_fts MATCH ?"""
         + residualFilter(plan) + """
           ) matches
-        JOIN term t ON t.term_id = matches.term_id
+        JOIN %s t ON t.term_id = matches.term_id
         GROUP BY t.acronym
-        ORDER BY c DESC, t.acronym""")) {
+        ORDER BY c DESC, t.acronym""".formatted(source.table()))) {
       int p = 1;
-      ps.setString(p++, scopedMatch(match, List.of()));
+      ps.setString(p++, scopedMatch(plan.match(), List.of()));
       if (!plan.residual().isEmpty()) {
         ps.setString(p++, String.join(" ", plan.residual()));
       }
@@ -978,6 +1487,30 @@ public class SearchIndexStore implements AutoCloseable {
       }
     }
     return out;
+  }
+
+  /** Streaming visitor over every indexed term for offline ranking signal extraction. */
+  @FunctionalInterface
+  public interface TermRowConsumer {
+    void accept(String acronym, String iri, boolean obsolete, boolean hasDefinition);
+  }
+
+  /**
+   * Streams every row in {@code term} once without buffering the full corpus in memory.
+   */
+  public long scanTerms(TermRowConsumer consumer) throws SQLException {
+    long count = 0;
+    try (Statement st = connection().createStatement();
+         ResultSet rs = st.executeQuery("""
+             SELECT acronym, iri, obsolete,
+                    CASE WHEN definition IS NOT NULL AND TRIM(definition) != '' THEN 1 ELSE 0 END
+             FROM term""")) {
+      while (rs.next()) {
+        consumer.accept(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, rs.getInt(4) != 0);
+        count++;
+      }
+    }
+    return count;
   }
 
   /**

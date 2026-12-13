@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -90,7 +91,8 @@ public class AnonymousRouteSetTest {
       "POST /bioportal/validate-term",
       "POST /properties/search",
       "POST /resources/description",
-      "POST /search"));
+      "POST /search",
+      "POST /search/selections"));
 
   @BeforeAll
   public static void setUp() throws Exception {
@@ -152,7 +154,7 @@ public class AnonymousRouteSetTest {
     }
   }
 
-  private static String httpMethod(Method method) {
+  private static @Nullable String httpMethod(Method method) {
     for (Annotation annotation : method.getAnnotations()) {
       HttpMethod verb = annotation.annotationType().getAnnotation(HttpMethod.class);
       if (verb != null) {

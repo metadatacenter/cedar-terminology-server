@@ -1,5 +1,6 @@
 package org.metadatacenter.terms;
 
+import org.jspecify.annotations.Nullable;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -26,11 +27,11 @@ class RemoteTermMembershipTest {
   private static final String ONTOLOGY = "{\"ontologies\":[{\"acronym\":\"EX\"}]}";
   private static final String BRANCH = "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + BASE + "root\",\"maxDepth\":1}]}";
   private HttpServer server;
-  private String previousBase;
+  private @Nullable String previousBase;
   private TerminologyService remote;
   private volatile int regularStatus = 200;
   private volatile int provisionalStatus = 404;
-  private volatile String regularBody;
+  private volatile @Nullable String regularBody;
   private volatile String provisionalBody = "{}";
   private volatile String parentsBody = "[]";
 

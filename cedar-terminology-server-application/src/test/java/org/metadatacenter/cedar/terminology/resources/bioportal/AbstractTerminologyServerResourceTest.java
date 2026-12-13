@@ -33,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
+import static java.util.Objects.requireNonNull;
 import static org.metadatacenter.cedar.terminology.util.Constants.BP_PROPERTY_SEARCH;
 import static org.metadatacenter.cedar.terminology.util.Constants.BP_SEARCH;
 import static org.metadatacenter.cedar.terminology.utils.Constants.*;
@@ -146,7 +147,7 @@ public abstract class AbstractTerminologyServerResourceTest {
 
   /** The child of a tree node with the given identifier, failing when the node was not expanded to it. */
   protected static TreeNode child(TreeNode node, String iri) {
-    return node.getChildren().stream().filter(c -> c.getLdId().equals(iri)).findFirst()
+    return requireNonNull(node.getChildren()).stream().filter(c -> requireNonNull(c.getLdId()).equals(iri)).findFirst()
         .orElseThrow(() -> new AssertionError(node.getLdId() + " was not expanded to " + iri));
   }
 

@@ -175,7 +175,7 @@ class LocalResultActionsTest {
 
     PagedResults<SearchResult> first = router().integratedSearch(Optional.empty(), vc, 1, 50, "key", null);
 
-    assertTrue(first.getCountCapped());
+    assertEquals(true, first.getCountCapped());
     assertEquals(IntegratedSearchWindow.WINDOW - 1, first.getTotalCount());
   }
 }

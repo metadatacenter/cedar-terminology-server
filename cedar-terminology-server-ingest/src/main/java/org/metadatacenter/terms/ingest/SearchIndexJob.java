@@ -30,9 +30,13 @@ import org.jspecify.annotations.Nullable;
  * ontologies rather than the corpus.
  *
  * <pre>
+ *   SearchIndexJob --mark-preferred-copies &lt;existingIndexPath&gt;
  *   SearchIndexJob &lt;catalogPath&gt; &lt;indexPath&gt; [--acronyms A,B] [--max N]
  *                  [--skip-larger-than N] [--force]
  * </pre>
+ *
+ * Use {@code --mark-preferred-copies} once on an offline copy of an older index to avoid
+ * scoring duplicate labels. New ontology replacements already mark those names.
  *
  * {@code --skip-larger-than} leaves the giants out by class count. An ontology is loaded into memory
  * one at a time, and NCBITaxon alone is 2.85 million concepts, so a first index over everything else
@@ -182,6 +186,21 @@ public class SearchIndexJob {
   }
 
   public static void main(String[] args) throws Exception {
+    if (args.length > 0 && ("--mark-preferred-copies".equals(args[0]) || "--build-label-order".equals(args[0]))) {
+      if (args.length != 2 || !Files.isRegularFile(Path.of(args[1]))) {
+        throw new IllegalArgumentException("Supply an existing offline search index");
+      }
+      try (SearchIndexStore index = SearchIndexStore.openFile(args[1])) {
+        index.indexedOntologyCount(); // Reject a snapshot or catalog before changing its schema.
+        index.initSchema();
+        if ("--build-label-order".equals(args[0])) {
+          System.out.printf("Built label order for %,d terms%n", index.rebuildLabelOrder());
+        } else {
+          System.out.printf("Marked %,d preferred name copies%n", index.markPreferredCopies());
+        }
+      }
+      return;
+    }
     if (args.length < 2) {
       System.err.println("Usage: SearchIndexJob <catalogPath> <indexPath> [--acronyms A,B] [--max N] "
           + "[--skip-larger-than N] [--force]");
@@ -256,6 +275,9 @@ public class SearchIndexJob {
 
       System.out.println("building the full-text index…");
       index.rebuildFullText();
+      if (!index.maintainsLabelOrder()) {
+        System.out.printf("Built label order for %,d terms%n", index.rebuildLabelOrder());
+      }
       index.optimize();
 
       System.out.printf("%nindexed %d ontologies, %,d terms, %,d names in %ds%n",

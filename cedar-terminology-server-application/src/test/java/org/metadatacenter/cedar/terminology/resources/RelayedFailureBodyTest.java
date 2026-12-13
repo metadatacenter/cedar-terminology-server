@@ -12,6 +12,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -55,7 +56,7 @@ class RelayedFailureBodyTest {
     Response response = relay(401);
     assertNotNull(response.getEntity(), "the point of the change is that there is a body");
     CedarError error = (CedarError) response.getEntity();
-    assertTrue(error.message.contains("BioPortal"), "the body should name the upstream: " + error.message);
+    assertTrue(requireNonNull(error.message).contains("BioPortal"), "the body should name the upstream: " + error.message);
     assertEquals(401, error.parameters.get("upstreamStatusCode"),
         "the body should carry the upstream status in its structured parameters");
   }

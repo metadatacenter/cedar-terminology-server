@@ -1,5 +1,6 @@
 package org.metadatacenter.terms;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
@@ -16,8 +17,8 @@ class PinnedMoveActionsTest {
   void fallbackMovesUseTheSameReleaseAsMembershipIncludingRemovedTerms() throws Exception {
     try (var old = snapshot("oldOnly", "Old label"); var latest = snapshot("newOnly", "New label")) {
       var provider = new SqliteTerminologyService.SnapshotProvider() {
-        public Optional<SnapshotStore> forOntology(String acronym) { return Optional.of(latest); }
-        public Optional<SnapshotStore> forOntology(String acronym, String version) {
+        public Optional<SnapshotStore> forOntology(@Nullable String acronym) { return Optional.of(latest); }
+        public Optional<SnapshotStore> forOntology(@Nullable String acronym, @Nullable String version) {
           return switch (version == null ? "latest" : version) {
             case "old" -> Optional.of(old); case "new", "latest" -> Optional.of(latest); default -> Optional.empty();
           };

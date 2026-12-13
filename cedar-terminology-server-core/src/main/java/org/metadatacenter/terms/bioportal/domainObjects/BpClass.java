@@ -26,9 +26,9 @@ public class BpClass {
   public BpClass() {
   }
 
-  public BpClass(String id, String type, String prefLabel, List<Object> definition, List<String> synonym,
-                 boolean provisional, BpLinks links, boolean hasChildren, Map<String, List<String>> properties,
-                 String matchType) {
+  public BpClass(String id, String type, String prefLabel, @Nullable List<Object> definition, @Nullable List<String> synonym,
+                 boolean provisional, BpLinks links, boolean hasChildren, @Nullable Map<String, List<String>> properties,
+                 @Nullable String matchType) {
     this.id = id;
     this.type = type;
     this.prefLabel = prefLabel;

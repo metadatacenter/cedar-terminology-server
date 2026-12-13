@@ -13,6 +13,7 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 class IntegratedRetrievePagingTest {
@@ -58,7 +59,7 @@ class IntegratedRetrievePagingTest {
           var all = sources.get((String) args[0]);
           int page = (int) args[1], size = (int) args[2];
           assertTrue(page >= 1);
-          int from = Math.min((page - 1) * size, all.size()), to = Math.min(page * size, all.size());
+          int from = Math.min((page - 1) * size, requireNonNull(all).size()), to = Math.min(page * size, all.size());
           return new BpPagedResults<>(page, (all.size() + size - 1) / size, all.size(), page > 1 ? page - 1 : null,
               to < all.size() ? page + 1 : null, new ArrayList<>(all.subList(from, to)));
         }));

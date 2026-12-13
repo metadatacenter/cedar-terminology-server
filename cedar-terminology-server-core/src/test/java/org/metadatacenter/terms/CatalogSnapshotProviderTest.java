@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * AND present in the catalog, and the resolved store answers the adapter's reads.
  */
 public class CatalogSnapshotProviderTest {
+  private static final String UNUSED_API_KEY = "unused";
 
   private static final String BASE = "http://ex/";
 
@@ -299,7 +301,7 @@ public class CatalogSnapshotProviderTest {
   public void resolvesCurrentVersionForClassViaTheService() throws Exception {
     // A class IRI -> its ontology (EX, by namespace) -> EX's current triple (latest is v1).
     SqliteTerminologyService service = new SqliteTerminologyService(provider);
-    assertEquals("v1", service.resolveCurrentVersionForClass("http://ex/wolf").id());
+    assertEquals("v1", requireNonNull(service.resolveCurrentVersionForClass("http://ex/wolf")).id());
     assertNull(service.resolveCurrentVersionForClass("http://other/x")); // namespace not ours
   }
 
@@ -326,7 +328,7 @@ public class CatalogSnapshotProviderTest {
 
     // End-to-end through the service: the freeze capability behind GET /versions/current?collection=...
     SqliteTerminologyService service = new SqliteTerminologyService(provider);
-    assertEquals("vs1", service.resolveCurrentVersionForValueSetCollection("MYVS").id());
+    assertEquals("vs1", requireNonNull(service.resolveCurrentVersionForValueSetCollection("MYVS")).id());
     assertNull(service.resolveCurrentVersionForValueSetCollection("EX"));   // an ontology, not a collection
     assertNull(service.resolveCurrentVersionForValueSetCollection("NOPE")); // unknown
   }
@@ -336,7 +338,7 @@ public class CatalogSnapshotProviderTest {
     // The ITerminologyService contract: null (not an empty Optional) signals "cannot freeze here",
     // which the publish pipeline reads as "defer to remote / leave unpinned".
     SqliteTerminologyService service = new SqliteTerminologyService(provider);
-    assertEquals("v1", service.resolveCurrentVersion("EX").id());
+    assertEquals("v1", requireNonNull(service.resolveCurrentVersion("EX")).id());
     assertNull(service.resolveCurrentVersion("OTHER"));
   }
 
@@ -370,7 +372,7 @@ public class CatalogSnapshotProviderTest {
     SqliteTerminologyService service = new SqliteTerminologyService(provider);
     assertTrue(service.isAvailable("EX"));
     assertFalse(service.isAvailable("OTHER"));
-    var children = service.getClassChildren(BASE + "mammal", "EX", 1, 50, null);
+    var children = service.getClassChildren(BASE + "mammal", "EX", 1, 50, UNUSED_API_KEY);
     assertEquals(java.util.List.of("cat", "dog"),
         children.getCollection().stream().map(c -> c.getId()).collect(Collectors.toList()));
   }
@@ -391,9 +393,9 @@ public class CatalogSnapshotProviderTest {
   public void findAllOntologiesReportsTheCatalogNotBioPortal() throws Exception {
     SqliteTerminologyService service = new SqliteTerminologyService(provider);
     assertEquals(List.of("EX"),
-        service.findAllOntologies(true, null).stream().map(Ontology::getId).collect(Collectors.toList()));
-    assertEquals("EX", service.findOntology("EX", false, null).getId());
-    assertThrows(UnsupportedOperationException.class, () -> service.findOntology("NOPE", false, null),
+        service.findAllOntologies(true, UNUSED_API_KEY).stream().map(Ontology::getId).collect(Collectors.toList()));
+    assertEquals("EX", service.findOntology("EX", false, UNUSED_API_KEY).getId());
+    assertThrows(UnsupportedOperationException.class, () -> service.findOntology("NOPE", false, UNUSED_API_KEY),
         "an ontology the catalog does not serve is left to the remote service");
   }
 

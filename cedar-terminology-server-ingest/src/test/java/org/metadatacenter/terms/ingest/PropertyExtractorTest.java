@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.*;
@@ -11,6 +12,20 @@ import org.semanticweb.owlapi.model.IRI;
 
 class PropertyExtractorTest {
   @TempDir Path dir;
+
+  @Test
+  void malformedVersionInAnUnreviewedDocumentStillFails() throws Exception {
+    String turtle = """
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        <urn:ontology> a owl:Ontology ; owl:versionInfo "2019-05-01"^^xsd:dateTime .
+        <urn:example> a owl:ObjectProperty .
+        """;
+    for (int length : List.of(236889, 295118)) {
+      Path file = Files.writeString(dir.resolve("test.ttl"), turtle + " ".repeat(length - turtle.length()));
+      assertThrows(org.openrdf.rio.RDFParseException.class, () -> new PropertyExtractor().extract(file));
+    }
+  }
 
   @Test
   void extractsEachKindAndMultipleParentsWithoutMixingInClasses() throws Exception {
@@ -122,15 +137,15 @@ class PropertyExtractorTest {
       :skos a owl:ObjectProperty; skos:prefLabel "Preferred"@fr .
       """);
     var properties = byIri(new PropertyExtractor().extract(turtle));
-    assertEquals("Child", properties.get("urn:test:english").label());
-    assertEquals("Child plain", properties.get("urn:test:untagged").label());
-    assertEquals("Kind", properties.get("urn:test:foreign").label(),
+    assertEquals("Child", requireNonNull(properties.get("urn:test:english")).label());
+    assertEquals("Child plain", requireNonNull(properties.get("urn:test:untagged")).label());
+    assertEquals("Kind", requireNonNull(properties.get("urn:test:foreign")).label(),
         "among other languages, the first in the source");
-    assertEquals("Real", properties.get("urn:test:blank").label(), "a blank label names nothing");
-    assertEquals("Preferred", properties.get("urn:test:skos").label());
+    assertEquals("Real", requireNonNull(properties.get("urn:test:blank")).label(), "a blank label names nothing");
+    assertEquals("Preferred", requireNonNull(properties.get("urn:test:skos")).label());
     // A comment is not a name, so the property falls back to its IRI, here whole for want of a
     // '#' or '/' to cut it at.
-    assertEquals("urn:test:commented", properties.get("urn:test:commented").label());
+    assertEquals("urn:test:commented", requireNonNull(properties.get("urn:test:commented")).label());
   }
 
   @Test
@@ -141,8 +156,8 @@ class PropertyExtractorTest {
     m.addAxiom(o, df.getOWLDeclarationAxiom(df.getOWLObjectProperty(IRI.create("http://e/a#part_of"))));
     m.addAxiom(o, df.getOWLDeclarationAxiom(df.getOWLObjectProperty(IRI.create("http://e/a/has_part"))));
     var properties = byIri(new PropertyExtractor().extract(o));
-    assertEquals("part_of", properties.get("http://e/a#part_of").label());
-    assertEquals("has_part", properties.get("http://e/a/has_part").label());
+    assertEquals("part_of", requireNonNull(properties.get("http://e/a#part_of")).label());
+    assertEquals("has_part", requireNonNull(properties.get("http://e/a/has_part")).label());
   }
 
   @Test
@@ -160,11 +175,11 @@ class PropertyExtractorTest {
     m.addAxiom(o, df.getOWLDeclarationAxiom(other));
     m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getRDFSComment(), other.getIRI(), df.getOWLLiteral("true")));
     var properties = byIri(new PropertyExtractor().extract(o));
-    assertTrue(properties.get("urn:p-true").obsolete());
-    assertTrue(properties.get("urn:p-1").obsolete());
-    assertFalse(properties.get("urn:p-false").obsolete());
-    assertFalse(properties.get("urn:p-0").obsolete());
-    assertFalse(properties.get("urn:p-commented").obsolete(), "only owl:deprecated deprecates");
+    assertTrue(requireNonNull(properties.get("urn:p-true")).obsolete());
+    assertTrue(requireNonNull(properties.get("urn:p-1")).obsolete());
+    assertFalse(requireNonNull(properties.get("urn:p-false")).obsolete());
+    assertFalse(requireNonNull(properties.get("urn:p-0")).obsolete());
+    assertFalse(requireNonNull(properties.get("urn:p-commented")).obsolete(), "only owl:deprecated deprecates");
   }
 
   @Test
@@ -214,8 +229,8 @@ class PropertyExtractorTest {
         "irreflexive", "data", "annotation", "inverse", "sub")) {
       assertTrue(found.containsKey("urn:test:" + name), name + " is a property: " + found.keySet());
     }
-    assertEquals("transitive", found.get("urn:test:transitive").label());
-    assertTrue(found.get("urn:test:annotation").obsolete());
+    assertEquals("transitive", requireNonNull(found.get("urn:test:transitive")).label());
+    assertTrue(requireNonNull(found.get("urn:test:annotation")).obsolete());
     assertFalse(found.containsKey("urn:test:thing"));
   }
 
@@ -232,7 +247,7 @@ class PropertyExtractorTest {
         )
         """);
     var properties = byIri(new PropertyExtractor().extract(functional));
-    assertEquals("Functional property", properties.get("urn:functional:p").label());
+    assertEquals("Functional property", requireNonNull(properties.get("urn:functional:p")).label());
   }
 
   private String propertyHash(

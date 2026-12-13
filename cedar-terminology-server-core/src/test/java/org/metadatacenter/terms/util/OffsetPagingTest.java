@@ -8,6 +8,7 @@ import org.metadatacenter.terms.paging.PageLimits;
 import java.util.ArrayList;
 import java.util.List;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -94,7 +95,7 @@ class OffsetPagingTest {
       return r;
     };
 
-    assertTrue(OffsetPaging.fetch(OffsetPaging.resolve(10, 0), capped).getCountCapped());
+    assertEquals(true, OffsetPaging.fetch(OffsetPaging.resolve(10, 0), capped).getCountCapped());
   }
 
   @Test
@@ -117,10 +118,11 @@ class OffsetPagingTest {
     page.envelope(10, 10, "http://t/x?q=a&offset=10&limit=10");
 
     assertEquals(10L, page.getCurrentOffset());
-    assertEquals(10, page.getRequest().limit());
-    assertTrue(page.getPaging().get("next").contains("offset=20"));
-    assertTrue(page.getPaging().get("last").contains("offset=40"));
-    assertTrue(page.getPaging().get("next").contains("q=a"));
+    assertEquals(10, requireNonNull(page.getRequest()).limit());
+    String nextLink = requireNonNull(requireNonNull(page.getPaging()).get("next"));
+    assertTrue(nextLink.contains("offset=20"));
+    assertTrue(requireNonNull(page.getPaging().get("last")).contains("offset=40"));
+    assertTrue(nextLink.contains("q=a"));
   }
 
   @Test
@@ -130,7 +132,7 @@ class OffsetPagingTest {
     capped.envelope(10, 0, "http://t/x");
     PagedResults<Integer> posted = new PagedResults<Integer>(50, true, List.of()).envelope(10, 0, null);
 
-    assertFalse(capped.getPaging().containsKey("last"));
+    assertFalse(requireNonNull(capped.getPaging()).containsKey("last"));
     assertNull(posted.getPaging());
     assertEquals(0L, posted.getCurrentOffset());
   }
@@ -150,7 +152,7 @@ class OffsetPagingTest {
     PagedResults<Integer> page = OffsetPaging.fetch(OffsetPaging.resolve(10, 5), source);
 
     assertEquals(List.of(5, 6, 7, 8, 9, 10, 11, 12, 13, 14), page.getCollection());
-    assertTrue(page.getCountCapped(), "a cap on either page read is a cap on the answer");
+    assertEquals(true, page.getCountCapped(), "a cap on either page read is a cap on the answer");
   }
 
   @Test

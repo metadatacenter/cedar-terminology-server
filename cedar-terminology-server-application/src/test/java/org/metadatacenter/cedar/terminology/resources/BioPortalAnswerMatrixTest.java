@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -45,6 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -77,9 +79,9 @@ public class BioPortalAnswerMatrixTest {
     STALLED(200, "{}");
 
     final int status;
-    final String body;
+    final @Nullable String body;
 
-    Answer(int status, String body) {
+    Answer(int status, @Nullable String body) {
       this.status = status;
       this.body = body;
     }
@@ -215,7 +217,7 @@ public class BioPortalAnswerMatrixTest {
   public void theRouteAnswersAsTheGatewayItIs(String route, Answer answer) throws Exception {
     ANSWER.set(answer);
     ASKED.set(0);
-    HttpResponse<String> response = send(REQUESTS.get(route));
+    HttpResponse<String> response = send(requireNonNull(REQUESTS.get(route)));
 
     assertTrue(ASKED.get() > 0, "the route did not ask BioPortal, so it tests nothing: " + response.body());
     assertEquals(answer.relayed(), response.statusCode(), route + " answered " + response.body());
@@ -259,7 +261,7 @@ public class BioPortalAnswerMatrixTest {
       ANSWER.set(Answer.STALLED);
       ASKED.set(0);
       long started = System.nanoTime();
-      HttpResponse<String> response = send(REQUESTS.get(route));
+      HttpResponse<String> response = send(requireNonNull(REQUESTS.get(route)));
       long elapsedMillis = (System.nanoTime() - started) / 1_000_000;
 
       assertTrue(ASKED.get() > 0, "the route did not ask BioPortal: " + response.body());
@@ -344,7 +346,7 @@ public class BioPortalAnswerMatrixTest {
   private static void answer(HttpExchange exchange) throws IOException {
     exchange.getRequestBody().readAllBytes();
     ASKED.incrementAndGet();
-    Answer answer = ANSWER.get();
+    Answer answer = requireNonNull(ANSWER.get());
     if (answer == Answer.NO_ANSWER) {
       // The connection closes before a status line, as a BioPortal that went down would.
       exchange.close();
@@ -357,8 +359,9 @@ public class BioPortalAnswerMatrixTest {
         Thread.currentThread().interrupt();
       }
     }
-    byte[] payload = answer.body.getBytes(StandardCharsets.UTF_8);
-    exchange.getResponseHeaders().set("Content-Type", answer.body.startsWith("<") ? "text/html" : "application/json");
+    String body = requireNonNull(answer.body);
+    byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+    exchange.getResponseHeaders().set("Content-Type", body.startsWith("<") ? "text/html" : "application/json");
     exchange.sendResponseHeaders(answer.status, payload.length);
     try (OutputStream out = exchange.getResponseBody()) {
       out.write(payload);

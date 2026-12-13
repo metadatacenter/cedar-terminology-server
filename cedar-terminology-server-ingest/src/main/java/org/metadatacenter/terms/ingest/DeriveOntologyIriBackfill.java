@@ -1,5 +1,7 @@
 package org.metadatacenter.terms.ingest;
 
+import static java.util.Objects.requireNonNull;
+
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.OntologyIri;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -54,7 +56,7 @@ public final class DeriveOntologyIriBackfill {
             System.out.printf("%-24s EMPTY: no concepts to derive from%n", acronym);
             continue;
           }
-          String canonical = OntologyIri.canonical(namespace.get());
+          String canonical = requireNonNull(OntologyIri.canonical(namespace.get()));
           catalog.setOntologyIri(acronym, canonical, namespace.get());
           derived++;
           System.out.printf("%-24s %s  (raw %s)%n", acronym, canonical, namespace.get());
@@ -91,7 +93,7 @@ public final class DeriveOntologyIriBackfill {
           store.initSchema();
           Optional<String> header = store.getMeta("ontology_iri");
           if (header.isPresent()) {
-            catalog.setOntologyIri(o.acronym(), OntologyIri.canonical(header.get()), header.get());
+            catalog.setOntologyIri(o.acronym(), requireNonNull(OntologyIri.canonical(header.get())), header.get());
             headerRestored++;
           }
         }

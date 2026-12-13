@@ -63,6 +63,15 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void placeholdersAndRepeatedLabelsCannotEarnDefinitionCredit() throws Exception {
+    for (String text : List.of("Cat", " cat ", "-", "_", " ", "An animal")) {
+      store.addDefinitions(List.of(new SnapshotStore.DefinitionRow("cat", "PMA:definition", "en", text)));
+    }
+    assertEquals(1, store.definitionCount());
+    assertEquals("An animal", store.definitions("cat").get(0).value());
+  }
+
+  @Test
   public void exactIdentifiersAndSynonymsLeadPartialLabelsWithinTheRequestedBranch() throws Exception {
     String heart = "http://purl.obolibrary.org/obo/UBERON_0000948";
     store.addConcept(heart, "heart");
@@ -811,6 +820,284 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void trigramBudgetReachesTheLocalIdentifierAndSkipsUniversalPostings() {
+    String base = "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl";
+    String common = base.toLowerCase(java.util.Locale.ROOT);
+    for (String separator : List.of("#", "/")) {
+      String iri = base + separator + "C1000";
+      assertEquals("\"c10\" AND \"000\"", SnapshotStore.candidateTrigrams(iri, ""));
+      assertEquals("\"c10\" AND \"000\"", SnapshotStore.candidateTrigrams(iri, common));
+    }
+    assertEquals("", SnapshotStore.candidateTrigrams("THE", common));
+    assertEquals("", SnapshotStore.candidateTrigrams("http", common));
+    assertEquals("\"the\"", SnapshotStore.candidateTrigrams("the", ""));
+    assertEquals("\"cel\" AND \"ell\"", SnapshotStore.candidateTrigrams("the cell", common));
+    assertEquals("\"abc\"", SnapshotStore.candidateTrigrams("abc/xy", ""));
+  }
+
+  @Test
+  public void indexedCandidateSearchMatchesTheOriginalQueriesOnReadOnlyFiles(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("labels.sqlite");
+    var queries = List.of("cell", "CELL", "cel", "c", "ce", "", "cell type", "type-cell", "cellular",
+        "x_cell", "x%cell", "célula", "σημείο", "lobule", "nucleus", "test:1234",
+        "http://example/TEST_1234", "TEST_1234", "http://example.org/long/common/path#C1000",
+        "http", "org/long", "abc/xy", "ab*cd", "unmatched", "long name", "x\0cell");
+    var expected = new ArrayList<SnapshotStore.LabelMatches>();
+    var prefixes = new ArrayList<List<SnapshotStore.Concept>>();
+    String hash;
+    try (var writer = SnapshotStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.addConcept("http://example/TEST_1234", "Blood CELL type");
+      writer.addConcept("leaf", "cellular");
+      writer.addConcept("other", "Cell type", true, null);
+      writer.addConcept("unlabeled", null);
+      writer.addConcept("split", "long");
+      writer.addConcept("grams", "lob...ule");
+      writer.addConcept("http://example.org/long/common/path#C1000", "Identifier");
+      writer.addEdge("leaf", "http://example/TEST_1234", "rdfs:subClassOf");
+      writer.addLabels(List.of(
+          new SnapshotStore.LabelRow("unlabeled", "skos:altLabel", "es", "célula"),
+          new SnapshotStore.LabelRow("unlabeled", "skos:altLabel", "el", "σημείο"),
+          new SnapshotStore.LabelRow("unlabeled", "skos:altLabel", "en", "lobule"),
+          new SnapshotStore.LabelRow("leaf", "skos:altLabel", "en", "x_cell"),
+          new SnapshotStore.LabelRow("leaf", "skos:altLabel", "en", "x%cell"),
+          new SnapshotStore.LabelRow("leaf", "skos:altLabel", "en", "ab*cd"),
+          new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "path#C1000 common long org example http"),
+          new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "name"),
+          new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "a\0z"),
+          new SnapshotStore.LabelRow("split", "skos:altLabel", "en", "nucleus")));
+      writer.materialize();
+      hash = writer.normalizedContentHash(true);
+      assertFalse(writer.hasLabelIndex());
+      for (String query : queries) {
+        expected.add(writer.searchClassAndBranchLabels(query, 10, 11));
+        prefixes.add(writer.searchByLabel(query, true, 0));
+      }
+      writer.buildLabelIndex();
+    }
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertTrue(reader.hasLabelIndex());
+      assertEquals(hash, reader.normalizedContentHash(true));
+      for (int i = 0; i < queries.size(); i++) {
+        String query = queries.get(i);
+        assertEquals(expected.get(i), reader.searchClassAndBranchLabels(query, 10, 11), query);
+        assertEquals(prefixes.get(i), reader.searchByLabel(query, true, 0), query);
+        assertEquals(expected.get(i).branches(), reader.searchBranchesByLabel(query, false, 0), query);
+      }
+      assertTrue(reader.searchByLabel("long name", false, 10).isEmpty(), "two names cannot supply one match");
+      assertEquals(List.of("unlabeled"), iris(reader.searchByLabel("lobule", false, 10)));
+      assertEquals(List.of("leaf"), iris(reader.searchByLabelUnderRoot("http://example/TEST_1234", "cell", false, 10)));
+    }
+  }
+
+  @Test
+  public void shortWordRanksKeepTheSameBoundariesAsNormalizedLike() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:")) {
+      for (String word : List.of("a", "ce", "the", "12")) {
+        for (boolean whole : List.of(true, false)) {
+          var bindings = new ArrayList<Object>();
+          String predicate = SnapshotStore.rankWords(List.of(word), whole, bindings);
+          String sql = "SELECT (" + predicate + ") IS (" + SnapshotStore.wordForm("c.pref_label")
+              + " LIKE ?) FROM (SELECT ? pref_label) c";
+          try (var ps = db.prepareStatement(sql)) {
+            ps.setObject(1, bindings.get(0));
+            ps.setString(2, "% " + word + (whole ? " %" : "%"));
+            for (String boundary : List.of("", " ", ",", "-", "(", ")", "/", ";", ":", ".", "'", "[", "]",
+                "_", "%", "?", "*", "β", "x", "\n", "\t", "\0")) {
+              String value = boundary + word.toUpperCase(java.util.Locale.ROOT) + boundary;
+              ps.setString(3, value);
+              try (var rs = ps.executeQuery()) {
+                assertTrue(rs.next() && rs.getBoolean(1), value);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  public void shortRankMatchesSqlAcrossBoundariesAndLaterBetterMatches() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:")) {
+      SnapshotStore.registerShortRank(db);
+      var separators = List.of("", " ", ",", "-", "(", ")", "/", ";", ":", ".", "'", "[", "]",
+          "_", "%", "?", "*", "β", "x", "\n", "\t", "\0");
+      for (String word : List.of("a", "ce", "c1", "the")) {
+        String normalized = SnapshotStore.wordForm("label");
+        String sql = "SELECT cedar_short_rank(label, ?), CASE WHEN " + normalized
+            + " LIKE ? THEN 1 WHEN label LIKE ? THEN 2 WHEN " + normalized
+            + " LIKE ? THEN 3 WHEN label LIKE ? THEN 4 ELSE 5 END FROM (SELECT ? label)";
+        try (var ps = db.prepareStatement(sql)) {
+          ps.setString(1, word);
+          ps.setString(2, "% " + word + " %");
+          ps.setString(3, word + "%");
+          ps.setString(4, "% " + word + "%");
+          ps.setString(5, "%" + word + "%");
+          var labels = new ArrayList<String>();
+          labels.add(null);
+          for (String left : separators) {
+            for (String right : separators) {
+              labels.add(left + word.toUpperCase(java.util.Locale.ROOT) + right);
+              labels.add("x" + word + " " + word + "x" + left + word + right);
+            }
+          }
+          for (String label : labels) {
+            ps.setString(6, label);
+            try (var rs = ps.executeQuery()) {
+              assertTrue(rs.next());
+              assertEquals(rs.getInt(2), rs.getInt(1), word + " in " + label);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  public void preferredOnlyProofExpiresOnNameRepairAndIsOptionalOnOldIndexes(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("short.sqlite");
+    try (var db = SnapshotStore.openFile(file.toString())) {
+      db.initSchema();
+      db.addConcept("root", "The cell");
+      db.addConcept("leaf", "Axle");
+      db.addConcept("bare", null);
+      db.addEdge("leaf", "root", "rdfs:subClassOf");
+      db.addLabels(List.of(new SnapshotStore.LabelRow("root", "rdfs:label", "en", "The cell")));
+      db.materialize();
+      var scan = db.searchClassAndBranchLabels("ce", 10, 10);
+      db.buildLabelIndex();
+      assertEquals(scan, db.searchClassAndBranchLabels("ce", 10, 10));
+      db.addLabels(List.of(new SnapshotStore.LabelRow("bare", "skos:altLabel", "fr", "ce")));
+      assertFalse(db.hasLabelIndex());
+      assertEquals(List.of("bare", "root"), iris(db.searchByLabel("ce", false, 10)));
+      db.buildLabelIndex();
+      assertEquals(List.of("bare", "root"), iris(db.searchByLabel("ce", false, 10)));
+    }
+    try (var older = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+         var sql = older.createStatement()) {
+      sql.executeUpdate("DROP TABLE label_index_info");
+    }
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertTrue(reader.hasLabelIndex());
+      assertEquals(List.of("bare", "root"), iris(reader.searchByLabel("ce", false, 10)));
+      assertEquals(List.of("root"), iris(reader.searchBranchesByLabel("ce", false, 10)));
+    }
+  }
+
+  @Test
+  public void companionServesIndependentReadersWithoutChangingTheSnapshot(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("release #1.sqlite");
+    SnapshotStore.LabelMatches expected;
+    try (var writer = SnapshotStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.addConcept("http://ex/1234", "Blood cell");
+      writer.addConcept("http://ex/1235", "Leaf");
+      writer.addLabels(List.of(new SnapshotStore.LabelRow("http://ex/1235", "skos:altLabel", "en", "Cell")));
+      writer.addEdge("http://ex/1235", "http://ex/1234", "rdfs:subClassOf");
+      writer.materialize();
+      expected = writer.searchClassAndBranchLabels("cell", 20, 20);
+    }
+    byte[] original = Files.readAllBytes(file);
+    Path index = SnapshotLabelIndex.build(file);
+    assertTrue(Files.isRegularFile(index));
+    assertArrayEquals(original, Files.readAllBytes(file));
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      // First request may still be scanning while the file hashes are checked.
+      assertEquals(expected, reader.searchClassAndBranchLabels("cell", 20, 20));
+      assertTrue(reader.hasLabelIndex());
+      assertEquals(expected, reader.searchClassAndBranchLabels("cell", 20, 20));
+      assertEquals(List.of("http://ex/1234"), iris(reader.searchByLabel("1234", false, 10)));
+      var workers = java.util.concurrent.Executors.newFixedThreadPool(4);
+      try {
+        var results = new ArrayList<java.util.concurrent.Future<SnapshotStore.LabelMatches>>();
+        for (int i = 0; i < 24; i++) {
+          results.add(workers.submit(() -> {
+            assertTrue(reader.hasLabelIndex());
+            return reader.searchClassAndBranchLabels("cell", 20, 20);
+          }));
+        }
+        for (var result : results) assertEquals(expected, result.get());
+      } finally {
+        workers.shutdownNow();
+      }
+      SnapshotLabelIndex.build(file);
+      assertFalse(reader.hasLabelIndex(), "a replacement is adopted only on reopen");
+      assertEquals(expected, reader.searchClassAndBranchLabels("cell", 20, 20));
+    }
+    assertArrayEquals(original, Files.readAllBytes(file));
+  }
+
+  @Test
+  public void invalidOrMissingCompanionsFallBackToTheOriginalPredicates(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("old.sqlite");
+    try (var writer = SnapshotStore.openFile(file.toString())) {
+      writer.initSchema();
+      writer.addConcept("dog", "Animal");
+    }
+    Path index = SnapshotLabelIndex.build(file);
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertTrue(reader.hasLabelIndex());
+      try (var writer = SnapshotStore.openFile(file.toString())) {
+        writer.addLabels(List.of(new SnapshotStore.LabelRow("dog", "skos:altLabel", "es", "perro")));
+      }
+      assertFalse(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+    }
+    // A new store cannot trust a stale index under the same release name either.
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertFalse(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+    }
+    SnapshotLabelIndex.build(file);
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertTrue(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+    }
+    Files.writeString(index, "broken");
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertFalse(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+    }
+    Files.delete(index);
+    try (var reader = SnapshotStore.openForRead(file.toString())) {
+      assertFalse(reader.hasLabelIndex());
+      assertEquals(List.of("dog"), iris(reader.searchByLabel("perro", false, 10)));
+      assertFalse(Files.exists(index));
+    }
+    assertThrows(java.io.IOException.class, () -> SnapshotLabelIndex.build(dir.resolve("absent.sqlite")));
+  }
+
+  @Test
+  public void labelAndConceptChangesInvalidatePostingsUntilRebuilt() throws Exception {
+    store.buildLabelIndex();
+    assertTrue(store.hasLabelIndex());
+    store.addLabels(List.of(new SnapshotStore.LabelRow("dog", "skos:altLabel", "es", "perro")));
+    assertFalse(store.hasLabelIndex());
+    assertEquals(List.of("dog"), iris(store.searchByLabel("perro", false, 10)));
+    store.buildLabelIndex();
+    assertTrue(store.hasLabelIndex());
+    assertEquals(List.of("dog"), iris(store.searchByLabel("perro", false, 10)));
+    store.addConcept("owl", "Snowy owl");
+    assertFalse(store.hasLabelIndex());
+    assertEquals(List.of("owl"), iris(store.searchByLabel("snowy", false, 10)));
+  }
+
+  @Test
+  public void combinedLabelSearchMatchesIndependentWindowsForIdentifiersNamesAndTies() throws Exception {
+    store.addConcept("http://ex/EX_123", "Cat");
+    store.addEdge("cat", "http://ex/EX_123", "rdfs:subClassOf");
+    store.addLabels(List.of(new SnapshotStore.LabelRow("mammal", "oboInOwl:hasExactSynonym", "fr", "chat-noir")));
+    store.materialize();
+    for (String query : List.of("a", "Cat", "EX:123", "chat-noir", "no match", "dog")) {
+      for (int classLimit : List.of(1, 5)) {
+        var both = store.searchClassAndBranchLabels(query, classLimit, 2);
+        assertEquals(store.searchByLabel(query, false, classLimit), both.classes(), query);
+        assertEquals(store.searchBranchesByLabel(query, false, 2), both.branches(), query);
+      }
+    }
+  }
+
+  @Test
   public void searchByLabel_containsMatchIsCaseInsensitiveAndRanked() throws Exception {
     // Labels containing "a": Animal starts with it, so it leads. Cat and Mammal contain it inside a word,
     // and among them the shorter label comes first.
@@ -1079,5 +1366,54 @@ public class SnapshotStoreTest {
     assertEquals("Chat", store.labelInLang("cat", "fr").orElseThrow());         // fr matches the fr-CA variant
     assertTrue(store.labelInLang("dog", "de").isEmpty());                        // absent language -> empty (fallback)
     assertTrue(store.labelInLang("dog", null).isEmpty());
+  }
+
+  @Test
+  void historicalIndexesOnlyCoverSelectedLargeOfferedReleases(@TempDir Path dir) throws Exception {
+    String catalog = dir.resolve("catalog.sqlite").toString();
+    try (var c = CatalogStore.openFile(catalog)) {
+      c.initSchema();
+      for (String name : List.of("EX", "OTHER")) {
+        c.upsertOntology(new CatalogStore.OntologyInfo(name, name, null, "OWL"));
+        for (String version : List.of("v1", "v2", "v3", "v4")) {
+          Path file = dir.resolve(name + version + ".sqlite");
+          try (var db = SnapshotStore.openFile(file.toString())) {
+            db.initSchema();
+            db.addConcept("urn:one", name + version);
+          }
+          // v2 is a re-extraction of v1. v3 is below the cutoff and v4 is current.
+          c.addSnapshot(new CatalogStore.SnapshotInfo(version, name, version, "2026-01-01",
+              "2026-01-0" + version.charAt(1) + "T00:00:00Z", "OWL", "subsumption",
+              version.equals("v3") ? 99_999 : 100_000, 0, file.toString(),
+              version.equals("v1") ? "v2" : version, "public"));
+        }
+        c.setTag(name, CatalogStore.TAG_LATEST, "v4");
+      }
+    }
+    var log = new java.io.ByteArrayOutputStream();
+    var out = new java.io.PrintStream(log);
+    SnapshotLabelIndex.history(catalog, List.of("EX", "EX"), false, out);
+    assertEquals(List.of("planned EX@v2 100000 classes"), log.toString().lines().toList());
+    assertThrows(IllegalArgumentException.class,
+        () -> SnapshotLabelIndex.history(catalog, List.of("EX", "UNKNOWN"), true, out));
+    assertFalse(Files.exists(dir.resolve(".label-index")));
+    Path target = SnapshotLabelIndex.fileFor(dir.resolve("EXv2.sqlite"));
+    SnapshotLabelIndex.history(catalog, List.of("EX"), true, out);
+    assertTrue(Files.isRegularFile(target));
+    try (var files = Files.list(target.getParent())) {
+      assertEquals(2, files.count());
+    }
+    log.reset();
+    SnapshotLabelIndex.history(catalog, List.of("EX"), true, out);
+    assertEquals("indexed EX@v2", log.toString().trim());
+    Files.writeString(target, "damaged");
+    log.reset();
+    SnapshotLabelIndex.history(catalog, List.of("EX"), true, out);
+    assertEquals("check existing files EX@v2", log.toString().trim());
+    assertEquals("damaged", Files.readString(target));
+    try (var c = CatalogStore.openForRead(catalog)) {
+      assertEquals("v4", c.resolveLatest("EX").orElseThrow().versionId());
+      assertTrue(c.resolveVersion("EX", "v1").isPresent());
+    }
   }
 }

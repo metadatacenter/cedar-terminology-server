@@ -11,10 +11,13 @@ import org.metadatacenter.terms.store.CatalogStore.SnapshotInfo;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -55,12 +58,27 @@ public class CatalogStoreTest {
   }
 
   @Test
+  public void indexedReleasesRequireBothKeysAcrossBatchesAndKeepLatestSeparate() throws Exception {
+    var releases = new LinkedHashMap<String, String>();
+    for (int i = 0; i < 405; i++) releases.put("absent" + i, "hashV1");
+    releases.put("DOID", "hashV1");
+    var indexed = catalog.indexedReleases(releases);
+    assertEquals(List.of("DOID"), List.copyOf(indexed.keySet()));
+    assertEquals("hashV1", requireNonNull(indexed.get("DOID")).snapshot().versionId());
+    assertTrue(catalog.indexedReleases(Map.of("DOID", "missing")).isEmpty());
+    assertEquals("/snapshots/DOID/hashV2.sqlite", catalog.latestSnapshotPaths().get("DOID"));
+  }
+
+  @Test
   public void recordedIdentitySurvivesAnAcronymChangingOntologyAndCannotBeOverwritten() throws Exception {
     var old = new CatalogStore.SnapshotIdentity("Original", "urn:original", "urn:original:");
     catalog.recordSnapshotIdentity("DOID", "hashV1", old);
     catalog.upsertOntology(new OntologyInfo("DOID", "Replacement", null, "OWL"));
     catalog.setOntologyIri("DOID", "urn:replacement", "urn:replacement:");
     assertEquals(old, catalog.snapshotIdentity("DOID", "hashV1").orElseThrow());
+    var indexed = requireNonNull(catalog.indexedReleases(Map.of("DOID", "hashV1")).get("DOID"));
+    assertEquals(old.name(), indexed.name());
+    assertEquals(old.iri(), indexed.iri());
     assertEquals("urn:replacement", catalog.snapshotIdentity("DOID", "hashV2").orElseThrow().iri());
     catalog.recordSnapshotIdentity("DOID", "hashV1", old);
     assertThrows(SQLException.class, () -> catalog.recordSnapshotIdentity("DOID", "hashV1",
@@ -84,6 +102,8 @@ public class CatalogStoreTest {
     }
     byte[] before = Files.readAllBytes(file);
     try (var reader = CatalogStore.openForRead(file.toString())) {
+      assertEquals("Human Disease Ontology", requireNonNull(reader.indexedReleases(
+          Map.of("DOID", "hashV1")).get("DOID")).name());
       assertEquals("Human Disease Ontology", reader.snapshotIdentity("DOID", "hashV1").orElseThrow().name());
     }
     assertTrue(java.util.Arrays.equals(before, Files.readAllBytes(file)));
@@ -115,6 +135,8 @@ public class CatalogStoreTest {
       }
       try (var reader = CatalogStore.openForRead(file.toString())) {
         assertEquals(1, reader.listSnapshots("DOID").size());
+        assertEquals("Human Disease Ontology", requireNonNull(reader.indexedReleases(
+            Map.of("DOID", "hashV1")).get("DOID")).name());
         assertEquals("Human Disease Ontology", reader.snapshotIdentity("DOID", "hashV1").orElseThrow().name());
       }
     } finally {
@@ -248,6 +270,11 @@ public class CatalogStoreTest {
         "2026-08-16T00:00:00Z", "OWL", "subsumption", 14000, 20000, "/p/2.sqlite", "sameBytes", "open");
     catalog.addSnapshot(older);
     catalog.addSnapshot(newer);
+    var previous = requireNonNull(catalog.indexedReleases(Map.of("DOID", "extractV1")).get("DOID"));
+    assertTrue(previous.superseded());
+    assertEquals(3, previous.versionCount());
+    var latestExtraction = requireNonNull(catalog.indexedReleases(Map.of("DOID", "extractV2")).get("DOID"));
+    assertFalse(latestExtraction.superseded());
 
     // Every snapshot is still there — nothing is deleted, and the audit trail is the catalog.
     assertEquals(4, catalog.listSnapshots("DOID").size());

@@ -11,6 +11,7 @@ import org.metadatacenter.terms.util.Util;
 
 import java.util.List;
 
+import static java.util.Objects.requireNonNull;
 import static org.metadatacenter.cedar.terminology.resources.FakeBioPortal.*;
 import static org.metadatacenter.cedar.terminology.utils.Constants.*;
 
@@ -33,7 +34,7 @@ public class PropertyResourceTest extends AbstractTerminologyServerResourceTest 
     Assertions.assertFalse(properties.getCollection().isEmpty(), "No properties found to perform the test");
     SearchResult p = properties.getCollection().get(0);
     OntologyProperty found =
-        read(propertyUrl(Util.getShortIdentifier(p.getSource()), p.getId()), OntologyProperty.class);
+        read(propertyUrl(Util.getShortIdentifier(requireNonNull(p.getSource())), requireNonNull(p.getId())), OntologyProperty.class);
     Assertions.assertEquals(HAS_HOST, p.getId());
     Assertions.assertEquals(p.getId(), found.getId(), "Wrong property id");
     Assertions.assertEquals("has host", found.getPrefLabel());

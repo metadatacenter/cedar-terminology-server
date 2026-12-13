@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -140,7 +141,7 @@ class IntegratedSearchBodyTest {
         ValueSetValueConstraint.class);
 
     assertEquals("v1", valueSet.getVersion());
-    assertFalse(valueSet.versionSpec().effectiveDate().isPresent());
+    assertFalse(requireNonNull(valueSet.versionSpec()).effectiveDate().isPresent());
     assertFalse(valueSet.versionSpec().declaredVersion().isPresent());
   }
 
@@ -162,7 +163,7 @@ class IntegratedSearchBodyTest {
     assertEquals(3, branch.getMaxDepth());
     assertEquals("http://purl.obolibrary.org/obo/DOID_4", branch.getIri());
     assertEquals("sha256:abc", branch.getVersion());
-    assertEquals("2026-07-01", branch.versionSpec().effectiveDate().orElseThrow());
+    assertEquals("2026-07-01", requireNonNull(branch.versionSpec()).effectiveDate().orElseThrow());
     assertEquals("BioPortal", branch.getSourceSystem());
 
     ValueSetValueConstraint valueSet = constraints.getValueSets().get(0);
@@ -185,7 +186,7 @@ class IntegratedSearchBodyTest {
     assertNull(term.getVersion(), "a class with no pin is unpinned");
     assertNull(term.versionSpec());
 
-    Action action = constraints.getActions().get(0);
+    Action action = requireNonNull(constraints.getActions()).get(0);
     assertEquals(0, action.getTo());
     assertEquals("move", action.getAction());
     assertEquals("http://purl.obolibrary.org/obo/DOID_162", action.getTermUri());
@@ -193,7 +194,7 @@ class IntegratedSearchBodyTest {
     assertEquals("DOID", action.getSource());
     assertEquals("https://data.bioontology.org/ontologies/DOID", action.getSourceUri());
 
-    assertEquals("cancer", constraints.getDefaultValue().get("rdfs:label").asText(),
+    assertEquals("cancer", requireNonNull(constraints.getDefaultValue()).get("rdfs:label").asText(),
         "the default value is kept as posted");
     assertTrue(constraints.isRequiredValue());
     assertFalse(constraints.isRecommendedValue());

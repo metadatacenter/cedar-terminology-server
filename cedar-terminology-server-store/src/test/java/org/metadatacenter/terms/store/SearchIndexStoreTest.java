@@ -10,10 +10,13 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -48,6 +51,373 @@ public class SearchIndexStoreTest {
   public void theBundledSqliteHasFts5() {
     // Everything else here rests on it, so it is asserted rather than assumed.
     assertTrue(SearchIndexStore.supportsFts5());
+  }
+
+  @Test
+  public void aLabelPageReusesMatchingNamesWithoutScanningCandidatesAgain() throws Exception {
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+         var store = new SearchIndexStore(connection)) {
+      store.initSchema();
+      store.replaceOntology("CHEM", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("CHEM", "d", "D-mannitol", false, null, true, 3),
+          new SearchIndexStore.IndexedTerm("CHEM", "l", "L-mannitol", false, null, false, 0)),
+          Map.of("d", List.of(new SearchIndexStore.IndexedName("synonym", "en", "Mannitol D"),
+              new SearchIndexStore.IndexedName("synonym", "en", "Mannitol L"))));
+      // Count visits to the residual predicate, independent of the machine's speed.
+      var visited = new java.util.ArrayList<String>();
+      org.sqlite.Function.create(connection, SearchIndexStore.RESIDUAL_FN, new org.sqlite.Function() {
+        @Override
+        protected void xFunc() throws SQLException {
+          visited.add(value_text(0));
+          result(SearchIndexStore.carriesResidual(value_text(0), List.of(value_text(1))) ? 1 : 0);
+        }
+      });
+      var hits = store.searchByLabelRange("D-mannitol", List.of("CHEM"), false, 0, 1);
+      assertEquals(List.of("d"), orderedIris(hits));
+      assertEquals(List.of("D-mannitol", "Mannitol D"),
+          hits.get(0).matched().stream().map(SearchIndexStore.IndexedName::value).toList());
+      assertEquals(4, visited.size(), "one evaluation per matching candidate, including rejected names");
+      visited.clear();
+      var single = store.searchLabelPage("D-mannitol", List.of("CHEM"), false, 0, 1, 10, null);
+      assertEquals(4, visited.size(), "one residual pass including both single-type counts");
+      assertEquals(new SearchIndexStore.LabelPage(hits, 1, 1), single);
+      visited.clear();
+      var pages = store.searchLabelPages("D-mannitol", List.of("CHEM"), 0, 1, 10, null, null);
+      assertEquals(4, visited.size(), "one residual pass for both pages and all four counts");
+      assertEquals(new SearchIndexStore.LabelPage(hits, 1, 1), pages.classes());
+      assertEquals(pages.classes(), pages.branches());
+
+      visited.clear();
+      var shared = store.searchLabelPages("D-mannitol", List.of("CHEM"), 0, 1, 10, null, null, true);
+      assertEquals(4, visited.size(), "the vocabulary must reuse the residual pass");
+      assertEquals(pages.classes(), shared.classes());
+      assertEquals(pages.branches(), shared.branches());
+      assertEquals(List.of(new SearchIndexStore.VocabularyMatch("CHEM", 1)), shared.vocabulary());
+    }
+  }
+
+  @Test
+  public void preferredCopiesSkipScoringAndReturnInOriginalOrder() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+         var store = new SearchIndexStore(db)) {
+      store.initSchema();
+      var term = new SearchIndexStore.IndexedTerm("CHEM", "d", "D-mannitol", false, null, true, 1);
+      var aliases = List.of(new SearchIndexStore.IndexedName("synonym", "en", "D-mannitol"),
+          new SearchIndexStore.IndexedName("synonym", "es", "Mannitol D"),
+          new SearchIndexStore.IndexedName("skos:hiddenLabel", "fr", "D-mannitol"),
+          new SearchIndexStore.IndexedName("prefLabel", "de", "D-mannitol"));
+      store.replaceOntology("CHEM", "v1", "now", List.of(term), Map.of("d", aliases));
+      var visited = new java.util.ArrayList<String>();
+      org.sqlite.Function.create(db, SearchIndexStore.RESIDUAL_FN, new org.sqlite.Function() {
+        @Override
+        protected void xFunc() throws SQLException {
+          visited.add(value_text(0));
+          result(1);
+        }
+      });
+      var scope = List.of("CHEM");
+      var pages = store.searchLabelPages("D-mannitol", scope, 0, 1, 99, null, null, true);
+      assertEquals(List.of("D-mannitol", "Mannitol D"), visited);
+      assertEquals(1, pages.classes().terms());
+      assertEquals(1, pages.classes().labels());
+      assertEquals(pages.classes(), pages.branches());
+      assertEquals(List.of(new SearchIndexStore.VocabularyMatch("CHEM", 1)), pages.vocabulary());
+      var names = pages.classes().hits().get(0).matched();
+      assertEquals(5, names.size());
+      assertEquals(aliases, names.subList(1, names.size()));
+      for (boolean branches : List.of(true, false)) {
+        assertEquals(pages.classes(), store.searchLabelPage("D-mannitol", scope, branches, 0, 1, 99, null));
+      }
+      store.replaceOntology("CHEM", "v2", "now", List.of(term), Map.of());
+      assertEquals(1, store.searchByLabelRange("D-mannitol", scope, false, 0, 1).get(0).matched().size());
+    }
+  }
+
+  @Test
+  public void compactLabelOrderUsesSqliteTiesAndPreservesEveryPage() throws Exception {
+    var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
+    var names = new java.util.HashMap<String, List<SearchIndexStore.IndexedName>>();
+    for (String label : java.util.Arrays.asList("z", "A", "a", "Ä", "ä", "a-b", "", null)) {
+      String iri = "urn:" + terms.size();
+      terms.add(new SearchIndexStore.IndexedTerm("TEST", iri, label, false, null, true, 2));
+      names.put(iri, List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell")));
+    }
+    index.replaceOntology("TEST", "v1", "now", terms, names);
+    var scope = List.of("TEST");
+    var before = new java.util.ArrayList<SearchIndexStore.LabelPages>();
+    for (int offset = 0; offset <= terms.size(); offset++) {
+      before.add(index.searchLabelPages("cell", scope, offset, 2, 5, null, null, true));
+    }
+    assertEquals(index.termCount(), index.rebuildLabelOrder());
+    for (int offset = 0; offset < before.size(); offset++) {
+      var expected = before.get(offset);
+      assertEquals(expected, index.searchLabelPages("cell", scope, offset, 2, 5, null, null, true));
+      assertEquals(expected.classes(), index.searchLabelPage("cell", scope, false, offset, 2, 5, null));
+      assertEquals(expected.branches(), index.searchLabelPage("cell", scope, true, offset, 2, 5, null));
+    }
+  }
+
+  @Test
+  public void independentTermWritesMaintainRanksAndRollBackTogether() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+         var store = new SearchIndexStore(db);
+         var st = db.createStatement()) {
+      store.initSchema();
+      var scope = List.of("CHEM");
+      store.replaceOntology("CHEM", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("CHEM", "one", "Cell", false, null, true, 2),
+          new SearchIndexStore.IndexedTerm("CHEM", "two", "cell", false, null, false, 0)), Map.of());
+      assertEquals(2, store.rebuildLabelOrder());
+      try (var rs = st.executeQuery("SELECT count(DISTINCT label_order) FROM term_fold_live")) {
+        assertTrue(rs.next());
+        assertEquals(1, rs.getInt(1));
+      }
+      db.setAutoCommit(false);
+      st.executeUpdate("UPDATE term SET has_children=0");
+      assertEquals(0, store.searchLabelPage("cell", scope, true, 0, 5, 9, null).terms());
+      db.rollback();
+      db.setAutoCommit(true);
+      assertTrue(store.maintainsLabelOrder());
+      assertEquals(1, store.searchLabelPage("cell", scope, true, 0, 5, 9, null).terms());
+      st.executeUpdate("UPDATE term SET pref_label='Cell type' WHERE iri='two'");
+      assertEquals(2, store.searchLabelPages("cell", scope, 0, 5, 9, null, null).classes().labels());
+      assertTrue(store.maintainsLabelOrder());
+      store.replaceOntology("MORE", "v2", "now", List.of(
+          new SearchIndexStore.IndexedTerm("MORE", "three", "cell", false, null, true, 4)), Map.of());
+      assertEquals(2, store.vocabularyFacet("cell").size());
+      assertTrue(store.maintainsLabelOrder());
+      store.replaceOntology("MORE", "v3", "now", List.of(), Map.of());
+      assertTrue(store.maintainsLabelOrder());
+      try (var rs = st.executeQuery("SELECT COUNT(*) FROM term_fold_live")) {
+        assertTrue(rs.next());
+        assertEquals(2, rs.getInt(1));
+      }
+    }
+  }
+
+  @Test
+  public void upgradesLegacyRanksAndKeepsDirectSqlReplacementsInOrder() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+         var store = new SearchIndexStore(db);
+         var st = db.createStatement()) {
+      store.initSchema();
+      store.replaceOntology("EX", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", "old", "Cell", false, null, true, 1)), Map.of());
+      st.executeUpdate("CREATE TABLE term_fold_ready(ready INTEGER PRIMARY KEY)");
+      st.executeUpdate("INSERT INTO term_fold_ready VALUES(1)");
+      st.executeUpdate("CREATE TABLE term_fold AS SELECT term_id, acronym, 1 AS label_order, " +
+          "has_children, obsolete, descendant_count FROM term");
+      st.executeUpdate("CREATE TRIGGER invalidate_fold_UPDATE AFTER UPDATE ON term " +
+          "BEGIN DELETE FROM term_fold_ready; END");
+      var scope = List.of("EX");
+      assertFalse(store.maintainsLabelOrder());
+      var legacy = store.searchLabelPages("cell", scope, 0, 3, 4, null, null, true);
+      st.executeUpdate("UPDATE term SET has_children=0");
+      assertEquals(0, store.searchLabelPages("cell", scope, 0, 3, 4, null, null, true).branches().terms());
+      st.executeUpdate("UPDATE term SET has_children=1");
+      assertEquals(1, store.rebuildLabelOrder());
+      assertTrue(store.maintainsLabelOrder());
+      assertEquals(legacy, store.searchLabelPages("cell", scope, 0, 3, 4, null, null, true));
+      st.executeUpdate("UPDATE term SET term_id=77, pref_label='Cell type'");
+      st.executeUpdate("INSERT OR REPLACE INTO term(term_id, acronym, iri, pref_label) VALUES(77,'EX','new','CELL')");
+      try (var rs = st.executeQuery("SELECT term_id, label_order, has_children FROM term_fold_live")) {
+        assertTrue(rs.next());
+        assertEquals(77, rs.getLong(1));
+        assertEquals(1, rs.getInt(2));
+        assertEquals(0, rs.getInt(3));
+        assertFalse(rs.next());
+      }
+    }
+  }
+
+  @Test
+  public void incrementalLabelsBetweenDeletedAnchorsMatchTextPaging() throws Exception {
+    var scope = List.of("TEST");
+    var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
+    var names = new java.util.HashMap<String, List<SearchIndexStore.IndexedName>>();
+    for (String label : java.util.Arrays.asList("c", "cat", "d", "f", "g", "i", "m", "n", "p", "q", "x", "z", null)) {
+      terms.add(new SearchIndexStore.IndexedTerm("TEST", "old:" + terms.size(), label, false, null, false, 0));
+    }
+    index.replaceOntology("TEST", "old", "now", terms, Map.of());
+    assertFalse(index.maintainsLabelOrder());
+    index.rebuildLabelOrder();
+    terms.clear();
+    for (String label : java.util.Arrays.asList("caz", "CA", "c", "cat", null, "", "ca", "ca-b",
+        "0", "010", "2", "Ä", "ä", "Z", "ca\0x", "ca\0y", "cazz", "caa", "pa", "qa", "xa", "q:42", "123:abc")) {
+      String iri = "new:" + terms.size();
+      terms.add(new SearchIndexStore.IndexedTerm("TEST", iri, label, false, null, true, 1));
+      names.put(iri, List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell")));
+    }
+    try (var plain = SearchIndexStore.openInMemory()) {
+      plain.initSchema();
+      plain.replaceOntology("TEST", "new", "now", terms, names);
+      index.replaceOntology("TEST", "new", "now", terms, names);
+      assertTrue(index.maintainsLabelOrder());
+      for (int offset = 0; offset <= terms.size(); offset++) {
+        var expected = plain.searchLabelPages("cell", scope, offset, 3, 5, null, null, true);
+        assertEquals(expected, index.searchLabelPages("cell", scope, offset, 3, 5, null, null, true));
+        assertEquals(expected.classes(), index.searchLabelPage("cell", scope, false, offset, 3, 5, null));
+        assertEquals(expected.branches(), index.searchLabelPage("cell", scope, true, offset, 3, 5, null));
+      }
+    }
+  }
+
+  @Test
+  public void sharedLabelPagesMatchSinglePagesIncludingMissingLabelsAndEmptyOffsets() throws Exception {
+    index.replaceOntology("TEST", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("TEST", "null", null, false, null, true, 11),
+        new SearchIndexStore.IndexedTerm("TEST", "long", "cellular", false, null, true, 7),
+        new SearchIndexStore.IndexedTerm("TEST", "word", "blood cell", false, null, true, 10),
+        new SearchIndexStore.IndexedTerm("TEST", "multi", "BLOOD CELL", true, null, false, 0),
+        new SearchIndexStore.IndexedTerm("TEST", "short", "T-cell", false, null, false, 0)),
+        Map.of("null", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell")),
+            "word", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell variant")),
+            "multi", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell"))));
+    var scope = List.of("TEST");
+    for (String q : List.of("cell", "t cell", "nonexistent", "???")) {
+      for (int offset : List.of(0, 1, 3, 99)) {
+        var pages = index.searchLabelPages(q, scope, offset, 2, 4, null, null);
+        var shared = index.searchLabelPages(q, scope, offset, 2, 4, null, null, true);
+        assertEquals(index.vocabularyFacet(q), shared.vocabulary());
+        assertEquals(pages.classes(), shared.classes());
+        assertEquals(pages.branches(), shared.branches());
+        for (boolean branch : List.of(false, true)) {
+          var actual = branch ? pages.branches() : pages.classes();
+          assertEquals(index.searchLabelPage(q, scope, branch, offset, 2, 4, null), actual);
+          assertEquals(index.matchCount(q, scope, false, branch, 4), actual.terms());
+          assertEquals(index.matchCount(q, scope, true, branch, 4), actual.labels());
+        }
+      }
+    }
+  }
+
+  @Test
+  public void mixedLabelMembersRetainOnlyEligibleAliasesOnTheBranchPage() throws Exception {
+    var names = List.of(new SearchIndexStore.IndexedName("synonym", "en", "blood cell"),
+        new SearchIndexStore.IndexedName("synonym", "fr", "cellule"));
+    index.replaceOntology("A", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("A", "leaf", "Cell", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("A", "parent", "CELL", true, null, true, 7)),
+        Map.of("leaf", names, "parent", names));
+    index.replaceOntology("B", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("B", "other", "cell", false, null, false, 0)), Map.of());
+    var scope = List.of("A", "B");
+    var paired = index.searchLabelPages("cell", scope, 0, 1, 10, null, null, true);
+    assertEquals(index.searchLabelPage("cell", scope, false, 0, 1, 10, null), paired.classes());
+    assertEquals(index.searchLabelPage("cell", scope, true, 0, 1, 10, null), paired.branches());
+    assertEquals(3, paired.classes().terms());
+    assertEquals(1, paired.branches().terms());
+    assertEquals(List.of("parent"), orderedIris(paired.branches().hits()));
+    assertEquals(3, paired.branches().hits().get(0).matched().size());
+    assertEquals(index.vocabularyFacet("cell"), paired.vocabulary());
+  }
+
+  @Test
+  public void sharedFacetExpandsBothPagesIndependentlyAcrossLabelAndSourceTies() throws Exception {
+    var aliases = List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell"),
+        new SearchIndexStore.IndexedName("synonym", "fr", "cellule"));
+    for (String source : List.of("X", "Y")) {
+      index.replaceOntology(source, "now", "today", List.of(
+          new SearchIndexStore.IndexedTerm(source, "leaf", "Cell", false, null, false, 0),
+          new SearchIndexStore.IndexedTerm(source, "root", "CELL", false, null, true, 0),
+          new SearchIndexStore.IndexedTerm(source, "broad", "Cell B", false, null, true, 40),
+          new SearchIndexStore.IndexedTerm(source, "only", "Cell A", false, null, false, 0)),
+          Map.of("leaf", aliases, "root", aliases, "broad", aliases));
+    }
+    var byIri = java.util.Comparator.comparing((SearchIndexStore.IndexHit h) -> h.term().iri());
+    for (var scope : List.of(List.of("X"), List.of("X", "Y"))) {
+      for (int offset : List.of(0, 1, 2, 3)) {
+        var pages = index.searchLabelPages("cell", scope, offset, 1, 100, byIri, byIri, true);
+        assertEquals(index.searchLabelPage("cell", scope, false, offset, 1, 100, byIri), pages.classes());
+        assertEquals(index.searchLabelPage("cell", scope, true, offset, 1, 100, byIri), pages.branches());
+        assertEquals(scope.stream().map(a -> new SearchIndexStore.VocabularyMatch(a, 4)).toList(),
+            pages.vocabulary());
+        assertEquals(3, pages.classes().labels());
+        assertEquals(2, pages.branches().labels());
+      }
+    }
+  }
+
+  @Test
+  public void classPageKeepsEachMatchingAliasInOrderAndCountsEachTermOnce() throws Exception {
+    var names = List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell growth"),
+        new SearchIndexStore.IndexedName("hasExactSynonym", "en", "cell"),
+        new SearchIndexStore.IndexedName("synonym", "fr", "cellule"));
+    index.replaceOntology("A", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("A", "leaf", "Other", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("A", "root", "Cell type", false, null, true, 9)),
+        Map.of("leaf", names));
+    var scope = List.of("A");
+    var first = index.searchLabelPage("cell", scope, false, 0, 1, 10, null);
+    assertEquals(2, first.terms());
+    assertEquals(2, first.labels());
+    assertEquals(List.of("leaf"), orderedIris(first.hits()));
+    assertEquals(names, first.hits().get(0).matched());
+    assertEquals(List.of("root"), orderedIris(index.searchLabelPage("cell", scope, false, 1, 1, 10, null).hits()));
+    assertEquals(List.of("root"), orderedIris(index.searchLabelPage("cell", scope, true, 0, 1, 10, null).hits()));
+  }
+
+  @Test
+  public void vocabularyCountsAllEligibleTermsOnceEvenBeyondCappedPages() throws Exception {
+    index.replaceOntology("ALPHA", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("ALPHA", "a", "Melanoma", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("ALPHA", "b", "Melanoma type", false, null, true, 8)),
+        Map.of("a", List.of(new SearchIndexStore.IndexedName("synonym", "en", "skin melanoma"))));
+    var expected = List.of(new SearchIndexStore.VocabularyMatch("ALPHA", 2),
+        new SearchIndexStore.VocabularyMatch("EX", 1), new SearchIndexStore.VocabularyMatch("OTHER", 1));
+    for (var scope : List.of(List.<String>of(), List.of("EX", "ALPHA"))) {
+      var eligible = expected.stream().filter(v -> scope.isEmpty() || scope.contains(v.acronym())).toList();
+      for (int offset : List.of(0, 1, 10)) {
+        var shared = index.searchLabelPages("melanoma", scope, offset, 1, 1, null, null, true);
+        var separate = index.searchLabelPages("melanoma", scope, offset, 1, 1, null, null);
+        assertEquals(eligible, shared.vocabulary());
+        assertEquals(1, shared.classes().terms());
+        assertEquals(separate.classes(), shared.classes());
+        assertEquals(separate.branches(), shared.branches());
+      }
+    }
+  }
+
+  @Test
+  public void ancestorLookupFollowsOnlyTheRequestedOntologyAndHonoursDepth() throws Exception {
+    for (String acronym : List.of("ONE", "TWO")) {
+      index.replaceOntology(acronym, "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm(acronym, "root-" + acronym, "Root", false, null, true, 2),
+          new SearchIndexStore.IndexedTerm(acronym, "middle", "Middle", false, null, true, 1,
+              "root-" + acronym, "Root", null),
+          new SearchIndexStore.IndexedTerm(acronym, "child", "Child", false, null, false, 0,
+              "middle", "Middle", null)), Map.of());
+    }
+    assertEquals(List.of("root-TWO", "middle"), index.ancestors("TWO", "child", 8).stream()
+        .map(SearchIndexStore.IndexedTerm::iri).toList());
+    assertEquals(List.of("ONE"), index.ancestors("ONE", "child", 1).stream()
+        .map(SearchIndexStore.IndexedTerm::acronym).toList());
+    assertTrue(index.ancestors("ONE", "root-ONE", 8).isEmpty());
+  }
+
+  @Test
+  public void wholeWordRankUsesLiteralPunctuationAndOnlyTheSnapshotWordBoundaries() throws Exception {
+    String separators = " ,-()/;:.'[]";
+    var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
+    for (char separator : separators.toCharArray()) {
+      terms.add(new SearchIndexStore.IndexedTerm("WORDS", "boundary-" + (int) separator,
+          "long" + separator + "cell" + separator + "name", false, null, false, 0));
+    }
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "prefix", "cells", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "underscore", "A_cell", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "tab", "A\tcell", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "dash", "ab-cd", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "star", "X ab*cd", false, null, false, 0));
+    terms.add(new SearchIndexStore.IndexedTerm("WORDS", "question", "X ab?cd", false, null, false, 0));
+    index.replaceOntology("WORDS", "v1", "now", terms, Map.of());
+
+    var scope = List.of("WORDS");
+    var rows = orderedIris(index.searchByLabelRange("cell", scope, false, 0, 30));
+    assertEquals(separators.length(), rows.indexOf("prefix"));
+    assertTrue(rows.indexOf("underscore") > rows.indexOf("prefix"));
+    assertTrue(rows.indexOf("tab") > rows.indexOf("prefix"));
+    assertEquals("star", index.search("ab*cd", scope, 1).get(0).term().iri());
+    assertEquals("question", index.search("ab?cd", scope, 1).get(0).term().iri());
   }
 
   @Test
@@ -266,6 +636,9 @@ public class SearchIndexStoreTest {
 
     // The limit counts the names in the scope asked for, so a scope with nothing in it holds back.
     assertEquals(List.of("d"), index.planFor("vitamin d", List.of("EX")).residual());
+    var scoped = index.searchLabelPages("vitamin d", List.of("EX"), 0, 1, 10, null, null, true);
+    assertNull(scoped.vocabulary(),
+        "a different corpus match plan requires the standalone vocabulary facet");
   }
 
   private static List<String> iris(List<SearchIndexStore.IndexHit> hits) {
@@ -380,6 +753,50 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void exactNameGuardPreservesAsciiCaseAndTheDistinctionBetweenExactAndFoldedNames() throws Exception {
+    var scope = List.of("EX");
+    index.replaceOntology("EX", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("EX", "accent", "Café", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("EX", "literal", "CAFE", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("EX", "alias", "Coffee", false, null, true, 1)),
+        Map.of("alias", List.of(new SearchIndexStore.IndexedName("hasExactSynonym", "en", "Cafe"))));
+    var expected = List.of("literal", "alias", "accent");
+    assertEquals(expected, orderedIris(index.search("cAfE", scope, 5)));
+    assertEquals(expected, orderedIris(index.searchLabelPage("cAfE", scope, false, 0, 5, 10, null).hits()));
+    assertEquals(expected, orderedIris(index.searchLabelPages("cAfE", scope, 0, 5, 10, null, null).branches().hits()));
+    assertEquals("accent", index.search("café", scope, 1).get(0).term().iri());
+  }
+
+  @Test
+  public void asciiSpaceCheckKeepsWholeWordsAfterEmbeddedNullsAheadOfShortPrefixes() throws Exception {
+    index.replaceOntology("WORDS", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("WORDS", "prefix", "CELLs", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("WORDS", "after", "cellular\0 CELL ", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("WORDS", "upper", "Some CELL type", false, null, true, 1)), Map.of());
+    var scope = List.of("WORDS");
+    var expected = List.of("after", "upper", "prefix");
+    assertEquals(expected, orderedIris(index.search("ceLL", scope, 3)));
+    var pages = index.searchLabelPages("ceLL", scope, 0, 3, 10, null, null);
+    assertEquals(expected, orderedIris(pages.classes().hits()));
+    assertEquals(expected, orderedIris(pages.branches().hits()));
+  }
+
+  @Test
+  public void wordEndShortcutKeepsEverySeparatorAndFindsALaterCompleteWord() throws Exception {
+    var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
+    for (char separator : " ,-()/;:.'[]".toCharArray()) {
+      terms.add(new SearchIndexStore.IndexedTerm("SEP", "id-" + (int) separator,
+          "cellular" + separator + "CELL" + separator + "type", false, null, true, 1, null, null, null));
+    }
+    terms.add(new SearchIndexStore.IndexedTerm("SEP", "prefix", "cellular", false, null, true, 1, null, null, null));
+    index.replaceOntology("SEP", "v1", "now", terms, Map.of());
+    var page = index.searchLabelPages("cell", List.of("SEP"), 0, 30, 50, null, null, true);
+    assertEquals(terms.size(), page.classes().hits().size());
+    assertEquals("prefix", page.classes().hits().get(terms.size() - 1).term().iri());
+    assertEquals(page.classes().hits(), page.branches().hits());
+  }
+
+  @Test
   public void wholeWordRankingMatchesEveryQueryWordAcrossPunctuation() throws Exception {
     index.replaceOntology("TEST", "t1", "now", List.of(
         new SearchIndexStore.IndexedTerm("TEST", "prefix", "Breast carcinomatosis", false, null, false, 0),
@@ -431,6 +848,134 @@ public class SearchIndexStoreTest {
     assertFalse(Files.exists(missing), "opening for read created the missing file");
   }
 
+  @Test
+  public void concurrentPagesShareOnlyOverlappingReadsOfTheSameVersion(@TempDir Path dir) throws Exception {
+    String url = "jdbc:sqlite:" + dir.resolve("reads.sqlite");
+    try (var owner = java.sql.DriverManager.getConnection(url);
+         var reader = java.sql.DriverManager.getConnection(url);
+         var writer = java.sql.DriverManager.getConnection(url);
+         var changes = writer.createStatement()) {
+      changes.execute("PRAGMA journal_mode=WAL");
+      changes.execute("CREATE TABLE changes (id INTEGER PRIMARY KEY)");
+      var pages = new SearchIndexStore.ConcurrentPages<String, String>();
+      for (String scenario : List.of("stable", "changed", "failure", "interrupted")) {
+        var waiting = new FutureTask<>(() -> pages.read("same", reader, () -> "independent"));
+        var thread = new Thread(waiting);
+        thread.setDaemon(true);
+        SearchIndexStore.PageRead<String> work = () -> {
+          thread.start();
+          // Hold the owner until the other request is blocked on the result, without
+          // assuming a particular scheduler delay or query duration.
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+          while (thread.getState() != Thread.State.WAITING && System.nanoTime() < deadline && !waiting.isDone()) {
+            java.util.concurrent.locks.LockSupport.parkNanos(100_000);
+          }
+          assertEquals(Thread.State.WAITING, thread.getState());
+          assertEquals("other", pages.read("next", owner, () -> "other"));
+          if ("changed".equals(scenario)) changes.execute("INSERT INTO changes DEFAULT VALUES");
+          if ("failure".equals(scenario)) throw new SQLException("test read failed");
+          if ("interrupted".equals(scenario)) {
+            thread.interrupt();
+            try {
+              var thrown = assertThrows(java.util.concurrent.ExecutionException.class,
+                  () -> waiting.get(5, TimeUnit.SECONDS));
+              assertTrue(thrown.getCause() instanceof SQLException);
+            } finally {
+              assertTrue(waiting.isDone());
+            }
+          }
+          return "first";
+        };
+        if ("failure".equals(scenario)) {
+          assertThrows(SQLException.class, () -> pages.read("same", owner, work));
+        } else {
+          assertEquals("first", pages.read("same", owner, work));
+        }
+        if (!"interrupted".equals(scenario)) {
+          assertEquals("stable".equals(scenario) ? "first" : "independent", waiting.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals("fresh", pages.read("same", owner, () -> "fresh"));
+      }
+    }
+  }
+
+  @Test
+  public void concurrentRankingsKeepSeparateCapsNamesAndBranchEligibility(@TempDir Path dir) throws Exception {
+    String path = dir.resolve("ranked.sqlite").toString();
+    try (var writer = SearchIndexStore.openFile(path)) {
+      writer.initSchema();
+      for (String acronym : List.of("A", "B", "C")) {
+        writer.replaceOntology(acronym, "v1", "now", List.of(
+            new SearchIndexStore.IndexedTerm(acronym, acronym, "Cell", false, null, !"C".equals(acronym), 3)),
+            Map.of(acronym, List.of(new SearchIndexStore.IndexedName("label", "en", "Cell"))));
+      }
+      writer.rebuildLabelOrder();
+    }
+    try (var reader = SearchIndexStore.openForRead(path)) {
+      var forward = java.util.Comparator.comparing((SearchIndexStore.IndexHit h) -> h.term().iri());
+      var workers = java.util.concurrent.Executors.newFixedThreadPool(4);
+      try {
+        var barrier = new java.util.concurrent.CyclicBarrier(4);
+        var calls = new java.util.ArrayList<java.util.concurrent.Future<SearchIndexStore.LabelPages>>();
+        for (int i = 0; i < 4; i++) {
+          boolean reverse = i % 2 != 0;
+          calls.add(workers.submit(() -> {
+            barrier.await(5, TimeUnit.SECONDS);
+            return reader.searchLabelPages("cell", List.of("A", "B", "C"), 0, 1, reverse ? 1 : 10,
+                reverse ? forward.reversed() : forward, reverse ? forward : forward.reversed(), true);
+          }));
+        }
+        for (int i = 0; i < calls.size(); i++) {
+          var pages = calls.get(i).get(10, TimeUnit.SECONDS);
+          boolean reverse = i % 2 != 0;
+          assertEquals(reverse ? List.of("C", "B", "A") : List.of("A", "B", "C"), orderedIris(pages.classes().hits()));
+          assertEquals(reverse ? List.of("A", "B") : List.of("B", "A"), orderedIris(pages.branches().hits()));
+          assertEquals(reverse ? 1 : 3, pages.classes().terms());
+          assertEquals(reverse ? 1 : 2, pages.branches().terms());
+          for (var hit : pages.classes().hits()) {
+            assertEquals(2, hit.matched().size());
+            hit.matched().clear();
+          }
+        }
+      } finally {
+        workers.shutdownNow();
+      }
+    }
+  }
+
+  @Test
+  public void fileReadersSeeReplacedGroupsAndFacetCountsOnEveryConnection(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("search-index.sqlite");
+    writeIndex(file);
+    try (var served = SearchIndexStore.openForRead(file.toString());
+         var writer = SearchIndexStore.openFile(file.toString())) {
+      var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+      try {
+        java.util.concurrent.Callable<SearchIndexStore.LabelPages> page =
+            () -> served.searchLabelPages("melanoma", List.of(), 0, 10, 100, null, null, true);
+        var before = page.call();
+        assertEquals(List.of(new SearchIndexStore.VocabularyMatch("EX", 1)), before.vocabulary());
+        assertEquals(0, before.branches().terms());
+        assertEquals(before, worker.submit(page).get());
+
+        writer.replaceOntology("EX", "hash-v2", "2026-08-14T00:00:00Z", List.of(
+            new SearchIndexStore.IndexedTerm("EX", "root", "Melanoma", false, null, true, 2),
+            new SearchIndexStore.IndexedTerm("EX", "leaf", "Melanoma", false, null, false, 0)),
+            Map.of("root", List.of(new SearchIndexStore.IndexedName("synonym", "en", "Melanoma type"))));
+        var after = worker.submit(page).get();
+        assertEquals(after, page.call());
+        assertEquals(List.of(new SearchIndexStore.VocabularyMatch("EX", 2)), after.vocabulary());
+        assertEquals(1, after.classes().labels());
+        assertEquals(2, after.classes().terms());
+        assertEquals(1, after.branches().terms());
+        assertEquals("root", after.branches().hits().get(0).term().iri());
+        assertEquals(2, after.branches().hits().get(0).matched().size());
+      } finally {
+        worker.shutdownNow();
+      }
+    }
+  }
+
   /** An index opened to serve it cannot be written, on whichever connection a thread reads. */
   @Test
   public void anIndexOpenedForReadRefusesWrites(@TempDir Path dir) throws Exception {
@@ -457,6 +1002,57 @@ public class SearchIndexStoreTest {
       assertEquals(1, served.termCount());
       assertEquals("melanoma", served.term("EX", "http://ex/melanoma").orElseThrow().prefLabel());
     }
+  }
+
+  @Test
+  public void searchByLabelRangeAppliesIntraFoldComparatorWithoutChangingLabelOrder() throws Exception {
+    index.replaceOntology("ZTOP", "hash-z1", "2026-08-13T00:00:00Z",
+        List.of(new SearchIndexStore.IndexedTerm("ZTOP", "http://ztop/melanoma", "melanoma",
+            false, null, false, 0, null, null, "Authoritative melanoma")),
+        Map.of());
+    index.rebuildFullText();
+
+    // Default null comparator stays alphabetical inside the fold.
+    var alpha = index.searchByLabelRange("melanoma", List.of("EX", "OTHER", "ZTOP"), false, 0, 10);
+    assertEquals(List.of("EX", "OTHER", "ZTOP"), alpha.stream().map(h -> h.term().acronym()).toList());
+
+    // With a TermFoldComparator, ZTOP (higher prior + defining) leads the fold.
+    var ranking = new CatalogStore.RankingSnapshot(
+        Map.of(
+            "EX", new CatalogStore.OntologyPrior("EX", 0.20, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "OTHER", new CatalogStore.OntologyPrior("OTHER", 0.50, false, "{}", "v1", "2026-12-11T00:00:00Z"),
+            "ZTOP", new CatalogStore.OntologyPrior("ZTOP", 0.95, false, "{}", "v1", "2026-12-11T00:00:00Z")),
+        Map.of(
+            "EX", java.util.Set.of("http://ex/"),
+            "OTHER", java.util.Set.of("http://other/"),
+            "ZTOP", java.util.Set.of("http://ztop/")),
+        "v1", "2026-12-11T00:00:00Z");
+    var ranked = index.searchByLabelRange("melanoma", List.of("EX", "OTHER", "ZTOP"), false, 0, 10,
+        new TermFoldComparator(ranking).forIndexHits("melanoma"));
+    assertEquals(List.of("ZTOP", "OTHER", "EX"), ranked.stream().map(h -> h.term().acronym()).toList());
+  }
+
+  @Test
+  public void searchByLabelRangeBreaksInterLabelTiesByOntologyConsensusWhenRanked() throws Exception {
+    // Two distinct labels tying on (rank, obsolete, len=6): "a cell" (1 ontology) vs "b cell" (3 ontologies).
+    index.replaceOntology("ONT1", "h1", "2026-12-11T00:00:00Z", List.of(
+        new SearchIndexStore.IndexedTerm("ONT1", "http://o1/a", "a cell", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("ONT1", "http://o1/b", "b cell", false, null, false, 0)), Map.of());
+    index.replaceOntology("ONT2", "h2", "2026-12-11T00:00:00Z", List.of(
+        new SearchIndexStore.IndexedTerm("ONT2", "http://o2/b", "b cell", false, null, false, 0)), Map.of());
+    index.replaceOntology("ONT3", "h3", "2026-12-11T00:00:00Z", List.of(
+        new SearchIndexStore.IndexedTerm("ONT3", "http://o3/b", "b cell", false, null, false, 0)), Map.of());
+    index.rebuildFullText();
+
+    var scope = List.of("ONT1", "ONT2", "ONT3");
+    // Unranked (null intraFoldOrder) preserves alphabetical label tie-breaking: "a cell" before "b cell".
+    var unranked = index.searchByLabelRange("cell", scope, false, 0, 10);
+    assertEquals("a cell", unranked.get(0).term().prefLabel());
+
+    // Ranked (non-null intraFoldOrder) breaks the (rank, obsolete, len) tie by distinct ontology count: "b cell" leads.
+    var ranked = index.searchByLabelRange("cell", scope, false, 0, 10,
+        new TermFoldComparator(CatalogStore.RankingSnapshot.EMPTY).forIndexHits("cell"));
+    assertEquals("b cell", ranked.get(0).term().prefLabel());
   }
 
   private static void writeIndex(Path file) throws Exception {

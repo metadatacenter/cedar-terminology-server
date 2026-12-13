@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.*;
@@ -126,7 +127,7 @@ class PropertyBackfillJobTest {
 
       var refused = assertThrows(java.io.IOException.class, () -> PropertyBackfillJob.enrich(c, old, raw));
 
-      assertTrue(refused.getMessage().contains("restore it first"), refused.getMessage());
+      assertTrue(requireNonNull(refused.getMessage()).contains("restore it first"), refused.getMessage());
       assertFalse(Files.exists(Path.of(enriched.filePath())), "nothing was written in the missing file's place");
       assertEquals(enriched, c.resolveVersion("EX", combined).orElseThrow());
       assertEquals(events, c.ingestHistory("EX").size(), "a refused enrichment records no success");

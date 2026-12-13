@@ -1,5 +1,7 @@
 package org.metadatacenter.terms.search;
 
+import org.jspecify.annotations.Nullable;
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.file.Path;
@@ -27,7 +29,7 @@ class VersionedPropertyPagingTest {
   private String second;
 
   /** {@code n} properties whose labels, all containing "prop", are written out of order. */
-  private static List<SnapshotProperties.Property> properties(String prefix, int n, String parent) {
+  private static List<SnapshotProperties.Property> properties(String prefix, int n, @Nullable String parent) {
     List<SnapshotProperties.Property> out = new ArrayList<>();
     for (int i = 0; i < n; i++) {
       int k = (int) (((long) i * 1_000_003 + 5) % n);
@@ -149,8 +151,9 @@ class VersionedPropertyPagingTest {
     VersionedPropertyService.Hierarchy page = service.hierarchy("EX", second, "urn:beta0", "object", 0, 10)
         .paged("http://t/properties/hierarchy?source_acronym=EX&property_iri=urn:beta0&kind=object");
 
-    assertTrue(page.paging().get("next").contains("offset=10"));
-    assertTrue(page.paging().get("next").contains("property_iri=urn"));
+    String nextLink = requireNonNull(requireNonNull(page.paging()).get("next"));
+    assertTrue(nextLink.contains("offset=10"));
+    assertTrue(nextLink.contains("property_iri=urn"));
     assertFalse(page.paging().containsKey("last"));
   }
 

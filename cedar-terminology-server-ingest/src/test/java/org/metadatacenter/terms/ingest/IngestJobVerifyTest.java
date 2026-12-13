@@ -3,16 +3,20 @@ package org.metadatacenter.terms.ingest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.SnapshotReferences;
 import org.metadatacenter.terms.store.SnapshotStore;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.sql.Statement;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IngestJobVerifyTest {
@@ -109,5 +113,134 @@ class IngestJobVerifyTest {
       assertFalse(Files.exists(orphan), "orphan deleted");
       assertTrue(Files.exists(good), "referenced snapshot never deleted");
     }
+  }
+
+  private static void historicalCatalog(Path file, String reference) throws Exception {
+    Files.createDirectories(file.getParent());
+    try (var db = DriverManager.getConnection("jdbc:sqlite:" + file); var sql = db.createStatement()) {
+      sql.execute("CREATE TABLE snapshot(file_path TEXT)");
+      try (var insert = db.prepareStatement("INSERT INTO snapshot VALUES(?)")) {
+        insert.setString(1, reference);
+        insert.executeUpdate();
+      }
+    }
+  }
+
+  private void seed(CatalogStore active) throws Exception {
+    active.initSchema();
+    active.upsertOntology(new CatalogStore.OntologyInfo("DOID", "Disease", null, "OWL"));
+    addConcept(emptySnapshotFile(dir.resolve("snapshots/DOID/v1.sqlite")));
+    active.addSnapshot(snap("v1", "snapshots/DOID/v1.sqlite"));
+    active.setTag("DOID", CatalogStore.TAG_LATEST, "v1");
+  }
+
+  @Test
+  void verifyAndPruneProtectOtherCatalogsIncludingRelocatedBackups() throws Exception {
+    var job = new IngestJob(null);
+    Path snapshots = dir.resolve("snapshots");
+    try (var active = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      seed(active);
+      Path source = snapshots.resolve("DOID/v1.sqlite");
+      Path candidate = Files.copy(source, snapshots.resolve("DOID/new.sqlite"));
+      Path archived = Files.copy(source, snapshots.resolve("DOID/old.sqlite"));
+      Path relocated = Files.copy(source, snapshots.resolve("DOID/backup.sqlite"));
+      historicalCatalog(dir.resolve("candidate.sqlite"), candidate.toString());
+      historicalCatalog(dir.resolve("catalog.sqlite.bak-before"), "snapshots/DOID/old.sqlite");
+      historicalCatalog(dir.resolve("backups/catalog-before.sqlite"), "snapshots/DOID/backup.sqlite");
+      Files.createSymbolicLink(dir.resolve("catalog-alias.sqlite"), dir.resolve("catalog.sqlite"));
+      Files.createFile(dir.resolve("index.sqlite"));
+      Path raw = Files.copy(source, Files.createDirectories(snapshots.resolve("DOID/raw")).resolve("raw.sqlite"));
+      assertTrue(job.verifyStore(active, snapshots, false).clean());
+      Path orphan = Files.copy(source, snapshots.resolve("DOID/orphan.sqlite"));
+      var dry = job.pruneOrphans(active, snapshots, false);
+      assertEquals(1, dry.orphans());
+      assertEquals(1, dry.referencedPresent());
+      assertEquals(3, dry.otherCatalogs());
+      assertEquals(3, dry.protectedFiles());
+      assertEquals(3 * Files.size(source), dry.protectedBytes());
+      assertTrue(Files.exists(orphan));
+      assertEquals(1, job.pruneOrphans(active, snapshots, true).orphans());
+      assertFalse(Files.exists(orphan));
+      for (Path kept : new Path[]{source, candidate, archived, relocated, raw}) assertTrue(Files.exists(kept));
+      assertEquals(0, job.pruneOrphans(active, snapshots, false).orphans());
+    }
+  }
+
+  @Test
+  void aBusyOrUnreadableCandidatePreventsAnyDeletion() throws Exception {
+    Path snapshots = dir.resolve("snapshots");
+    var job = new IngestJob(null);
+    try (var active = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      seed(active);
+      Path orphan = Files.copy(snapshots.resolve("DOID/v1.sqlite"), snapshots.resolve("DOID/new.sqlite"));
+      Path candidate = dir.resolve("catalog-work.sqlite");
+      historicalCatalog(candidate, "snapshots/DOID/v1.sqlite");
+      try (var db = DriverManager.getConnection("jdbc:sqlite:" + candidate); var sql = db.createStatement()) {
+        sql.execute("BEGIN IMMEDIATE");
+        sql.execute("INSERT INTO snapshot VALUES('snapshots/DOID/new.sqlite')");
+        SQLException busy = assertThrows(SQLException.class, () -> job.pruneOrphans(active, snapshots, true));
+        assertTrue(busy.toString().contains("SQLITE_BUSY"), busy.toString());
+        assertTrue(Files.exists(orphan));
+        sql.execute("COMMIT");
+      }
+      assertEquals(1, job.pruneOrphans(active, snapshots, true).protectedFiles());
+      Files.writeString(candidate, "corrupt");
+      assertThrows(SQLException.class, () -> job.pruneOrphans(active, snapshots, false));
+      assertThrows(SQLException.class, () -> job.pruneOrphans(active, snapshots, true));
+      assertTrue(Files.exists(orphan));
+    }
+  }
+
+  @Test
+  void aMisplacedDatabaseStopsTheWholePrune() throws Exception {
+    try (var active = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      seed(active);
+      Path snapshots = dir.resolve("snapshots");
+      Path extra = Files.copy(snapshots.resolve("DOID/v1.sqlite"), snapshots.resolve("DOID/older.sqlite"));
+      Path misplaced = snapshots.resolve("DOID/catalog.sqlite");
+      historicalCatalog(misplaced, extra.toString());
+      assertThrows(IOException.class, () -> new IngestJob(null).pruneOrphans(active, snapshots, true));
+      assertTrue(Files.exists(extra));
+      assertTrue(Files.exists(misplaced));
+    }
+  }
+
+  @Test
+  void discoveryRejectsNewOrReplacedCatalogsBeforeDeletion() throws Exception {
+    try (var active = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      seed(active);
+      Path sibling = dir.resolve("catalog-work.sqlite");
+      try (var refs = new SnapshotReferences()) {
+        refs.collect(active, dir.resolve("snapshots"), java.util.List.of(), false);
+        historicalCatalog(sibling, "snapshots/DOID/v1.sqlite");
+        assertThrows(IOException.class, refs::checkCatalogsUnchanged);
+      }
+      try (var refs = new SnapshotReferences()) {
+        refs.collect(active, dir.resolve("snapshots"), java.util.List.of(), false);
+        Files.move(sibling, dir.resolve("previous"));
+        historicalCatalog(sibling, "snapshots/DOID/v2.sqlite");
+        assertThrows(IOException.class, refs::checkCatalogsUnchanged);
+      }
+    }
+  }
+
+  @Test
+  void explicitlyProtectedCatalogIsRequiredAndDryRunCannotInitializeAStore() throws Exception {
+    Path catalog = dir.resolve("catalog.sqlite");
+    Path snapshots = dir.resolve("snapshots");
+    String[] args = {catalog.toString(), snapshots.toString(), "--prune-orphans"};
+    assertThrows(IOException.class, () -> IngestJob.main(args));
+    assertFalse(Files.exists(catalog));
+    assertFalse(Files.exists(snapshots));
+    try (var active = CatalogStore.openFile(catalog.toString())) { seed(active); }
+    Path keep = Files.copy(snapshots.resolve("DOID/v1.sqlite"), snapshots.resolve("DOID/elsewhere.sqlite"));
+    Path extra = dir.resolve("elsewhere/private.db");
+    String[] apply = {catalog.toString(), snapshots.toString(), "--prune-orphans", "--apply",
+        "--protect-catalog", extra.toString()};
+    assertThrows(IOException.class, () -> IngestJob.main(apply));
+    assertTrue(Files.exists(keep));
+    historicalCatalog(extra, "../snapshots/DOID/elsewhere.sqlite");
+    IngestJob.main(apply);
+    assertTrue(Files.exists(keep));
   }
 }

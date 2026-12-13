@@ -33,9 +33,27 @@ public final class PropertyExtractor {
         || head.startsWith("@base")
         || head.startsWith("PREFIX")
         || head.startsWith("BASE")
-        || head.startsWith("<http")) return extractRdf(file, RDFFormat.TURTLE);
+        || head.startsWith("<http")) {
+      try {
+        return extractRdf(file, RDFFormat.TURTLE);
+      } catch (RDFParseException failure) {
+        // Only these reviewed Turtle documents may use the same native reader as class
+        // extraction. Never relax validation on new submissions or load huge files on error.
+        if (!reviewedTurtle(file)) throw failure;
+        return extractOwl(file);
+      }
+    }
     // OBO, OWL/XML and functional syntax use OWLAPI's native parsers.
     return extractOwl(file);
+  }
+
+  private static boolean reviewedTurtle(Path file) throws IOException {
+    long size = Files.size(file);
+    // BIN 2 has a date-only ontology version. DRMO 1 has a malformed annotation language tag.
+    return (size == 236889 && IngestJob.sha256(file).equals(
+        "b1b00eccf5aae021fff7aa12b32c4755177b9ded4c6597c7aaeda05a55ef8f6d"))
+        || (size == 295118 && IngestJob.sha256(file).equals(
+        "5caf3459e015adc69fc1177718bf4acbce248472fe21f1deac40989562164694"));
   }
 
   private static final String RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";

@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static java.util.Objects.requireNonNull;
 import static org.metadatacenter.cedar.terminology.resources.FakeBioPortal.*;
 
 /**
@@ -43,7 +44,7 @@ public class SearchResourceTest extends AbstractTerminologyServerResourceTest {
   }
 
   private static Set<String> sources(PagedResults<SearchResult> results) {
-    return results.getCollection().stream().map(r -> Util.getShortIdentifier(r.getSource()))
+    return results.getCollection().stream().map(r -> Util.getShortIdentifier(requireNonNull(r.getSource())))
         .collect(Collectors.toSet());
   }
 

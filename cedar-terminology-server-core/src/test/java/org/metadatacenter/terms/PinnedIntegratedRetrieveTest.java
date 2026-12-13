@@ -1,5 +1,6 @@
 package org.metadatacenter.terms;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
@@ -88,9 +89,9 @@ class PinnedIntegratedRetrieveTest {
 
   private static RoutingTerminologyService router(SnapshotStore old, SnapshotStore latest, AtomicInteger calls) {
     var provider = new SqliteTerminologyService.SnapshotProvider() {
-      public Optional<SnapshotStore> forOntology(String acronym) { return acronym.equals("PIN") ? Optional.of(latest) : Optional.empty(); }
-      public Optional<SnapshotStore> forOntology(String acronym, String version) {
-        if (!acronym.equals("PIN")) return Optional.empty();
+      public Optional<SnapshotStore> forOntology(@Nullable String acronym) { return "PIN".equals(acronym) ? Optional.of(latest) : Optional.empty(); }
+      public Optional<SnapshotStore> forOntology(@Nullable String acronym, @Nullable String version) {
+        if (!"PIN".equals(acronym)) return Optional.empty();
         return switch (version == null ? "latest" : version) {
           case "old" -> Optional.of(old); case "latest" -> Optional.of(latest); default -> Optional.empty();
         };

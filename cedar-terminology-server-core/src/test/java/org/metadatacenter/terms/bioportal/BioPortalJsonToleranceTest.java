@@ -9,6 +9,7 @@ import org.metadatacenter.terms.bioportal.domainObjects.BpOntology;
 import org.metadatacenter.terms.bioportal.domainObjects.BpProperty;
 import org.metadatacenter.terms.bioportal.domainObjects.BpTreeNode;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER;
@@ -54,7 +55,7 @@ class BioPortalJsonToleranceTest {
     var type = new TypeReference<BpPagedResults<BpProperty>>() {};
     var read = TOLERANT_MAPPER.readValue(STRICT_MAPPER.treeAsTokens(tree), type);
     assertEquals("title", read.getCollection().get(0).getPrefLabel());
-    assertEquals("http://example.org/RO", read.getCollection().get(0).getLinks().getOntology());
+    assertEquals("http://example.org/RO", requireNonNull(read.getCollection().get(0).getLinks()).getOntology());
     assertThrows(UnrecognizedPropertyException.class,
         () -> STRICT_MAPPER.readValue(TOLERANT_MAPPER.treeAsTokens(tree), type));
   }
@@ -73,8 +74,8 @@ class BioPortalJsonToleranceTest {
       var tree = STRICT_MAPPER.readTree(json);
       BpTreeNode read = TOLERANT_MAPPER.readValue(STRICT_MAPPER.treeAsTokens(tree), BpTreeNode.class);
       assertEquals("Root", read.getPrefLabel());
-      BpTreeNode linked = read.getChildren().isEmpty() ? read : read.getChildren().get(0);
-      assertEquals("RO", linked.getLinks().getOntology());
+      BpTreeNode linked = requireNonNull(read.getChildren()).isEmpty() ? read : read.getChildren().get(0);
+      assertEquals("RO", requireNonNull(linked.getLinks()).getOntology());
       assertThrows(UnrecognizedPropertyException.class,
           () -> STRICT_MAPPER.readValue(TOLERANT_MAPPER.treeAsTokens(tree), BpTreeNode.class));
     }

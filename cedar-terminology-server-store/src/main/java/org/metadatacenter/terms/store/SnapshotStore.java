@@ -93,12 +93,13 @@ public class SnapshotStore implements AutoCloseable {
   public record DefinitionRow(String conceptIri, String property, String lang, String value) {}
 
   /** One captured definition read back, without the concept IRI. */
-  public record DefinitionEntry(String property, String lang, String value) {}
+  public record DefinitionEntry(String property, @Nullable String lang, String value) {}
 
   /** Property tables share this snapshot's connection and version identity. */
   public SnapshotProperties properties() { return new SnapshotProperties(this::connection); }
 
   private final Connection connection;
+  private final @Nullable SnapshotLabelIndex companion;
   private @Nullable Boolean labelTablePresent; // cached: a snapshot ingested before label capture has no label table
 
   /**
@@ -119,11 +120,24 @@ public class SnapshotStore implements AutoCloseable {
    */
   private static final int READ_CONNECTION_LIMIT = 16;
 
-  private SnapshotStore(Connection connection) {
-    this(connection, null);
+  private static Connection openConnection(String url) throws SQLException {
+    Connection db = DriverManager.getConnection(url);
+    try {
+      registerShortRank(db);
+      return db;
+    } catch (SQLException | RuntimeException e) {
+      try {
+        db.close();
+      } catch (SQLException closing) {
+        e.addSuppressed(closing);
+      }
+      throw e;
+    }
   }
 
-  private SnapshotStore(Connection connection, @Nullable ReadConnections reads) {
+  private SnapshotStore(Connection connection, @Nullable ReadConnections reads,
+                        @Nullable SnapshotLabelIndex companion) {
+    this.companion = companion;
     this.connection = connection;
     this.reads = reads;
   }
@@ -135,7 +149,7 @@ public class SnapshotStore implements AutoCloseable {
 
   /** Opens a snapshot store backed by the given SQLite file (created if absent). */
   public static SnapshotStore openFile(String path) throws SQLException {
-    return new SnapshotStore(DriverManager.getConnection("jdbc:sqlite:" + path));
+    return new SnapshotStore(openConnection("jdbc:sqlite:" + path), null, null);
   }
 
   /**
@@ -158,14 +172,15 @@ public class SnapshotStore implements AutoCloseable {
       throw new SQLException("Snapshot file is empty: " + path);
     }
     String readOnly = path + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
-    Connection first = DriverManager.getConnection("jdbc:sqlite:" + readOnly);
+    SnapshotLabelIndex index = SnapshotLabelIndex.find(file.toPath());
+    Connection first = openConnection("jdbc:sqlite:" + readOnly);
     return new SnapshotStore(first,
-        ReadConnections.of(readOnly, first, c -> { }, READ_CONNECTION_LIMIT));
+        ReadConnections.of(readOnly, first, SnapshotStore::registerShortRank, READ_CONNECTION_LIMIT), index);
   }
 
   /** Opens an in-memory snapshot store, useful for tests and transient ingestion. */
   public static SnapshotStore openInMemory() throws SQLException {
-    return new SnapshotStore(DriverManager.getConnection("jdbc:sqlite::memory:"));
+    return new SnapshotStore(openConnection("jdbc:sqlite::memory:"), null, null);
   }
 
   public void initSchema() throws SQLException {
@@ -390,12 +405,17 @@ public class SnapshotStore implements AutoCloseable {
     connection().setAutoCommit(false);
     try (PreparedStatement ps = connection().prepareStatement("""
         INSERT OR IGNORE INTO definition (concept_id, property, lang, value)
-        SELECT c.id, ?, ?, ? FROM concept c WHERE c.iri = ?""")) {
+        SELECT c.id, ?, ?, ? FROM concept c WHERE c.iri = ?
+          AND trim(?) <> trim(coalesce(c.pref_label, '')) COLLATE NOCASE""")) {
+      // A repeated preferred label or an empty-value sentinel cannot distinguish two hits.
       for (DefinitionRow r : rows) {
+        if (r.value() == null || r.value().isBlank() || r.value().strip().equals("-")
+            || r.value().strip().equals("_")) continue;
         ps.setString(1, r.property());
         ps.setString(2, r.lang() == null ? "" : r.lang());
         ps.setString(3, r.value());
         ps.setString(4, r.conceptIri());
+        ps.setString(5, r.value());
         ps.addBatch();
       }
       ps.executeBatch();
@@ -451,10 +471,133 @@ public class SnapshotStore implements AutoCloseable {
       "'skos:altLabel','skos:hiddenLabel','oboInOwl:hasExactSynonym','oboInOwl:hasRelatedSynonym',"
           + "'oboInOwl:hasBroadSynonym','oboInOwl:hasNarrowSynonym','oboInOwl:hasSynonym','ncit:FULL_SYN','ncit:P90'";
 
+  private static final java.util.regex.Pattern ASCII_RUN = java.util.regex.Pattern.compile("[A-Za-z0-9]{3,}");
+
+  /**
+   * Build on a completed, unpublished snapshot. Store only postings keyed by concept ID.
+   * The original name and identifier predicates still decide membership, including whether
+   * all the query words appear in a single synonym. Derived data stays outside the content hash.
+   */
+  public void buildLabelIndex() throws SQLException {
+    Connection db = connection();
+    try (Statement s = db.createStatement()) {
+      s.executeUpdate("SAVEPOINT build_label_index");
+      try {
+        s.executeUpdate("DROP TABLE IF EXISTS label_trigram");
+        createLabelPostings(s);
+        // A backfill or repair can change the names without changing the snapshot's identity.
+        // Invalidate in the same transaction so readers never rely on stale postings.
+        for (String table : List.of("concept", "label")) {
+          for (String event : List.of("INSERT", "UPDATE", "DELETE")) {
+            s.executeUpdate("CREATE TRIGGER IF NOT EXISTS invalidate_label_index_" + table + "_" + event
+                + " AFTER " + event + " ON " + table
+                + " BEGIN DELETE FROM meta WHERE key = 'label_trigram_ready'; END");
+          }
+        }
+        setMeta("label_trigram_ready", "1");
+        s.executeUpdate("RELEASE build_label_index");
+      } catch (SQLException e) {
+        s.executeUpdate("ROLLBACK TO build_label_index");
+        s.executeUpdate("RELEASE build_label_index");
+        throw e;
+      }
+    }
+  }
+
+  // The offline builder runs this in an empty database with the snapshot attached
+  // read-only. In both cases concept and label come from the same snapshot.
+  static void createLabelPostings(Statement s) throws SQLException {
+    s.executeUpdate("""
+        CREATE VIRTUAL TABLE label_trigram USING fts5(
+          body, tokenize='trigram', content='', detail=none, columnsize=0)
+        """);
+    s.executeUpdate("""
+        INSERT INTO label_trigram(rowid, body)
+        SELECT c.id, c.iri || char(10) || ifnull(c.pref_label, '') || char(10) ||
+               coalesce((SELECT group_concat(value, char(10)) FROM label
+                         WHERE concept_id = c.id AND value IS NOT c.pref_label), '')
+        FROM concept c
+        """);
+    // Some large releases capture only the preferred name again. Prove that
+    // skipping the second lookup is safe while building the index, off the read path.
+    s.executeUpdate("""
+        CREATE TABLE IF NOT EXISTS main.label_index_info (
+          id INTEGER PRIMARY KEY CHECK(id = 1), preferred_only INTEGER NOT NULL
+        )
+        """);
+    s.executeUpdate("""
+        INSERT OR REPLACE INTO main.label_index_info
+        SELECT 1, NOT EXISTS (
+          SELECT 1 FROM label l JOIN concept c ON c.id = l.concept_id
+          WHERE l.value IS NOT c.pref_label)
+        """);
+  }
+
+  // The caller has already checked the embedded invalidation marker or verified
+  // the companion against the exact snapshot bytes. Older indexes have no proof.
+  private boolean preferredOnly(String schema) throws SQLException {
+    try (Statement s = connection().createStatement()) {
+      try (ResultSet rs = s.executeQuery("SELECT 1 FROM " + schema
+          + ".sqlite_master WHERE type='table' AND name='label_index_info'")) {
+        if (!rs.next()) return false;
+      }
+      try (ResultSet rs = s.executeQuery("SELECT preferred_only FROM " + schema + ".label_index_info WHERE id=1")) {
+        return rs.next() && rs.getInt(1) == 1;
+      }
+    }
+  }
+
+  /** An explicit index check waits for verification. A live search never waits for it. */
+  boolean hasLabelIndex() throws SQLException {
+    return labelIndexSchema(true) != null;
+  }
+
+  private @Nullable String labelIndexSchema(boolean waitForVerification) throws SQLException {
+    if (hasTable("label_trigram") && getMeta("label_trigram_ready").isPresent()) return "main";
+    return companion != null && companion.available(connection(), waitForVerification) ? "postings" : null;
+  }
+
+  // The ends of the unique IRI index bound the common prefix of every identifier.
+  // A trigram in that prefix admits the entire snapshot (e.g. "the" in Thesaurus.owl).
+  private String commonIriPrefix() throws SQLException {
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("""
+             SELECT (SELECT iri FROM concept ORDER BY iri LIMIT 1),
+                    (SELECT iri FROM concept ORDER BY iri DESC LIMIT 1)
+             """)) {
+      if (!rs.next() || rs.getString(1) == null) return "";
+      String first = rs.getString(1), last = rs.getString(2);
+      int n = 0;
+      while (n < first.length() && n < last.length() && first.charAt(n) == last.charAt(n)) n++;
+      return first.substring(0, n).toLowerCase(Locale.ROOT);
+    }
+  }
+
+  // Every literal ASCII run must occur in a matching name or identifier. CURIE expansion
+  // only changes punctuation. Three-character terms work with positionless FTS postings.
+  // For a full IRI spend the bounded expression on the local identifier first, even
+  // when the namespace contains more runs than the budget allows.
+  static String candidateTrigrams(String query, String commonPrefix) {
+    if (query.indexOf(0) >= 0) return "";
+    var runs = ASCII_RUN.matcher(query);
+    int tail = Math.max(query.lastIndexOf('/'), query.lastIndexOf('#')) + 1;
+    if (tail > 0 && runs.find(tail)) runs.region(tail, query.length());
+    else runs.reset();
+    var terms = new java.util.LinkedHashSet<String>();
+    while (terms.size() < 8 && runs.find()) {
+      String run = runs.group().toLowerCase(Locale.ROOT);
+      for (String gram : List.of(run.substring(0, 3), run.substring(run.length() - 3))) {
+        if (!commonPrefix.contains(gram)) terms.add("\"" + gram + "\"");
+        if (terms.size() == 8) break;
+      }
+    }
+    return String.join(" AND ", terms);
+  }
+
   /** Whether this snapshot has a {@code label} table. A snapshot ingested before multilingual capture
    *  (and never backfilled) has none; the read paths that consult labels must tolerate its absence rather
    *  than fail with "no such table: label". Cached per connection. */
-  private boolean hasLabelTable() throws SQLException {
+  boolean hasLabelTable() throws SQLException {
     if (labelTablePresent == null) {
       try (Statement s = connection().createStatement();
            ResultSet rs = s.executeQuery(
@@ -561,7 +704,7 @@ public class SnapshotStore implements AutoCloseable {
         .orElse(null);
   }
 
-  private static int languageRank(String lang) {
+  private static int languageRank(@Nullable String lang) {
     if (lang == null || lang.isEmpty()) {
       return 1;
     }
@@ -1015,7 +1158,7 @@ public class SnapshotStore implements AutoCloseable {
    * chosen here matches one BioPortal filled, and label-less ontologies stay consistent whether served
    * locally or from BioPortal. Returns null only when there is no nonempty part.
    */
-  public static @Nullable String labelFromIri(String iri) {
+  public static @Nullable String labelFromIri(@Nullable String iri) {
     if (iri == null) {
       return null;
     }
@@ -1385,7 +1528,15 @@ public class SnapshotStore implements AutoCloseable {
 
   /** Matching branches only; apply child eligibility before the bounded result window. */
   public List<Concept> searchBranchesByLabel(String query, boolean prefixOnly, int limit) throws SQLException {
-    return labelSearch(null, query, prefixOnly, limit, 0, true);
+    return labelSearch(null, query, prefixOnly, 0, limit == 0 ? -1 : limit, 0).branches();
+  }
+
+  public record LabelMatches(List<Concept> classes, List<Concept> branches) {}
+
+  /** Take independent windows from the same ranked snapshot, including branches after the class cutoff. */
+  public LabelMatches searchClassAndBranchLabels(String query, int classLimit, int branchLimit) throws SQLException {
+    if (classLimit <= 0 || branchLimit <= 0) throw new IllegalArgumentException("Both limits must be positive");
+    return labelSearch(null, query, false, classLimit, branchLimit, 0);
   }
 
   /** As {@link #searchByLabel}, but restricted to the strict descendants of {@code rootIri}; the
@@ -1411,11 +1562,13 @@ public class SnapshotStore implements AutoCloseable {
 
   private List<Concept> labelSearch(@Nullable String rootIri, String query, boolean prefixOnly, int limit, int maxDepth)
       throws SQLException {
-    return labelSearch(rootIri, query, prefixOnly, limit, maxDepth, false);
+    return labelSearch(rootIri, query, prefixOnly, limit == 0 ? -1 : limit, 0, maxDepth).classes();
   }
 
-  private List<Concept> labelSearch(@Nullable String rootIri, String query, boolean prefixOnly, int limit, int maxDepth,
-                                   boolean branchesOnly) throws SQLException {
+  // Internally a zero window omits that type. A negative limit retains the uncapped single-type API.
+  private LabelMatches labelSearch(@Nullable String rootIri, String query, boolean prefixOnly,
+                                   int classLimit, int branchLimit, int maxDepth) throws SQLException {
+    boolean branchesOnly = classLimit == 0;
     String escaped = escapeLike(query == null ? "" : query);
     // A search finds a name holding every word of the query, as BioPortal does: "breast carcinoma" finds
     // "Breast Ductal Carcinoma". Type-ahead keeps the query whole, since its last word is still being typed.
@@ -1470,6 +1623,17 @@ public class SnapshotStore implements AutoCloseable {
     } else {
       sql.append("WHERE ");
     }
+    // Even a query too short for a trigram can reuse a verified name profile.
+    // Rooted queries are already bounded and keep the ordinary predicates.
+    String schema = rootIri == null && searchNames ? labelIndexSchema(false) : null;
+    if (schema != null && preferredOnly(schema)) searchNames = false;
+    String grams = schema != null && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
+        ? candidateTrigrams(query, commonIriPrefix()) : "";
+    if (!grams.isEmpty()) {
+      sql.append("c.id IN (SELECT rowid FROM ").append(schema)
+          .append(".label_trigram WHERE label_trigram MATCH ?) AND ");
+      params.add(grams);
+    }
     // The match, used identically in the rooted and unrooted forms.
     sql.append('(');
     if (query != null && !query.isBlank()) sql.append(identifierMatch(query, params)).append(" OR ");
@@ -1486,7 +1650,6 @@ public class SnapshotStore implements AutoCloseable {
     // "asthmalgine" above both. A browse has no query to rank against, so it keeps the plain order.
     if (query != null && !query.isEmpty()) {
       List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
-      String wordForm = wordForm("c.pref_label");
       sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params)).append(" THEN -2\n")
           .append(" WHEN lower(c.pref_label) = lower(?) THEN -1\n");
       params.add(query);
@@ -1494,33 +1657,47 @@ public class SnapshotStore implements AutoCloseable {
         sql.append(" WHEN EXISTS(SELECT 1 FROM label exact_name WHERE exact_name.concept_id=c.id AND lower(exact_name.value)=lower(?)) THEN 0\n");
         params.add(query);
       }
-      if (!rankWords.isEmpty()) {
-        sql.append("              WHEN ").append(allLike(wordForm, rankWords, "% ", " %", params)).append(" THEN 1\n");
+      if (!prefixOnly && query.matches("[A-Za-z0-9]{1,3}")) {
+        sql.append(" ELSE cedar_short_rank(c.pref_label, ?)");
+        params.add(query.toLowerCase(Locale.ROOT));
+      } else {
+        if (!rankWords.isEmpty()) {
+          sql.append("              WHEN ").append(rankWords(rankWords, true, params)).append(" THEN 1\n");
+        }
+        sql.append("              WHEN c.pref_label LIKE ? ESCAPE '\\' THEN 2\n");
+        params.add(escaped + "%");
+        if (!rankWords.isEmpty()) {
+          sql.append("              WHEN ").append(rankWords(rankWords, false, params)).append(" THEN 3\n");
+        }
+        sql.append("              WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
+            .append("              ELSE 5");
       }
-      sql.append("              WHEN c.pref_label LIKE ? ESCAPE '\\' THEN 2\n");
-      params.add(escaped + "%");
-      if (!rankWords.isEmpty()) {
-        sql.append("              WHEN ").append(allLike(wordForm, rankWords, "% ", "%", params)).append(" THEN 3\n");
-      }
-      sql.append("              WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
-          .append("              ELSE 5 END, c.obsolete,\n")
-          .append("         length(c.pref_label), c.pref_label, c.iri");
+      sql.append(" END, c.obsolete, length(c.pref_label), c.pref_label, c.iri");
     } else {
       sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
     }
-    if (limit > 0) {
-      sql.append(" LIMIT ").append(limit);
-    }
+    // Only single-type scans can push their limit into SQL. In a combined scan an arbitrary
+    // number of leaves may precede the last eligible branch. Stop the cursor once both windows fill.
+    if (branchesOnly && branchLimit > 0) sql.append(" LIMIT ").append(branchLimit);
+    if (branchLimit == 0 && classLimit > 0) sql.append(" LIMIT ").append(classLimit);
     try (PreparedStatement ps = connection().prepareStatement(sql.toString())) {
       for (int i = 0; i < params.size(); i++) {
         ps.setObject(i + 1, params.get(i));
       }
       try (ResultSet rs = ps.executeQuery()) {
-        List<Concept> out = new ArrayList<>();
+        List<Concept> classes = new ArrayList<>();
+        List<Concept> branches = new ArrayList<>();
         while (rs.next()) {
-          out.add(new Concept(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, rs.getInt(4) != 0));
+          boolean hasChildren = rs.getInt(4) != 0;
+          boolean takeClass = classes.size() != classLimit;
+          boolean takeBranch = hasChildren && branches.size() != branchLimit;
+          if (!takeClass && !takeBranch) continue;
+          var concept = new Concept(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, hasChildren);
+          if (takeClass) classes.add(concept);
+          if (takeBranch) branches.add(concept);
+          if (classes.size() == classLimit && branches.size() == branchLimit) break;
         }
-        return out;
+        return new LabelMatches(classes, branches);
       }
     }
   }
@@ -1536,6 +1713,63 @@ public class SnapshotStore implements AutoCloseable {
 
   /** Characters that separate the words of a name, besides white space. */
   private static final String WORD_SEPARATORS = ",-()/;:.'[]";
+
+  // SQLite GLOB treats ] and - literally at the beginning and end of a character class.
+  static final String WORD_END_GLOB = "[] " + WORD_SEPARATORS.replace("]", "").replace("-", "") + "-]";
+
+  // A common short word can rank nearly every row. For literal ASCII tokens,
+  // check the separators directly instead of running eleven replacements twice
+  // per label. Longer expressions and wildcard characters keep the LIKE path.
+  static String rankWords(List<String> words, boolean whole, List<Object> params) {
+    if (words.size() == 1 && words.get(0).matches("[a-z0-9]{1,3}")) {
+      params.add("*" + WORD_END_GLOB + words.get(0) + (whole ? WORD_END_GLOB : "") + "*");
+      return "(' ' || lower(COALESCE(c.pref_label, '')) || ' ') GLOB ?";
+    }
+    return allLike(wordForm("c.pref_label"), words, "% ", whole ? " %" : "%", params);
+  }
+
+  // A one-character query can rank nearly the entire snapshot. Classify all
+  // remaining matches in one pass after identifier and exact-name precedence.
+  static void registerShortRank(Connection db) throws SQLException {
+    org.sqlite.Function.create(db, "cedar_short_rank", new org.sqlite.Function() {
+      @Override
+      protected void xFunc() throws SQLException {
+        result(shortRank(value_text(0), value_text(1)));
+      }
+    }, 2, org.sqlite.Function.FLAG_DETERMINISTIC);
+  }
+
+  // Match SQLite LIKE's ASCII folding and the same literal separators as wordForm.
+  // GLOB and LIKE stop at NUL, which itself is not the trailing space in a padded name.
+  private static int shortRank(@Nullable String label, String word) {
+    if (label == null || word.isEmpty()) return 5;
+    int best = 5;
+    boolean boundary = true;
+    for (int start = 0; start + word.length() <= label.length(); start++) {
+      char first = label.charAt(start);
+      if (first == 0) break;
+      if (matchesAscii(label, start, word)) {
+        int end = start + word.length();
+        if (boundary && (end == label.length() || wordBoundary(label.charAt(end)))) return 1;
+        best = Math.min(best, start == 0 ? 2 : boundary ? 3 : 4);
+      }
+      boundary = wordBoundary(first);
+    }
+    return best;
+  }
+
+  private static boolean wordBoundary(char ch) {
+    return ch == ' ' || WORD_SEPARATORS.indexOf(ch) >= 0;
+  }
+
+  private static boolean matchesAscii(String text, int start, String word) {
+    for (int i = 0; i < word.length(); i++) {
+      char ch = text.charAt(start + i);
+      if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+      if (ch != word.charAt(i)) return false;
+    }
+    return true;
+  }
 
   /** The words of a query, split as {@link #wordForm} splits a name. */
   static List<String> searchWords(String query) {
@@ -1608,6 +1842,18 @@ public class SnapshotStore implements AutoCloseable {
   /* --------------------------------------------------------------------------------------------
    * Bulk reads — enumerate the whole snapshot (for validation and export).
    * ------------------------------------------------------------------------------------------ */
+
+  /** Historical resolution base for fragment-only RDF subjects. Never open this as a file. */
+  public java.util.Optional<String> uniqueFileDocumentIri() throws SQLException {
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("""
+             SELECT DISTINCT substr(iri,1,instr(iri,'#')-1) FROM concept
+             WHERE iri GLOB 'file:/*#*' LIMIT 2""")) {
+      if (!rs.next()) return java.util.Optional.empty();
+      String base = rs.getString(1);
+      return rs.next() ? java.util.Optional.empty() : java.util.Optional.of(base);
+    }
+  }
 
   /** Every concept IRI in the snapshot. */
   public List<String> allConceptIris() throws SQLException {

@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.search;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,7 @@ import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.store.*;
 import java.nio.file.Path;
 import java.util.*;
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ResourceDescriptionServiceTest {
@@ -40,14 +42,14 @@ class ResourceDescriptionServiceTest {
       try (var provider = new CatalogSnapshotProvider(catalog, Set.of("FUTURE"))) {
         var service = new ResourceDescriptionService(provider);
         var term = service.describe(ref("class", "urn:term:a", "hash-v1"));
-        assertEquals("hash-v1", term.constraint().version().id());
-        assertEquals("https://future.example/releases/hash-v1/record?iri=urn%3Aterm%3Aa", term.links().landingPage());
+        assertEquals("hash-v1", requireNonNull(term.constraint().version()).id());
+        assertEquals("https://future.example/releases/hash-v1/record?iri=urn%3Aterm%3Aa", requireNonNull(term.links()).landingPage());
         assertEquals("hash-v1", term.constraint().version().id());
         assertValid("ResourceDescription", term);
         var first = service.describe(ref("valueSet", "urn:set:one", null));
         var second = service.describe(ref("valueSet", "urn:set:two", null));
-        assertEquals("https://future.example/lists/1", first.links().landingPage());
-        assertEquals("https://future.example/lists/2", second.links().landingPage());
+        assertEquals("https://future.example/lists/1", requireNonNull(first.links()).landingPage());
+        assertEquals("https://future.example/lists/2", requireNonNull(second.links()).landingPage());
         assertValid("ResourceDescription", first); assertValid("ResourceDescription", second);
         assertThrows(ResourceDescriptionService.NotFoundException.class,
             () -> service.describe(ref("class", "urn:term:a", "missing-pin")));
@@ -56,6 +58,61 @@ class ResourceDescriptionServiceTest {
         assertThrows(ResourceDescriptionService.NotFoundException.class,
             () -> service.describe(new ResourceDescription.Reference("class", "wrong", "FUTURE", null,
                 "urn:term:a", null, new SearchResponse.VersionInfo("hash-v1", null, null))));
+      }
+    }
+  }
+
+  @Test void searchMetadataIsLocalToTheResponseAndNeverSubstitutesForResourceChecks() throws Exception {
+    try (var catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      catalog.initSchema();
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("FUTURE", "Future", null, "custom"));
+      for (String version : List.of("v1", "v2")) {
+        Path file = dir.resolve(version + ".sqlite");
+        try (var store = SnapshotStore.openFile(file.toString())) {
+          store.initSchema();
+          store.addConcept("urn:" + version, "Term");
+          store.setMeta(SourcePresentation.META_KEY, JSON.writeValueAsString(
+              new SourcePresentation("future-registry", version, Map.of(), Map.of())));
+        }
+        catalog.addSnapshot(new CatalogStore.SnapshotInfo(version, "FUTURE", null, null, "2026-01-01",
+            "custom", "membership", 1, 0, file.toString(), version, "public"));
+      }
+      catalog.setTag("FUTURE", CatalogStore.TAG_LATEST, "v1");
+      try (var provider = new CatalogSnapshotProvider(catalog, Set.of("FUTURE")) {
+        int reads;
+        boolean available = true;
+        @Override public Optional<CatalogStore.SnapshotIdentity> sourceIdentity(String acronym, @Nullable String version)
+            throws java.sql.SQLException {
+          reads++;
+          return super.sourceIdentity(acronym, version);
+        }
+        @Override public Optional<SnapshotStore> forOntology(@Nullable String acronym, @Nullable String version) {
+          return available ? super.forOntology(acronym, version) : Optional.empty();
+        }
+      }) {
+        var search = ResourceDescriptionService.forSearchResponse(provider);
+        var first = ref("class", "urn:v1", "v1");
+        search.describe(first);
+        assertEquals("v1", search.presentationFor(first).orElseThrow().authorityLabel());
+        search.describe(ref("branch", "urn:v1", "v1"));
+        assertThrows(ResourceDescriptionService.NotFoundException.class,
+            () -> search.describe(ref("class", "urn:missing", "v1")));
+        assertThrows(ResourceDescriptionService.NotFoundException.class,
+            () -> search.describe(new ResourceDescription.Reference("class", "wrong", "FUTURE", null,
+                "urn:v1", null, first.version())));
+        assertThrows(ResourceDescriptionService.NotFoundException.class,
+            () -> search.describe(new ResourceDescription.Reference("class", "future-registry", "FUTURE",
+                "urn:wrong-source", "urn:v1", null, first.version())));
+        assertEquals(1, provider.reads);
+        ResourceDescriptionService.forSearchResponse(provider).describe(first);
+        assertEquals(2, provider.reads);
+        search.describe(ref("class", "urn:v2", "v2"));
+        assertEquals(3, provider.reads);
+        search.describe(ref("class", "urn:v1", "latest"));
+        catalog.setTag("FUTURE", CatalogStore.TAG_LATEST, "v2");
+        assertEquals("v2", requireNonNull(search.describe(ref("class", "urn:v2", "latest")).constraint().version()).id());
+        provider.available = false;
+        assertThrows(ResourceDescriptionService.NotFoundException.class, () -> search.describe(first));
       }
     }
   }
@@ -69,7 +126,7 @@ class ResourceDescriptionServiceTest {
     }
     var international = new SourcePresentation("future", "Future", Map.of("class", new SourcePresentation.LinkPattern("https://example.org/café", null)), Map.of());
     var page = ResourceDescriptionService.landingPage(international, "class", "F", "urn:term:猫", "v1");
-    assertEquals("https://example.org/caf%C3%A9", page.landingPage());
+    assertEquals("https://example.org/caf%C3%A9", requireNonNull(page).landingPage());
     assertValid("ConstraintLinks", page);
     var service = new ResourceDescriptionService(null);
     assertThrows(ResourceDescriptionService.NotFoundException.class,
@@ -105,12 +162,12 @@ class ResourceDescriptionServiceTest {
         var service = new ResourceDescriptionService(provider);
         var old = service.describe(new ResourceDescription.Reference("branch", "bioportal", "EX", null,
             null, "urn:term:a#b", new SearchResponse.VersionInfo("old", null, null)));
-        assertEquals("old", old.constraint().version().id());
+        assertEquals("old", requireNonNull(old.constraint().version()).id());
         assertNull(old.links());
         assertValid("ResourceDescription", old);
         var latest = service.describe(new ResourceDescription.Reference("branch", "bioportal", "EX", null,
             null, "urn:term:a#b", null));
-        assertEquals("https://example.org/urn%3Aterm%3Aa%23b", latest.links().landingPage());
+        assertEquals("https://example.org/urn%3Aterm%3Aa%23b", requireNonNull(latest.links()).landingPage());
       }
     }
   }
@@ -161,7 +218,7 @@ class ResourceDescriptionServiceTest {
       if (Set.of("class", "property").contains(type)) reference.put("termIri", "urn:term:a");
       if (Set.of("branch", "valueSet").contains(type)) reference.put("termBaseIri", "urn:set:a");
       reference.putObject("version").put("id", "hash-v1");
-      assertEquals("hash-v1", TerminologyLinksContract.readReference(reference).version().id());
+      assertEquals("hash-v1", requireNonNull(TerminologyLinksContract.readReference(reference).version()).id());
       reference.put("version", "latest");
       assertNull(TerminologyLinksContract.readReference(reference).version());
       for (String extra : List.of("kind", "resourceIri", "versionId", "epa")) {
@@ -195,7 +252,7 @@ class ResourceDescriptionServiceTest {
     assertTrue(errors.isEmpty(), errors.toString());
   }
 
-  private static ResourceDescription.Reference ref(String type, String iri, String version) {
+  private static ResourceDescription.Reference ref(String type, String iri, @Nullable String version) {
     boolean set = Set.of("branch", "valueSet").contains(type);
     return new ResourceDescription.Reference(type, "future-registry", "FUTURE", null,
         set ? null : iri, set ? iri : null, version == null ? null : new SearchResponse.VersionInfo(version, null, null));

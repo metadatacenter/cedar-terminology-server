@@ -14,6 +14,10 @@ import org.metadatacenter.terms.search.SearchResponse.ValueSetHit;
 import org.metadatacenter.terms.search.SearchResponse.VersionInfo;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.CatalogStore.RankingSnapshot;
+import org.metadatacenter.terms.store.DefiningOntologyMatcher;
+import org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent;
+import org.metadatacenter.terms.store.TermFoldComparator;
 import org.metadatacenter.terms.util.OffsetPaging;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -88,11 +92,29 @@ public class VersionAwareSearchService {
   private static final int EXAMPLE_COUNT = 3;
 
 
+  /** Default soft bonus added to {@code ontology_prior} when a matched concept has a textual definition. */
+  public static final double DEFAULT_DEFINITION_BONUS = 0.12;
+  /** Default soft definition bonus for folded branch rows (which display descendant counts rather than definitions). */
+  public static final double DEFAULT_BRANCH_DEFINITION_BONUS = 0.06;
+  /** Default capped logarithmic branch-breadth bonus (saturates at 1,000 descendants). */
+  public static final double DEFAULT_BRANCH_BREADTH_BONUS = 0.15;
+
   private final CatalogSnapshotProvider provider;
   private final @Nullable SearchIndexStore index;
+  private final boolean rankingEnabled;
+  private final boolean definitionBeforePrior;
+  private final double definitionBonus;
+  private final double branchDefinitionBonus;
+  private final double branchBreadthBonus;
+
+  private static final long RANKING_REFRESH_INTERVAL_NANOS = 60_000_000_000L;
+  private final Object rankingLock = new Object();
+  private volatile @Nullable RankingSnapshot cachedRanking;
+  private volatile @Nullable String cachedRankingComputedAt;
+  private volatile long rankingCheckedAtNanos;
 
   public VersionAwareSearchService(CatalogSnapshotProvider provider) {
-    this(provider, null);
+    this(provider, null, true, false, DEFAULT_DEFINITION_BONUS);
   }
 
   /**
@@ -100,8 +122,77 @@ public class VersionAwareSearchService {
    *              name its sources: the alternative is opening every snapshot in the catalog per query.
    */
   public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index) {
+    this(provider, index, true, false, DEFAULT_DEFINITION_BONUS);
+  }
+
+  public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index,
+                                   boolean rankingEnabled, boolean definitionBeforePrior) {
+    this(provider, index, rankingEnabled, definitionBeforePrior, DEFAULT_DEFINITION_BONUS);
+  }
+
+  public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index,
+                                   boolean rankingEnabled, boolean definitionBeforePrior,
+                                   double definitionBonus) {
+    this(provider, index, rankingEnabled, definitionBeforePrior, definitionBonus,
+        DEFAULT_BRANCH_DEFINITION_BONUS, DEFAULT_BRANCH_BREADTH_BONUS);
+  }
+
+  public VersionAwareSearchService(CatalogSnapshotProvider provider, @Nullable SearchIndexStore index,
+                                   boolean rankingEnabled, boolean definitionBeforePrior,
+                                   double definitionBonus, double branchDefinitionBonus,
+                                   double branchBreadthBonus) {
     this.provider = provider;
     this.index = index;
+    this.rankingEnabled = rankingEnabled;
+    this.definitionBeforePrior = definitionBeforePrior;
+    this.definitionBonus = Math.max(0.0, definitionBonus);
+    this.branchDefinitionBonus = Math.max(0.0, branchDefinitionBonus);
+    this.branchBreadthBonus = Math.max(0.0, branchBreadthBonus);
+  }
+
+  /**
+   * Current ranking snapshot from the catalog, cached in memory and refreshed when
+   * {@code ontology_prior.computed_at} advances. Returns {@link RankingSnapshot#EMPTY} when ranking
+   * is disabled or the catalog has no ranking tables yet.
+   */
+  private RankingSnapshot rankingSnapshot() throws SQLException {
+    if (!rankingEnabled) {
+      return RankingSnapshot.EMPTY;
+    }
+    long now = System.nanoTime();
+    RankingSnapshot current = cachedRanking;
+    if (current != null && (now - rankingCheckedAtNanos) < RANKING_REFRESH_INTERVAL_NANOS) {
+      return current;
+    }
+    synchronized (rankingLock) {
+      current = cachedRanking;
+      if (current != null && (System.nanoTime() - rankingCheckedAtNanos) < RANKING_REFRESH_INTERVAL_NANOS) {
+        return current;
+      }
+      String latestComputedAt = provider.catalog().latestPriorComputedAt().orElse(null);
+      if (current == null || !Objects.equals(latestComputedAt, cachedRankingComputedAt)) {
+        current = provider.catalog().loadRankingSnapshot();
+        cachedRanking = current;
+        cachedRankingComputedAt = latestComputedAt;
+      }
+      rankingCheckedAtNanos = System.nanoTime();
+      return current;
+    }
+  }
+
+  /**
+   * Validates a client selection event and enriches omitted {@code isDefining} and
+   * {@code formulaVersion} fields from the server's active ranking snapshot.
+   */
+  public SelectionEvent enrichSelectionEvent(SelectionEventRequest request) throws SQLException {
+    RankingSnapshot ranking = rankingSnapshot();
+    Boolean serverDefining = null;
+    if (request.isDefining() == null && request.termIri() != null && !request.termIri().isBlank()
+        && request.sourceAcronym() != null && !request.sourceAcronym().isBlank()) {
+      serverDefining = DefiningOntologyMatcher.isDefining(
+          request.sourceAcronym().trim(), request.termIri().trim(), ranking.basePrefixes());
+    }
+    return request.toValidatedEvent(java.time.Instant.now(), serverDefining, ranking.formulaVersion());
   }
 
   /** The cross-snapshot index, which a caller asks for only once {@code useIndex} has found one. */
@@ -164,15 +255,15 @@ public class VersionAwareSearchService {
       }
     }
     boolean corpusWide = useIndex && scope.isEmpty();
-    if (corpusWide) {
-      scope = servedIndexScope();
-    }
     if (corpusWide && query.length() < MIN_CORPUS_QUERY_LENGTH) {
       throw new BadSearchRequestException(query.isEmpty()
           ? "A corpus-wide search needs a query."
           : "A corpus-wide search needs at least " + MIN_CORPUS_QUERY_LENGTH
               + " characters. Name a source to search it with fewer.");
     }
+    Map<String, CatalogStore.IndexedRelease> indexed = corpusWide ? servedIndexReleases() : Map.of();
+    if (corpusWide) scope = List.copyOf(indexed.keySet());
+    var descriptions = ResourceDescriptionService.forSearchResponse(provider);
     if (!useIndex && searchable.isEmpty() && needsASource(types) && request.sourcesOrEmpty().isEmpty()) {
       throw new BadSearchRequestException(needsASourceMessage(types));
     }
@@ -186,68 +277,82 @@ public class VersionAwareSearchService {
       blocks.putIfAbsent(collection.acronym(), collection.block());
     }
 
+    boolean bothLabels = types.contains(SearchRequest.TYPE_CLASS) && types.contains(SearchRequest.TYPE_BRANCH);
+    // Keep the two bounded SQL queries for browsing, where every concept matches.
+    Map<Resolved, SnapshotStore.LabelMatches> snapshotLabels = new LinkedHashMap<>();
+    if (!useIndex && bothLabels && !query.isEmpty()) {
+      for (Resolved source : searchable) {
+        snapshotLabels.put(source, source.servedStore().searchClassAndBranchLabels(query, COUNT_CAP, COUNT_CAP + 1));
+      }
+    }
+    RankingSnapshot ranking = useIndex && (types.contains(SearchRequest.TYPE_CLASS)
+        || types.contains(SearchRequest.TYPE_BRANCH)) && !scope.isEmpty() ? rankingSnapshot() : RankingSnapshot.EMPTY;
+    SearchIndexStore.LabelPages pages = useIndex && !scope.isEmpty() && bothLabels
+        ? index().searchLabelPages(query, scope, offset, limit, FACET_CAP,
+            foldOrder(query, false, ranking), foldOrder(query, true, ranking),
+            corpusWide && types.contains(SearchRequest.TYPE_ONTOLOGY)) : null;
+    // Cache only the default namespace of indexed hits for this request. Versioned
+    // source blocks still use their own snapshot, identity and presentation.
+    Map<String, String> systems = new LinkedHashMap<>();
     Map<String, TypeResults> results = new LinkedHashMap<>();
     for (String type : SearchRequest.ALL_TYPES) {
       if (!types.contains(type)) {
         continue;
       }
-      BranchMatches branches = SearchRequest.TYPE_BRANCH.equals(type) && !useIndex
-          ? branchHits(query, searchable, request.lang()) : null;
+      if (!useIndex && (SearchRequest.TYPE_CLASS.equals(type) || SearchRequest.TYPE_BRANCH.equals(type))) {
+        results.put(type, snapshotPage(query, searchable, snapshotLabels, request.lang(),
+            SearchRequest.TYPE_BRANCH.equals(type), offset, limit));
+        continue;
+      }
+      boolean branch = SearchRequest.TYPE_BRANCH.equals(type);
+      SearchIndexStore.LabelPage page = null;
+      if (branch || SearchRequest.TYPE_CLASS.equals(type)) {
+        if (scope.isEmpty()) {
+          page = new SearchIndexStore.LabelPage(List.of(), 0, 0);
+        } else if (pages != null) {
+          page = branch ? pages.branches() : pages.classes();
+        } else {
+          page = index().searchLabelPage(query, scope, branch, offset, limit, FACET_CAP, foldOrder(query, branch, ranking));
+        }
+      }
       List<? extends Hit> all = switch (type) {
-        case SearchRequest.TYPE_ONTOLOGY -> ontologyHits(query, resolved, request.ordersOntologiesByMatches(), scope);
-        case SearchRequest.TYPE_CLASS -> useIndex
-            ? corpusHits(query, false, offset, limit, scope) : classHits(query, searchable, request.lang());
-        case SearchRequest.TYPE_BRANCH -> branches != null
-            ? branches.hits() : corpusHits(query, true, offset, limit, scope);
+        case SearchRequest.TYPE_ONTOLOGY -> ontologyHits(query, resolved, request.ordersOntologiesByMatches(), scope, systems,
+            pages == null ? null : pages.vocabulary());
+        case SearchRequest.TYPE_CLASS, SearchRequest.TYPE_BRANCH ->
+            corpusHits(query, branch, scope, ranking, Objects.requireNonNull(page).hits(), systems);
         case SearchRequest.TYPE_VALUE_SET -> valueSetHits(query, corpusWide ? collections : searchable);
         default -> List.of();
       };
-      if (useIndex) {
-        // The block must report the version the index holds, not the catalog's current one: a
-        // re-ingested ontology the index has not caught up with was searched at the older snapshot,
-        // and saying otherwise would attribute results to a version that did not produce them.
+      // Ontology hits need a block even when they only matched by catalog name. For indexed
+      // hits use the exact release that admitted them into the scope, even if latest has moved.
+      if (useIndex || SearchRequest.TYPE_ONTOLOGY.equals(type)) {
         for (Hit hit : all) {
-          if (!blocks.containsKey(hit.sourceAcronym())) {
-            blocks.put(hit.sourceAcronym(), scope.contains(hit.sourceAcronym())
-                ? indexedSourceBlock(hit.sourceAcronym())
-                : resolveSource(new SourceSelector(hit.sourceSystem(), hit.sourceAcronym(), null)).block());
-          }
+          String acronym = hit.sourceAcronym();
+          if (blocks.containsKey(acronym)) continue;
+          var release = indexed.get(acronym);
+          blocks.put(acronym, release == null
+              ? resolveSource(new SourceSelector(hit.sourceSystem(), acronym, null)).block()
+              : indexedSourceBlock(release, defaultSystem(acronym, systems), descriptions));
         }
       }
-      if (SearchRequest.TYPE_ONTOLOGY.equals(type)) {
-        // An ontology hit is thin because its source block carries the rest, so the block has to
-        // exist. Without this a client is handed an acronym and no way to learn its name or IRI —
-        // which is precisely what a request that named no sources gets.
-        for (Hit hit : all) {
-          if (!blocks.containsKey(hit.sourceAcronym())) {
-            blocks.put(hit.sourceAcronym(), resolveSource(
-                new SourceSelector(hit.sourceSystem(), hit.sourceAcronym(), null)).block());
-          }
-        }
-      }
-      boolean facetable = useIndex
-          && (SearchRequest.TYPE_CLASS.equals(type) || SearchRequest.TYPE_BRANCH.equals(type));
-      results.put(type, facetable
-          ? facetedPage(query, SearchRequest.TYPE_BRANCH.equals(type), all, offset, limit, scope)
+      results.put(type, page != null
+          ? facetedPage(all, offset, limit, page)
           : paged(all, offset, limit,
-              branches != null ? branches.capped() : !SearchRequest.TYPE_ONTOLOGY.equals(type) && all.size() >= COUNT_CAP));
+              !SearchRequest.TYPE_ONTOLOGY.equals(type) && all.size() >= COUNT_CAP));
     }
-    return describeResponse(new SearchResponse(query, List.copyOf(blocks.values()), results));
+    return describeResponse(new SearchResponse(query, List.copyOf(blocks.values()), results), descriptions);
   }
 
-  private SearchResponse describeResponse(SearchResponse response) throws SQLException {
-    var descriptions = new ResourceDescriptionService(provider);
+  private SearchResponse describeResponse(SearchResponse response, ResourceDescriptionService descriptions)
+      throws SQLException {
     Map<String, SourceBlock> sources = new LinkedHashMap<>();
     for (var source : response.sources()) {
       if (SourceBlock.SERVED_LOCAL.equals(source.served())) {
         var ref = reference(source, "ontology", source.sourceIri());
         source = source.withLinks(descriptions.linksFor(ref));
-        var store = provider.forOntology(source.sourceAcronym(), source.version() == null ? null : source.version().id());
-        if (store.isPresent()) {
-          var profile = ResourceDescriptionService.presentation(store.get());
-          if (profile.isPresent() && Objects.equals(source.authority(), profile.get().sourceSystem()))
-            source = source.withAuthorityLabel(profile.get().authorityLabel());
-        }
+        var profile = descriptions.presentationFor(ref);
+        if (profile.isPresent() && Objects.equals(source.authority(), profile.get().sourceSystem()))
+          source = source.withAuthorityLabel(profile.get().authorityLabel());
       }
       sources.put(source.sourceAcronym(), source);
     }
@@ -331,7 +436,6 @@ public class VersionAwareSearchService {
     String name = catalog.ontologyName(acronym);
     String iri = catalog.ontologyIri(acronym).orElse(null);
 
-    String heldSystem = sourceSystemOf(acronym);
     // New adapters declare their identity namespace; legacy snapshots keep their old resolution rules.
     var held = provider.forOntology(acronym, pinned);
     if (held.isPresent() && ResourceDescriptionService.presentation(held.get())
@@ -402,7 +506,8 @@ public class VersionAwareSearchService {
    * returned.
    */
   private List<OntologyHit> ontologyHits(String query, List<Resolved> resolved, boolean byMatches,
-                                          List<String> indexScope)
+                                          List<String> indexScope, Map<String, String> systems,
+                                          @Nullable List<SearchIndexStore.VocabularyMatch> shared)
       throws SQLException {
     if (query.isEmpty()) {
       return List.of();
@@ -411,24 +516,35 @@ public class VersionAwareSearchService {
     List<OntologyHit> hits = new ArrayList<>();
     // A name that begins with the query is a strong match; one that merely contains it is not.
     java.util.Set<String> startsWithName = new java.util.LinkedHashSet<>();
+    Map<String, String> nameByAcronym = new LinkedHashMap<>();
+    java.util.Set<String> eligible = java.util.Set.copyOf(indexScope);
+    Map<String, Integer> matches = index == null || !resolved.isEmpty() || eligible.isEmpty()
+        ? Map.of()
+        : (shared == null ? index.vocabularyFacet(query) : shared).stream()
+            .filter(match -> eligible.contains(match.acronym()))
+            .collect(java.util.stream.Collectors.toMap(
+                SearchIndexStore.VocabularyMatch::acronym, SearchIndexStore.VocabularyMatch::matchCount,
+                (a, b) -> a, LinkedHashMap::new));
+
+    Map<String, String> latest = resolved.isEmpty() ? provider.catalog().latestSnapshotPaths() : Map.of();
     for (CatalogStore.OntologyInfo ontology : provider.catalog().listOntologies()) {
-      if (!provider.serves(ontology.acronym())
-          || !readableSnapshot(provider.snapshotInfo(ontology.acronym(), null))) {
-        continue;
-      }
       if (!resolved.isEmpty() && resolved.stream().noneMatch(r -> r.isLocal() && r.acronym().equals(ontology.acronym()))) {
         continue;
       }
+      if (!provider.serves(ontology.acronym())) continue;
       String acronym = ontology.acronym() == null ? "" : ontology.acronym();
       String name = resolved.stream().filter(r -> r.acronym().equals(acronym))
           .map(r -> r.block().sourceName()).filter(java.util.Objects::nonNull).findFirst()
           .orElse(ontology.name() == null ? "" : ontology.name());
       boolean byAcronym = acronym.toLowerCase(Locale.ROOT).contains(needle);
       boolean byName = name.toLowerCase(Locale.ROOT).contains(needle);
-      if (!byAcronym && !byName) {
-        continue;
-      }
-      hits.add(new OntologyHit(SearchRequest.TYPE_ONTOLOGY, sourceSystemOf(acronym), acronym, null,
+      if (!byAcronym && !byName && !matches.containsKey(acronym)) continue;
+      String path = resolved.isEmpty() ? latest.get(acronym)
+          : provider.snapshotInfo(acronym, null).map(CatalogStore.SnapshotInfo::filePath).orElse(null);
+      if (!readableSnapshot(path)) continue;
+      nameByAcronym.put(acronym, name);
+      if (!byAcronym && !byName) continue;
+      hits.add(new OntologyHit(SearchRequest.TYPE_ONTOLOGY, defaultSystem(acronym, systems), acronym, null,
           byAcronym ? SearchResponse.MATCH_SOURCE_ACRONYM : SearchResponse.MATCH_SOURCE_NAME, null));
       if (name.toLowerCase(Locale.ROOT).startsWith(needle)) {
         startsWithName.add(acronym);
@@ -442,15 +558,6 @@ public class VersionAwareSearchService {
     // So a name match earns its place only when it is strong: an exact acronym, or a name that
     // starts with the query. A name that merely contains the query ranks by how many of its terms
     // matched, like every other vocabulary.
-    java.util.Set<String> eligible = java.util.Set.copyOf(indexScope);
-    Map<String, Integer> matches = index == null || !resolved.isEmpty() || eligible.isEmpty()
-        ? Map.of()
-        : index.vocabularyFacet(query).stream()
-            .filter(match -> eligible.contains(match.acronym()))
-            .collect(java.util.stream.Collectors.toMap(
-                SearchIndexStore.VocabularyMatch::acronym, SearchIndexStore.VocabularyMatch::matchCount,
-                (a, b) -> a, LinkedHashMap::new));
-
     List<OntologyHit> withCounts = new ArrayList<>();
     java.util.Set<String> named = new java.util.LinkedHashSet<>();
     for (OntologyHit hit : hits) {
@@ -460,7 +567,7 @@ public class VersionAwareSearchService {
     }
     for (Map.Entry<String, Integer> found : matches.entrySet()) {
       if (!named.contains(found.getKey())) {
-        withCounts.add(new OntologyHit(SearchRequest.TYPE_ONTOLOGY, sourceSystemOf(found.getKey()),
+        withCounts.add(new OntologyHit(SearchRequest.TYPE_ONTOLOGY, defaultSystem(found.getKey(), systems),
             found.getKey(), null, SearchResponse.MATCH_TERMS, found.getValue()));
       }
     }
@@ -469,10 +576,19 @@ public class VersionAwareSearchService {
         .thenComparing(OntologyHit::sourceAcronym);
     // Ranking by name first is right for browsing and wrong for narrowing: a vocabulary aptly named
     // after the query may hold almost none of its terms, and narrowing to it hides the answer.
-    withCounts.sort(byMatches
-        ? byMatchCount
-        : Comparator.comparingInt((OntologyHit h) -> strength(h, needle, startsWithName))
-            .thenComparing(byMatchCount));
+    if (byMatches) {
+      withCounts.sort(byMatchCount);
+    } else if (rankingEnabled) {
+      org.metadatacenter.terms.store.OntologyRankingComparator ranker =
+          new org.metadatacenter.terms.store.OntologyRankingComparator(rankingSnapshot(), query);
+      withCounts.sort(Comparator.comparing(
+          (OntologyHit h) -> new org.metadatacenter.terms.store.OntologyRankingComparator.Candidate(
+              h.sourceAcronym(), nameByAcronym.get(h.sourceAcronym()), h.matchCount() == null ? 0 : h.matchCount()),
+          ranker));
+    } else {
+      withCounts.sort(Comparator.comparingInt((OntologyHit h) -> strength(h, needle, startsWithName))
+          .thenComparing(byMatchCount));
+    }
     return withCounts;
   }
 
@@ -491,54 +607,103 @@ public class VersionAwareSearchService {
     return 1;
   }
 
-  private List<ClassHit> classHits(String query, List<Resolved> sources, String lang) throws SQLException {
-    List<ClassHit> hits = new ArrayList<>();
-    for (Resolved source : sources) {
-      SnapshotStore store = source.servedStore();
-      for (SnapshotStore.Concept concept : store.searchByLabel(query, false, COUNT_CAP)) {
-        String label = displayLabel(store, concept, lang);
-        List<MatchedLabel> matched = matchedLabels(store, concept, query, label);
-        hits.add(new ClassHit(SearchRequest.TYPE_CLASS, source.block().sourceSystem(), source.acronym(),
-            concept.iri(), SearchRequest.TYPE_CLASS, label,
-            matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM,
-            matched.isEmpty() ? null : matched,
-            concept.obsolete(), replacedBy(store, concept),
-            concept.hasChildren(), store.descendantCount(concept.iri()), path(store, concept.iri()),
-            snapshotNames(store.labels(concept.iri()), label),
-            SnapshotStore.servedDefinition(store.definitions(concept.iri()))));
-      }
-    }
-    hits.sort(hitOrder(query, ClassHit::termLabel, ClassHit::obsolete, ClassHit::termIri));
-    return hits;
-  }
+  private record SnapshotMatch(Resolved source, SnapshotStore.Concept concept, String label) {}
 
   /**
-   * The class results that have descendants, expressed as branch entries: what an author would be
-   * constraining to, rather than one term.
+   * Snapshot results page individual terms. Most can be ordered on the displayed label and
+   * obsolete flag alone. Resolve the more expensive tie-breaks across the full tied group,
+   * including any members outside the page, then load display details only for the winners.
    */
-  private record BranchMatches(List<BranchHit> hits, boolean capped) {}
-
-  private BranchMatches branchHits(String query, List<Resolved> sources, String lang) throws SQLException {
-    List<BranchHit> hits = new ArrayList<>();
-    boolean capped = false;
+  private TypeResults snapshotPage(String query, List<Resolved> sources,
+                                   Map<Resolved, SnapshotStore.LabelMatches> snapshotLabels,
+                                   @Nullable String lang, boolean branches, int offset, int limit) throws SQLException {
+    List<SnapshotMatch> matches = new ArrayList<>();
+    boolean truncated = false;
     for (Resolved source : sources) {
       SnapshotStore store = source.servedStore();
-      // One lookahead branch distinguishes an exact cap-sized population from actual truncation.
-      List<SnapshotStore.Concept> matches = store.searchBranchesByLabel(query, false, COUNT_CAP + 1);
-      capped |= matches.size() > COUNT_CAP;
-      for (SnapshotStore.Concept concept : matches.subList(0, Math.min(COUNT_CAP, matches.size()))) {
-        String label = displayLabel(store, concept, lang);
-        List<MatchedLabel> matched = matchedLabels(store, concept, query, label);
-        hits.add(new BranchHit(SearchRequest.TYPE_BRANCH, source.block().sourceSystem(), source.acronym(),
-            concept.iri(), label, store.descendantCount(concept.iri()),
-            matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM,
-            matched.isEmpty() ? null : matched,
-            concept.obsolete(), path(store, concept.iri()), examples(store, concept.iri()),
-            snapshotNames(store.labels(concept.iri()), label)));
+      var shared = snapshotLabels.get(source);
+      List<SnapshotStore.Concept> found;
+      if (shared != null) {
+        found = branches ? shared.branches() : shared.classes();
+      } else {
+        found = branches ? store.searchBranchesByLabel(query, false, COUNT_CAP + 1)
+            : store.searchByLabel(query, false, COUNT_CAP);
+      }
+      truncated |= found.size() > COUNT_CAP;
+      for (var concept : found.subList(0, Math.min(COUNT_CAP, found.size()))) {
+        matches.add(new SnapshotMatch(source, concept, displayLabel(store, concept, lang)));
       }
     }
-    hits.sort(hitOrder(query, BranchHit::termBaseLabel, BranchHit::obsolete, BranchHit::termBaseIri));
-    return new BranchMatches(hits, capped);
+    int total = matches.size();
+    int from = Math.min(offset, total);
+    int to = Math.min(from + limit, total);
+    // Only the branch query has a lookahead row to distinguish exactly COUNT_CAP from truncation.
+    boolean capped = branches ? truncated : total >= COUNT_CAP;
+    if (from == to) return TypeResults.at(total, capped, offset, limit, List.of());
+
+    RankingSnapshot ranking = rankingEnabled ? rankingSnapshot() : RankingSnapshot.EMPTY;
+    if (rankingEnabled) {
+      String needle = query.toLowerCase(Locale.ROOT);
+      Comparator<SnapshotMatch> order = Comparator
+          .comparing((SnapshotMatch m) -> m.concept().obsolete())
+          .thenComparingInt(m -> labelRank(m.label(), needle))
+          .thenComparingInt(m -> m.label() == null ? Integer.MAX_VALUE : m.label().length())
+          .thenComparing(m -> m.label() == null ? "" : m.label().toLowerCase(Locale.ROOT));
+      matches.sort(order);
+      var fold = new TermFoldComparator(ranking, definitionBeforePrior,
+          branches ? branchDefinitionBonus : definitionBonus, branches ? branchBreadthBonus : 0);
+      int start = from;
+      while (start > 0 && order.compare(matches.get(start - 1), matches.get(start)) == 0) start--;
+      while (start < to) {
+        int end = start + 1;
+        while (end < total && order.compare(matches.get(start), matches.get(end)) == 0) end++;
+        if (end > start + 1) rankTiedMatches(matches.subList(start, end), query, branches, fold);
+        start = end;
+      }
+    } else {
+      matches.sort(hitOrder(query, SnapshotMatch::label, m -> m.concept().obsolete(), m -> m.concept().iri()));
+    }
+    List<Hit> page = new ArrayList<>();
+    for (var match : matches.subList(from, to)) page.add(snapshotHit(match, query, branches, ranking));
+    return TypeResults.at(total, capped, offset, limit, List.copyOf(page));
+  }
+
+  private static void rankTiedMatches(List<SnapshotMatch> tied, String query, boolean branches,
+                                      TermFoldComparator fold) throws SQLException {
+    Map<SnapshotMatch, TermFoldComparator.Candidate> ranks = new LinkedHashMap<>();
+    for (var match : tied) {
+      var store = match.source().servedStore();
+      var concept = match.concept();
+      String iri = concept.iri();
+      boolean direct = matchedLabels(store, concept, query, match.label()).isEmpty();
+      String definition = SnapshotStore.servedDefinition(store.definitions(iri));
+      ranks.put(match, new TermFoldComparator.Candidate(match.source().acronym(), iri, concept.obsolete(),
+          direct ? 0 : 2, definition != null && !definition.isBlank(), branches ? store.descendantCount(iri) : 0));
+    }
+    tied.sort(Comparator.comparing(m -> Objects.requireNonNull(ranks.get(m)), fold));
+  }
+
+  private static Hit snapshotHit(SnapshotMatch match, String query, boolean branches, RankingSnapshot ranking)
+      throws SQLException {
+    var source = match.source();
+    var store = source.servedStore();
+    var concept = match.concept();
+    String iri = concept.iri();
+    String label = match.label();
+    List<MatchedLabel> matched = matchedLabels(store, concept, query, label);
+    String kind = matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM;
+    Boolean imported = DefiningOntologyMatcher.isImported(
+        source.acronym(), iri, ranking.basePrefixes()) ? Boolean.TRUE : null;
+    if (branches) {
+      return new BranchHit(SearchRequest.TYPE_BRANCH, source.block().sourceSystem(), source.acronym(),
+          iri, label, store.descendantCount(iri), kind, matched.isEmpty() ? null : matched, concept.obsolete(),
+          path(store, iri), examples(store, iri), snapshotNames(store.labels(iri), label)).withImported(imported);
+    }
+    return new ClassHit(SearchRequest.TYPE_CLASS, source.block().sourceSystem(), source.acronym(),
+        iri, SearchRequest.TYPE_CLASS, label, kind, matched.isEmpty() ? null : matched, concept.obsolete(),
+        replacedBy(store, concept), concept.hasChildren(), store.descendantCount(iri), path(store, iri),
+        snapshotNames(store.labels(iri), label), SnapshotStore.servedDefinition(store.definitions(iri)))
+        .withImported(imported);
   }
 
   /**
@@ -586,6 +751,14 @@ public class VersionAwareSearchService {
     return hits;
   }
 
+  private @Nullable Comparator<SearchIndexStore.IndexHit> foldOrder(String query, boolean branchesOnly,
+                                                                     RankingSnapshot ranking) {
+    if (!rankingEnabled) return null;
+    return new TermFoldComparator(ranking, definitionBeforePrior,
+        branchesOnly ? branchDefinitionBonus : definitionBonus, branchesOnly ? branchBreadthBonus : 0.0)
+        .forIndexHits(query);
+  }
+
   /**
    * Class or branch results from the cross-snapshot index, across every ontology it holds.
    *
@@ -595,26 +768,18 @@ public class VersionAwareSearchService {
    * choose the label. Absent fields rather than wrong ones — a client can tell the difference, and
    * an author who has narrowed to a source gets the full chain back.
    */
-  private List<? extends Hit> corpusHits(String query, boolean branchesOnly, int offset, int limit,
-                                         List<String> scope) throws SQLException {
-    if (scope.isEmpty()) {
-      return List.of();
-    }
-    // Fetch the page, not a thousand rows to slice one page out of. Ranking a broad match is where
-    // the time goes — "ce" cost 2.2 seconds fetching a thousand and 0.2 fetching twenty, measured
-    // 2026-08-13 — and the counts come from the facets rather than from the length of this list.
-    // Both terms and branches page by distinct label, and for the same reason. A term's label
-    // repeats across ontologies; a branch's repeats within one, because a vocabulary can
-    // materialise a concept once per position in its hierarchy — RH-MESH does it 11,528 times.
-    // Either way a client folding the repetition needs the whole group, not the part that fitted on
-    // a page of hits.
+  private List<? extends Hit> corpusHits(String query, boolean branchesOnly, List<String> scope,
+                                         RankingSnapshot ranking,
+                                         List<SearchIndexStore.IndexHit> found,
+                                         Map<String, String> systems) throws SQLException {
+    if (found.isEmpty()) return List.of();
     List<Hit> hits = new ArrayList<>();
-    List<SearchIndexStore.IndexHit> found =
-        index().searchByLabelRange(query, scope, branchesOnly, offset, limit);
     Map<String, List<SearchIndexStore.IndexedName>> namesByTerm =
         index().namesOf(found.stream().map(hit -> hit.term().iri()).toList());
     for (SearchIndexStore.IndexHit hit : found) {
       SearchIndexStore.IndexedTerm term = hit.term();
+      // The label-page join excludes null labels, even when their names match.
+      String label = Objects.requireNonNull(term.prefLabel());
       // What matched, and only when the label on screen does not already say it — the same rule the
       // snapshot path applies, for the same reason. A search reaches a concept through every name it
       // captured, so a term whose preferred label answers the query answers it through the synonyms
@@ -623,9 +788,9 @@ public class VersionAwareSearchService {
       // the outer one, because matching folds diacritics: `aquifere` reaches a term labelled
       // `aquifère`, whose label does not contain the query but whose matched names include itself.
       List<MatchedLabel> matched = new ArrayList<>();
-      if (!containsIgnoreCase(term.prefLabel(), query)) {
+      if (!containsIgnoreCase(label, query)) {
         for (SearchIndexStore.IndexedName name : hit.matched()) {
-          if (name.value() != null && !name.value().equalsIgnoreCase(term.prefLabel())) {
+          if (name.value() != null && !name.value().equalsIgnoreCase(label)) {
             matched.add(new MatchedLabel(name.value(), blankToNull(name.lang())));
           }
         }
@@ -646,19 +811,21 @@ public class VersionAwareSearchService {
               ? null
               : List.of(new TermRef(term.parentIri(), term.parentLabel())));
       List<MatchedLabel> names = otherNames(
-          namesByTerm.get(SearchIndexStore.nameKey(term.acronym(), term.iri())), term.prefLabel());
+          namesByTerm.get(SearchIndexStore.nameKey(term.acronym(), term.iri())), label);
+      Boolean imported = DefiningOntologyMatcher.isImported(
+          term.acronym(), term.iri(), ranking.basePrefixes()) ? Boolean.TRUE : null;
       if (branchesOnly) {
-        hits.add(new BranchHit(SearchRequest.TYPE_BRANCH, sourceSystemOf(term.acronym()), term.acronym(),
-            term.iri(), term.prefLabel(), term.descendantCount(), matchType,
+        hits.add(new BranchHit(SearchRequest.TYPE_BRANCH, defaultSystem(term.acronym(), systems), term.acronym(),
+            term.iri(), label, term.descendantCount(), matchType,
             matched.isEmpty() ? null : matched, term.obsolete(), parent, null,
-            names.isEmpty() ? null : names));
+            names.isEmpty() ? null : names).withImported(imported));
       } else {
-        hits.add(new ClassHit(SearchRequest.TYPE_CLASS, sourceSystemOf(term.acronym()), term.acronym(),
-            term.iri(), SearchRequest.TYPE_CLASS, term.prefLabel(), matchType,
+        hits.add(new ClassHit(SearchRequest.TYPE_CLASS, defaultSystem(term.acronym(), systems), term.acronym(),
+            term.iri(), SearchRequest.TYPE_CLASS, label, matchType,
             matched.isEmpty() ? null : matched, term.obsolete(),
             term.replacedBy() == null ? null : new TermRef(term.replacedBy(), null),
             term.hasChildren(), term.descendantCount(), parent, names.isEmpty() ? null : names,
-            term.definition()));
+            term.definition()).withImported(imported));
       }
     }
     return hits;
@@ -697,23 +864,13 @@ public class VersionAwareSearchService {
     return out;
   }
 
-  /**
-   * A page of corpus-wide results, counted by facet rather than by the size of the page's own list.
-   *
-   * The hits are capped before they are counted, so counting them would report the cap. The facet
-   * counts the match itself, which is both true and cheap. Two counts, because they answer different
-   * questions: how many terms matched, and how many rows a client that collapses identical labels
-   * will render — for "melanoma" that is 5,439 and 2,552.
-   */
-  private TypeResults facetedPage(String query, boolean branchesOnly, List<? extends Hit> hits,
-                                  int offset, int limit, List<String> scope) throws SQLException {
-    int total = scope.isEmpty() ? 0 : index().matchCount(query, scope, false, branchesOnly, FACET_CAP);
-    // Count distinct labels for both terms and branches, matching the label-grouped paging.
-    Integer labels = scope.isEmpty() ? 0 : index().matchCount(query, scope, true, branchesOnly, FACET_CAP);
+  private static TypeResults facetedPage(List<? extends Hit> hits, int offset, int limit, SearchIndexStore.LabelPage page) {
+    int labels = page.labels();
+    int total = page.terms();
     // Already the page: it holds every hit of the page's labels, which is more rows than limit on
     // purpose. Slicing again would cut a label in half and leave a client folding a partial group.
     return TypeResults.at(total, total >= FACET_CAP,
-        labels, labels == null ? null : labels >= FACET_CAP,
+        labels, labels >= FACET_CAP,
         offset, limit, List.copyOf(hits));
   }
 
@@ -734,13 +891,13 @@ public class VersionAwareSearchService {
    * different things to tell an author and some of them are not about the term at all. See
    * {@link HierarchyLookup}.
    */
-  public HierarchyLookup hierarchy(String acronym, String termIri, String versionId,
+  public HierarchyLookup hierarchy(String acronym, String termIri, @Nullable String versionId,
                                    int offset) throws SQLException {
     return hierarchy(acronym, termIri, versionId, offset, CHILD_LIMIT);
   }
 
   /** The hierarchy, with at most {@code limit} children from {@code offset} on. */
-  public HierarchyLookup hierarchy(String acronym, String termIri, String versionId,
+  public HierarchyLookup hierarchy(String acronym, String termIri, @Nullable String versionId,
                                    int offset, int limit) throws SQLException {
     return hierarchy(acronym, termIri, versionId, offset, limit, false);
   }
@@ -753,7 +910,7 @@ public class VersionAwareSearchService {
    * found, so a value, or a class of an ontology, passed for a value set. A value-set constraint
    * pinned to such a release resolves to no values for everyone who reads it later.
    */
-  public HierarchyLookup hierarchy(String acronym, String termIri, String versionId,
+  public HierarchyLookup hierarchy(String acronym, String termIri, @Nullable String versionId,
                                    int offset, int limit, boolean valueSet) throws SQLException {
     if (acronym == null || acronym.isBlank() || termIri == null || termIri.isBlank()) {
       return new HierarchyLookup.TermNotHeld(acronym, termIri);
@@ -761,14 +918,14 @@ public class VersionAwareSearchService {
     if (valueSet && !provider.catalog().isValueSetCollection(acronym)) {
       return new HierarchyLookup.NotValueSetCollection(acronym, termIri);
     }
-    boolean pinned = versionId != null && !versionId.isBlank();
-    Resolved resolved = pinned ? resolveSource(
-        new SourceSelector(null, acronym, new SearchRequest.VersionSelector(versionId)))
+    String pin = blankToNull(versionId);
+    Resolved resolved = pin != null ? resolveSource(
+        new SourceSelector(null, acronym, new SearchRequest.VersionSelector(pin)))
         : currentRelease(acronym);
     if (!resolved.isLocal()) {
       // Either no release answers to this identifier or the source is proxied. Nothing was read,
       // so nothing is known here about whether the term exists.
-      return pinned ? new HierarchyLookup.ReleaseNotHeld(acronym, versionId)
+      return pin != null ? new HierarchyLookup.ReleaseNotHeld(acronym, pin)
           : new HierarchyLookup.TermNotHeld(acronym, termIri);
     }
     SnapshotStore store = resolved.servedStore();
@@ -778,7 +935,7 @@ public class VersionAwareSearchService {
       // predates its import of MONDO, so `MONDO_0000001` is absent there and present in the three
       // releases after it. A concept with no values beneath it is a value, so a release holding only
       // that holds no value set of that IRI.
-      return pinned ? new HierarchyLookup.TermNotInRelease(acronym, termIri, versionId)
+      return pin != null ? new HierarchyLookup.TermNotInRelease(acronym, termIri, pin)
           : new HierarchyLookup.TermNotHeld(acronym, termIri);
     }
     int from = Math.max(0, offset);
@@ -836,25 +993,46 @@ public class VersionAwareSearchService {
    * that each indexed content hash is still held before SQL counts, ranks or pages any results.
    * Metadata and file checks avoid opening every snapshot for every corpus-wide request.
    */
-  private List<String> servedIndexScope() throws SQLException {
-    List<String> scope = new ArrayList<>();
-    for (var entry : index().indexedVersions().entrySet()) {
-      if (provider.serves(entry.getKey())
-          && readableSnapshot(provider.catalog().resolveVersion(entry.getKey(), entry.getValue()))) {
-        scope.add(entry.getKey());
-      }
+  private Map<String, CatalogStore.IndexedRelease> servedIndexReleases() throws SQLException {
+    var versions = index().indexedVersions();
+    versions.keySet().removeIf(acronym -> !provider.serves(acronym));
+    var releases = provider.catalog().indexedReleases(versions);
+    releases.values().removeIf(release -> !readableSnapshot(release.snapshot().filePath()));
+    return releases;
+  }
+
+  private static boolean readableSnapshot(@Nullable String file) {
+    if (file == null) return false;
+    Path path = Path.of(file);
+    return Files.isRegularFile(path) && Files.isReadable(path);
+  }
+
+  private String defaultSystem(String acronym, Map<String, String> systems) throws SQLException {
+    String system = systems.get(acronym);
+    if (system == null) {
+      system = sourceSystemOf(acronym);
+      systems.put(acronym, system);
     }
-    return scope;
+    return system;
   }
 
-  private static boolean readableSnapshot(Optional<CatalogStore.SnapshotInfo> snapshot) {
-    return snapshot.filter(s -> s.filePath() != null).map(s -> Path.of(s.filePath()))
-        .filter(Files::isRegularFile).filter(Files::isReadable).isPresent();
-  }
-
-  private SourceBlock indexedSourceBlock(String acronym) throws SQLException {
-    return resolveSource(new SourceSelector(null, acronym,
-        new SearchRequest.VersionSelector(index().indexedVersion(acronym).orElseThrow()))).block();
+  private SourceBlock indexedSourceBlock(CatalogStore.IndexedRelease release, String system,
+                                          ResourceDescriptionService descriptions) throws SQLException {
+    var snapshot = release.snapshot();
+    String acronym = snapshot.acronym();
+    var held = provider.forOntology(acronym, snapshot.versionId());
+    var profile = held.isEmpty() ? Optional.<org.metadatacenter.terms.store.SourcePresentation>empty()
+        : ResourceDescriptionService.presentation(held.get());
+    if (held.isEmpty() || profile.filter(p -> !system.equals(p.sourceSystem())).isPresent()) {
+      // Preserve the usual unavailability reason and the requested pin.
+      return resolveSource(new SourceSelector(system, acronym,
+          new SearchRequest.VersionSelector(snapshot.versionId()))).block();
+    }
+    descriptions.remember(release, profile);
+    var version = new VersionInfo(snapshot.versionId(), snapshot.effectiveDate(), snapshot.declaredVersion(),
+        release.superseded() ? Boolean.TRUE : null);
+    return new SourceBlock(system, acronym, release.name(), release.iri(), SourceBlock.SERVED_LOCAL,
+        release.authority(), true, version, release.versionCount(), null, null, null);
   }
 
   private String sourceSystemOf(String acronym) throws SQLException {
@@ -881,7 +1059,7 @@ public class VersionAwareSearchService {
         .orElse(null);
   }
 
-  private static @Nullable String blankToNull(String s) {
+  private static @Nullable String blankToNull(@Nullable String s) {
     return s == null || s.isBlank() ? null : s;
   }
 
@@ -895,7 +1073,7 @@ public class VersionAwareSearchService {
    * Hit detail
    * ------------------------------------------------------------------------------------------- */
 
-  private static String displayLabel(SnapshotStore store, SnapshotStore.Concept concept, String lang)
+  private static String displayLabel(SnapshotStore store, SnapshotStore.Concept concept, @Nullable String lang)
       throws SQLException {
     if (lang == null || lang.isBlank()) {
       return concept.prefLabel();

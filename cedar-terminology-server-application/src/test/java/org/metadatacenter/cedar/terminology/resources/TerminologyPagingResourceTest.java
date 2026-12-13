@@ -1,5 +1,6 @@
 package org.metadatacenter.cedar.terminology.resources;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.dropwizard.testing.DropwizardTestSupport;
 import io.dropwizard.testing.ResourceHelpers;
@@ -417,7 +418,7 @@ public class TerminologyPagingResourceTest {
     return uri.getRawPath() + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
   }
 
-  private static String param(String link, String name) {
+  private static @Nullable String param(String link, String name) {
     String raw = URI.create(link).getRawQuery();
     if (raw == null) {
       return null;

@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.IntStream;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Branch eligibility and truncation are tested through the service and the real POST /search route. */
@@ -140,7 +141,7 @@ class VersionedBranchSearchResourceTest {
 
   private static JsonNode search(int branches, int offset, boolean http) throws Exception {
     SearchRequest request = SearchRequest.paged("a", List.of("branch"), List.of(new SearchRequest.SourceSelector(
-        "bioportal", "BRANCH" + branches, new SearchRequest.VersionSelector(VERSIONS.get(branches)))), null, 125, offset);
+        "bioportal", "BRANCH" + branches, new SearchRequest.VersionSelector(requireNonNull(VERSIONS.get(branches))))), null, 125, offset);
     JsonNode response;
     if (http) {
       var result = TestHttpClient.send(HttpRequest.newBuilder(URI.create("http://localhost:" + SERVER.getLocalPort() + "/search"))

@@ -22,7 +22,46 @@ public final class ResourceDescriptionService {
   public static void configurePublicBase(String base) { publicBase = base == null ? null : base.replaceAll("/+$", ""); }
 
 
-  public ResourceDescriptionService(@Nullable CatalogSnapshotProvider provider) { this.provider = provider; }
+  private record Release(String acronym, String version) {}
+  private record Metadata(Optional<SourcePresentation> profile, @Nullable String iri, CatalogStore.SnapshotInfo info) {}
+
+  // Only a search response can reuse immutable release metadata. Always ask the provider for the
+  // live store when checking a member, since an idle snapshot can be evicted between lookups.
+  private final @Nullable Map<Release, Metadata> releases;
+
+  public ResourceDescriptionService(@Nullable CatalogSnapshotProvider provider) {
+    this(provider, null);
+  }
+
+  private ResourceDescriptionService(@Nullable CatalogSnapshotProvider provider, @Nullable Map<Release, Metadata> releases) {
+    this.provider = provider;
+    this.releases = releases;
+  }
+
+  static ResourceDescriptionService forSearchResponse(CatalogSnapshotProvider provider) {
+    return new ResourceDescriptionService(provider, new HashMap<>());
+  }
+
+  void remember(CatalogStore.IndexedRelease release, Optional<SourcePresentation> profile) {
+    var snapshot = release.snapshot();
+    if (releases != null) {
+      releases.put(new Release(snapshot.acronym(), snapshot.versionId()),
+          new Metadata(profile, release.iri(), snapshot));
+    }
+  }
+
+  private @Nullable Metadata cached(String acronym, @Nullable String version) {
+    return releases == null || version == null ? null : releases.get(new Release(acronym, version));
+  }
+
+  Optional<SourcePresentation> presentationFor(ResourceDescription.Reference source) throws SQLException {
+    String version = source.version() == null ? null : source.version().id();
+    Metadata known = cached(source.sourceAcronym(), version);
+    if (known != null) return known.profile();
+    if (provider == null) return Optional.empty();
+    var store = provider.forOntology(source.sourceAcronym(), version);
+    return store.isEmpty() ? Optional.empty() : presentation(store.get());
+  }
 
   public static Optional<SourcePresentation> presentation(SnapshotStore store) throws SQLException {
     var encoded = store.getMeta(SourcePresentation.META_KEY);
@@ -48,21 +87,31 @@ public final class ResourceDescriptionService {
     if (!type.equals("ontology") && (iri == null || iri.isBlank()))
       throw new IllegalArgumentException("The constraint needs its termIri or termBaseIri");
     String version = requested.version() == null ? null : requested.version().id();
-    boolean pinned = version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version.trim());
-    CatalogSnapshotProvider provider = this.provider;
     var store = provider == null ? Optional.<SnapshotStore>empty() : provider.forOntology(acronym, version);
     if (provider == null || store.isEmpty()) {
+      boolean pinned = version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version.trim());
       throw new NotFoundException(pinned ? "The requested version is not held" : "The source is not served");
     }
     SnapshotStore snapshot = store.get();
-    var profile = presentation(snapshot);
-    String sourceIri = provider.sourceIdentity(acronym, version).map(CatalogStore.SnapshotIdentity::iri).orElse(null);
+    Metadata metadata = cached(acronym, version);
+    if (metadata == null) {
+      var profile = presentation(snapshot);
+      String sourceIri = provider.sourceIdentity(acronym, version).map(CatalogStore.SnapshotIdentity::iri).orElse(null);
+      var info = provider.snapshotInfo(acronym, version).orElseThrow();
+      metadata = new Metadata(profile, sourceIri, info);
+      // Tags, dates and latest may move. Cache only a request for the resolved content ID.
+      if (releases != null && info.versionId().equals(version)) {
+        releases.put(new Release(acronym, info.versionId()), metadata);
+      }
+    }
+    var profile = metadata.profile();
+    String sourceIri = metadata.iri();
     if (requested.sourceSystem() != null && profile.isPresent()
         && !requested.sourceSystem().equals(profile.get().sourceSystem()))
       throw new NotFoundException("The source identity does not match");
     if (requested.sourceIri() != null && !requested.sourceIri().equals(sourceIri))
       throw new NotFoundException("The source identity does not match");
-    var info = provider.snapshotInfo(acronym, version).orElseThrow();
+    var info = metadata.info();
     var resolved = new SearchResponse.VersionInfo(info.versionId(), info.effectiveDate(), info.declaredVersion());
     var constraint = new ResourceDescription.Reference(type,
         profile.map(SourcePresentation::sourceSystem).orElse(requested.sourceSystem()), acronym, sourceIri,

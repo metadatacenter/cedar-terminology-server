@@ -95,9 +95,9 @@ final class LabelChoice {
    * @param lang the literal's language tag, empty or {@code null} when it has none
    * @param literal the literal's text
    */
-  static int rank(String predicate, String lang, String literal) {
+  static int rank(String predicate, @Nullable String lang, @Nullable String literal) {
     int property = RDFS_LABEL.equals(predicate) ? 1 : SKOS_PREF_LABEL.equals(predicate) ? 0 : -1;
-    if (property < 0 || Names.nameOf(literal) == null) {
+    if (property < 0 || literal == null || Names.nameOf(literal) == null) {
       return -1;
     }
     return property * 6 + langRank(lang) * 2 + (Names.hasBreak(literal) ? 0 : 1);
@@ -117,7 +117,7 @@ final class LabelChoice {
   }
 
   /** English, including a regional English such as {@code en-GB}, then untagged, then any other. */
-  private static int langRank(String lang) {
+  private static int langRank(@Nullable String lang) {
     if (lang == null || lang.isEmpty()) {
       return 1;
     }

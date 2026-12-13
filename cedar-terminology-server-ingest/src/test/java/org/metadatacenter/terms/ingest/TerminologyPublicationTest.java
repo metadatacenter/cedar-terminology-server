@@ -11,6 +11,7 @@ import java.nio.file.*;
 import java.sql.*;
 import java.util.*;
 import java.util.stream.Stream;
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerminologyPublicationTest {
@@ -64,7 +65,7 @@ class TerminologyPublicationTest {
       sql(indexPath, "CREATE TRIGGER refuse BEFORE INSERT ON " + table
           + " BEGIN SELECT RAISE(ABORT, 'injected publication failure'); END");
       SQLException refused = assertThrows(SQLException.class, () -> job.indexOntology("EX", false, 0));
-      assertTrue(refused.getMessage().contains("injected publication failure"), refused.toString());
+      assertTrue(requireNonNull(refused.getMessage()).contains("injected publication failure"), refused.toString());
       try (SearchIndexStore reader = SearchIndexStore.openForRead(indexPath.toString())) {
         assertEquals("old", reader.indexedVersion("EX").orElseThrow());
         assertEquals("old", reader.term("EX", "http://example.org/class").orElseThrow().prefLabel());

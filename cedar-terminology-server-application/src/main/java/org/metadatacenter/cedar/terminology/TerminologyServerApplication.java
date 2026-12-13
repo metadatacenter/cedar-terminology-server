@@ -9,6 +9,7 @@ import org.metadatacenter.cedar.terminology.resources.ResourceDescriptionResourc
 import org.metadatacenter.cedar.terminology.resources.VersionedPropertyResource;
 import org.metadatacenter.cedar.terminology.resources.bioportal.*;
 import org.metadatacenter.cedar.terminology.utils.logging.LogResponseFilter;
+import org.metadatacenter.cedar.util.dw.CedarDependencyHealthCheck;
 import org.metadatacenter.cedar.util.dw.CedarMicroserviceIndexResource;
 import org.metadatacenter.cedar.util.dw.CedarMicroserviceApplication;
 import org.metadatacenter.config.CedarConfig;
@@ -19,8 +20,12 @@ import org.metadatacenter.terms.ITerminologyService;
 import org.metadatacenter.terms.RoutingTerminologyService;
 import org.metadatacenter.terms.SqliteTerminologyService;
 import org.metadatacenter.terms.TerminologyService;
+import org.metadatacenter.terms.TerminologyMonitor;
+import org.metadatacenter.cedar.terminology.resources.TerminologyReportResource;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
+import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.PickerTelemetryStore;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.util.HttpUtil;
 import org.slf4j.Logger;
@@ -56,12 +61,27 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   // The cross-snapshot index, built by SearchIndexJob. Optional: without it a version-aware search
   // must name its sources, because the alternative is opening every snapshot in the catalog.
   static final String PROP_SEARCH_INDEX_PATH = "terminologyStore.searchIndexPath";
+  // Intra-fold Terms-tab ontology ranking backed by ontology_prior / ontology_base_prefix in catalog.db.
+  static final String PROP_RANKING_ENABLED = "terminologyStore.rankingEnabled";
+  static final String PROP_RANKING_DEF_BEFORE_PRIOR = "terminologyStore.rankingDefinitionBeforePrior";
+  static final String PROP_RANKING_DEF_BONUS = "terminologyStore.rankingDefinitionBonus";
+  static final String PROP_RANKING_BRANCH_DEF_BONUS = "terminologyStore.rankingBranchDefinitionBonus";
+  static final String PROP_RANKING_BRANCH_BREADTH_BONUS = "terminologyStore.rankingBranchBreadthBonus";
+  // Separate SQLite WAL store for shadow-logged picker selection events (never touches catalog.sqlite).
+  static final String PROP_TELEMETRY_ENABLED = "terminologyStore.telemetryEnabled";
+  static final String PROP_TELEMETRY_PATH = "terminologyStore.telemetryPath";
 
+  private @Nullable TerminologyMonitor monitor;
+  // The configured cross-snapshot index, and why it could not be opened. Both are null when no index
+  // is configured; the failure is null when it opened.
+  private @Nullable String searchIndexPath;
+  private @Nullable Exception searchIndexFailure;
   protected static @Nullable ITerminologyService terminologyService;
   // Version-aware search needs the store itself rather than the routed service: it assumes the local
   // catalog and reports unavailable without one, so it cannot be expressed as a route to BioPortal.
   // Null when no catalog is configured, which is what the endpoint reports.
   protected static @Nullable VersionAwareSearchService versionAwareSearchService;
+  protected static @Nullable AsyncPickerTelemetryWriter pickerTelemetryWriter;
 
   public static void main(String[] args) throws Exception {
     new TerminologyServerApplication().run(args);
@@ -114,7 +134,12 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
         localStore == null ? null : localStore.getCatalogPath());
     // Every service a catalog opens is static, so a start without one must clear what an earlier start in the same
     // JVM opened, or it serves that store instead of answering that none is configured.
+    monitor = null;
+    searchIndexPath = null;
+    searchIndexFailure = null;
     versionAwareSearchService = null;
+    pickerTelemetryWriter = null;
+    VersionAwareSearchResource.injectTelemetryWriter(null);
     VersionedPropertyResource.injectService(null);
     ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(null));
     Set<String> localOntologies = parseAllowlist(firstNonBlank(System.getProperty(PROP_LOCAL_ONTOLOGIES),
@@ -155,7 +180,19 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       SqliteTerminologyService local = new SqliteTerminologyService(provider, index);
       // Over the union of the search and browse sets, like the provider: version-aware search has no
       // reason to refuse an ontology whose tree is served but whose search allowlist entry is absent.
-      versionAwareSearchService = new VersionAwareSearchService(provider, index);
+      boolean rankingEnabled = Boolean.parseBoolean(System.getProperty(PROP_RANKING_ENABLED, "true"));
+      boolean rankingDefBeforePrior = Boolean.parseBoolean(System.getProperty(PROP_RANKING_DEF_BEFORE_PRIOR, "false"));
+      double rankingDefBonus = Double.parseDouble(System.getProperty(PROP_RANKING_DEF_BONUS,
+          Double.toString(VersionAwareSearchService.DEFAULT_DEFINITION_BONUS)));
+      double rankingBranchDefBonus = Double.parseDouble(System.getProperty(PROP_RANKING_BRANCH_DEF_BONUS,
+          Double.toString(VersionAwareSearchService.DEFAULT_BRANCH_DEFINITION_BONUS)));
+      double rankingBranchBreadthBonus = Double.parseDouble(System.getProperty(PROP_RANKING_BRANCH_BREADTH_BONUS,
+          Double.toString(VersionAwareSearchService.DEFAULT_BRANCH_BREADTH_BONUS)));
+      versionAwareSearchService = new VersionAwareSearchService(
+          provider, index, rankingEnabled, rankingDefBeforePrior, rankingDefBonus,
+          rankingBranchDefBonus, rankingBranchBreadthBonus);
+      pickerTelemetryWriter = openPickerTelemetry(catalogPath);
+      VersionAwareSearchResource.injectTelemetryWriter(pickerTelemetryWriter);
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));
       VersionedPropertyResource.injectService(new org.metadatacenter.terms.search.VersionedPropertyService(provider, index));
       boolean localOnly = Boolean.parseBoolean(System.getProperty(PROP_LOCAL_ONLY, "false"));
@@ -167,6 +204,9 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       log.info("Local terminology store enabled from {} for {} search / {} browse ontologies (localOnly={})",
           catalogPath, localOntologies.size(), rootsOntologies.isEmpty() ? localOntologies.size() : rootsOntologies.size(),
           localOnly);
+      monitor = new TerminologyMonitor(catalog, index, localOntologies, rootsOntologies, Path.of(catalogPath),
+          index == null ? null : Path.of(System.getProperty(PROP_SEARCH_INDEX_PATH)), telemetryPath(catalogPath),
+          java.time.Clock.systemUTC());
       return new RoutingTerminologyService(bioPortalService, local, search, browse, localOnly);
     } catch (Exception e) {
       log.error("Failed to enable local terminology store from {}; serving via BioPortal only",
@@ -180,7 +220,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
    *
    * Null is a working state rather than a failure: a search that names its sources is served from
    * the snapshots either way, and only a corpus-wide query needs this. It is logged either way, so
-   * "why does a corpus-wide search say it needs a source" has an answer in the startup log.
+   * "why does a corpus-wide search say it needs a source" has an answer in the startup log. A
+   * configured index that cannot be opened is also kept, and the health report names it.
    */
   private @Nullable SearchIndexStore openSearchIndex() {
     String path = System.getProperty(PROP_SEARCH_INDEX_PATH);
@@ -188,16 +229,40 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       log.info("No cross-snapshot search index configured; a version-aware search must name its sources");
       return null;
     }
+    searchIndexPath = path;
     try {
-      SearchIndexStore index = SearchIndexStore.openForRead(path);
-      index.initSchema();
+      SearchIndexStore index = SearchIndexStore.openForServing(path);
       log.info("Cross-snapshot search index opened from {}: {} ontologies, {} terms",
           path, index.indexedOntologyCount(), index.termCount());
       return index;
     } catch (Exception e) {
       log.error("Failed to open the cross-snapshot search index at {}; corpus-wide search is off", path, e);
+      searchIndexFailure = e;
       return null;
     }
+  }
+
+  public static @Nullable AsyncPickerTelemetryWriter openPickerTelemetry(String catalogPath) {
+    if (!Boolean.parseBoolean(System.getProperty(PROP_TELEMETRY_ENABLED, "true"))) {
+      return null;
+    }
+    Path target = telemetryPath(catalogPath);
+    try {
+      PickerTelemetryStore store = PickerTelemetryStore.openFile(target.toString());
+      store.initSchema();
+      log.info("Picker selection telemetry enabled at {} (weight 0 shadow capture)", target);
+      return new AsyncPickerTelemetryWriter(store);
+    } catch (Exception e) {
+      log.warn("Failed to open picker telemetry store at {}; selection telemetry disabled", target, e);
+      return null;
+    }
+  }
+
+  private static Path telemetryPath(String catalogPath) {
+    String explicit = System.getProperty(PROP_TELEMETRY_PATH);
+    return (explicit != null && !explicit.isBlank())
+        ? Path.of(explicit)
+        : Path.of(catalogPath).toAbsolutePath().normalize().resolveSibling("telemetry.sqlite");
   }
 
   private static @Nullable String firstNonBlank(@Nullable String a, @Nullable String b) {
@@ -217,17 +282,41 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
         .collect(Collectors.toCollection(LinkedHashSet::new));
   }
 
+  /**
+   * Reports a configured cross-snapshot index that did not open.
+   *
+   * <p>Reporting rather than gating: the server keeps answering every request that names its
+   * sources, and only corpus-wide search is lost. Without this check the loss appeared only in the
+   * startup log, while the term picker's corpus-wide searches failed. The health message reaches
+   * Monitoring, where an operator reads it.
+   */
+  private void registerSearchIndexHealth(Environment environment) {
+    String path = searchIndexPath;
+    if (path == null) {
+      return;
+    }
+    Exception failure = searchIndexFailure;
+    environment.healthChecks().register("search-index", CedarDependencyHealthCheck.reporting(
+        "The cross-snapshot search index at " + path, () -> {
+          if (failure != null) {
+            throw failure;
+          }
+        }));
+  }
+
   @Override
   public void runApp(TerminologyServerConfiguration configuration, Environment environment) {
 
     final CedarMicroserviceIndexResource index =
         new CedarMicroserviceIndexResource(cedarConfig, getServerName());
 
+    registerSearchIndexHealth(environment);
     environment.jersey().register(new RetiredTerminologyQueryFilter());
     environment.jersey().register(index);
     // Register resources
+    environment.jersey().register(new TerminologyReportResource(cedarConfig, monitor));
     environment.jersey().register(new SearchResource(cedarConfig));
-    environment.jersey().register(new VersionAwareSearchResource(cedarConfig));
+    environment.jersey().register(new VersionAwareSearchResource(cedarConfig, environment.metrics()));
     environment.jersey().register(new VersionedPropertyResource());
     environment.jersey().register(new ResourceDescriptionResource());
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.ResourceIconResource());
@@ -240,6 +329,18 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new RelationResource(cedarConfig));
     environment.jersey().register(new ValueSetCollectionResource(cedarConfig));
     environment.jersey().register(new ValueSetResource(cedarConfig));
+    AsyncPickerTelemetryWriter writer = pickerTelemetryWriter;
+    if (writer != null) {
+      environment.lifecycle().manage(new io.dropwizard.lifecycle.Managed() {
+        @Override
+        public void start() {}
+
+        @Override
+        public void stop() throws Exception {
+          writer.close();
+        }
+      });
+    }
     environment.jersey().register(new ValueResource(cedarConfig));
     environment.jersey().register(new PropertyResource(cedarConfig));
 

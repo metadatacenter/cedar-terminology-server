@@ -10,6 +10,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import org.sqlite.SQLiteOpenMode;
@@ -39,7 +41,7 @@ import org.jspecify.annotations.Nullable;
 public class CatalogStore implements AutoCloseable {
 
   /** Metadata about a known ontology. */
-  public record OntologyInfo(String acronym, String name, @Nullable String sourceIri, @Nullable String defaultFormat) {}
+  public record OntologyInfo(String acronym, @Nullable String name, @Nullable String sourceIri, @Nullable String defaultFormat) {}
 
   /** Metadata about one ingested snapshot (an ontology at a version). */
   public record SnapshotInfo(
@@ -218,6 +220,34 @@ public class CatalogStore implements AutoCloseable {
     return Optional.ofNullable(baseDir);
   }
 
+  /** The actual main database, so cleanup never opens a second connection to its own reserved file. */
+  public Optional<Path> databaseFile() throws SQLException {
+    try (Statement s = connection().createStatement(); ResultSet rs = s.executeQuery("PRAGMA database_list")) {
+      while (rs.next()) {
+        String file = rs.getString("file");
+        if ("main".equals(rs.getString("name")) && file != null && !file.isEmpty()) return Optional.of(Path.of(file));
+      }
+      return Optional.empty();
+    }
+  }
+
+  /** Include even untagged snapshots or rows whose source metadata is missing. */
+  List<Path> snapshotFiles() throws SQLException {
+    return snapshotFiles(connection());
+  }
+
+  static List<Path> snapshotFiles(Connection database) throws SQLException {
+    List<Path> files = new ArrayList<>();
+    try (Statement s = database.createStatement(); ResultSet rs = s.executeQuery("SELECT file_path FROM snapshot")) {
+      while (rs.next()) {
+        String path = rs.getString(1);
+        if (path == null || path.isBlank()) throw new SQLException("Snapshot has no file path");
+        files.add(Path.of(path));
+      }
+    }
+    return files;
+  }
+
   /**
    * Resolves a stored snapshot path to an absolute filesystem path. An absolute stored path is
    * returned unchanged (backward compatibility with catalogs written before relative paths); a
@@ -317,6 +347,58 @@ public class CatalogStore implements AutoCloseable {
     ensureColumn("snapshot", "source_date", "TEXT");
     migrateVersionTagSnapshotReference();
     initIngestHistory();
+    initRankingSchema();
+  }
+
+  /**
+   * Additive ranking tables: raw upstream/local/CEDAR signals, authoritative term-IRI prefixes,
+   * materialized ontology priors, and a collector audit log. Read paths guard on table presence so
+   * older read-only catalogs continue serving without migration.
+   */
+  private void initRankingSchema() throws SQLException {
+    try (Statement s = connection().createStatement()) {
+      s.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS ontology_signal (
+            acronym     TEXT NOT NULL REFERENCES ontology_source(acronym),
+            authority   TEXT NOT NULL,
+            signal_kind TEXT NOT NULL,
+            period      TEXT NOT NULL,
+            value       REAL NOT NULL,
+            fetched_at  TEXT NOT NULL,
+            PRIMARY KEY (acronym, authority, signal_kind, period)
+          )""");
+      s.executeUpdate("""
+          CREATE INDEX IF NOT EXISTS idx_ontology_signal_kind
+            ON ontology_signal(authority, signal_kind, period)""");
+      s.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS ontology_base_prefix (
+            acronym    TEXT NOT NULL REFERENCES ontology_source(acronym),
+            prefix     TEXT NOT NULL,
+            source     TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (acronym, prefix)
+          )""");
+      s.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS ontology_prior (
+            acronym         TEXT PRIMARY KEY REFERENCES ontology_source(acronym),
+            prior_score     REAL NOT NULL,
+            retired         INTEGER NOT NULL DEFAULT 0,
+            components_json TEXT NOT NULL,
+            formula_version TEXT NOT NULL,
+            computed_at     TEXT NOT NULL
+          )""");
+      s.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS signal_fetch_run (
+            id           TEXT PRIMARY KEY,
+            authority    TEXT NOT NULL,
+            collector    TEXT NOT NULL,
+            status       TEXT NOT NULL,
+            rows_written INTEGER NOT NULL DEFAULT 0,
+            started_at   TEXT NOT NULL,
+            completed_at TEXT NOT NULL,
+            error_type   TEXT
+          )""");
+    }
   }
 
   /** The old tag table referenced the hash alone, before snapshots became acronym-scoped. */
@@ -454,7 +536,7 @@ public class CatalogStore implements AutoCloseable {
   public List<IngestEvent> ingestHistory(String acronym) throws SQLException {
     List<IngestEvent> events = new ArrayList<>();
     try (PreparedStatement ps = connection().prepareStatement(
-        "SELECT * FROM ingest_event WHERE acronym = ? ORDER BY completed_at, rowid")) {
+        "SELECT * FROM ingest_event WHERE acronym = ? ORDER BY rtrim(completed_at, 'Z'), rowid")) {
       ps.setString(1, acronym);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
@@ -631,7 +713,7 @@ public class CatalogStore implements AutoCloseable {
    * {@code rawNamespace} it was derived from (kept as provenance). Set at ingest and by the identity
    * backfills; a no-op when the acronym is unknown. Idempotent — re-deriving overwrites.
    */
-  public void setOntologyIri(String acronym, String iri, String rawNamespace) throws SQLException {
+  public void setOntologyIri(String acronym, String iri, @Nullable String rawNamespace) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
         "UPDATE ontology_source SET iri = ?, raw_namespace = ? WHERE acronym = ?")) {
       ps.setString(1, iri);
@@ -651,7 +733,7 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
-  public record SnapshotIdentity(String name, String iri, String rawNamespace) {}
+  public record SnapshotIdentity(String name, String iri, @Nullable String rawNamespace) {}
 
   /**
    * Explicit reviewed repair for a reused acronym. Every historical version must be identified;
@@ -724,15 +806,17 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
+  private boolean hasSnapshotIdentities() throws SQLException {
+    try (Statement s = connection().createStatement();
+         ResultSet r = s.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_identity'")) {
+      return r.next();
+    }
+  }
+
   /** Resolve identity for an exact held version. Older read-only catalogs need no migration. */
   public Optional<SnapshotIdentity> snapshotIdentity(String acronym, String versionId) throws SQLException {
     if (resolveVersion(acronym, versionId).isEmpty()) return Optional.empty();
-    boolean hasIdentity;
-    try (Statement s = connection().createStatement();
-         ResultSet r = s.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_identity'")) {
-      hasIdentity = r.next();
-    }
-    if (hasIdentity) {
+    if (hasSnapshotIdentities()) {
       try (PreparedStatement p = connection().prepareStatement(
           "SELECT name,iri,raw_namespace FROM snapshot_identity WHERE acronym=? AND version_id=?")) {
         p.setString(1, acronym); p.setString(2, versionId);
@@ -826,7 +910,7 @@ public class CatalogStore implements AutoCloseable {
    * unknown). Gates value-set-collection version resolution so it never answers for an ontology of the
    * same acronym.
    */
-  public boolean isValueSetCollection(String acronym) throws SQLException {
+  public boolean isValueSetCollection(@Nullable String acronym) throws SQLException {
     if (acronym == null) {
       return false;
     }
@@ -847,7 +931,7 @@ public class CatalogStore implements AutoCloseable {
    * caller mapping a class IRI to its ontology never guesses. Used to freeze a class-valued
    * constraint: {@code classIri → idspace → acronym → resolve-current}.
    */
-  public Optional<String> acronymForNamespace(String rawNamespace) throws SQLException {
+  public Optional<String> acronymForNamespace(@Nullable String rawNamespace) throws SQLException {
     if (rawNamespace == null) {
       return Optional.empty();
     }
@@ -883,7 +967,7 @@ public class CatalogStore implements AutoCloseable {
    * acronym; more than one means the same ontology is held under several labels. Empty for an unknown
    * or not-yet-derived iri.
    */
-  public List<String> acronymsForIri(String iri) throws SQLException {
+  public List<String> acronymsForIri(@Nullable String iri) throws SQLException {
     List<String> acronyms = new ArrayList<>();
     if (iri == null) {
       return acronyms;
@@ -905,7 +989,7 @@ public class CatalogStore implements AutoCloseable {
    * supplies provenance to {@link #addSnapshot(SnapshotInfo, SnapshotProvenance)} so repeats cannot
    * overwrite it. A no-op when the snapshot is unknown; leaves the backend unchanged.
    */
-  public void setSnapshotProvenance(String versionId, String acronym, @Nullable Integer submissionId, String sourceDate)
+  public void setSnapshotProvenance(String versionId, String acronym, @Nullable Integer submissionId, @Nullable String sourceDate)
       throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
         "UPDATE snapshot SET submission_id = ?, source_date = ? WHERE version_id = ? AND acronym = ?")) {
@@ -1099,6 +1183,76 @@ public class CatalogStore implements AutoCloseable {
    * Resolution
    * ------------------------------------------------------------------------------------------ */
 
+  /** Exact release metadata used by a corpus search. No open snapshot handles are retained. */
+  public record IndexedRelease(SnapshotInfo snapshot, String name, @Nullable String iri,
+                               @Nullable String authority, int versionCount, boolean superseded) {}
+
+  /**
+   * Resolve the index inventory in bounded batches. The content hash alone can identify snapshots
+   * in different ontologies. Match both keys and omit missing pairs, even if a newer release exists.
+   * A reviewed identity overrides the entire source identity, including an intentionally absent IRI.
+   */
+  public Map<String, IndexedRelease> indexedReleases(Map<String, String> versions) throws SQLException {
+    Map<String, IndexedRelease> out = new LinkedHashMap<>();
+    if (versions.isEmpty()) return out;
+    boolean identities = hasSnapshotIdentities();
+    String identity = identities
+        ? "CASE WHEN i.acronym IS NULL THEN o.name ELSE i.name END, CASE WHEN i.acronym IS NULL THEN o.iri ELSE i.iri END"
+        : "o.name, o.iri";
+    String join = identities
+        ? "LEFT JOIN snapshot_identity i ON i.acronym = s.acronym AND i.version_id = s.version_id" : "";
+    var pairs = new ArrayList<>(versions.entrySet());
+    // Two parameters per pair, below the older SQLite limit of 999.
+    for (int start = 0; start < pairs.size(); start += 400) {
+      var batch = pairs.subList(start, Math.min(start + 400, pairs.size()));
+      String sql = """
+          WITH requested(acronym, version_id) AS (VALUES %s)
+          SELECT %s, s.*,
+                 (SELECT COUNT(DISTINCT v.file_hash) FROM snapshot v WHERE v.acronym = s.acronym) release_count,
+                 EXISTS (SELECT 1 FROM snapshot v WHERE v.acronym = s.acronym AND v.file_hash = s.file_hash
+                         AND (v.ingested_at > s.ingested_at
+                           OR (v.ingested_at = s.ingested_at AND v.version_id > s.version_id))) superseded
+          FROM requested r
+          JOIN snapshot s ON s.acronym = r.acronym AND s.version_id = r.version_id
+          JOIN ontology_source o ON o.acronym = s.acronym
+          %s
+          """.formatted(String.join(",", java.util.Collections.nCopies(batch.size(), "(?,?)")), identity, join);
+      try (PreparedStatement ps = connection().prepareStatement(sql)) {
+        int n = 1;
+        for (var pair : batch) {
+          ps.setString(n++, pair.getKey());
+          ps.setString(n++, pair.getValue());
+        }
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            SnapshotInfo snapshot = readSnapshot(rs);
+            out.put(snapshot.acronym(), new IndexedRelease(snapshot, rs.getString(1), rs.getString(2),
+                rs.getString("backend"), rs.getInt("release_count"), rs.getBoolean("superseded")));
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Catalog name discovery follows the latest tag even when the searchable index is behind it. */
+  public Map<String, String> latestSnapshotPaths() throws SQLException {
+    Map<String, String> paths = new LinkedHashMap<>();
+    try (PreparedStatement ps = connection().prepareStatement("""
+        SELECT s.acronym, s.file_path FROM version_tag t
+        JOIN snapshot s ON s.acronym = t.acronym AND s.version_id = t.version_id
+        WHERE t.tag = ?""")) {
+      ps.setString(1, TAG_LATEST);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          String path = resolvePath(rs.getString(2));
+          if (path != null) paths.put(rs.getString(1), path);
+        }
+      }
+    }
+    return paths;
+  }
+
   /** Resolves the snapshot a tag points to for an ontology. */
   public Optional<SnapshotInfo> resolve(@Nullable String acronym, @Nullable String tag) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement("""
@@ -1192,6 +1346,43 @@ public class CatalogStore implements AutoCloseable {
       ps.setString(1, versionId);
       return firstSnapshot(ps);
     }
+  }
+
+  /** Snapshot metadata for the monitor. Read the catalog once without opening any snapshot. */
+  public record InventoryEntry(SnapshotInfo snapshot, @Nullable String backend, boolean current) {}
+
+  public Map<String, List<InventoryEntry>> snapshotInventory() throws SQLException {
+    Map<String, List<InventoryEntry>> rows = new LinkedHashMap<>();
+    try (Statement st = connection().createStatement();
+         ResultSet rs = st.executeQuery("""
+             SELECT s.*, t.version_id IS NOT NULL AS is_current FROM snapshot s
+             LEFT JOIN version_tag t ON t.acronym=s.acronym AND t.version_id=s.version_id AND t.tag='latest'
+             ORDER BY s.acronym, is_current DESC, s.released_at DESC, s.ingested_at DESC, s.version_id DESC""")) {
+      while (rs.next()) {
+        SnapshotInfo snapshot = readSnapshot(rs);
+        rows.computeIfAbsent(snapshot.acronym(), ignored -> new ArrayList<>())
+            .add(new InventoryEntry(snapshot, rs.getString("backend"), rs.getBoolean("is_current")));
+      }
+    }
+    return rows;
+  }
+
+  /** Retrieval attempts only. Legacy observations and re-extractions do not prove a retrieval. */
+  public record Retrieval(String acronym, String status, String completedAt, @Nullable String errorType) {}
+
+  // Instant emits UTC with variable precision. A trailing Z sorts after the decimal point,
+  // which would put a whole-second completion ahead of a later fractional second.
+  public List<Retrieval> retrievals() throws SQLException {
+    List<Retrieval> events = new ArrayList<>();
+    try (Statement st = connection().createStatement();
+         ResultSet rs = st.executeQuery("""
+             SELECT acronym, status, completed_at, error_type FROM ingest_event
+             WHERE kind='ingest' AND completed_at IS NOT NULL ORDER BY rtrim(completed_at, 'Z') DESC, rowid DESC""")) {
+      while (rs.next()) {
+        events.add(new Retrieval(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)));
+      }
+    }
+    return events;
   }
 
   public List<OntologyInfo> listOntologies() throws SQLException {
@@ -1313,6 +1504,353 @@ public class CatalogStore implements AutoCloseable {
       ps.setString(2, acronym);
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() && rs.getInt(1) == 1;
+      }
+    }
+  }
+
+  /* --------------------------------------------------------------------------------------------
+   * Ranking signals, authoritative prefixes, and materialized priors
+   * ------------------------------------------------------------------------------------------ */
+
+  /** One raw observation for an ontology, kept unmodified so weights can evolve offline. */
+  public record OntologySignal(String acronym, String authority, String signalKind, String period,
+      double value, String fetchedAt) {}
+
+  /** One term-IRI prefix owned by an ontology acronym, used to distinguish native from imported terms. */
+  public record OntologyBasePrefix(String acronym, String prefix, String source, String updatedAt) {}
+
+  /** Materialized query-time prior in {@code [0.0, 1.0]} with an explainable component breakdown. */
+  public record OntologyPrior(String acronym, double priorScore, boolean retired,
+      String componentsJson, String formulaVersion, String computedAt) {}
+
+  /** One collector execution record. Stores only the error class/code, never URLs or keys. */
+  public record SignalFetchRun(String id, String authority, String collector, String status,
+      int rowsWritten, String startedAt, String completedAt, @Nullable String errorType) {}
+
+  /** Catalog summary per ontology source for offline signal collection and prior computation. */
+  public record OntologyRankingMetadata(String acronym, @Nullable String iri, @Nullable String rawNamespace,
+      String kind, @Nullable String backend, @Nullable Integer classCount, @Nullable String releasedAt) {}
+
+  /** Immutable read-time view of materialized priors and owned IRI prefixes. */
+  /** Size and native-term counts per ontology, used for size-dampened Ontologies-tab ranking. */
+  public record OntologySizeStats(int classCount, int nativeCount) {
+    public double nativeRatio() {
+      if (classCount <= 0) {
+        return 1.0;
+      }
+      return Math.max(0.0, Math.min(1.0, (double) nativeCount / classCount));
+    }
+  }
+
+  public record RankingSnapshot(
+      java.util.Map<String, OntologyPrior> priors,
+      java.util.Map<String, java.util.Set<String>> basePrefixes,
+      @Nullable String formulaVersion,
+      @Nullable String computedAt,
+      java.util.Map<String, OntologySizeStats> sizeStats,
+      double averageClassCount) {
+
+    public RankingSnapshot(
+        java.util.Map<String, OntologyPrior> priors,
+        java.util.Map<String, java.util.Set<String>> basePrefixes,
+        @Nullable String formulaVersion,
+        @Nullable String computedAt) {
+      this(priors, basePrefixes, formulaVersion, computedAt, java.util.Map.of(), 0.0);
+    }
+
+    public static final RankingSnapshot EMPTY = new RankingSnapshot(
+        java.util.Map.of(), java.util.Map.of(), null, null, java.util.Map.of(), 0.0);
+
+    public Optional<OntologyPrior> priorOf(String acronym) {
+      return Optional.ofNullable(priors.get(acronym));
+    }
+
+    public boolean isEmpty() {
+      return priors.isEmpty() && basePrefixes.isEmpty();
+    }
+  }
+
+  public void upsertSignals(List<OntologySignal> signals) throws SQLException {
+    if (signals.isEmpty()) {
+      return;
+    }
+    inTransaction(() -> {
+      try (PreparedStatement ps = connection().prepareStatement("""
+          INSERT INTO ontology_signal(acronym, authority, signal_kind, period, value, fetched_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(acronym, authority, signal_kind, period) DO UPDATE SET
+            value = excluded.value,
+            fetched_at = excluded.fetched_at""")) {
+        for (OntologySignal s : signals) {
+          ps.setString(1, s.acronym());
+          ps.setString(2, s.authority());
+          ps.setString(3, s.signalKind());
+          ps.setString(4, s.period());
+          ps.setDouble(5, s.value());
+          ps.setString(6, s.fetchedAt());
+          ps.addBatch();
+        }
+        ps.executeBatch();
+      }
+    });
+  }
+
+  public List<OntologySignal> loadSignals(@Nullable String authority, @Nullable String signalKind)
+      throws SQLException {
+    if (!tableExists("ontology_signal")) {
+      return List.of();
+    }
+    StringBuilder sql = new StringBuilder(
+        "SELECT acronym, authority, signal_kind, period, value, fetched_at FROM ontology_signal WHERE 1=1");
+    List<String> params = new ArrayList<>();
+    if (authority != null) {
+      sql.append(" AND authority = ?");
+      params.add(authority);
+    }
+    if (signalKind != null) {
+      sql.append(" AND signal_kind = ?");
+      params.add(signalKind);
+    }
+    sql.append(" ORDER BY acronym, authority, signal_kind, period");
+    try (PreparedStatement ps = connection().prepareStatement(sql.toString())) {
+      for (int i = 0; i < params.size(); i++) {
+        ps.setString(i + 1, params.get(i));
+      }
+      try (ResultSet rs = ps.executeQuery()) {
+        List<OntologySignal> out = new ArrayList<>();
+        while (rs.next()) {
+          out.add(new OntologySignal(rs.getString(1), rs.getString(2), rs.getString(3),
+              rs.getString(4), rs.getDouble(5), rs.getString(6)));
+        }
+        return out;
+      }
+    }
+  }
+
+  /** Current evidence from one publisher, excluding inferred snapshot prefixes. */
+  public List<OntologyBasePrefix> loadBasePrefixes(String source) throws SQLException {
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT acronym, prefix, updated_at FROM ontology_base_prefix WHERE source = ?")) {
+      ps.setString(1, source);
+      try (ResultSet rs = ps.executeQuery()) {
+        List<OntologyBasePrefix> rows = new ArrayList<>();
+        while (rs.next()) {
+          rows.add(new OntologyBasePrefix(rs.getString(1), rs.getString(2), source, rs.getString(3)));
+        }
+        return rows;
+      }
+    }
+  }
+
+  /**
+   * Replaces every base-prefix row attributed to {@code source}, leaving rows from other sources
+   * untouched.
+   */
+  public void replaceBasePrefixes(String source, List<OntologyBasePrefix> prefixes) throws SQLException {
+    inTransaction(() -> {
+      try (PreparedStatement del = connection().prepareStatement(
+          "DELETE FROM ontology_base_prefix WHERE source = ?")) {
+        del.setString(1, source);
+        del.executeUpdate();
+      }
+      if (!prefixes.isEmpty()) {
+        try (PreparedStatement ins = connection().prepareStatement("""
+            INSERT INTO ontology_base_prefix(acronym, prefix, source, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(acronym, prefix) DO UPDATE SET
+              source = excluded.source,
+              updated_at = excluded.updated_at""")) {
+          for (OntologyBasePrefix p : prefixes) {
+            ins.setString(1, p.acronym());
+            ins.setString(2, p.prefix());
+            ins.setString(3, source);
+            ins.setString(4, p.updatedAt());
+            ins.addBatch();
+          }
+          ins.executeBatch();
+        }
+      }
+    });
+  }
+
+  public void upsertPriors(List<OntologyPrior> priors) throws SQLException {
+    if (priors.isEmpty()) {
+      return;
+    }
+    inTransaction(() -> {
+      try (PreparedStatement ps = connection().prepareStatement("""
+          INSERT INTO ontology_prior(acronym, prior_score, retired, components_json, formula_version, computed_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(acronym) DO UPDATE SET
+            prior_score = excluded.prior_score,
+            retired = excluded.retired,
+            components_json = excluded.components_json,
+            formula_version = excluded.formula_version,
+            computed_at = excluded.computed_at""")) {
+        for (OntologyPrior p : priors) {
+          ps.setString(1, p.acronym());
+          ps.setDouble(2, p.priorScore());
+          ps.setInt(3, p.retired() ? 1 : 0);
+          ps.setString(4, p.componentsJson());
+          ps.setString(5, p.formulaVersion());
+          ps.setString(6, p.computedAt());
+          ps.addBatch();
+        }
+        ps.executeBatch();
+      }
+    });
+  }
+
+  public void recordSignalFetchRun(SignalFetchRun run) throws SQLException {
+    try (PreparedStatement ps = connection().prepareStatement("""
+        INSERT INTO signal_fetch_run(id, authority, collector, status, rows_written, started_at, completed_at, error_type)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""")) {
+      ps.setString(1, run.id());
+      ps.setString(2, run.authority());
+      ps.setString(3, run.collector());
+      ps.setString(4, run.status());
+      ps.setInt(5, run.rowsWritten());
+      ps.setString(6, run.startedAt());
+      ps.setString(7, run.completedAt());
+      ps.setString(8, run.errorType());
+      ps.executeUpdate();
+    }
+  }
+
+  public List<SignalFetchRun> listSignalFetchRuns(int limit) throws SQLException {
+    if (!tableExists("signal_fetch_run")) {
+      return List.of();
+    }
+    try (PreparedStatement ps = connection().prepareStatement("""
+        SELECT id, authority, collector, status, rows_written, started_at, completed_at, error_type
+        FROM signal_fetch_run
+        ORDER BY completed_at DESC, id DESC
+        LIMIT ?""")) {
+      ps.setInt(1, Math.max(limit, 1));
+      try (ResultSet rs = ps.executeQuery()) {
+        List<SignalFetchRun> out = new ArrayList<>();
+        while (rs.next()) {
+          out.add(new SignalFetchRun(rs.getString(1), rs.getString(2), rs.getString(3),
+              rs.getString(4), rs.getInt(5), rs.getString(6), rs.getString(7), rs.getString(8)));
+        }
+        return out;
+      }
+    }
+  }
+
+  /** Read-only safe load of materialized priors and base prefixes. Returns {@link RankingSnapshot#EMPTY} on legacy catalogs. */
+  public RankingSnapshot loadRankingSnapshot() throws SQLException {
+    boolean hasPriors = tableExists("ontology_prior");
+    boolean hasPrefixes = tableExists("ontology_base_prefix");
+    if (!hasPriors && !hasPrefixes) {
+      return RankingSnapshot.EMPTY;
+    }
+    java.util.Map<String, OntologyPrior> priors = new java.util.LinkedHashMap<>();
+    String formulaVersion = null;
+    String latestComputedAt = null;
+    if (hasPriors) {
+      try (Statement s = connection().createStatement();
+           ResultSet rs = s.executeQuery("""
+               SELECT acronym, prior_score, retired, components_json, formula_version, computed_at
+               FROM ontology_prior ORDER BY acronym""")) {
+        while (rs.next()) {
+          OntologyPrior p = new OntologyPrior(rs.getString(1), rs.getDouble(2), rs.getInt(3) != 0,
+              rs.getString(4), rs.getString(5), rs.getString(6));
+          priors.put(p.acronym(), p);
+          if (latestComputedAt == null || p.computedAt().compareTo(latestComputedAt) > 0) {
+            latestComputedAt = p.computedAt();
+            formulaVersion = p.formulaVersion();
+          }
+        }
+      }
+    }
+    java.util.Map<String, java.util.Set<String>> prefixes = new java.util.LinkedHashMap<>();
+    if (hasPrefixes) {
+      try (Statement s = connection().createStatement();
+           ResultSet rs = s.executeQuery("SELECT acronym, prefix FROM ontology_base_prefix ORDER BY acronym, prefix")) {
+        while (rs.next()) {
+          prefixes.computeIfAbsent(rs.getString(1), k -> new java.util.LinkedHashSet<>()).add(rs.getString(2));
+        }
+      }
+    }
+    java.util.Map<String, java.util.Set<String>> frozenPrefixes = new java.util.LinkedHashMap<>();
+    for (var entry : prefixes.entrySet()) {
+      frozenPrefixes.put(entry.getKey(), java.util.Set.copyOf(entry.getValue()));
+    }
+    java.util.Map<String, OntologySizeStats> sizeStats = new java.util.LinkedHashMap<>();
+    double avgClassCount = 0.0;
+    if (tableExists("ontology_signal")) {
+      java.util.Map<String, Integer> classCounts = new java.util.LinkedHashMap<>();
+      java.util.Map<String, Integer> nativeCounts = new java.util.LinkedHashMap<>();
+      try (Statement s = connection().createStatement();
+           ResultSet rs = s.executeQuery("""
+               SELECT acronym, signal_kind, value
+               FROM ontology_signal
+               WHERE authority = 'local' AND period = ''
+                 AND signal_kind IN ('snapshot_class_count', 'snapshot_native_count')""")) {
+        while (rs.next()) {
+          String acr = rs.getString(1);
+          String kind = rs.getString(2);
+          int val = (int) Math.round(rs.getDouble(3));
+          if ("snapshot_class_count".equals(kind)) {
+            classCounts.put(acr, val);
+          } else {
+            nativeCounts.put(acr, val);
+          }
+        }
+      }
+      long sumPos = 0L;
+      int cntPos = 0;
+      for (var entry : classCounts.entrySet()) {
+        int cc = Math.max(0, entry.getValue());
+        int nc = Math.max(0, nativeCounts.getOrDefault(entry.getKey(), cc));
+        sizeStats.put(entry.getKey(), new OntologySizeStats(cc, nc));
+        if (cc > 0) {
+          sumPos += cc;
+          cntPos++;
+        }
+      }
+      avgClassCount = cntPos > 0 ? (double) sumPos / cntPos : 0.0;
+    }
+    return new RankingSnapshot(java.util.Map.copyOf(priors), java.util.Map.copyOf(frozenPrefixes),
+        formulaVersion, latestComputedAt, java.util.Map.copyOf(sizeStats), avgClassCount);
+  }
+
+  /** Latest {@code computed_at} timestamp in {@code ontology_prior}, or empty when none exist. */
+  public Optional<String> latestPriorComputedAt() throws SQLException {
+    if (!tableExists("ontology_prior")) {
+      return Optional.empty();
+    }
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("SELECT MAX(computed_at) FROM ontology_prior")) {
+      return rs.next() ? Optional.ofNullable(rs.getString(1)) : Optional.empty();
+    }
+  }
+
+  /** Per-source catalog metadata joined with {@code latest} snapshot backend, class count, and release date. */
+  public List<OntologyRankingMetadata> listOntologyRankingMetadata() throws SQLException {
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("""
+             SELECT os.acronym, os.iri, os.raw_namespace, os.kind, s.backend, s.class_count, s.released_at
+             FROM ontology_source os
+             LEFT JOIN version_tag vt ON vt.acronym = os.acronym AND vt.tag = 'latest'
+             LEFT JOIN snapshot s ON s.acronym = vt.acronym AND s.version_id = vt.version_id
+             ORDER BY os.acronym""")) {
+      List<OntologyRankingMetadata> out = new ArrayList<>();
+      while (rs.next()) {
+        out.add(new OntologyRankingMetadata(rs.getString(1), rs.getString(2), rs.getString(3),
+            rs.getString(4), rs.getString(5), getNullableInt(rs, "class_count"), rs.getString(7)));
+      }
+      return out;
+    }
+  }
+
+  private boolean tableExists(String name) throws SQLException {
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")) {
+      ps.setString(1, name);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
       }
     }
   }

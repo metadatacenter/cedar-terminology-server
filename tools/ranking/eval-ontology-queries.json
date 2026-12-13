@@ -1,0 +1,26 @@
+{
+  "version": "1",
+  "description": "Ontologies-tab discovery queries evaluating size-dampened ontology ranking against raw matchCount DESC.",
+  "queries": [
+    {"query": "disease", "category": "domain", "expectedTop": ["MONDO", "DOID"]},
+    {"query": "melanoma", "category": "domain", "expectedTop": ["MELO", "NCIT", "MONDO", "DOID"]},
+    {"query": "cancer", "category": "domain", "expectedTop": ["NCIT", "DOID", "MONDO", "OMCO"]},
+    {"query": "cell", "category": "domain", "expectedTop": ["CL", "CLO"]},
+    {"query": "cell type", "category": "domain", "expectedTop": ["CL", "UPHENO", "ZP"]},
+    {"query": "anatomy", "category": "domain", "expectedTop": ["UBERON", "FMA"]},
+    {"query": "phenotype", "category": "domain", "expectedTop": ["UPHENO", "HP", "MP", "FYPO", "OMP"]},
+    {"query": "protein", "category": "domain", "expectedTop": ["PR", "GO", "CHEBI"]},
+    {"query": "chemical", "category": "domain", "expectedTop": ["CHEBI", "CHMO", "CHEMINF"]},
+    {"query": "assay", "category": "domain", "expectedTop": ["OBI", "BAO", "ECO"]},
+    {"query": "plant", "category": "domain", "expectedTop": ["PO", "TO", "PECO"]},
+    {"query": "soil", "category": "domain", "expectedTop": ["ENVO", "ENVTHES", "AGRO"]},
+    {"query": "food", "category": "domain", "expectedTop": ["FOODON", "FIDEO"]},
+    {"query": "unit", "category": "domain", "expectedTop": ["UO", "QUDT"]},
+    {"query": "environment", "category": "domain", "expectedTop": ["ENVO", "ECTO", "GEMET"]},
+    {"query": "go", "category": "acronym", "expectedTop": ["GO"]},
+    {"query": "cl", "category": "acronym", "expectedTop": ["CL"]},
+    {"query": "obi", "category": "acronym", "expectedTop": ["OBI"]},
+    {"query": "doid", "category": "acronym", "expectedTop": ["DOID"]},
+    {"query": "ncit", "category": "acronym", "expectedTop": ["NCIT"]}
+  ]
+}

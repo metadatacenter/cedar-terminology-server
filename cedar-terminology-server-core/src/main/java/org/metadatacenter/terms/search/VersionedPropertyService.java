@@ -17,7 +17,7 @@ import org.jspecify.annotations.Nullable;
  * classes.
  */
 public final class VersionedPropertyService {
-  public record Source(String sourceAcronym, String versionId) {}
+  public record Source(String sourceAcronym, @Nullable String versionId) {}
 
   /**
    * A property search, paged by {@code limit} and {@code offset}.
@@ -25,19 +25,19 @@ public final class VersionedPropertyService {
   @JsonIgnoreProperties(ignoreUnknown = false)
   @Schema(additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
   public record Request(
-      String query, List<Source> sources, List<String> kinds,
+      String query, @Nullable List<Source> sources, @Nullable List<String> kinds,
       @Schema(description = "How many properties to return, from 1 to " + PageLimits.MAX_LIMIT + ". Defaults to "
           + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400.",
           minimum = "1", maximum = "500", defaultValue = "100")
-      Integer limit,
+      @Nullable Integer limit,
       @Schema(description = "How many properties to skip. Defaults to 0. A page must end within the first "
           + "20,000 properties. The response carries no paging links: ask for the next page by sending the offset.",
           minimum = "0", defaultValue = "0")
-      Integer offset) {
+      @Nullable Integer offset) {
 
     /** A search paged by {@code limit} and {@code offset}. */
-    public static Request paged(String query, List<Source> sources, List<String> kinds, Integer limit,
-                                Integer offset) {
+    public static Request paged(String query, @Nullable List<Source> sources, @Nullable List<String> kinds, @Nullable Integer limit,
+                                @Nullable Integer offset) {
       return new Request(query, sources, kinds, limit, offset);
     }
   }
@@ -223,7 +223,7 @@ public final class VersionedPropertyService {
     return out;
   }
 
-  public Detail find(String acronym, String version, String iri, String kind) throws SQLException {
+  public Detail find(String acronym, @Nullable String version, String iri, String kind) throws SQLException {
     if (iri == null || iri.isBlank()) throw new IllegalArgumentException("property_iri is required");
     if (kind == null) throw new IllegalArgumentException("kind is required");
     SnapshotProperties.validateKinds(List.of(kind));

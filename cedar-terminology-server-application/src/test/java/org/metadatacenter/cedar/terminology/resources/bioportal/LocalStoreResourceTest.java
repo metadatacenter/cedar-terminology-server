@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.util.Objects.requireNonNull;
 import static org.metadatacenter.cedar.terminology.utils.Constants.BP_CHILDREN;
 import static org.metadatacenter.cedar.terminology.utils.Constants.BP_CLASSES;
 import static org.metadatacenter.cedar.terminology.utils.Constants.BP_ENDPOINT;
@@ -160,6 +161,7 @@ public class LocalStoreResourceTest {
 
   private static ClientBuilder clientBuilder;
   private static String authHeader;
+  private static String adminHeader;
   private static String childrenUrlBase;
 
   @BeforeAll
@@ -170,6 +172,7 @@ public class LocalStoreResourceTest {
 
     // Replace the app's Neo4j-backed user service with an in-memory one (no auth backend needed).
     TestAuthUtil.installInMemoryUserService(cedarConfig);
+    adminHeader = TestAuthUtil.getAdminUserAuthHeader(cedarConfig);
     authHeader = TestAuthUtil.getTestUser1AuthHeader(cedarConfig);
 
     clientBuilder = ClientBuilder.newBuilder();
@@ -182,6 +185,41 @@ public class LocalStoreResourceTest {
       RULE.after();
     } finally {
       LocalStoreTestProperties.clear();
+    }
+  }
+
+  @Test
+  public void reportRequiresMonitorAccessAndNeverSerializesStorePaths() {
+    String url = "http://127.0.0.1:" + RULE.getLocalPort() + "/terminology-report";
+    try (var client = clientBuilder.build()) {
+      for (String suffix : List.of("", "/" + ONT)) {
+        var target = client.target(url + suffix);
+        try (Response denied = target.request().header(HTTP_HEADER_AUTHORIZATION, authHeader).get()) {
+          Assertions.assertEquals(403, denied.getStatus());
+        }
+        try (Response response = target.request().header(HTTP_HEADER_AUTHORIZATION, adminHeader).get()) {
+          Assertions.assertEquals(200, response.getStatus());
+          var tree = response.readEntity(JsonNode.class);
+          Assertions.assertFalse(tree.toString().contains(".sqlite"));
+          if (suffix.isEmpty()) {
+            Assertions.assertFalse(tree.path("indexAvailable").asBoolean(true));
+            var source = tree.path("sources").get(0);
+            Assertions.assertEquals(ONT, source.path("acronym").asText());
+            Assertions.assertFalse(source.has("lastSuccess"), "unknown dates are omitted");
+            Assertions.assertFalse(source.has("terms"), "no index is different from zero terms");
+            Assertions.assertEquals(2, source.path("releases").asInt());
+            Assertions.assertTrue(source.path("bytes").asLong() > 0);
+            Assertions.assertTrue(source.path("browse").asBoolean());
+            Assertions.assertEquals("value_set_collection", tree.path("sources").get(1).path("kind").asText());
+          } else {
+            Assertions.assertEquals("v2", tree.path("snapshots").get(0).path("versionId").asText());
+            Assertions.assertEquals(2, tree.path("snapshots").size());
+          }
+        }
+      }
+      try (Response response = client.target(url + "/absent").request().header(HTTP_HEADER_AUTHORIZATION, adminHeader).get()) {
+        Assertions.assertEquals(404, response.getStatus());
+      }
     }
   }
 
@@ -511,7 +549,7 @@ public class LocalStoreResourceTest {
     Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
     PagedResults<SearchResult> results = response.readEntity(new GenericType<PagedResults<SearchResult>>() {});
     response.close();
-    return results.getTotalCount();
+    return requireNonNull(results.getTotalCount());
   }
 
   /** POST integrated-search enumerating one ontology constraint (empty input text) and return its
@@ -527,7 +565,7 @@ public class LocalStoreResourceTest {
     PagedResults<SearchResult> results =
         response.readEntity(new GenericType<PagedResults<SearchResult>>() {});
     response.close();
-    return results.getTotalCount();
+    return requireNonNull(results.getTotalCount());
   }
 
   /* ------------------------------------------------------------------------------------------------

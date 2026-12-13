@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -10,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -21,6 +23,69 @@ class SearchIndexJobTest {
   private static final String EX = "http://ex/";
 
   @TempDir Path dir;
+
+  @Test
+  void offlineLabelOrderServesAnExistingIndexAndStaysCurrentAfterReplacement() throws Exception {
+    String path = dir.resolve("order.sqlite").toString();
+    try (var writer = SearchIndexStore.openFile(path)) {
+      writer.initSchema();
+      writer.replaceOntology("EX", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", "a", "Cell", false, null, true, 2)), Map.of());
+    }
+    SearchIndexJob.main(new String[] {"--build-label-order", path});
+    try (var reader = SearchIndexStore.openForRead(path);
+         var writer = SearchIndexStore.openFile(path)) {
+      var scope = List.of("EX");
+      assertEquals("v1", reader.indexedVersion("EX").orElseThrow());
+      assertEquals(1, reader.searchLabelPage("cell", scope, true, 0, 5, 10, null).terms());
+      writer.replaceOntology("EX", "v2", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", "b", "Cell type", false, null, false, 0)), Map.of());
+      var replaced = reader.searchLabelPages("cell", scope, 0, 5, 10, null, null, true);
+      assertEquals(0, replaced.branches().terms());
+      assertEquals("b", replaced.classes().hits().get(0).term().iri());
+      assertTrue(writer.maintainsLabelOrder());
+      assertEquals(1, writer.rebuildLabelOrder());
+      assertEquals(replaced, reader.searchLabelPages("cell", scope, 0, 5, 10, null, null, true));
+    }
+  }
+
+  @Test
+  void offlineMarkingPreservesLegacyPagesAndVersions() throws Exception {
+    String path = dir.resolve("index.sqlite").toString();
+    var scope = List.of("EX");
+    try (var index = SearchIndexStore.openFile(path)) {
+      index.initSchema();
+      index.replaceOntology("EX", "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", "a", "Cell", false, null, true, 2),
+          new SearchIndexStore.IndexedTerm("EX", "b", "cell type", false, null, false, 0)),
+          Map.of("a", List.of(new SearchIndexStore.IndexedName("label", "en", "Cell"),
+              new SearchIndexStore.IndexedName("prefLabel", "de", "Cell"),
+              new SearchIndexStore.IndexedName("label", "fr", "CELL")),
+              "b", List.of(new SearchIndexStore.IndexedName("synonym", "en", "Cell"))));
+    }
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + path);
+         var st = db.createStatement()) {
+      st.execute("ALTER TABLE name DROP COLUMN pref_copy");
+    }
+    var before = new java.util.ArrayList<SearchIndexStore.LabelPages>();
+    try (var index = SearchIndexStore.openForRead(path)) {
+      for (int i = 0; i < 3; i++) before.add(index.searchLabelPages("cell", scope, i, 1, 99, null, null, true));
+    }
+    SearchIndexJob.main(new String[] {"--mark-preferred-copies", path});
+    try (var index = SearchIndexStore.openFile(path)) {
+      assertEquals(0, index.markPreferredCopies());
+      assertEquals("v1", index.indexedVersion("EX").orElseThrow());
+      for (int i = 0; i < 3; i++) {
+        assertEquals(before.get(i), index.searchLabelPages("cell", scope, i, 1, 99, null, null, true));
+      }
+    }
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + path);
+         var st = db.createStatement();
+         var rs = st.executeQuery("SELECT SUM(pref_copy) FROM name")) {
+      assertTrue(rs.next());
+      assertEquals(2, rs.getInt(1));
+    }
+  }
 
   /**
    * A three-term snapshot: a root, a current child with names, and an obsolete child. Its property
@@ -49,7 +114,7 @@ class SearchIndexJobTest {
     return file;
   }
 
-  private static void catalogue(CatalogStore catalog, Path file, Integer classCount) throws Exception {
+  private static void catalogue(CatalogStore catalog, Path file, @Nullable Integer classCount) throws Exception {
     catalog.initSchema();
     catalog.upsertOntology(new CatalogStore.OntologyInfo("EX", "Example", null, "OWL"));
     catalog.addSnapshot(new CatalogStore.SnapshotInfo("v1", "EX", "1", "2026-01-01",
@@ -87,7 +152,7 @@ class SearchIndexJobTest {
       Map<String, List<SearchIndexStore.IndexedName>> names = index.namesOf(List.of(EX + "cat"));
       List<SearchIndexStore.IndexedName> catNames = names.get(SearchIndexStore.nameKey("EX", EX + "cat"));
       // The preferred label is held once, as itself, and the repeating rdfs:label row is not added.
-      assertEquals(3, catNames.size());
+      assertEquals(3, requireNonNull(catNames).size());
       assertTrue(catNames.contains(new SearchIndexStore.IndexedName("prefLabel", null, "Cat")));
       assertTrue(catNames.contains(new SearchIndexStore.IndexedName("skos:altLabel", "en", "Feline")));
       assertTrue(catNames.contains(new SearchIndexStore.IndexedName("rdfs:label", "fr", "Chat")));

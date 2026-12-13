@@ -76,9 +76,10 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
           "offset, sent in the body. <br /> <br />A credential is optional. The route serves " +
           "anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted " +
           "outside CEDAR, and holds no CEDAR credential to send.", tags = {"Classes", "Value sets", "Values"})
-  @RequestBody(description = "Object that encapsulates the information needed to run the " +
-          "search query. The \"valueConstraints\" field specification is based on CEDAR's \"_valueConstraints\" " +
-          "field. See https://more.metadatacenter.org/tools-training/outreach/cedar-template-model for more details.", required = true, content = @Content(schema = @Schema(implementation = org.metadatacenter.cedar.terminology.resources.bioportal.swaggermodel.IntegratedSearchRequestBody.class)))
+  @RequestBody(description = "The `valueConstraints` object is based on a controlled-term field's " +
+          "`_valueConstraints`. See [Controlled Terms in the CEDAR JSON Schema Specification]" +
+          "(https://metadatacenter.readthedocs.io/en/latest/json-schema-spec/controlled-terms/).",
+      required = true, content = @Content(schema = @Schema(implementation = org.metadatacenter.cedar.terminology.resources.bioportal.swaggermodel.IntegratedSearchRequestBody.class)))
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of results" + PAGED_POST_ENVELOPE, content = @Content(schema = @Schema(implementation = IntegratedSearchResults.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),

@@ -40,5 +40,5 @@ under that module's `src/main/resources/assets/swagger-api/` directory.
 
 The canonical setup, build, test, and runtime instructions are in the
 [CEDAR backend runbook](https://github.com/metadatacenter/cedar-development/blob/develop/ops/BACKEND-RUNBOOK.md).
-Local terminology-store ingestion and version-aware serving are documented in the
-[versioning runbook](https://github.com/metadatacenter/cedar-development/blob/develop/ops/VERSIONING-RUNBOOK.md).
+Local terminology-store ingestion, ranking signal refresh, shadow telemetry, and version-aware serving are documented in the
+[terminology runbook](https://github.com/metadatacenter/cedar-development/blob/develop/ops/TERMINOLOGY-RUNBOOK.md).

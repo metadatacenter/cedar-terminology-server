@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -33,6 +34,7 @@ class BioPortalDownloaderTest {
   private final List<String> authorizations = new CopyOnWriteArrayList<>();
   private String fileName = "dtest.owl";
   private int downloadStatus = 200;
+  private int extraBytes;
 
   @BeforeEach
   void startTheOntoPortal() throws IOException {
@@ -58,7 +60,7 @@ class BioPortalDownloaderTest {
         body = "{}";
       }
       byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-      exchange.sendResponseHeaders(status, bytes.length);
+      exchange.sendResponseHeaders(status, bytes.length + extraBytes);
       try (OutputStream out = exchange.getResponseBody()) {
         out.write(bytes);
       }
@@ -116,9 +118,25 @@ class BioPortalDownloaderTest {
     downloadStatus = 403;
     IOException licensed = assertThrows(IOException.class,
         () -> new BioPortalDownloader("the-key", base()).download("DTEST", 2, dir));
-    assertTrue(licensed.getMessage().contains("not permitted"), licensed.getMessage());
+    assertTrue(requireNonNull(licensed.getMessage()).contains("not permitted"), licensed.getMessage());
     downloadStatus = 500;
     assertThrows(IOException.class, () -> new BioPortalDownloader("the-key", base()).download("DTEST", 2, dir));
+  }
+
+  @Test
+  void partialAndTruncatedDownloadsPreserveThePreviousFile(@TempDir Path dir) throws Exception {
+    Path previous = Files.writeString(dir.resolve(fileName), "complete");
+    var portal = new BioPortalDownloader("the-key", base());
+    downloadStatus = 206;
+    assertThrows(IOException.class, () -> portal.download("DTEST", 2, dir));
+    assertEquals("complete", Files.readString(previous));
+    downloadStatus = 200;
+    extraBytes = 9;
+    assertThrows(IOException.class, () -> portal.download("DTEST", 2, dir));
+    assertEquals("complete", Files.readString(previous));
+    try (var entries = Files.list(dir)) {
+      assertEquals(List.of(previous), entries.toList());
+    }
   }
 
   private String base() {

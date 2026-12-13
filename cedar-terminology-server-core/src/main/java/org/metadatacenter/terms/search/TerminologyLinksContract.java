@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.search;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -42,7 +43,7 @@ public final class TerminologyLinksContract {
     return schema.validate(JACKSON_3.readTree(value.toString()));
   }
 
-  public static ResourceDescription.Reference readReference(JsonNode input) {
+  public static ResourceDescription.Reference readReference(@Nullable JsonNode input) {
     if (input == null || !violations("ConstraintReference", input).isEmpty())
       throw new IllegalArgumentException("Expected a CEDAR constraint reference with only type, source, term and version fields");
     if (input.path("version").isObject() && input.path("version").path("id").asText().isBlank())

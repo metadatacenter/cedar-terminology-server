@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.store;
 
+import org.jspecify.annotations.Nullable;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -36,7 +37,7 @@ public final class OntologyIri {
    * The canonical ontology IRI for a raw term-ID {@code namespace}. Null/blank in, same out (nothing
    * to normalize).
    */
-  public static String canonical(String namespace) {
+  public static @Nullable String canonical(@Nullable String namespace) {
     if (namespace == null || namespace.isEmpty()) {
       return namespace;
     }
@@ -57,7 +58,7 @@ public final class OntologyIri {
    * content-distinct ontologies (import leak): only the ontology whose acronym <i>is</i> that OBO id
    * genuinely owns the namespace; the rest merely import from it.
    */
-  public static Optional<String> oboId(String canonicalIri) {
+  public static Optional<String> oboId(@Nullable String canonicalIri) {
     if (canonicalIri == null) {
       return Optional.empty();
     }
@@ -73,7 +74,7 @@ public final class OntologyIri {
    * yields false, so a placeholder/host base shared by unrelated ontologies (webprotege, a Protégé
    * {@code ont.owl} default) is owned by none and declined for all.
    */
-  public static boolean isOboOwner(String acronym, String canonicalIri) {
+  public static boolean isOboOwner(String acronym, @Nullable String canonicalIri) {
     if (acronym == null) {
       return false;
     }

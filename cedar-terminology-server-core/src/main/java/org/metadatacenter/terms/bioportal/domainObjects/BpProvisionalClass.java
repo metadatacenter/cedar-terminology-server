@@ -24,7 +24,7 @@ public class BpProvisionalClass
   public BpProvisionalClass() {}
 
   public BpProvisionalClass(String id, String type, String label, String creator, String ontology,
-    List<String> definition, List<String> synonym, String subclassOf, List<BpProvisionalRelation> relations, boolean provisional,
+    List<String> definition, List<String> synonym, @Nullable String subclassOf, List<BpProvisionalRelation> relations, boolean provisional,
     String created)
   {
     this.id = id;

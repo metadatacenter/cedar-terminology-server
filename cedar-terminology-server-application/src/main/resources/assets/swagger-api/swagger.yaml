@@ -2,7 +2,7 @@ openapi: 3.0.1
 info:
   description: CEDAR Terminology Server API
   title: CEDAR Terminology Server API
-  version: 3.0.6
+  version: 3.0.7
 paths:
   /:
     get:
@@ -108,10 +108,9 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/IntegratedRetrieveRequestBody"
-        description: Object that encapsulates the information needed to run the search
-          query. The "valueConstraints" field specification is based on CEDAR's "_valueConstraints"
-          field. See https://more.metadatacenter.org/tools-training/outreach/cedar-template-model
-          for more details.
+        description: "The `valueConstraints` object is based on a controlled-term\
+          \ field's `_valueConstraints`. See [Controlled Terms in the CEDAR JSON Schema\
+          \ Specification](https://metadatacenter.readthedocs.io/en/latest/json-schema-spec/controlled-terms/)."
         required: true
       responses:
         "200":
@@ -197,10 +196,9 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/IntegratedSearchRequestBody"
-        description: Object that encapsulates the information needed to run the search
-          query. The "valueConstraints" field specification is based on CEDAR's "_valueConstraints"
-          field. See https://more.metadatacenter.org/tools-training/outreach/cedar-template-model
-          for more details.
+        description: "The `valueConstraints` object is based on a controlled-term\
+          \ field's `_valueConstraints`. See [Controlled Terms in the CEDAR JSON Schema\
+          \ Specification](https://metadatacenter.readthedocs.io/en/latest/json-schema-spec/controlled-terms/)."
         required: true
       responses:
         "200":
@@ -3079,6 +3077,143 @@ paths:
       summary: Where a term sits in its ontology
       tags:
       - Search
+  /search/selections:
+    post:
+      description: Queues a non-PII ontology/term selection together with its shown
+        position into the asynchronous picker telemetry store for offline ranking
+        evaluation and future calibration. Never blocks search or mutates the ontology
+        catalog.
+      operationId: recordSearchSelection
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SelectionEventRequest"
+        description: "Selection context including query, picker surface, sourceAcronym,\
+          \ 0-based shownRank, and 0-based offset."
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SelectionEventResponse"
+          description: Event validated and handed to the asynchronous telemetry writer
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Missing or invalid selection event fields
+        "406":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: The caller asked for a representation other than application/json
+        "415":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: The request Content-Type is not application/json
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: The local ranking store could not be read; the detail is logged
+            under errorId
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Picker telemetry is not configured or disabled
+      summary: Record a shadow-logged picker selection
+      tags:
+      - Search
+  /terminology-report:
+    get:
+      operationId: terminologyReport
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerminologyReport"
+          description: Local terminology data
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Requires monitor read permission
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Local store unavailable
+      security:
+      - api_key: []
+      summary: "Read local catalog, routing, index and file measurements cached for\
+        \ up to five minutes"
+      tags:
+      - Terminology report
+  /terminology-report/{acronym}:
+    get:
+      operationId: terminologyHistory
+      parameters:
+      - description: Local source acronym
+        in: path
+        name: acronym
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerminologyHistory"
+          description: Local terminology data
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Requires monitor read permission
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Unknown source
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: Local store unavailable
+      security:
+      - api_key: []
+      summary: Read retained snapshots and recorded ingestion events for one local
+        source
+      tags:
+      - Terminology report
   /versions/current:
     get:
       description: "Supply exactly one of source_acronym (ontology), term_iri (its\
@@ -3180,6 +3315,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/TermRef"
+        imported:
+          type: boolean
         links:
           $ref: "#/components/schemas/ConstraintLinks"
         matchType:
@@ -3479,6 +3616,8 @@ components:
           type: integer
           format: int32
         hasChildren:
+          type: boolean
+        imported:
           type: boolean
         links:
           $ref: "#/components/schemas/ConstraintLinks"
@@ -4598,6 +4737,85 @@ components:
           type: string
         type:
           type: string
+    SelectionEventRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        authority:
+          type: string
+          description: "Ingestion repository authority if known (e.g. bioportal, obofoundry)."
+        foldSize:
+          type: integer
+          format: int32
+          description: Total rows in the fold or visible candidate list (>= 1).
+          minimum: 1
+        formulaVersion:
+          type: string
+          description: Ranking formula version active when rendered; filled server-side
+            when omitted.
+        isDefining:
+          type: boolean
+          description: Whether the ontology defines the term IRI natively; computed
+            server-side when omitted.
+        narrowed:
+          type: boolean
+          default: false
+          description: True when the search was pre-narrowed to specific sources.
+            Defaults to false.
+        offset:
+          type: integer
+          format: int32
+          default: 0
+          description: Zero-based search result offset of the window where the item
+            appeared. Defaults to 0.
+          minimum: 0
+        query:
+          type: string
+          description: Search query text (trimmed and lowercased on storage; max 256
+            characters).
+        sessionId:
+          type: string
+          description: Optional ephemeral per-picker-instance UUID for deduplicating
+            repeated clicks (no user identity).
+        shownRank:
+          type: integer
+          format: int32
+          description: Zero-based display position inside the fold or ontology list.
+          minimum: 0
+        sourceAcronym:
+          type: string
+          description: Selected ontology source acronym.
+        surface:
+          type: string
+          description: Picker surface where the selection occurred.
+          enum:
+          - termFold
+          - branchFold
+          - ontologyTab
+          - narrowingPanel
+        termIri:
+          type: string
+          description: Selected term or branch IRI when applicable.
+      required:
+      - foldSize
+      - query
+      - shownRank
+      - sourceAcronym
+      - surface
+    SelectionEventResponse:
+      type: object
+      description: Acknowledgement of a shadow-logged picker selection event.
+      properties:
+        accepted:
+          type: boolean
+          description: Whether the event passed validation and was accepted.
+        queued:
+          type: boolean
+          description: Whether the event was queued for asynchronous persistence (false
+            only under queue saturation).
+      required:
+      - accepted
+      - queued
     Source:
       type: object
       properties:
@@ -4687,6 +4905,43 @@ components:
           type: string
         valueConstraints:
           $ref: "#/components/schemas/ValueConstraints"
+    TerminologyAttempt:
+      type: object
+      properties:
+        acronym:
+          type: string
+        completedAt:
+          type: string
+        errorType:
+          type: string
+    TerminologyEvent:
+      type: object
+      properties:
+        completedAt:
+          type: string
+        errorType:
+          type: string
+        kind:
+          type: string
+        retrievedAt:
+          type: string
+        status:
+          type: string
+        versionId:
+          type: string
+    TerminologyHistory:
+      type: object
+      properties:
+        acronym:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/TerminologyEvent"
+        snapshots:
+          type: array
+          items:
+            $ref: "#/components/schemas/TerminologySnapshot"
     TerminologyPageRequest:
       type: object
       description: "The page that was served, as a limit and an offset, after defaults\
@@ -4699,6 +4954,136 @@ components:
         offset:
           type: integer
           format: int32
+    TerminologyReport:
+      type: object
+      properties:
+        failedIngests:
+          type: array
+          items:
+            $ref: "#/components/schemas/TerminologyAttempt"
+        indexAvailable:
+          type: boolean
+        indexOnly:
+          type: array
+          items:
+            type: string
+        indexedTerms:
+          type: integer
+          format: int64
+        lastSuccess:
+          type: string
+        measuredAt:
+          type: string
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/TerminologySource"
+        storage:
+          $ref: "#/components/schemas/TerminologyStorage"
+        uncataloguedRoutes:
+          type: array
+          items:
+            type: string
+    TerminologySnapshot:
+      type: object
+      properties:
+        authority:
+          type: string
+        bytes:
+          type: integer
+          format: int64
+        classes:
+          type: integer
+          format: int32
+        current:
+          type: boolean
+        edges:
+          type: integer
+          format: int32
+        ingestedAt:
+          type: string
+        releasedAt:
+          type: string
+        version:
+          type: string
+        versionId:
+          type: string
+    TerminologySource:
+      type: object
+      properties:
+        acronym:
+          type: string
+        authority:
+          type: string
+        browse:
+          type: boolean
+        bytes:
+          type: integer
+          format: int64
+        currentId:
+          type: string
+        indexedAt:
+          type: string
+        indexedId:
+          type: string
+        kind:
+          type: string
+        lastAttempt:
+          type: string
+        lastSnapshot:
+          type: string
+        lastSuccess:
+          type: string
+        missingFiles:
+          type: integer
+          format: int32
+        name:
+          type: string
+        releasedAt:
+          type: string
+        releases:
+          type: integer
+          format: int32
+        search:
+          type: boolean
+        snapshots:
+          type: integer
+          format: int32
+        terms:
+          type: integer
+          format: int64
+        version:
+          type: string
+    TerminologyStorage:
+      type: object
+      properties:
+        catalog:
+          type: integer
+          format: int64
+        downloads:
+          type: integer
+          format: int64
+        index:
+          type: integer
+          format: int64
+        other:
+          type: integer
+          format: int64
+        readErrors:
+          type: integer
+          format: int32
+        snapshots:
+          type: integer
+          format: int64
+        telemetry:
+          type: integer
+          format: int64
+        unreferenced:
+          type: integer
+          format: int64
+        workingCopies:
+          type: integer
+          format: int64
     TreeNode:
       type: object
       properties:

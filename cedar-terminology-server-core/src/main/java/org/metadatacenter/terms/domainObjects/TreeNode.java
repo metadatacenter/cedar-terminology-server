@@ -26,7 +26,7 @@ public class TreeNode {
   }
 
   public TreeNode(@Nullable String id, @Nullable String ldId, @Nullable String ldtype, @Nullable String type, @Nullable String prefLabel, @Nullable String ontology, boolean hasChildren,
-                  List<TreeNode> children, boolean obsolete) {
+                  @Nullable List<TreeNode> children, boolean obsolete) {
     this.id = id;
     this.ldId = ldId;
     this.ldtype = ldtype;

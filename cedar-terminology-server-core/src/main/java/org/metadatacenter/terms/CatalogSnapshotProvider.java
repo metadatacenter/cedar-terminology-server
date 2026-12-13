@@ -169,7 +169,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
    * request is interpreted as an "as of" date. A content-hash id can never match: hex has no
    * {@code -} at the date separator positions.
    */
-  static Optional<String> asOfDate(String version) {
+  static Optional<String> asOfDate(@Nullable String version) {
     if (version == null || version.length() < 10) {
       return Optional.empty();
     }
@@ -183,7 +183,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   }
 
   @Override
-  public Optional<String> ontologyForConceptIri(String conceptIri) {
+  public Optional<String> ontologyForConceptIri(@Nullable String conceptIri) {
     if (conceptIri == null) {
       return Optional.empty();
     }
@@ -198,7 +198,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   }
 
   @Override
-  public Optional<VersionTriple> currentVersion(String ontology) {
+  public Optional<VersionTriple> currentVersion(@Nullable String ontology) {
     if (ontology == null || !allowed.contains(ontology)) {
       return Optional.empty();
     }
@@ -211,7 +211,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   }
 
   @Override
-  public Optional<VersionTriple> currentVersionForValueSetCollection(String vsCollection) {
+  public Optional<VersionTriple> currentVersionForValueSetCollection(@Nullable String vsCollection) {
     if (vsCollection == null) {
       return Optional.empty();
     }
