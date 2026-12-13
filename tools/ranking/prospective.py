@@ -1,6 +1,7 @@
 """One ephemeral opt-in picker at a time. Only counters leave the process."""
 from collections import Counter
 import json
+from dataclasses import dataclass
 from pathlib import Path
 import sys
 
@@ -28,6 +29,16 @@ def impact(index, rank):
     return "unchanged"
 
 
+@dataclass
+class Pick:
+    choice: dict
+    kind: str
+    outcome: str
+    rank: int
+    exposure: str | None
+    prior: str | None
+
+
 class Trial:
     def __init__(self, label, evidence):
         self.label = label
@@ -51,7 +62,7 @@ class Trial:
                 if h["termLabel"].lower() == q.lower()]
         if not hits:
             return
-        previous = [c for c, _, _ in self.draft]
+        previous = [p.choice for p in self.draft]
         index, reason = shadow(self.label, previous, bool(self.session), request, response, self.evidence)
         self.presentation = (q, hits, index, reason)
         self.counts["exact_presentations"] += 1
@@ -72,7 +83,7 @@ class Trial:
             self.invalid = True
             return
         source, iri = hits[rank]
-        prior = peer([c for c, _, _ in self.draft])
+        prior = peer([p.choice for p in self.draft])
         if not self.session:
             kind = "first"
             self.counts["initial_" + reason] += 1
@@ -89,13 +100,14 @@ class Trial:
             kind = "switch_present"
         else:
             kind = "switch_absent"
+        exposure = "absent" if kind == "switch_absent" else None
         if kind == "switch_present":
             exposure = "unknown"
             if isinstance(visible, list) and len(visible) == len(hits) and all(type(v) is bool for v in visible):
                 exposure = "visible" if any(v and a == prior for a, v in zip(displayed, visible)) else "obscured"
             self.counts["switch_pick_prior_" + exposure] += 1
         self.session = session
-        self.draft.append((dict(source=source, iri=iri), kind, impact(index, rank)))
+        self.draft.append(Pick(dict(source=source, iri=iri), kind, impact(index, rank), rank, exposure, prior))
         self.counts["picks"] += 1
         self.counts["moves"] += int(index is not None)
 
@@ -104,20 +116,31 @@ class Trial:
         if not 0 <= index < len(self.draft):
             self.invalid = True
             return
-        _, kind, _ = self.draft.pop(index)
-        self.counts["removed_" + kind] += 1
+        removed = self.draft.pop(index)
+        self.counts["removed_" + removed.kind] += 1
 
     def finish(self, applied):
         # Do not count an unverified partial session, even if some choices matched.
-        if self.invalid or (applied is not None and applied != [c for c, _, _ in self.draft]):
+        if self.invalid or (applied is not None and applied != [p.choice for p in self.draft]):
             return {"excluded": 1}
         state = "cancelled" if applied is None else "applied"
         result = self.counts.copy()
         result[state + "_fields"] += 1
-        for _, kind, outcome in self.draft:
-            result[state + "_" + kind] += 1
-            if applied is not None:
-                result[kind + "_" + outcome] += 1
+        for position, pick in enumerate(self.draft):
+            result[state + "_" + pick.kind] += 1
+            if applied is None:
+                continue
+            result[pick.kind + "_" + pick.outcome] += 1
+            if pick.kind == "first":
+                band = "top3" if pick.rank < 3 else "4_5" if pick.rank < 5 else "beyond5"
+                result["retained_first_" + band] += 1
+            if pick.exposure:
+                # Link the exact retained pick to its own earlier-source visibility.
+                # The author may have removed that earlier constraint before Done.
+                if any(c["source"] == pick.prior for c in applied[:position]):
+                    result["retained_switch_" + pick.exposure] += 1
+                else:
+                    result["prior_removed"] += 1
         return dict(result)
 
 

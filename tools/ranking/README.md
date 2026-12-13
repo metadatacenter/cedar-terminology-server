@@ -458,14 +458,19 @@ saved order nor today's alternative set proves historical exposure or intent.
 The two browser commands run scripted challenges. The default includes matched pairs,
 removal, correction and cancellation. The second uses a fixed list of additional terms
 and preferred sources. It skips a task when the source is absent. Neither run samples
-human behavior. For an explicitly participating local tester, run a single empty field
-in a visible, isolated Chromium context with this command.
+human behavior. For the volunteer study, use the following commands.
 
 ```sh
-node prospective_picker.mjs "$BROWSER_DIST" "$STORE" --interactive
+python3 -B volunteer_study.py verify "$BROWSER_DIST" "$STORE"
+python3 -B volunteer_study.py collect "$BROWSER_DIST" "$STORE"
+python3 -B volunteer_study.py report
 ```
 
-Enter a field label at the terminal, then use the Terms picker. Choose Done to apply
+The verification command drives the local picker in Chromium with synthetic inputs,
+including a refusal, a skipped answer and removal of the earlier source. Its database
+exists in memory only. The collection command opens a visible local study for one
+participant. Participation is optional. Enter a field label at the terminal, then
+use the Terms picker. Choose Done to apply
 or Escape to cancel. The study ends after one field or times out after ten minutes.
 It does not save a template. Search text goes to localhost on port 9004. The label
 stays in the study process. The harness intercepts selection reports before they
@@ -484,9 +489,36 @@ uses the draft at selection time. `switch_present` means the earlier source appe
 in the expanded group. This cannot establish that the person saw or preferred a
 specific row. Done confirms picker acceptance only. The host may still discard it.
 
+#### Volunteer protocol
+
+Ask each new volunteer to bring one real field they are authoring. Use one session
+per person and the same picker bundle and catalog throughout. Avoid suggesting
+a query or source, asking them to switch, or showing them shadow results. Include
+ordinary single-term fields. If multiple terms belong in a field, let the author
+enter them in their own order. Use non-sensitive terms. For this study only exact
+first-page class labels qualify. Record how often this excludes a field before
+generalizing the findings. No participant identifier is collected, so independence
+relies on recruitment. Avoid counting repeat sessions as new authors.
+
+The collector adds fixed counters to
+`$CEDAR_HOME/.cedar/term-ranking-study/volunteers.sqlite` on this workstation.
+It never appends a row per participant. It rejects scripted and rehearsal output.
+Keep the database private and outside version control. The report covers the
+current pool and cannot separate later changes to the study or index.
+
+The primary endpoint is the paired change in top-three membership for the first
+choice still present at Done. Report the retained count, gains, losses and net
+percentage points. If the denominator is zero the net is null. Report exclusions,
+cancellations and removed first choices separately. A zero net among observed
+choices cannot establish equivalence. The control order itself may influence picks.
+
 For picks with a prior source in the group, `switch_pick_prior_visible` counts
 whether the center of at least one earlier-source acronym passed the browser hit
 test at selection time, including picks later removed or cancelled. This measures
-exposure, not attention. In interactive mode a field with exactly one retained
-switch offers an optional terminal question about the reason. The output stores
-only a fixed category or a skip. Scripted runs never generate self-reports.
+exposure, not attention. At Done the worker checks that a choice from the prior
+source still precedes the switch in the field. If the prior choices disappeared,
+`prior_removed` counts that outcome separately. Only one unambiguous retained
+switch triggers the optional terminal question. The pooled report groups the
+answer by that switch's own exposure, independent of removed or cancelled picks.
+A skipped response stays separate from the category for other reasons. An absent
+source in a search group says nothing definitive about the ontology's coverage.

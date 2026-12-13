@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 const [bundle, store, mode] = process.argv.slice(2);
 const interactive = mode === '--interactive';
 const fresh = mode === '--fresh';
-assert.ok(interactive || fresh || !mode);
+const rehearse = mode === '--rehearse';
+assert.ok(interactive || fresh || rehearse || !mode);
 const unseen = [
   ['Time unit','UO',['second','millisecond','decade','century']],
   ['Temperature unit','UO',['kelvin','degree celsius']],
@@ -167,27 +168,73 @@ async function run(label, actions, cancel = false) {
   if (actions) assert.ok(!result.excluded, 'unverified trial '+(fresh ? unseen : trials).findIndex(t=>t[1]===actions));
   for (const [k,n] of Object.entries(result)) totals[k]=(totals[k]??0)+n;
   await page.close();
+  return result;
 }
+
+async function volunteer(ask, actions, cancel) {
+  const consent = await ask('Use one new field of your own. Only local searches are sent to the server. ' +
+    'The study keeps counts and an optional reason category. No template is saved. ' +
+    'Type yes to participate, or press Enter to exit. ');
+  if (consent.trim().toLowerCase() !== 'yes') return null;
+  const label = await ask('Enter the field label without personal information. ');
+  if (!label.trim()) return null;
+  const result = await run(label, actions, cancel);
+  const switches = (result.applied_switch_present??0) + (result.applied_switch_absent??0);
+  if (switches === 1 && !result.prior_removed) {
+    const code = await ask('Optional. Why did you choose another source? 1 better meaning, ' +
+      '2 previous source unavailable, 3 preferred vocabulary, 4 position, 5 accidental, ' +
+      '6 other. Press Enter to skip. ');
+    const reasons = ['meaning','unavailable','preference','position','accidental','other'];
+    const reason = /^[1-6]$/.test(code) ? reasons[Number(code)-1] : 'skipped';
+    result['reported_' + reason] = 1;
+  }
+  return result;
+}
+
+async function rehearsal() {
+  // Synthetic answers exercise the same prompts. They must never enter volunteer counts.
+  const cases = [
+    [['no']],
+    [['yes','Age unit'], [['year','UO']]],
+    [['yes','Biological sex','1'], [['male','PATO'],['female','LOINC']]],
+    [['yes','Observation',''], [['hour','UO'],['canada','GAZ']]],
+    [['yes','Biological sex'], [['male','PATO'],['female','LOINC'],1]],
+    [['yes','Biological sex'], [['male','PATO'],['female','LOINC']], true],
+    [['yes','Biological sex'], [['male','PATO'],['female','LOINC'],0]],
+  ];
+  const samples = [];
+  for (const [answers,actions,cancel] of cases) {
+    const sample = await volunteer(async () => {
+      assert.ok(answers.length);
+      return answers.shift();
+    },actions,cancel);
+    assert.equal(answers.length,0);
+    if (sample) samples.push(sample);
+  }
+  assert.equal(samples.length,6);
+  assert.equal(samples[0].first_gain,1);
+  assert.equal(samples[1].retained_switch_visible,1);
+  assert.equal(samples[1].reported_meaning,1);
+  assert.equal(samples[2].retained_switch_absent,1);
+  assert.equal(samples[2].reported_skipped,1);
+  assert.equal(samples[3].removed_switch_present,1);
+  assert.equal(samples[4].cancelled_switch_present,1);
+  assert.equal(samples[5].prior_removed,1);
+  return samples;
+}
+
 try {
   if (interactive) {
     const input = createInterface({input:process.stdin,output:process.stderr});
     const ask = prompt => new Promise(resolve=>input.question(prompt,resolve));
     try {
-      const label = await ask('Enter a field label for this local study. ');
-      assert.ok(label.trim());
-      await run(label);
-      const switches = (totals.applied_switch_present??0) + (totals.applied_switch_absent??0);
-      if (switches === 1) {
-        const code = await ask('Optional. Why did you choose another source? 1 better meaning, ' +
-          '2 previous source unavailable, 3 preferred vocabulary, 4 position, 5 accidental, ' +
-          '6 other. Press Enter to skip. ');
-        const reasons = ['meaning','unavailable','preference','position','accidental','other'];
-        const reason = /^[1-6]$/.test(code) ? reasons[Number(code)-1] : 'skipped';
-        totals['reported_' + reason] = 1;
-      }
+      const sample = await volunteer(ask);
+      console.log(JSON.stringify({mode:'interactive',sample}));
     } finally {
       input.close();
     }
+  } else if (rehearse) {
+    console.log(JSON.stringify({mode:'rehearsal',samples:await rehearsal()}));
   } else {
     for (const trial of (fresh ? unseen : trials)) await run(...trial);
     assert.equal(totals.picks,intercepted);
@@ -195,14 +242,15 @@ try {
   if (fresh) {
     assert.equal((totals.unavailable??0) + intercepted,unseen.length);
     assert.equal(totals.applied_first,intercepted);
-  } else if (!interactive) {
+  } else if (!interactive && !rehearse) {
     assert.equal(totals.first_gain,2);
     assert.equal(totals.first_loss,2);
     assert.equal(totals.removed_switch_present,1);
     assert.equal(totals.cancelled_switch_present,1);
     assert.equal(totals.applied_correction,1);
   }
-  console.log(JSON.stringify({mode:interactive?'interactive':fresh?'fresh-scripted':'scripted',intercepted,totals},null,2));
+  if (!interactive && !rehearse)
+    console.log(JSON.stringify({mode:fresh?'fresh-scripted':'scripted',intercepted,totals},null,2));
 } finally {
   worker.stdin.end();
   await browser.close();
