@@ -19,6 +19,8 @@ import org.metadatacenter.terms.ITerminologyService;
 import org.metadatacenter.terms.RoutingTerminologyService;
 import org.metadatacenter.terms.SqliteTerminologyService;
 import org.metadatacenter.terms.TerminologyService;
+import org.metadatacenter.terms.TerminologyMonitor;
+import org.metadatacenter.cedar.terminology.resources.TerminologyReportResource;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
 import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -68,6 +70,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   static final String PROP_TELEMETRY_ENABLED = "terminologyStore.telemetryEnabled";
   static final String PROP_TELEMETRY_PATH = "terminologyStore.telemetryPath";
 
+  private @Nullable TerminologyMonitor monitor;
   protected static @Nullable ITerminologyService terminologyService;
   // Version-aware search needs the store itself rather than the routed service: it assumes the local
   // catalog and reports unavailable without one, so it cannot be expressed as a route to BioPortal.
@@ -126,6 +129,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
         localStore == null ? null : localStore.getCatalogPath());
     // Every service a catalog opens is static, so a start without one must clear what an earlier start in the same
     // JVM opened, or it serves that store instead of answering that none is configured.
+    monitor = null;
     versionAwareSearchService = null;
     pickerTelemetryWriter = null;
     VersionAwareSearchResource.injectTelemetryWriter(null);
@@ -193,6 +197,9 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       log.info("Local terminology store enabled from {} for {} search / {} browse ontologies (localOnly={})",
           catalogPath, localOntologies.size(), rootsOntologies.isEmpty() ? localOntologies.size() : rootsOntologies.size(),
           localOnly);
+      monitor = new TerminologyMonitor(catalog, index, localOntologies, rootsOntologies, Path.of(catalogPath),
+          index == null ? null : Path.of(System.getProperty(PROP_SEARCH_INDEX_PATH)), telemetryPath(catalogPath),
+          java.time.Clock.systemUTC());
       return new RoutingTerminologyService(bioPortalService, local, search, browse, localOnly);
     } catch (Exception e) {
       log.error("Failed to enable local terminology store from {}; serving via BioPortal only",
@@ -230,10 +237,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     if (!Boolean.parseBoolean(System.getProperty(PROP_TELEMETRY_ENABLED, "true"))) {
       return null;
     }
-    String explicit = System.getProperty(PROP_TELEMETRY_PATH);
-    Path target = (explicit != null && !explicit.isBlank())
-        ? Path.of(explicit)
-        : Path.of(catalogPath).toAbsolutePath().normalize().resolveSibling("telemetry.sqlite");
+    Path target = telemetryPath(catalogPath);
     try {
       PickerTelemetryStore store = PickerTelemetryStore.openFile(target.toString());
       store.initSchema();
@@ -243,6 +247,13 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       log.warn("Failed to open picker telemetry store at {}; selection telemetry disabled", target, e);
       return null;
     }
+  }
+
+  private static Path telemetryPath(String catalogPath) {
+    String explicit = System.getProperty(PROP_TELEMETRY_PATH);
+    return (explicit != null && !explicit.isBlank())
+        ? Path.of(explicit)
+        : Path.of(catalogPath).toAbsolutePath().normalize().resolveSibling("telemetry.sqlite");
   }
 
   private static @Nullable String firstNonBlank(@Nullable String a, @Nullable String b) {
@@ -271,6 +282,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new RetiredTerminologyQueryFilter());
     environment.jersey().register(index);
     // Register resources
+    environment.jersey().register(new TerminologyReportResource(cedarConfig, monitor));
     environment.jersey().register(new SearchResource(cedarConfig));
     environment.jersey().register(new VersionAwareSearchResource(cedarConfig, environment.metrics()));
     environment.jersey().register(new VersionedPropertyResource());

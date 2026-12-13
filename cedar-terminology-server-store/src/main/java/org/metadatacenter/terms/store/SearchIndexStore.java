@@ -432,6 +432,20 @@ public class SearchIndexStore implements AutoCloseable {
     return out;
   }
 
+  public record IndexEntry(String versionId, long terms, String indexedAt) {}
+
+  /** Read metadata only, including entries that have no matching catalog tag. */
+  public Map<String, IndexEntry> indexInventory() throws SQLException {
+    Map<String, IndexEntry> entries = new LinkedHashMap<>();
+    try (Statement st = connection().createStatement();
+         ResultSet rs = st.executeQuery("SELECT acronym, version_id, term_count, indexed_at FROM indexed_snapshot ORDER BY acronym")) {
+      while (rs.next()) {
+        entries.put(rs.getString(1), new IndexEntry(rs.getString(2), rs.getLong(3), rs.getString(4)));
+      }
+    }
+    return entries;
+  }
+
   public int indexedOntologyCount() throws SQLException {
     try (Statement st = connection().createStatement();
          ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM indexed_snapshot")) {

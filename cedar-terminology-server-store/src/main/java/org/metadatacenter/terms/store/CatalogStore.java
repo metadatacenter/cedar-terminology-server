@@ -1320,6 +1320,41 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
+  /** Snapshot metadata for the monitor. Read the catalog once without opening any snapshot. */
+  public record InventoryEntry(SnapshotInfo snapshot, @Nullable String backend, boolean current) {}
+
+  public Map<String, List<InventoryEntry>> snapshotInventory() throws SQLException {
+    Map<String, List<InventoryEntry>> rows = new LinkedHashMap<>();
+    try (Statement st = connection().createStatement();
+         ResultSet rs = st.executeQuery("""
+             SELECT s.*, t.version_id IS NOT NULL AS is_current FROM snapshot s
+             LEFT JOIN version_tag t ON t.acronym=s.acronym AND t.version_id=s.version_id AND t.tag='latest'
+             ORDER BY s.acronym, is_current DESC, s.released_at DESC, s.ingested_at DESC, s.version_id DESC""")) {
+      while (rs.next()) {
+        SnapshotInfo snapshot = readSnapshot(rs);
+        rows.computeIfAbsent(snapshot.acronym(), ignored -> new ArrayList<>())
+            .add(new InventoryEntry(snapshot, rs.getString("backend"), rs.getBoolean("is_current")));
+      }
+    }
+    return rows;
+  }
+
+  /** Retrieval attempts only. Legacy observations and re-extractions do not prove a retrieval. */
+  public record Retrieval(String acronym, String status, String completedAt, @Nullable String errorType) {}
+
+  public List<Retrieval> retrievals() throws SQLException {
+    List<Retrieval> events = new ArrayList<>();
+    try (Statement st = connection().createStatement();
+         ResultSet rs = st.executeQuery("""
+             SELECT acronym, status, completed_at, error_type FROM ingest_event
+             WHERE kind='ingest' AND completed_at IS NOT NULL ORDER BY completed_at DESC, rowid DESC""")) {
+      while (rs.next()) {
+        events.add(new Retrieval(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)));
+      }
+    }
+    return events;
+  }
+
   public List<OntologyInfo> listOntologies() throws SQLException {
     try (Statement s = connection().createStatement();
          ResultSet rs = s.executeQuery(
