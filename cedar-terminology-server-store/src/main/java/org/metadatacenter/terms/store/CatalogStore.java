@@ -220,6 +220,34 @@ public class CatalogStore implements AutoCloseable {
     return Optional.ofNullable(baseDir);
   }
 
+  /** The actual main database, so cleanup never opens a second connection to its own reserved file. */
+  public Optional<Path> databaseFile() throws SQLException {
+    try (Statement s = connection().createStatement(); ResultSet rs = s.executeQuery("PRAGMA database_list")) {
+      while (rs.next()) {
+        String file = rs.getString("file");
+        if ("main".equals(rs.getString("name")) && file != null && !file.isEmpty()) return Optional.of(Path.of(file));
+      }
+      return Optional.empty();
+    }
+  }
+
+  /** Include even untagged snapshots or rows whose source metadata is missing. */
+  List<Path> snapshotFiles() throws SQLException {
+    return snapshotFiles(connection());
+  }
+
+  static List<Path> snapshotFiles(Connection database) throws SQLException {
+    List<Path> files = new ArrayList<>();
+    try (Statement s = database.createStatement(); ResultSet rs = s.executeQuery("SELECT file_path FROM snapshot")) {
+      while (rs.next()) {
+        String path = rs.getString(1);
+        if (path == null || path.isBlank()) throw new SQLException("Snapshot has no file path");
+        files.add(Path.of(path));
+      }
+    }
+    return files;
+  }
+
   /**
    * Resolves a stored snapshot path to an absolute filesystem path. An absolute stored path is
    * returned unchanged (backward compatibility with catalogs written before relative paths); a
@@ -508,7 +536,7 @@ public class CatalogStore implements AutoCloseable {
   public List<IngestEvent> ingestHistory(String acronym) throws SQLException {
     List<IngestEvent> events = new ArrayList<>();
     try (PreparedStatement ps = connection().prepareStatement(
-        "SELECT * FROM ingest_event WHERE acronym = ? ORDER BY completed_at, rowid")) {
+        "SELECT * FROM ingest_event WHERE acronym = ? ORDER BY rtrim(completed_at, 'Z'), rowid")) {
       ps.setString(1, acronym);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
@@ -1342,12 +1370,14 @@ public class CatalogStore implements AutoCloseable {
   /** Retrieval attempts only. Legacy observations and re-extractions do not prove a retrieval. */
   public record Retrieval(String acronym, String status, String completedAt, @Nullable String errorType) {}
 
+  // Instant emits UTC with variable precision. A trailing Z sorts after the decimal point,
+  // which would put a whole-second completion ahead of a later fractional second.
   public List<Retrieval> retrievals() throws SQLException {
     List<Retrieval> events = new ArrayList<>();
     try (Statement st = connection().createStatement();
          ResultSet rs = st.executeQuery("""
              SELECT acronym, status, completed_at, error_type FROM ingest_event
-             WHERE kind='ingest' AND completed_at IS NOT NULL ORDER BY completed_at DESC, rowid DESC""")) {
+             WHERE kind='ingest' AND completed_at IS NOT NULL ORDER BY rtrim(completed_at, 'Z') DESC, rowid DESC""")) {
       while (rs.next()) {
         events.add(new Retrieval(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)));
       }

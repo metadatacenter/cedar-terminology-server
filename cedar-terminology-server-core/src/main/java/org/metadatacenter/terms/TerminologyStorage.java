@@ -16,7 +16,7 @@ public record TerminologyStorage(long catalog, long index, long telemetry, long 
     long workingCopies, long unreferenced, long other, int readErrors) {
 
   static final class Collector extends SimpleFileVisitor<Path> {
-    private final Set<Path> counted = new HashSet<>();
+    private final Set<Object> counted = new HashSet<>();
     private long snapshots, downloads, workingCopies, unreferenced, other;
     private int errors;
 
@@ -26,7 +26,7 @@ public record TerminologyStorage(long catalog, long index, long telemetry, long 
       try {
         var attributes = Files.readAttributes(path, BasicFileAttributes.class);
         if (!attributes.isRegularFile()) return null;
-        if (counted.add(path)) snapshots += attributes.size();
+        if (counted.add(identity(path, attributes))) snapshots += attributes.size();
         return attributes.size();
       } catch (IOException e) {
         return null;
@@ -52,7 +52,9 @@ public record TerminologyStorage(long catalog, long index, long telemetry, long 
       for (String suffix : new String[]{"", "-wal", "-shm", "-journal"}) {
         Path path = Path.of(file + suffix).toAbsolutePath().normalize();
         try {
-          if (Files.isRegularFile(path) && counted.add(path)) total += Files.size(path);
+          if (!Files.isRegularFile(path)) continue;
+          var attributes = Files.readAttributes(path, BasicFileAttributes.class);
+          if (counted.add(identity(path, attributes))) total += attributes.size();
         } catch (IOException e) {
           errors++;
         }
@@ -60,9 +62,15 @@ public record TerminologyStorage(long catalog, long index, long telemetry, long 
       return total;
     }
 
+    // A stored acronym may differ in case from the directory entry on a case-insensitive volume.
+    private static Object identity(Path path, BasicFileAttributes attrs) throws IOException {
+      Object key = attrs.fileKey();
+      return key == null ? path.toRealPath() : key;
+    }
+
     @Override
-    public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-      if (!attrs.isRegularFile() || counted.contains(file)) return FileVisitResult.CONTINUE;
+    public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+      if (!attrs.isRegularFile() || !counted.add(identity(file, attrs))) return FileVisitResult.CONTINUE;
       String name = file.getFileName().toString();
       boolean raw = file.getParent().endsWith("raw");
       if (raw && (name.endsWith(".gz") || name.endsWith(".raw"))) downloads += attrs.size();

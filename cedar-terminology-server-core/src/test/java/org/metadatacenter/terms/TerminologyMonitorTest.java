@@ -92,6 +92,44 @@ class TerminologyMonitorTest {
     }
   }
 
+  @Test
+  void onePhysicalSnapshotIsCountedOnceAcrossPathAliases(@TempDir Path dir) throws Exception {
+    Path folder = Files.createDirectories(dir.resolve("snapshots/TEST"));
+    Path file = Files.write(folder.resolve("a".repeat(64) + ".sqlite"), new byte[123]);
+    Path alias = Files.createSymbolicLink(dir.resolve("alias"), folder).resolve(file.getFileName());
+    var collector = new TerminologyStorage.Collector();
+    assertEquals(123L, collector.snapshot(alias.toString()));
+    var storage = collector.measure(dir.resolve("catalog.sqlite"), null, dir.resolve("telemetry.sqlite"));
+    assertEquals(123L, storage.snapshots());
+    assertEquals(0L, storage.unreferenced());
+  }
+
+  @Test
+  void repeatedSuccessAdvancesLastIngestWithoutChangingTheSnapshotDate(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("catalog.sqlite");
+    try (var c = CatalogStore.openFile(file.toString())) {
+      c.initSchema();
+      c.upsertOntology(new CatalogStore.OntologyInfo("TEST", "Test", null, "OWL"));
+      c.addSnapshot(new CatalogStore.SnapshotInfo("one", "TEST", "1", null, DATE,
+          "OWL", "flat", 1, 0, "one.sqlite", "hash", "open"));
+      c.setTag("TEST", "latest", "one");
+      var clock = new TestClock();
+      var monitor = new TerminologyMonitor(c, null, Set.of(), Set.of(), file, null,
+          dir.resolve("telemetry.sqlite"), clock);
+      c.recordIngestEvent(event("ingest", "succeeded", DATE));
+      assertEquals(DATE, monitor.report().lastSuccess());
+      String later = "2026-01-01T00:00:00.123456789Z";
+      c.recordIngestEvent(event("ingest", "succeeded", later));
+      clock.now = clock.now.plusSeconds(300);
+      var source = monitor.report().sources().get(0);
+      assertEquals(later, source.lastSuccess());
+      assertEquals(later, monitor.report().lastSuccess());
+      assertEquals(later, monitor.history("TEST").events().get(1).completedAt());
+      assertEquals(DATE, source.lastSnapshot());
+      assertEquals(1, source.snapshots());
+    }
+  }
+
   private static CatalogStore.IngestEvent event(String kind, String status, String time) {
     return new CatalogStore.IngestEvent(time, "TEST", "failed".equals(status) ? null : "one",
         kind, status, "bioportal", null, "1", null, null, time, null, time, null, null, null);

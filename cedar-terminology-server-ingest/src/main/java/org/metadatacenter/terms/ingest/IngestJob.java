@@ -6,6 +6,7 @@ import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.OntologyIri;
 import org.metadatacenter.terms.store.SnapshotLabelIndex;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SnapshotReferences;
 import org.semanticweb.owlapi.model.IRI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,6 +49,7 @@ public class IngestJob {
 
   private final @Nullable SubmissionSource source;
   private org.metadatacenter.terms.store.@Nullable SourcePresentation presentationOverride;
+  private final List<Path> protectedCatalogs = new ArrayList<>();
   private final OwlHierarchyExtractor owlExtractor = new OwlHierarchyExtractor();
   private final SkosHierarchyExtractor skosExtractor = new SkosHierarchyExtractor();
 
@@ -985,7 +987,7 @@ public class IngestJob {
    * Read-only integrity check of the store. The reproducibility guarantee is only as good as snapshot
    * retention, and nothing else verifies it: this confirms every catalog snapshot row resolves to a
    * present, readable file that holds concepts; that every ontology's {@code latest} resolves to a
-   * present snapshot; and reports any snapshot {@code .sqlite} on disk the catalog does not reference (an
+   * present snapshot; and reports any snapshot {@code .sqlite} on disk no checked catalog references (an
    * orphan). With {@code deep}, it also recomputes each snapshot's content hash and asserts it equals the
    * stored {@code version_id} — this reads every snapshot in full (28&nbsp;GB+), so it is opt-in. Mutates
    * nothing; problems are logged with a leading tag (MISSING FILE / UNREADABLE / EMPTY / HASH MISMATCH /
@@ -996,12 +998,10 @@ public class IngestJob {
     int total = 0, ok = 0, missingFile = 0, unreadable = 0, emptyConcepts = 0, hashMismatch = 0,
         unresolvableLatest = 0;
     java.util.Optional<Path> base = catalog.baseDir();
-    java.util.Set<Path> referenced = new java.util.HashSet<>();
     for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
       for (CatalogStore.SnapshotInfo snap : catalog.listSnapshots(o.acronym())) {
         total++;
         Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));
-        referenced.add(file.toAbsolutePath().normalize());
         if (!Files.isRegularFile(file)) {
           missingFile++;
           log.error("MISSING FILE   {} {} -> {}", o.acronym(), snap.versionId(), snap.filePath());
@@ -1042,44 +1042,16 @@ public class IngestJob {
         }
       }
     }
-    int orphanFiles = reportOrphanSnapshotFiles(snapshotDir, referenced);
+    int orphanFiles = pruneOrphans(catalog, snapshotDir, false).orphans();
     return new VerifySummary(total, ok, missingFile, unreadable, emptyConcepts, hashMismatch,
         unresolvableLatest, orphanFiles);
   }
 
-  /** Snapshot {@code .sqlite} files under {@code snapshotDir} that no catalog row references (the per-
-   *  ontology {@code raw/} downloads are excluded). Reported, never deleted. */
-  private static int reportOrphanSnapshotFiles(Path snapshotDir, java.util.Set<Path> referenced)
-      throws IOException {
-    if (!Files.isDirectory(snapshotDir)) {
-      return 0;
-    }
-    int orphans = 0;
-    try (java.util.stream.Stream<Path> walk = Files.walk(snapshotDir)) {
-      for (Path p : (Iterable<Path>) walk::iterator) {
-        if (!Files.isRegularFile(p) || !p.getFileName().toString().endsWith(".sqlite")
-            || p.toString().contains("/raw/")) {
-          continue;
-        }
-        if (!referenced.contains(p.toAbsolutePath().normalize())) {
-          orphans++;
-          log.warn("ORPHAN FILE    {} ({} bytes) — on disk but no catalog row references it", p,
-              Files.size(p));
-        }
-      }
-    }
-    return orphans;
-  }
+  /** Shared files are counted separately from the active catalog and never enter the deletion list. */
+  public record PruneSummary(int orphans, long bytes, int referencedPresent, boolean applied,
+                             int otherCatalogs, int protectedFiles, long protectedBytes) {}
 
-  /** Tally of an orphan-file prune. */
-  public record PruneSummary(int orphans, long bytes, int referencedPresent, boolean applied) {}
-
-  /**
-   * Deletes — or by default only reports — snapshot {@code .sqlite} files under {@code snapshotDir} that
-   * no catalog row references, the reclaimable residue of re-ingests. Read-only unless {@code apply}.
-   * Guards against a path misconfiguration wiping the store: if not one catalog-referenced snapshot is
-   * found on disk, every file would look orphaned, so it refuses to delete anything.
-   */
+  /** Dry-run by default. Applying reserves the active and every discovered catalog before deletion. */
   public PruneSummary pruneOrphans(CatalogStore catalog, Path snapshotDir, boolean apply)
       throws SQLException, IOException {
     if (!apply) return scanOrphans(catalog, snapshotDir, false);
@@ -1090,55 +1062,57 @@ public class IngestJob {
 
   private PruneSummary scanOrphans(CatalogStore catalog, Path snapshotDir, boolean apply)
       throws SQLException, IOException {
-    java.util.Set<Path> referenced = referencedSnapshotFiles(catalog);
-    java.util.List<Path> orphans = new java.util.ArrayList<>();
-    long bytes = 0;
-    int referencedPresent = 0;
-    if (Files.isDirectory(snapshotDir)) {
-      try (java.util.stream.Stream<Path> walk = Files.walk(snapshotDir)) {
-        for (Path p : (Iterable<Path>) walk::iterator) {
-          if (!Files.isRegularFile(p) || !p.getFileName().toString().endsWith(".sqlite")
-              || p.toString().contains("/raw/")) {
-            continue;
-          }
-          if (referenced.contains(p.toAbsolutePath().normalize())) {
-            referencedPresent++;
-          } else {
-            orphans.add(p);
-            bytes += Files.size(p);
+    try (SnapshotReferences references = new SnapshotReferences()) {
+      references.collect(catalog, snapshotDir, protectedCatalogs, apply);
+      List<Path> orphans = new ArrayList<>();
+      long bytes = 0, protectedBytes = 0;
+      int referencedPresent = 0, protectedFiles = 0;
+      if (Files.isDirectory(snapshotDir)) {
+        Path root = snapshotDir.toRealPath();
+        if (catalog.databaseFile().filter(file -> file.startsWith(root)).isPresent()) {
+          throw new IOException("Snapshot directory contains the active catalog: " + root);
+        }
+        try (var walk = Files.walk(root)) {
+          for (Path p : (Iterable<Path>) walk::iterator) {
+            if (!p.getFileName().toString().endsWith(".sqlite") || p.toString().contains("/raw/")
+                || !Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+            Path file = p.toRealPath();
+            if (references.active(file)) {
+              referencedPresent++;
+            } else if (references.shared(file)) {
+              protectedFiles++;
+              protectedBytes += Files.size(p);
+            } else {
+              orphans.add(p);
+              bytes += Files.size(p);
+            }
           }
         }
       }
-    }
-    // Safety: if nothing on disk matches the catalog the paths are misconfigured — every file looks
-    // orphaned. Refuse to delete rather than wipe the store.
-    if (apply && !orphans.isEmpty() && referencedPresent == 0) {
-      throw new IOException("refusing to prune: no catalog-referenced snapshot found under " + snapshotDir
-          + " — check the catalog and snapshot paths");
-    }
-    for (Path p : orphans) {
-      long sz = Files.size(p);
       if (apply) {
-        Files.delete(p);
-        log.warn("DELETED ORPHAN {} ({} bytes)", p, sz);
-      } else {
-        log.warn("WOULD DELETE   {} ({} bytes)", p, sz);
+        if (!orphans.isEmpty() && referencedPresent == 0) {
+          throw new IOException("refusing to prune: no catalog-referenced snapshot found under " + snapshotDir
+              + " — check the catalog and snapshot paths");
+        }
+        // A misplaced catalog or index can also end in .sqlite. Check the entire list before
+        // removing the first file so an unexpected database aborts the whole prune.
+        for (Path candidate : orphans) {
+          try (var snapshot = SnapshotStore.openForRead(candidate.toString())) {
+            snapshot.conceptCount();
+          } catch (SQLException e) {
+            throw new IOException("Cannot verify snapshot before pruning: " + candidate, e);
+          }
+        }
+        references.checkCatalogsUnchanged();
       }
-    }
-    return new PruneSummary(orphans.size(), bytes, referencedPresent, apply);
-  }
-
-  /** Absolute, normalized paths of every snapshot file the catalog references. */
-  private static java.util.Set<Path> referencedSnapshotFiles(CatalogStore catalog) throws SQLException {
-    java.util.Optional<Path> base = catalog.baseDir();
-    java.util.Set<Path> referenced = new java.util.HashSet<>();
-    for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
-      for (CatalogStore.SnapshotInfo snap : catalog.listSnapshots(o.acronym())) {
-        Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));
-        referenced.add(file.toAbsolutePath().normalize());
+      for (Path p : orphans) {
+        long size = Files.size(p);
+        if (apply) Files.delete(p);
+        log.warn("{} {} ({} bytes)", apply ? "DELETED ORPHAN" : "ORPHAN FILE", p, size);
       }
+      return new PruneSummary(orphans.size(), bytes, referencedPresent, apply,
+          references.otherCatalogs(), protectedFiles, protectedBytes);
     }
-    return referenced;
   }
 
   /** Tally of a header-IRI backfill run. */
@@ -1377,7 +1351,7 @@ public class IngestJob {
       "               [--presentation <public-resource-profile.json>]",
       "  Maintenance: --backfill-labels | --backfill-labels-from-raw | --backfill-definitions-from-raw [--current-only]",
       "               | --refetch-definitions [--current-only] | --retain-raw-by-hash | --backfill-header-iri",
-      "               | --verify [--deep] | --prune-orphans [--apply]");
+      "               | --verify [--deep] | --prune-orphans [--apply] [--protect-catalog <file> ...]");
 
   /**
    * An argument the options did not consume is an acronym, unless it looks like an option. Before
@@ -1398,7 +1372,7 @@ public class IngestJob {
     }
     Path catalogPath = Path.of(args[0]);
     Path snapshotDir = Path.of(args[1]);
-    Files.createDirectories(snapshotDir);
+    List<Path> protectedCatalogs = new ArrayList<>();
 
     boolean all = false;
     boolean valuesets = false;
@@ -1446,6 +1420,8 @@ public class IngestJob {
           deep = true;
         } else if ("--prune-orphans".equals(args[i])) {
           pruneOrphans = true;
+        } else if ("--protect-catalog".equals(args[i]) && i + 1 < args.length) {
+          protectedCatalogs.add(Path.of(args[++i]));
         } else if ("--apply".equals(args[i])) {
           apply = true;
         } else if ("--backfill-header-iri".equals(args[i])) {
@@ -1483,6 +1459,30 @@ public class IngestJob {
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     if (source instanceof EpaPfasSource) valuesets = true;
     IngestJob job = new IngestJob(source);
+    if (!protectedCatalogs.isEmpty() && !pruneOrphans && !verify) {
+      throw new IllegalArgumentException("--protect-catalog requires --prune-orphans or --verify");
+    }
+    job.protectedCatalogs.addAll(protectedCatalogs);
+    if (pruneOrphans) {
+      if (verify || deep || backfillLabels || backfillLabelsFromRaw || backfillDefinitionsFromRaw
+          || backfillHeaderIri || refetchDefinitions || retainRawByHash || all || valuesets || currentOnly
+          || !acronyms.isEmpty() || !submissionIds.isEmpty()) {
+        throw new IllegalArgumentException("Run --prune-orphans separately from other operations");
+      }
+      if (!Files.isRegularFile(catalogPath) || !Files.isDirectory(snapshotDir)) {
+        throw new IOException("Pruning requires an existing catalog and snapshot directory");
+      }
+      try (CatalogStore catalog = apply ? CatalogStore.openFile(catalogPath.toString())
+          : CatalogStore.openForRead(catalogPath.toString())) {
+        catalog.setBusyTimeoutMillis(60_000);
+        PruneSummary p = job.pruneOrphans(catalog, snapshotDir, apply);
+        System.out.printf("prune-orphans %s: %d active, %d protected by %d other catalogs (%d bytes), "
+                + "%d orphan files (%d bytes)%n", p.applied() ? "APPLIED" : "dry-run",
+            p.referencedPresent(), p.protectedFiles(), p.otherCatalogs(), p.protectedBytes(), p.orphans(), p.bytes());
+      }
+      return;
+    }
+    Files.createDirectories(snapshotDir);
     if (presentationFile != null) {
       job.presentationOverride = new com.fasterxml.jackson.databind.ObjectMapper().readValue(
           Path.of(presentationFile).toFile(), org.metadatacenter.terms.store.SourcePresentation.class);
@@ -1549,13 +1549,6 @@ public class IngestJob {
           System.err.println("STORE INTEGRITY: problems found (see the tagged lines above); exit 1.");
           System.exit(1);
         }
-        return;
-      }
-      if (pruneOrphans) {
-        IngestJob.PruneSummary p = job.pruneOrphans(catalog, snapshotDir, apply);
-        System.out.printf("prune-orphans %s: %d orphan files (%.1f MB), %d referenced snapshots present%n",
-            p.applied() ? "APPLIED" : "dry-run (pass --apply to delete)",
-            p.orphans(), p.bytes() / 1048576.0, p.referencedPresent());
         return;
       }
       if (backfillHeaderIri) {
