@@ -638,7 +638,7 @@ public class IngestJob {
   }
 
   // Bump on changes to supported definition predicates or extraction semantics.
-  private static final String DEFINITION_REVISION = "4";
+  private static final String DEFINITION_REVISION = "5";
 
   public BackfillSummary backfillDefinitionsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only,
                                                     boolean currentOnly) throws SQLException {

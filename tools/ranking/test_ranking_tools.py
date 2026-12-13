@@ -25,6 +25,18 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(result["direct_definitions"], 1)
         self.assertEqual(sum(result["predicates"].values()), 2)
 
+    def test_legacy_fragment_requires_unique_base(self):
+        xml = b"""<rdf xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+                  xmlns:p="http://www.w3.org/ns/prov#">
+          <c r:about="#X"><p:definition>term</p:definition><p:isDefinedBy>source</p:isDefinedBy></c>
+          <c r:about="#Y"><p:definition>other</p:definition></c></rdf>"""
+        live = {"file:/legacy.owl#X"}
+        result = annotations(io.BytesIO(xml), live)
+        self.assertEqual(result["direct_definitions"], 1)
+        self.assertEqual(sum(result["predicates"].values()), 1)
+        live.add("file:/other.owl#X")
+        self.assertEqual(annotations(io.BytesIO(xml), live)["direct_definitions"], 0)
+
     def test_eligible(self):
         self.assertEqual(exclude(None, "class"), "missing IRI")
         self.assertEqual(exclude(("café", 1, 0), "class"), "outside label policy")

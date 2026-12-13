@@ -84,6 +84,23 @@ public class OwlHierarchyExtractorTest {
   }
 
   @Test
+  public void definitionDataAssertionsRequireAnExactConceptAndReviewedPredicate() throws Exception {
+    var manager = ont.getOWLOntologyManager();
+    var df = manager.getOWLDataFactory();
+    for (String subject : List.of("dog", "unrelatedIndividual")) {
+      for (String prop : List.of("definition", "editorsDefinition")) {
+        manager.addAxiom(ont, df.getOWLDataPropertyAssertionAxiom(
+            df.getOWLDataProperty(IRI.create("http://www.w3.org/ns/prov#" + prop)),
+            df.getOWLNamedIndividual(iri(subject)), df.getOWLLiteral("A canine.", "en")));
+      }
+    }
+    new OwlHierarchyExtractor().extract(ont, store);
+    assertEquals(1, store.definitionCount());
+    assertEquals("prov:definition", store.definitions(BASE + "dog").get(0).property());
+    assertTrue(store.definitions(BASE + "unrelatedIndividual").isEmpty());
+  }
+
+  @Test
   public void capturesVocabularyDefinitionsButExcludesAttributionAndEditorialText() throws Exception {
     var manager = ont.getOWLOntologyManager();
     var df = manager.getOWLDataFactory();

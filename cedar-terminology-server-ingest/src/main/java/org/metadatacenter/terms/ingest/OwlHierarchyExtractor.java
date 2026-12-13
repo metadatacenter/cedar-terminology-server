@@ -143,6 +143,19 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // What each concept means, beside what it is called. Additive: content identity hashes
     // concepts (with their preferred labels), edges, relations, and properties, so admitting
     // definitions to it would change the identity of every snapshot already written.
+    // OWLAPI can type an undeclared literal property as a data assertion on a punned
+    // individual. SnapshotStore joins only subjects that are also concepts in this release.
+    for (var ax : ont.getAxioms(AxiomType.DATA_PROPERTY_ASSERTION, Imports.INCLUDED)) {
+      if (ax.getSubject().isAnonymous() || ax.getProperty().isAnonymous()) continue;
+      String property = DefinitionProperties.curieFor(ax.getProperty().asOWLDataProperty().getIRI());
+      if (property == null) continue;
+      OWLLiteral literal = ax.getObject();
+      String text = literal.getLiteral().trim();
+      if (!text.isEmpty()) {
+        definitionRows.add(new SnapshotStore.DefinitionRow(
+            ax.getSubject().asOWLNamedIndividual().getIRI().toString(), property, literal.getLang(), text));
+      }
+    }
     store.addDefinitions(definitionRows);
 
     int edgeCount = 0;
