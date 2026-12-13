@@ -19,7 +19,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -88,6 +90,34 @@ public class MultiVersionIngestTest {
         return dest;
       }
     };
+  }
+
+  @Test
+  public void distinctCatalogsSharingSnapshotDirectoryPreserveEachOthersFiles() throws Exception {
+    var source = twoVersionSource();
+    var job = new IngestJob(source);
+    var submission = source.latestSubmission(ONT);
+    Path directory = tempDir.resolve("snapshots");
+    var first = job.ingestSubmission(catalog, ONT, submission, directory, true);
+    try (var store = SnapshotStore.openFile(first.snapshotFile().toString())) {
+      store.setMeta("owner", "original catalog");
+    }
+    byte[] original = Files.readAllBytes(first.snapshotFile());
+    try (var candidate = CatalogStore.openFile(tempDir.resolve("candidate.sqlite").toString())) {
+      candidate.initSchema();
+      var second = job.ingestSubmission(candidate, ONT, submission, directory, true);
+      assertEquals(first.versionId(), second.versionId());
+      assertFalse(Files.isSameFile(first.snapshotFile(), second.snapshotFile()));
+      assertEquals(second.snapshotFile(), Path.of(candidate.resolveLatest(ONT).orElseThrow().filePath()));
+      try (var store = SnapshotStore.openForRead(second.snapshotFile().toString())) {
+        assertEquals(second.versionId(), store.normalizedContentHash(true));
+      }
+      var again = job.ingestSubmission(candidate, ONT, submission, directory, false);
+      assertEquals(second.snapshotFile(), again.snapshotFile());
+      assertEquals(1, candidate.listSnapshots(ONT).size());
+    }
+    assertEquals(first.snapshotFile(), Path.of(catalog.resolveLatest(ONT).orElseThrow().filePath()));
+    assertArrayEquals(original, Files.readAllBytes(first.snapshotFile()));
   }
 
   @Test

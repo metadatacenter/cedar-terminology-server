@@ -264,7 +264,16 @@ public class IngestJob {
           if (!Files.isRegularFile(publishedFile[0]))
             throw new IOException("Existing snapshot file is missing; restore it before ingesting " + acronym);
         } else {
-          Files.move(tempFile, snapshotFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+          // A different catalog (or a case alias on a case-insensitive volume) can own the
+          // default path. The content hash does not cover every annotation or source metadata.
+          // Link the complete, closed file atomically without clobbering an existing directory entry.
+          try {
+            Files.createLink(snapshotFile, tempFile);
+          } catch (java.nio.file.FileAlreadyExistsException collision) {
+            Path isolated = Files.createDirectory(ontoDir.resolve(attempt.id)).resolve(snapshotFile.getFileName());
+            Files.move(tempFile, isolated, StandardCopyOption.ATOMIC_MOVE);
+            publishedFile[0] = isolated;
+          }
         }
         if (setAsLatest || catalog.ontologyName(acronym) == null) {
           catalog.upsertOntology(new CatalogStore.OntologyInfo(acronym, displayName, null, sub.format()));
@@ -272,7 +281,7 @@ public class IngestJob {
         catalog.addSnapshot(new CatalogStore.SnapshotInfo(
             versionId, acronym, sub.version(), sub.released(), Instant.now().toString(),
             sub.format(), "subsumption", extracted.classCount(), extracted.edgeCount(),
-            catalogRelativePath(catalog, snapshotFile), rawHash,
+            catalogRelativePath(catalog, publishedFile[0]), rawHash,
             access.viewingRestriction() == null ? "public" : access.viewingRestriction()),
             new CatalogStore.SnapshotProvenance(source().backendId(), sub.submissionId(),
                 CatalogStore.SnapshotProvenance.sourceDateFromDeclaredVersion(sub.version())));
