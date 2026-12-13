@@ -27,6 +27,19 @@ class RefreshStateTest {
     assertEquals("accepted", RefreshState.inventory(file).get("UO").rawHash());
   }
 
+  @Test void staleApprovalLosesEligibilityBeforeStartupPublication() throws Exception {
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    var ready = new RefreshState.Result("Ready", "6", null, "candidate", "approval");
+    assertEquals(ready, mapper.readValue(mapper.writeValueAsBytes(ready), RefreshState.Result.class));
+    var old = mapper.readValue("""
+        {"status":"Ready","upstream":"6","candidate":"candidate","approval":"approval"}
+        """, RefreshState.Result.class);
+    assertEquals("Changed", old.status());
+    assertEquals("6", old.upstream());
+    assertNull(old.candidate());
+    assertNull(old.approval());
+  }
+
   @Test void survivesRestartAndExcludesOtherWriters(@TempDir Path root) throws Exception {
     var source = new RefreshState.Source("NCIT", "bioportal", "a", "b", 5, "OWL");
     var entry = new RefreshState.Entry(source, 11, 20, 1, RefreshState.Result.of("failed", null));

@@ -77,6 +77,29 @@ public class IngestJobTest {
     }
   }
 
+  @Test void parseErrorIdentifiersPreventApprovalEvenForMatchingContent() throws Exception {
+    OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
+    var ontology = manager.loadOntologyFromOntologyDocument(sourceOwl.toFile());
+    var data = manager.getOWLDataFactory();
+    var placeholder = data.getOWLClass(IRI.create("http://org.semanticweb.owlapi/error#Error1"));
+    manager.addAxiom(ontology, data.getOWLSubClassOfAxiom(placeholder, data.getOWLClass(iri("animal"))));
+    try (var out = Files.newOutputStream(sourceOwl)) {
+      manager.saveOntology(ontology, out);
+    }
+    Path live = tempDir.resolve("catalog.sqlite");
+    Path work = Files.createDirectory(tempDir.resolve("staging"));
+    String base;
+    try (var c = CatalogStore.openFile(live.toString())) {
+      c.initSchema();
+      base = new IngestJob(fakeSource()).ingestLatest(c, "EX", tempDir.resolve("snapshots")).versionId();
+    }
+    var result = RefreshCandidate.stage(live, work, "EX", base, fakeSource(), submission(), "1");
+    assertEquals(base, result.version());
+    assertEquals("Review", result.status());
+    assertEquals("OWLAPI parse-error identifiers", result.detail());
+    assertEquals("", result.approval());
+  }
+
   @Test void candidatePublicationRequiresTheExactApprovalAndRollsBackBothDatabases() throws Exception {
     Path live = tempDir.resolve("catalog.sqlite");
     Path search = tempDir.resolve("index.sqlite");

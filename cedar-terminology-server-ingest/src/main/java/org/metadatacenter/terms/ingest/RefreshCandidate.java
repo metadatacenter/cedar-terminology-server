@@ -101,6 +101,10 @@ public final class RefreshCandidate {
     try (var c = DriverManager.getConnection("jdbc:sqlite:" + next.toUri() + "?mode=ro")) {
       attach(c, original, "previous");
       try (Statement s = c.createStatement()) {
+        // OWLAPI assigns these numbers per JVM. Two parses of identical input can
+        // therefore disagree on identity, or match an earlier snapshot by accident.
+        if (s.executeQuery("SELECT 1 FROM concept WHERE iri GLOB 'http://org.semanticweb.owlapi/error#*' LIMIT 1").next())
+          return "OWLAPI parse-error identifiers";
         if (s.executeQuery("SELECT 1 FROM concept WHERE trim(coalesce(pref_label,''))='' LIMIT 1").next())
           return "Missing preferred labels";
         if (s.executeQuery("SELECT iri FROM previous.concept EXCEPT SELECT iri FROM main.concept LIMIT 1").next())

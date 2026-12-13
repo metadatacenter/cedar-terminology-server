@@ -15,7 +15,24 @@ import java.util.Map;
 final class RefreshState implements AutoCloseable {
   record Source(String acronym, String provider, String version, String rawHash, int submission, String format) {}
   record Result(String status, @Nullable String upstream, @Nullable String reason,
-                @Nullable String candidate, @Nullable String approval) {
+                @Nullable String candidate, @Nullable String approval, int validationRevision) {
+    // Bump when the approval criteria change. Legacy rows have revision zero.
+    private static final int REVISION = 1;
+
+    Result(String status, @Nullable String upstream, @Nullable String reason,
+           @Nullable String candidate, @Nullable String approval) {
+      this(status, upstream, reason, candidate, approval, REVISION);
+    }
+
+    Result {
+      if ("Ready".equals(status) && validationRevision != REVISION) {
+        status = "Changed";
+        reason = "Candidate needs revalidation";
+        candidate = null;
+        approval = null;
+      }
+    }
+
     static Result of(String status, @Nullable String upstream) {
       return new Result(status, upstream, null, null, null);
     }
