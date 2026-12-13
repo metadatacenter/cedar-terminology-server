@@ -31,7 +31,6 @@ import org.metadatacenter.terms.util.HttpUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -152,16 +151,9 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       // Bring the catalog to the current schema before serving. Idempotent and additive, so a catalog
       // built by the ingest tools is unchanged; a pre-re-key acronym-keyed catalog is migrated to the
       // iri-keyed identity + ontology_source split this server queries. Without this the server would
-      // query ontology_source against an unmigrated catalog that has none. A migration writes, so it
-      // runs through a writing open, and the server then holds the catalog read-only. The writing open
-      // is made only for a file that exists, since it would create one that does not. A catalog that
-      // needs no migration is not written, so this also succeeds on a read-only mount.
-      if (Files.isRegularFile(Path.of(catalogPath))) {
-        try (CatalogStore schema = CatalogStore.openFile(catalogPath)) {
-          schema.initSchema();
-        }
-      }
-      CatalogStore catalog = CatalogStore.openForRead(catalogPath);
+      // query ontology_source against an unmigrated catalog that has none. A catalog that needs no
+      // migration is not written, so this also succeeds on a read-only mount.
+      CatalogStore catalog = CatalogStore.openForServing(catalogPath);
       // Roots-browse allowlist: blank means browse everything local (same as search). Otherwise only
       // these ontologies browse locally; the rest are local for search but browse from BioPortal.
       Set<String> rootsOntologies = parseAllowlist(System.getProperty(PROP_LOCAL_ROOTS_ONTOLOGIES));

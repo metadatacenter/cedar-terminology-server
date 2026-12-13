@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.store;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.sql.Connection;
@@ -196,6 +197,26 @@ public class CatalogStore implements AutoCloseable {
     Connection first = DriverManager.getConnection("jdbc:sqlite:" + readOnly);
     return new CatalogStore(first, parent,
         ReadConnections.single(readOnly, first, c -> { }, READ_CONNECTION_LIMIT));
+  }
+
+  /**
+   * Brings an existing catalog to the current schema, then opens it for queries, as the server does.
+   *
+   * <p>A migration writes, and {@link #openForRead} cannot, so it runs through a brief writing open
+   * and the server then holds the catalog read-only. Each migration step adds only what is missing,
+   * so a catalog already current is not written, and a read-only mount still opens. The writing open
+   * is made only for a file that exists, because it would otherwise create an empty catalog.
+   *
+   * <p>A catalog that needs a migration it cannot receive, because the file or its mount is
+   * read-only, fails here with SQLITE_READONLY.
+   */
+  public static CatalogStore openForServing(String path) throws SQLException {
+    if (Files.isRegularFile(Path.of(path))) {
+      try (CatalogStore schema = openFile(path)) {
+        schema.initSchema();
+      }
+    }
+    return openForRead(path);
   }
 
   /** How long a write waits for a lock held by another connection (e.g. a live server reading the
