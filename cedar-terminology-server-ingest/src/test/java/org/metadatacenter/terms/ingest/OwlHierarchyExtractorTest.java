@@ -84,6 +84,25 @@ public class OwlHierarchyExtractorTest {
   }
 
   @Test
+  public void capturesVocabularyDefinitionsButExcludesAttributionAndEditorialText() throws Exception {
+    var manager = ont.getOWLOntologyManager();
+    var df = manager.getOWLDataFactory();
+    String nemo = "http://purl.bioontology.org/NEMO/ontology/NEMO_annotation_properties.owl#";
+    for (String property : List.of("http://www.geneontology.org/formats/oboInOwl#hasDefinition",
+        "http://www.ebi.ac.uk/efo/definition", "http://www.radlex.org/RID/Definition",
+        nemo + "definition", nemo + "onto_definition", nemo + "definition_source",
+        "http://www.ebi.ac.uk/efo/definition_citation", "http://www.w3.org/2000/01/rdf-schema#isDefinedBy",
+        "http://www.w3.org/2000/01/rdf-schema#comment")) {
+      manager.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(
+          df.getOWLAnnotationProperty(IRI.create(property)), iri("dog"), df.getOWLLiteral(property)));
+    }
+    new OwlHierarchyExtractor().extract(ont, store);
+    assertEquals(List.of("NEMO:definition", "NEMO:onto_definition", "RID:Definition", "efo:definition",
+        "oboInOwl:hasDefinition"), store.definitions(BASE + "dog").stream()
+        .map(SnapshotStore.DefinitionEntry::property).sorted().toList());
+  }
+
+  @Test
   public void capturesNcitSynonymPropertiesWithoutReplacingPreferredLabel() throws Exception {
     var manager = ont.getOWLOntologyManager();
     var df = manager.getOWLDataFactory();

@@ -39,6 +39,15 @@ final class DefinitionProperties {
       Map.entry(IRI.create(SKOS + "definition"), "skos:definition"),
       Map.entry(IRI.create(DCTERMS + "description"), "dcterms:description"),
       Map.entry(IRI.create(DC + "description"), "dc:description"),
+      // Literal definitions only. Citation, source, isDefinedBy and editorial annotations
+      // can occur on the same subject, and must not enter the picker as explanations.
+      Map.entry(IRI.create("http://www.geneontology.org/formats/oboInOwl#hasDefinition"), "oboInOwl:hasDefinition"),
+      Map.entry(IRI.create("http://www.ebi.ac.uk/efo/definition"), "efo:definition"),
+      Map.entry(IRI.create("http://www.radlex.org/RID/Definition"), "RID:Definition"),
+      Map.entry(IRI.create("http://purl.bioontology.org/NEMO/ontology/NEMO_annotation_properties.owl#definition"),
+          "NEMO:definition"),
+      Map.entry(IRI.create("http://purl.bioontology.org/NEMO/ontology/NEMO_annotation_properties.owl#onto_definition"),
+          "NEMO:onto_definition"),
       // NCIT's own, which no standard property covers.
       Map.entry(IRI.create(NCIT + "P97"), "NCIT:P97"),
       Map.entry(IRI.create(NCIT + "P325"), "NCIT:P325"),
