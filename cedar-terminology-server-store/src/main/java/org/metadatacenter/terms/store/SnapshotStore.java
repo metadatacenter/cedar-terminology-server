@@ -1879,6 +1879,25 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  /** Keyset page for offline expansion. The cursor is the last exact IRI from this snapshot. */
+  public List<ConceptState> conceptStatesAfter(@Nullable String cursor, int pageSize) throws SQLException {
+    if (pageSize < 1 || pageSize > 1000) throw new IllegalArgumentException("Invalid page size");
+    String where = cursor == null ? "" : " WHERE iri > ?";
+    try (PreparedStatement query = connection().prepareStatement(
+        "SELECT iri, pref_label, obsolete, replaced_by FROM concept" + where + " ORDER BY iri LIMIT ?")) {
+      int index = 1;
+      if (cursor != null) query.setString(index++, cursor);
+      query.setInt(index, pageSize);
+      try (ResultSet rs = query.executeQuery()) {
+        List<ConceptState> out = new ArrayList<>();
+        while (rs.next()) {
+          out.add(new ConceptState(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, rs.getString(4)));
+        }
+        return out;
+      }
+    }
+  }
+
   /** Every concept's complete label-sensitive content state, for version comparison. */
   public List<ConceptState> allConceptStates() throws SQLException {
     try (Statement s = connection().createStatement();
