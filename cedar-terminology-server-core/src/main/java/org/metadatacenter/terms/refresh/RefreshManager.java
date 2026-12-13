@@ -26,10 +26,15 @@ public final class RefreshManager implements AutoCloseable {
   private final ExecutorService workers;
   private final ConcurrentMap<String, TerminologyCheck> visible = new ConcurrentHashMap<>();
   private @Nullable RefreshState state;
+  private @Nullable CandidateRunner runner;
 
-  public RefreshManager(Path catalog, Set<String> served, TerminologyPolicy policy, String portal, String key)
+  public RefreshManager(Path catalog, Set<String> served, TerminologyPolicy policy, String portal, String key,
+                        String epaKey, @Nullable Path index)
       throws java.io.IOException {
     this(catalog, served, policy, Clock.systemUTC(), new ReleaseProbe(portal, key));
+    if (policy.ingestion().enabled()) {
+      runner = new CandidateRunner(this.catalog,index,policy.ingestion(),portal,key,epaKey,(ReleaseProbe) probe);
+    }
   }
 
   RefreshManager(Path catalog, Set<String> served, TerminologyPolicy policy, Clock clock, Check probe) {
@@ -47,6 +52,33 @@ public final class RefreshManager implements AutoCloseable {
     if (!policy.refresh().enabled()) return;
     var writer = new RefreshState(catalog.resolveSibling(catalog.getFileName() + ".refresh"));
     state = writer;
+    // Managed.start runs before accepting requests. Never switch the served version mid-request.
+    if (runner != null && !policy.ingestion().approvals().isEmpty()) {
+      try {
+        var entries = writer.read();
+        var current = RefreshState.inventory(catalog);
+        for (var approval : policy.ingestion().approvals().entrySet()) {
+          String name = approval.getKey();
+          Entry entry = entries.get(name);
+          Source source = current.get(name);
+          if (source == null || entry == null || !served.contains(name) || !source.equals(entry.source()) ||
+              !policy.scheduleFor(source.provider(), name).enabled() ||
+              !approval.getValue().equals(entry.result().approval())) continue;
+          try {
+            runner.activate(source,entry.result(),approval.getValue());
+          } catch (InterruptedException interrupted) {
+            throw interrupted;
+          } catch (Exception failure) {
+            var result = new Result("Review", entry.result().upstream(), "Activation failed. Recheck candidate",
+                null, null);
+            writer.save(new Entry(source, entry.checked(), entry.next(), entry.failures(), result));
+          }
+        }
+      } catch (Exception e) {
+        writer.close();
+        throw e;
+      }
+    }
     timer.scheduleWithFixedDelay(() -> {
       try {
         sweep(writer);
@@ -65,6 +97,9 @@ public final class RefreshManager implements AutoCloseable {
     visible.keySet().retainAll(current.keySet());
     long now = clock.millis();
     var due = new TreeMap<Long, List<Callable<Void>>>();
+    // Spread a new installation over multiple ticks. Always admit overdue retries before
+    // unchecked sources, and leave enough capacity for the configured steady-state rate.
+    double expected = 0;
     for (Source source : current.values()) {
       String name = source.acronym();
       var schedule = policy.scheduleFor(source.provider(), name);
@@ -78,14 +113,22 @@ public final class RefreshManager implements AutoCloseable {
         visible.put(name, new TerminologyCheck("Paused", checked, null, null, null, 0, null, null));
         continue;
       }
+      expected += (double) policy.refresh().checkEvery().toMilliseconds() / interval;
       visible.put(name, last == null ? new TerminologyCheck("Pending", null, time(next), null, null, 0, null, null)
           : status(last, next));
-      if (next > now) continue;
+      if (next > now && !(runner != null && last != null && last.result().status().equals("Changed"))) continue;
+      Entry previous = last;
       int failures = last == null ? 0 : last.failures();
       due.computeIfAbsent(next, ignored -> new ArrayList<>()).add(() -> {
         Result result;
         try {
-          result = probe.check(source);
+          var ingest = runner;
+          result = ingest != null && source.provider().equals("epa")
+              ? Result.of("Changed", null) : probe.check(source);
+          if (ingest != null && "Changed".equals(result.status())) {
+            visible.put(name,new TerminologyCheck("Staging", time(clock.millis()),null,result.upstream(),null,0,null,null));
+            result = ingest.stage(source, result, previous);
+          }
         } catch (InterruptedException e) {
           throw e;
         } catch (Exception e) {
@@ -102,7 +145,8 @@ public final class RefreshManager implements AutoCloseable {
         return null;
       });
     }
-    var tasks = due.values().stream().flatMap(Collection::stream).toList();
+    long limit = Math.max(policy.refresh().maxConcurrentChecks(), (long) Math.ceil(expected * 2));
+    var tasks = due.values().stream().flatMap(Collection::stream).limit(limit).toList();
     for (var future : workers.invokeAll(tasks)) future.get();
   }
 

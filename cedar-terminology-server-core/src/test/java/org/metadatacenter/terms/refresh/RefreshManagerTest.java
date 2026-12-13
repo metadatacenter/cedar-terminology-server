@@ -59,7 +59,7 @@ class RefreshManagerTest {
       }
     }
     var policy = new TerminologyPolicy(new TerminologyPolicy.Refresh(true, Duration.minutes(5),2,Duration.days(1)),
-        Map.of(), Map.of("B",new TerminologyPolicy.Rule(false,null)));
+        new TerminologyPolicy.Ingestion(false,"",512,1,Map.of()), Map.of(), Map.of("B",new TerminologyPolicy.Rule(false,null)));
     var count = new AtomicInteger();
     for (int hour : List.of(0,0,1,2)) {
       try (var state = new RefreshState(root);

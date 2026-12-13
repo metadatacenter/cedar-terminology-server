@@ -1,0 +1,85 @@
+package org.metadatacenter.terms.refresh;
+
+import org.jspecify.annotations.Nullable;
+import org.metadatacenter.config.TerminologyPolicy.Ingestion;
+import org.metadatacenter.terms.refresh.RefreshState.*;
+
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+
+/** Executes OWL extraction outside the server heap. No shell or credentials in process arguments. */
+final class CandidateRunner {
+  private final Path catalog;
+  private final @Nullable Path index;
+  private final Ingestion settings;
+  private final String portal;
+  private final String key;
+  private final String epaKey;
+  private final ReleaseProbe probe;
+
+  CandidateRunner(Path catalog, @Nullable Path index, Ingestion settings, String portal, String key, String epaKey,
+                  ReleaseProbe probe) {
+    this.catalog = catalog;
+    this.index = index;
+    this.settings = settings;
+    this.portal = portal;
+    this.key = key;
+    this.epaKey = epaKey;
+    this.probe = probe;
+  }
+
+  synchronized Result stage(Source source, Result check, @Nullable Entry previous) throws Exception {
+    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+    if (!source.provider().equals("epa") && previous != null && previous.result().candidate() != null &&
+        Objects.equals(check.upstream(),previous.result().upstream())) return previous.result();
+    String url = source.provider().equals("bioportal") ? portal : Objects.toString(probe.publisher(source), "");
+    String[] fields = run(source, check, "stage", url, source.format()).stripTrailing().split("\\t",-1);
+    if (fields.length < 3 || !fields[0].matches("[a-f0-9]{64}")) throw new IOException("Invalid worker response");
+    if (source.provider().equals("epa") && source.version().equals(fields[0]))
+      return Result.of("Current", null);
+    return new Result(fields[1],check.upstream(),fields[2].isEmpty() ? null : fields[2],fields[0],
+        fields.length == 4 ? fields[3] : null);
+  }
+
+  void activate(Source source, Result result, String id) throws Exception {
+    if (index == null || !id.equals(result.approval()) || !"Ready".equals(result.status()))
+      throw new IOException("Candidate or index unavailable");
+    if (!source.provider().equals("epa")) {
+      Result latest = probe.check(source);
+      if (!latest.status().equals("Changed") || !Objects.equals(latest.upstream(), result.upstream()))
+        throw new IOException("Release changed since review");
+    }
+    run(source,result,"activate",index.toAbsolutePath().toString(),id);
+  }
+
+  private String run(Source source, Result check, String operation, String first, String second) throws Exception {
+    Path root = catalog.resolveSibling(catalog.getFileName() + ".refresh").resolve("candidates");
+    Files.createDirectories(root);
+    String cp = Files.readString(Path.of(settings.classpathFile())).trim();
+    if (cp.isEmpty()) throw new IOException("Missing worker classpath");
+    ProcessBuilder builder = new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
+        "-Xmx" + settings.heapMiB() + "m", "-cp", cp, "org.metadatacenter.terms.ingest.RefreshCandidate",
+        catalog.toString(),root.toString(),source.acronym(),source.version(),source.provider(),
+        Objects.toString(check.upstream(),""),operation,first,second);
+    builder.environment().clear();
+    if (operation.equals("stage")) {
+      if (source.provider().equals("bioportal")) builder.environment().put("CEDAR_BIOPORTAL_API_KEY",key);
+      if (source.provider().equals("epa")) builder.environment().put("CEDAR_COMP_TOX_API_KEY",epaKey);
+    }
+    Path output = Files.createTempFile(root,"run-", ".txt");
+    try {
+      var process = builder.redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+      try {
+        if (!process.waitFor(settings.timeoutMinutes(), TimeUnit.MINUTES)) throw new java.util.concurrent.TimeoutException();
+        if (process.exitValue()!=0) throw new IOException("Candidate worker failed");
+        return Files.readString(output);
+      } finally {
+        if (process.isAlive()) process.destroyForcibly().waitFor();
+      }
+    } finally {
+      Files.deleteIfExists(output);
+    }
+  }
+}

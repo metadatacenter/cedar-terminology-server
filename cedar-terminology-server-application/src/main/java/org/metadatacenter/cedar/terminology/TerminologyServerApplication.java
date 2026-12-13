@@ -205,7 +205,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       if (cedarConfig.getTerminologyPolicy().refresh().enabled()) {
         var portal = cedarConfig.getTerminologyConfig().getBioPortal();
         refresh = new RefreshManager(Path.of(catalogPath), served, cedarConfig.getTerminologyPolicy(),
-            portal.getBasePath(), portal.getApiKey());
+            portal.getBasePath(), portal.getApiKey(), cedarConfig.getExternalAuthorities().getEpaCompTox().getApiKey(),
+            index == null ? null : Path.of(System.getProperty(PROP_SEARCH_INDEX_PATH)));
       }
       return new RoutingTerminologyService(bioPortalService, local, search, browse, localOnly);
     } catch (Exception e) {
