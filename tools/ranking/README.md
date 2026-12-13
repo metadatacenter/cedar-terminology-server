@@ -179,3 +179,32 @@ The check fails on an incomplete sequence, a source or release leak or a missing
 identifier. It reports the exact position after narrowing, since a single source can offer
 several rows with identical labels. Inspect any positions below first. A successful scoped
 check leaves the loss in the unscoped comparison.
+
+## Specialist review and source concentration
+
+Use the same private archive that produced the historical tasks. The following commands
+use the candidate store and the paired release report described above.
+
+```bash
+python3 -B "$T/specialists.py" "$W" "$W/candidate.jsonl" "$ARCHIVE" > "$W/specialists.json"
+python3 -B "$T/displaced.py" "$W/candidate" "$W/release-review.json" "$W/candidate.jsonl" \
+  "$W/fields.json" "$W/displaced"
+```
+
+The first tool reorders existing rows offline. It promotes the first matching peer source
+from the first three or five rows, preserving the other rows and their version identities.
+The peer source must be unique across the other choices of the same kind in the same field
+and consistent across occurrences. Copies of the target IRI never vote. The preceding mode
+uses earlier array positions only. The all-peers mode can see later choices and is an
+optimistic comparison. Saved order cannot establish entry time. Treat both as sensitivity
+tests. They can cross existing ranking tiers, so check eligibility and actual session context
+before considering a serving change.
+
+For the second tool supply private, source-neutral prompts keyed by panel, then query,
+then a list of field intents, e.g. `{"class":{"white":["Record the color of an object."]}}`.
+Include every query in the losses and use a new output directory. Keep analysis.json private.
+It compares the current top three with the displaced choice at the selected versions.
+Count common descendant IRIs separately from normalized labels. Neither establishes
+interchangeable constraints. Send only the independently shuffled reader files to reviewers
+when authorized. Use agreement.py after both reviews. The pool covers these alternatives
+only, so expand it before using the grades to score new rankings.
