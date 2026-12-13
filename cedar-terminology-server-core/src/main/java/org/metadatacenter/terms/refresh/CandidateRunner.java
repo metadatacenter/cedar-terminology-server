@@ -35,12 +35,16 @@ final class CandidateRunner {
     if (!source.provider().equals("epa") && previous != null && previous.result().candidate() != null &&
         Objects.equals(check.upstream(),previous.result().upstream())) return previous.result();
     String url = source.provider().equals("bioportal") ? portal : Objects.toString(probe.publisher(source), "");
-    String[] fields = run(source, check, "stage", url, source.format()).stripTrailing().split("\\t",-1);
-    if (fields.length < 3 || !fields[0].matches("[a-f0-9]{64}")) throw new IOException("Invalid worker response");
-    if (source.provider().equals("epa") && source.version().equals(fields[0]))
-      return Result.of("Current", null);
-    return new Result(fields[1],check.upstream(),fields[2].isEmpty() ? null : fields[2],fields[0],
-        fields.length == 4 ? fields[3] : null);
+    try (var area = new StagingArea(root(), settings)) {
+      String[] fields = run(source, check, "stage", url, source.format(), area).stripTrailing().split("\\t",-1);
+      if (fields.length < 3 || !fields[0].matches("[a-f0-9]{64}")) throw new IOException("Invalid worker response");
+      if (source.provider().equals("epa") && source.version().equals(fields[0]))
+        return Result.of("Current", null);
+      if (!Set.of("Ready", "Review").contains(fields[1])) throw new IOException("Unexpected stage status");
+      area.retain();
+      return new Result(fields[1], check.upstream(), fields[2].isEmpty() ? null : fields[2], fields[0],
+          fields.length == 4 ? fields[3] : null);
+    }
   }
 
   void activate(Source source, Result result, String id) throws Exception {
@@ -51,12 +55,16 @@ final class CandidateRunner {
       if (!latest.status().equals("Changed") || !Objects.equals(latest.upstream(), result.upstream()))
         throw new IOException("Release changed since review");
     }
-    run(source,result,"activate",index.toAbsolutePath().toString(),id);
+    run(source,result,"activate",index.toAbsolutePath().toString(),id,null);
   }
 
-  private String run(Source source, Result check, String operation, String first, String second) throws Exception {
-    Path root = catalog.resolveSibling(catalog.getFileName() + ".refresh").resolve("candidates");
-    Files.createDirectories(root);
+  private Path root() {
+    return catalog.resolveSibling(catalog.getFileName() + ".refresh").resolve("candidates");
+  }
+
+  private String run(Source source, Result check, String operation, String first, String second,
+                     @Nullable StagingArea area) throws Exception {
+    Path root = area == null ? root() : area.work;
     String cp = Files.readString(Path.of(settings.classpathFile())).trim();
     if (cp.isEmpty()) throw new IOException("Missing worker classpath");
     ProcessBuilder builder = new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
@@ -64,7 +72,8 @@ final class CandidateRunner {
         catalog.toString(),root.toString(),source.acronym(),source.version(),source.provider(),
         Objects.toString(check.upstream(),""),operation,first,second);
     builder.environment().clear();
-    if (operation.equals("stage")) {
+    if (area != null) {
+      builder.command().add(1, "-Djava.io.tmpdir=" + root.toAbsolutePath());
       if (source.provider().equals("bioportal")) builder.environment().put("CEDAR_BIOPORTAL_API_KEY",key);
       if (source.provider().equals("epa")) builder.environment().put("CEDAR_COMP_TOX_API_KEY",epaKey);
     }
@@ -72,7 +81,14 @@ final class CandidateRunner {
     try {
       var process = builder.redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
       try {
-        if (!process.waitFor(settings.timeoutMinutes(), TimeUnit.MINUTES)) throw new java.util.concurrent.TimeoutException();
+        if (area != null) area.track(process);
+        long started = System.nanoTime();
+        while (!process.waitFor(250, TimeUnit.MILLISECONDS)) {
+          if (System.nanoTime() - started >= TimeUnit.MINUTES.toNanos(settings.timeoutMinutes()))
+            throw new java.util.concurrent.TimeoutException();
+          if (area != null) area.check();
+        }
+        if (area != null) area.check();
         if (process.exitValue()!=0) throw new IOException("Candidate worker failed");
         return Files.readString(output);
       } finally {

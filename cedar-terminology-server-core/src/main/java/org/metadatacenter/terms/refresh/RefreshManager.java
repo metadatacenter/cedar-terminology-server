@@ -116,13 +116,15 @@ public final class RefreshManager implements AutoCloseable {
       expected += (double) policy.refresh().checkEvery().toMilliseconds() / interval;
       visible.put(name, last == null ? new TerminologyCheck("Pending", null, time(next), null, null, 0, null, null)
           : status(last, next));
-      if (next > now && !(runner != null && last != null && last.result().status().equals("Changed"))) continue;
+      var ingest = policy.ingestion().stages(name) ? runner : null;
+      boolean stageNow = ingest != null && last != null && ("Changed".equals(last.result().status()) ||
+          ("epa".equals(source.provider()) && "Unsupported".equals(last.result().status())));
+      if (next > now && !stageNow) continue;
       Entry previous = last;
       int failures = last == null ? 0 : last.failures();
-      due.computeIfAbsent(next, ignored -> new ArrayList<>()).add(() -> {
+      due.computeIfAbsent(stageNow ? now - 1 : next, ignored -> new ArrayList<>()).add(() -> {
         Result result;
         try {
-          var ingest = runner;
           result = ingest != null && source.provider().equals("epa")
               ? Result.of("Changed", null) : probe.check(source);
           if (ingest != null && "Changed".equals(result.status())) {
