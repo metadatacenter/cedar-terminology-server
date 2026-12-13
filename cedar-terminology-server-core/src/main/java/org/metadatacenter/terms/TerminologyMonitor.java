@@ -112,6 +112,8 @@ public final class TerminologyMonitor {
       String key = info.acronym();
       var meta = metadata.get(key);
       var entry = indexed.remove(key);
+      // Both lists read ontology_source; one added between the two reads is reported next time.
+      if (meta == null) continue;
       var snapshots = new ArrayList<TerminologySnapshot>();
       var releases = new HashSet<String>();
       String lastSnapshot = null;

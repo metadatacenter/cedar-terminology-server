@@ -92,7 +92,10 @@ public final class BioPortalStatusCollector {
       String a = entry.getKey();
       if (entry.getValue()) retired++;
       signals.add(new OntologySignal(a, AUTHORITY_BIOPORTAL, PORTAL_RETIRED, "", entry.getValue() ? 1 : 0, now));
-      signals.add(new OntologySignal(a, AUTHORITY_BIOPORTAL, PORTAL_STATUS_SUBMISSION, "", incoming.get(a), now));
+      // A status is recorded only for an acronym whose submission was recorded first.
+      Integer submission = incoming.get(a);
+      if (submission == null) throw new IllegalStateException("No submission recorded for " + a);
+      signals.add(new OntologySignal(a, AUTHORITY_BIOPORTAL, PORTAL_STATUS_SUBMISSION, "", submission, now));
     }
     catalog.upsertSignals(signals);
     recordRun(catalog, start, "ok", signals.size(), "");
