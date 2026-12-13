@@ -638,7 +638,7 @@ public class IngestJob {
   }
 
   // Bump on changes to supported definition predicates or extraction semantics.
-  private static final String DEFINITION_REVISION = "3";
+  private static final String DEFINITION_REVISION = "4";
 
   public BackfillSummary backfillDefinitionsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only,
                                                     boolean currentOnly) throws SQLException {
@@ -675,8 +675,10 @@ public class IngestJob {
             continue;
           }
           String archiveRoot;
+          Optional<String> document;
           try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
             archiveRoot = existing.getMeta("archive_master_file").orElse(null);
+            document = existing.uniqueFileDocumentIri();
           }
           // Retention may wrap the original file in gzip. Never trust the filename alone.
           boolean original = sha256(raw).equals(snap.fileHash());
@@ -693,15 +695,27 @@ public class IngestJob {
           List<SnapshotStore.DefinitionRow> definitions;
           try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString())) {
             tmp.initSchema();
-            extractInto(tmp, acronym, sub, loadable);
+            HierarchyExtractor extractor = extractorFor(acronym, sub.format());
+            if (document.isPresent() && extractor instanceof OwlHierarchyExtractor owl) {
+              // The retained download can have a different name. Resolve relative RDF subjects
+              // against the original document IRI while reading only the hash-verified bytes.
+              owl.extractWithDocumentIri(loadable.toFile(), document.get(), tmp);
+            } else {
+              extractInto(tmp, acronym, sub, loadable);
+            }
             definitions = tmp.allDefinitions();
           } finally {
             Files.deleteIfExists(tempFile);
           }
+          int written;
           try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
-            existing.setBusyTimeoutMillis(60_000); // wait out the live server's brief read locks
+            existing.setBusyTimeoutMillis(60_000);
             existing.initSchema();
             existing.addDefinitions(definitions);
+            written = existing.definitionCount();
+            if (written == 0 && !definitions.isEmpty()) {
+              throw new IOException("No extracted definition matched a stored concept IRI");
+            }
             // Marked either way, so an ontology that genuinely asserts none is not retried for ever.
             existing.setMeta(DEFINED_MARKER, revision);
           }
@@ -709,10 +723,10 @@ public class IngestJob {
             none++;
           } else {
             filled++;
-            added += definitions.size();
+            added += written;
           }
-          log.info("[{}/{}] {} {}: +{} definitions (from local raw)", idx, acronyms.size(), acronym,
-              snap.versionId(), definitions.size());
+          log.info("[{}/{}] {} {}: +{} definitions ({} extracted from local raw)", idx, acronyms.size(), acronym,
+              snap.versionId(), written, definitions.size());
         } catch (Throwable e) {
           failed++;
           log.warn("[{}/{}] {} {}: definition backfill failed: {}", idx, acronyms.size(), acronym,

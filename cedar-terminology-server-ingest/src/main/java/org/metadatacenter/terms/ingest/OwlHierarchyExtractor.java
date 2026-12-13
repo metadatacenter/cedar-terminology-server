@@ -238,6 +238,19 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     }
   }
 
+  /** Replay relative identifiers after the original document has moved. */
+  Result extractWithDocumentIri(File file, String documentIri, SnapshotStore store)
+      throws OWLOntologyCreationException, SQLException, java.io.IOException {
+    OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
+    OntologyArchive.configure(manager, file.toPath());
+    var config = new OWLOntologyLoaderConfiguration()
+        .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
+    try (var input = java.nio.file.Files.newInputStream(file.toPath())) {
+      var source = new org.semanticweb.owlapi.io.StreamDocumentSource(input, IRI.create(documentIri));
+      return extract(manager.loadOntologyFromOntologyDocument(source, config), store);
+    }
+  }
+
   /** Loads an ontology from a file and extracts it into the store. */
   @Override
   public Result extractFromFile(File file, SnapshotStore store)

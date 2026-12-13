@@ -707,6 +707,23 @@ public class IngestJobTest {
    * definition backfill finds one by hashing what the directory holds.
    */
   @Test
+  public void resolvesRelativeDefinitionSubjectsAgainstTheRecordedBase() throws Exception {
+    Files.writeString(sourceOwl, """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+            xmlns:owl="http://www.w3.org/2002/07/owl#" xmlns:s="http://www.w3.org/2004/02/skos/core#">
+          <owl:Class rdf:about="#dog"><s:definition>A canine</s:definition></owl:Class>
+        </rdf:RDF>""");
+    try (var tmp = SnapshotStore.openInMemory()) {
+      tmp.initSchema();
+      new OwlHierarchyExtractor().extractWithDocumentIri(sourceOwl.toFile(), "file:/original.owl", tmp);
+      assertEquals("file:/original.owl", tmp.uniqueFileDocumentIri().orElseThrow());
+      assertEquals("A canine", tmp.definitions("file:/original.owl#dog").get(0).value());
+      tmp.addConcept("file:/other.owl#cat", "cat");
+      assertTrue(tmp.uniqueFileDocumentIri().isEmpty());
+    }
+  }
+
+  @Test
   public void definitionBackfillChecksBytesAndResumesEmptyReleases() throws Exception {
     Path dir = tempDir.resolve("snapshots");
     var result = new IngestJob(fakeSource()).ingestLatest(catalog, "EX", dir);

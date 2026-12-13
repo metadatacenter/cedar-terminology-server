@@ -1838,6 +1838,18 @@ public class SnapshotStore implements AutoCloseable {
    * Bulk reads — enumerate the whole snapshot (for validation and export).
    * ------------------------------------------------------------------------------------------ */
 
+  /** Historical resolution base for fragment-only RDF subjects. Never open this as a file. */
+  public java.util.Optional<String> uniqueFileDocumentIri() throws SQLException {
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("""
+             SELECT DISTINCT substr(iri,1,instr(iri,'#')-1) FROM concept
+             WHERE iri GLOB 'file:/*#*' LIMIT 2""")) {
+      if (!rs.next()) return java.util.Optional.empty();
+      String base = rs.getString(1);
+      return rs.next() ? java.util.Optional.empty() : java.util.Optional.of(base);
+    }
+  }
+
   /** Every concept IRI in the snapshot. */
   public List<String> allConceptIris() throws SQLException {
     try (Statement s = connection().createStatement();
