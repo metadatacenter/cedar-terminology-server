@@ -83,6 +83,11 @@ public class RankingIngestTest {
         assertFalse(broken.collect(catalog, "test").status().equals("ok"));
         assertEquals(saved, catalog.loadSignals("bioportal", null));
       }
+      var stable = new BioPortalStatusCollector((u, h) ->
+          new RankingHttpFetcher.Response(200, payload.replace("beta", "Published document, stable release")));
+      assertEquals(2, stable.collect(catalog, "test").observed());
+      assertEquals(0.0, catalog.loadSignals("bioportal", "portal_retired").stream()
+          .filter(s -> s.acronym().equals("TWO")).findFirst().orElseThrow().value());
       var active = new BioPortalStatusCollector((u, h) ->
           new RankingHttpFetcher.Response(200, payload.replace("retired", "production")));
       assertEquals(0, active.collect(catalog, "test").retired());

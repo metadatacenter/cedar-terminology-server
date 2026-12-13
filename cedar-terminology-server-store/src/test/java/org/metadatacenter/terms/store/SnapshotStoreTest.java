@@ -63,6 +63,15 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void placeholdersAndRepeatedLabelsCannotEarnDefinitionCredit() throws Exception {
+    for (String text : List.of("Cat", " cat ", "-", "_", " ", "An animal")) {
+      store.addDefinitions(List.of(new SnapshotStore.DefinitionRow("cat", "PMA:definition", "en", text)));
+    }
+    assertEquals(1, store.definitionCount());
+    assertEquals("An animal", store.definitions("cat").get(0).value());
+  }
+
+  @Test
   public void exactIdentifiersAndSynonymsLeadPartialLabelsWithinTheRequestedBranch() throws Exception {
     String heart = "http://purl.obolibrary.org/obo/UBERON_0000948";
     store.addConcept(heart, "heart");

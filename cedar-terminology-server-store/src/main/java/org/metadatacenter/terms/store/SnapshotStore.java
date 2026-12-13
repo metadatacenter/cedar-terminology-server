@@ -405,12 +405,17 @@ public class SnapshotStore implements AutoCloseable {
     connection().setAutoCommit(false);
     try (PreparedStatement ps = connection().prepareStatement("""
         INSERT OR IGNORE INTO definition (concept_id, property, lang, value)
-        SELECT c.id, ?, ?, ? FROM concept c WHERE c.iri = ?""")) {
+        SELECT c.id, ?, ?, ? FROM concept c WHERE c.iri = ?
+          AND trim(?) <> trim(coalesce(c.pref_label, '')) COLLATE NOCASE""")) {
+      // A repeated preferred label or an empty-value sentinel cannot distinguish two hits.
       for (DefinitionRow r : rows) {
+        if (r.value() == null || r.value().isBlank() || r.value().strip().equals("-")
+            || r.value().strip().equals("_")) continue;
         ps.setString(1, r.property());
         ps.setString(2, r.lang() == null ? "" : r.lang());
         ps.setString(3, r.value());
         ps.setString(4, r.conceptIri());
+        ps.setString(5, r.value());
         ps.addBatch();
       }
       ps.executeBatch();

@@ -26,6 +26,10 @@ public final class DefiningOntologyMatcher {
   // OPD-NAMBOBI also uses this scheme IRI but its members form a disjoint vocabulary.
   public static final String GDMT_SCHEME = "http://vocab.fairdatacollective.org/gdmt/";
 
+  // GFF-M4M and M4M-CHAR reuse the same numeric identifiers for different concepts.
+  // A partial catalog or an older prefix cache can make this root look unique.
+  private static final String M4M_ROOT = "http://purl.org/m4m/";
+
   private static final Pattern OBO_TERM_IRI = Pattern.compile("(.*/obo/)([A-Za-z][A-Za-z0-9]*)_[^/#]*$");
 
   private static final List<String> PLACEHOLDER_SUBSTRINGS = List.of(
@@ -53,7 +57,7 @@ public final class DefiningOntologyMatcher {
     }
     String lower = namespace.toLowerCase(Locale.ROOT);
     // The OBO resolver root is shared by every publisher under it.
-    if (lower.equals("http://purl.obolibrary.org/obo/") || lower.equals("https://purl.obolibrary.org/obo/")) {
+    if (lower.equals(M4M_ROOT) || lower.equals("http://purl.obolibrary.org/obo/") || lower.equals("https://purl.obolibrary.org/obo/")) {
       return true;
     }
     for (String marker : PLACEHOLDER_SUBSTRINGS) {
@@ -73,7 +77,7 @@ public final class DefiningOntologyMatcher {
     if (acronym == null || acronym.isBlank() || termIri == null || termIri.isBlank()) {
       return false;
     }
-    if (termIri.equals(GDMT_SCHEME)) return false;
+    if (termIri.equals(GDMT_SCHEME) || sharedM4mId(termIri)) return false;
     Set<String> owned = basePrefixes.getOrDefault(acronym, Set.of());
     Matcher obo = OBO_TERM_IRI.matcher(termIri);
     if (obo.matches()) {
@@ -97,7 +101,7 @@ public final class DefiningOntologyMatcher {
       return false;
     }
     // Scheme membership in the defining source does not transfer to a different scheme user.
-    if (termIri.startsWith(GDMT_SCHEME) || isDefining(acronym, termIri, basePrefixes)) {
+    if (termIri.startsWith(GDMT_SCHEME) || sharedM4mId(termIri) || isDefining(acronym, termIri, basePrefixes)) {
       return false;
     }
     // A miss against this source's own prefix says nothing about who issued the IRI.
@@ -118,6 +122,14 @@ public final class DefiningOntologyMatcher {
     // import without merging their releases or granting either source extra ranking weight.
     return !(acronym.equals("PSIMOD") && owner.equals("MOD"))
         && !(acronym.equals("MOD") && owner.equals("PSIMOD"));
+  }
+
+  private static boolean sharedM4mId(String iri) {
+    if (!iri.startsWith(M4M_ROOT)) return false;
+    for (int i = M4M_ROOT.length(); i < iri.length(); i++) {
+      if (iri.charAt(i) < '0' || iri.charAt(i) > '9') return false;
+    }
+    return true;
   }
 
   private static boolean matchesOwnedPrefix(String termIri, Set<String> owned) {

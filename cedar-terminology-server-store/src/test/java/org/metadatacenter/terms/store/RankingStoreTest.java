@@ -137,6 +137,19 @@ public class RankingStoreTest {
   }
 
   @Test
+  public void sharedM4mNumbersStayUnclaimedWithPartialOrStalePrefixCaches() {
+    String root = "http://purl.org/m4m/";
+    assertTrue(DefiningOntologyMatcher.isPlaceholderNamespace(root));
+    for (String prefix : List.of(root, "http://purl.org/", root + "1")) {
+      var prefixes = Map.of("GFF-M4M", Set.of(prefix));
+      assertFalse(DefiningOntologyMatcher.isDefining("GFF-M4M", root + "1000", prefixes));
+      assertFalse(DefiningOntologyMatcher.isImported("M4M-CHAR", root + "1000", prefixes));
+    }
+    assertTrue(DefiningOntologyMatcher.isDefining("OTHER", root + "other/1000",
+        Map.of("OTHER", Set.of(root + "other/"))));
+  }
+
+  @Test
   public void definingOntologyMatcherDistinguishesOwnersFromImportersAndPlaceholders() {
     Map<String, Set<String>> prefixes = Map.of(
         "NCIT", Set.of("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#"),

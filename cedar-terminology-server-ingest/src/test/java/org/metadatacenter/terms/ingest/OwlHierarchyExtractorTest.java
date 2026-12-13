@@ -101,6 +101,22 @@ public class OwlHierarchyExtractorTest {
   }
 
   @Test
+  public void reviewedDefinitionsAreDistinctFromAttributionAndEditorialPredicates() {
+    assertEquals("PMA:definition", DefinitionProperties.curieFor(
+        IRI.create("http://www.bioontology.org/pma.owl#definition")));
+    assertEquals("DINTO:Definition", DefinitionProperties.curieFor(
+        IRI.create("http://purl.obolibrary.org#Definition")));
+    assertEquals("birnlex:definition", DefinitionProperties.curieFor(
+        IRI.create("http://bioontology.org/projects/ontologies/birnlex#definition")));
+    for (String name : List.of("http://www.bioontology.org/pma.owl#definition_source",
+        "https://bio.scai.fraunhofer.de/ontology/GECCO_#CommentonDefinition",
+        "http://purl.bioontology.org/ontology/NLMVS/Definition",
+        "http://purl.bioontology.org/ontology/PMR.owl#description_objective")) {
+      org.junit.jupiter.api.Assertions.assertNull(DefinitionProperties.curieFor(IRI.create(name)));
+    }
+  }
+
+  @Test
   public void capturesVocabularyDefinitionsButExcludesAttributionAndEditorialText() throws Exception {
     var manager = ont.getOWLOntologyManager();
     var df = manager.getOWLDataFactory();

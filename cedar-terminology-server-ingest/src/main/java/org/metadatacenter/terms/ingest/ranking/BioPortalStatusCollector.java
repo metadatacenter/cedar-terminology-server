@@ -26,7 +26,8 @@ public final class BioPortalStatusCollector {
       "https://data.bioontology.org/submissions?include=status,submissionId&display_links=false&display_context=false");
   private static final Pattern ID = Pattern.compile(
       "https?://data\\.bioontology\\.org/ontologies/([^/?#]+)/submissions/([0-9]+)");
-  private static final Set<String> KNOWN = Set.of("retired", "production", "alpha", "beta", "active", "released");
+  private static final Set<String> KNOWN = Set.of("retired", "production", "alpha", "beta", "active", "released",
+      "published document, stable release");
   private final RankingHttpFetcher fetcher;
 
   public BioPortalStatusCollector(RankingHttpFetcher fetcher) {

@@ -208,3 +208,33 @@ Count common descendant IRIs separately from normalized labels. Neither establis
 interchangeable constraints. Send only the independently shuffled reader files to reviewers
 when authorized. Use agreement.py after both reviews. The pool covers these alternatives
 only, so expand it before using the grades to score new rankings.
+
+## Check apparent definition gaps in other serializations
+
+Use `literal_audit.py` for an independent, read-only check of the current original named by
+each release hash. Install `pyoxigraph==0.5.14` in a private Python environment for this
+optional audit. It is separate from Java ingestion. Pass acronyms selected from audit_store.
+
+```bash
+python3 -B "$T/literal_audit.py" "$W/candidate" BIRNLEX DINTO PMA > "$W/literals.jsonl"
+```
+
+The output records live subjects matched and literal counts by predicate. It covers Turtle,
+N-Triples, RDF/XML and named OWL/XML annotations. The XML fallback supplies leads when an
+RDF/XML parser rejects a document. A parse failure, missing raw file, ambiguous archive
+or unmatched subject is inconclusive. Check the selected release and the subject behind
+each predicate before including it. A property named Definition can contain alternate
+labels, citation text or placeholders. Inspect a sample from the original, verify exact
+concept joins, backfill twice on a copy, force reindexing of changed sources and check
+the result with verify_candidate.py. Existing nonempty snapshots are skipped by backfill.
+Filtering of repeated preferred labels and single dash or underscore sentinels applies
+on new captures. It is not a purge of existing records.
+
+GFF-M4M and M4M-CHAR assign different meanings to overlapping numbers under
+`http://purl.org/m4m/`. A catalog containing only one source cannot establish ownership.
+Test both source scopes and pins. Never join a definition or branch on that IRI alone.
+
+A publisher's explicit stable release status is non-retired evidence. An empty status,
+missing submission or unrecognized value stays unknown. Reconcile anomalies against the
+source's latest submission before considering collector changes. Never use age, a 404,
+a portal analytics count or an inactive mirror as a substitute for publisher status.
