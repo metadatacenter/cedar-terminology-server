@@ -77,6 +77,50 @@ public class IngestJobTest {
     }
   }
 
+  @Test void candidatePublicationRequiresTheExactApprovalAndRollsBackBothDatabases() throws Exception {
+    Path live = tempDir.resolve("catalog.sqlite");
+    Path search = tempDir.resolve("index.sqlite");
+    Path work = Files.createDirectory(tempDir.resolve("staging"));
+    String base;
+    try (var c = CatalogStore.openFile(live.toString());
+         var index = org.metadatacenter.terms.store.SearchIndexStore.openFile(search.toString())) {
+      c.initSchema();
+      index.initSchema();
+      base = new IngestJob(fakeSource()).ingestLatest(c,"EX",tempDir.resolve("snapshots")).versionId();
+      new SearchIndexJob(c,index).indexOntology("EX",true,0);
+    }
+    buildOntologyWithAnExtraClass(sourceOwl);
+    var result = RefreshCandidate.stage(live,work,"EX",base,fakeSource(),submission(),"1");
+    assertEquals("Ready",result.status(),result.detail());
+    assertNotEquals(base,result.version());
+    assertThrows(IOException.class, () -> RefreshCandidate.activate(live,search,work,"EX","stale",result.approval()));
+    try (var c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + live); var s = c.createStatement()) {
+      s.execute("CREATE TRIGGER abort_switch BEFORE UPDATE ON version_tag BEGIN SELECT RAISE(ABORT,'stop'); END");
+      assertThrows(java.sql.SQLException.class, () -> RefreshCandidate.activate(live,search,work,"EX",base,result.approval()));
+      s.execute("DROP TRIGGER abort_switch");
+    }
+    try (var c = CatalogStore.openForRead(live.toString());
+         var index = org.metadatacenter.terms.store.SearchIndexStore.openForRead(search.toString())) {
+      assertEquals(base,c.resolveLatest("EX").orElseThrow().versionId());
+      assertTrue(c.resolveVersion("EX",result.version()).isEmpty());
+      assertEquals(base,index.indexedVersion("EX").orElseThrow());
+      assertEquals(1,c.ingestHistory("EX").size());
+    }
+    RefreshCandidate.activate(live,search,work,"EX",base,result.approval());
+    try (var c = CatalogStore.openForRead(live.toString());
+         var index = org.metadatacenter.terms.store.SearchIndexStore.openForRead(search.toString())) {
+      assertEquals(result.version(),c.resolveLatest("EX").orElseThrow().versionId());
+      assertTrue(Files.exists(Path.of(c.resolveVersion("EX",base).orElseThrow().requireFilePath())));
+      assertTrue(Files.exists(Path.of(c.resolveLatest("EX").orElseThrow().requireFilePath())));
+      assertEquals(result.version(),index.indexedVersion("EX").orElseThrow());
+      assertEquals(2,c.ingestHistory("EX").size());
+    }
+    buildOntology(sourceOwl);
+    var hold = RefreshCandidate.stage(live,work,"EX",result.version(),fakeSource(),submission(),"1");
+    assertEquals("Review",hold.status());
+    assertEquals("",hold.approval());
+  }
+
   private SubmissionSource fakeSource() {
     return new SubmissionSource() {
       @Override
