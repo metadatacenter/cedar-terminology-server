@@ -12,6 +12,7 @@ public final class RankingSignalKinds {
   public static final String PREFIX_SOURCE_RAW_NAMESPACE = "raw_namespace";
 
   public static final String PORTAL_VISITS_MONTHLY = "portal_visits_monthly";
+  public static final String PORTAL_STATUS_SUBMISSION = "portal_status_submission";
   public static final String PORTAL_RETIRED = "portal_retired";
 
   public static final String OBO_ACTIVE = "obo_active";

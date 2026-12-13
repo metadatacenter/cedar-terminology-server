@@ -35,6 +35,46 @@ public class RankingIngestTest {
   }
 
   @Test
+  public void publisherStatusIsScopedRetainedAndReversible() throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      for (String a : List.of("ONE", "TWO", "OTHER")) {
+        catalog.upsertOntology(new OntologyInfo(a, a, null, "OWL"));
+        catalog.addSnapshot(snap(a, "v1", 20),
+            new SnapshotProvenance(a.equals("OTHER") ? "obofoundry" : "bioportal", 1, null));
+        catalog.setTag(a, CatalogStore.TAG_LATEST, "v1");
+      }
+      String payload = """
+          [{"@id":"https://data.bioontology.org/ontologies/ONE/submissions/2","submissionId":2,"status":"retired"},
+           {"@id":"https://data.bioontology.org/ontologies/TWO/submissions/2","submissionId":2,"status":"beta"},
+           {"@id":"https://data.bioontology.org/ontologies/OTHER/submissions/2","submissionId":2,"status":"retired"}]
+          """;
+      var collector = new BioPortalStatusCollector((uri, headers) -> {
+        assertEquals("data.bioontology.org", uri.getHost());
+        assertEquals("apikey token=test", headers.get("Authorization"));
+        return new RankingHttpFetcher.Response(200, payload);
+      });
+      var ok = collector.collect(catalog, "test");
+      assertEquals(1, ok.retired());
+      assertEquals(2, ok.observed());
+      var saved = catalog.loadSignals("bioportal", null);
+      assertEquals(4, saved.size());
+      assertFalse(saved.stream().anyMatch(s -> s.acronym().equals("OTHER")));
+      for (String bad : List.of("[]", "invalid", payload.replace("beta", "unconfirmed"),
+          payload.replace("TWO", "ONE"), payload.replace("/2", "/1").replace(":2,", ":1,"))) {
+        var broken = new BioPortalStatusCollector((u, h) -> new RankingHttpFetcher.Response(200, bad));
+        assertFalse(broken.collect(catalog, "test").status().equals("ok"));
+        assertEquals(saved, catalog.loadSignals("bioportal", null));
+      }
+      var active = new BioPortalStatusCollector((u, h) ->
+          new RankingHttpFetcher.Response(200, payload.replace("retired", "production")));
+      assertEquals(0, active.collect(catalog, "test").retired());
+      assertTrue(catalog.loadSignals("bioportal", "portal_retired").stream().allMatch(s -> s.value() == 0));
+      assertEquals("v1", catalog.resolveLatest("ONE").orElseThrow().versionId());
+    }
+  }
+
+  @Test
   public void ontoPortalCollectorParsesMonthlyVisitsAndFailsSoft() throws Exception {
     try (CatalogStore catalog = CatalogStore.openInMemory()) {
       catalog.initSchema();

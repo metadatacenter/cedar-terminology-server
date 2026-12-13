@@ -104,6 +104,10 @@ public final class OntologyPriorCalculator {
       if (!metaByAcr.containsKey(s.acronym())) {
         continue;
       }
+      if (RankingSignalKinds.PORTAL_RETIRED.equals(s.signalKind())
+          && !s.authority().equals(metaByAcr.get(s.acronym()).backend())) {
+        continue;
+      }
       if (RankingSignalKinds.PORTAL_VISITS_MONTHLY.equals(s.signalKind())) {
         if (s.period().compareTo(currentYm) < 0 && s.period().length() == 7) {
           visitsByAuthority

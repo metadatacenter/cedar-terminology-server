@@ -28,7 +28,7 @@ import java.util.Set;
  *   RefreshRankingSignalsJob --catalog &lt;catalog.sqlite&gt;
  *     [--index &lt;search-index.sqlite&gt;]
  *     [--bioportal-url https://data.bioontology.org] [--bioportal-key &lt;key&gt;]
- *     [--obo]
+ *     [--bioportal-status] [--obo]
  *     [--snapshot-stats]
  *     [--cedar-usage-tsv &lt;path&gt;]
  *     [--compute-priors]
@@ -43,6 +43,7 @@ public final class RefreshRankingSignalsJob {
     Path indexPath = null;
     String bioportalUrl = null;
     String bioportalKey = null;
+    boolean fetchStatus = false;
     boolean fetchObo = false;
     boolean extractSnapshotStats = false;
     Path cedarUsageTsv = null;
@@ -58,6 +59,7 @@ public final class RefreshRankingSignalsJob {
         case "--index" -> indexPath = Path.of(args[++i]);
         case "--bioportal-url" -> bioportalUrl = args[++i];
         case "--bioportal-key" -> bioportalKey = args[++i];
+        case "--bioportal-status" -> fetchStatus = true;
         case "--obo" -> fetchObo = true;
         case "--snapshot-stats" -> extractSnapshotStats = true;
         case "--cedar-usage-tsv" -> cedarUsageTsv = Path.of(args[++i]);
@@ -84,6 +86,17 @@ public final class RefreshRankingSignalsJob {
             RankingSignalKinds.AUTHORITY_BIOPORTAL, bioportalUrl, bioportalKey);
         System.out.printf("bioportal analytics: status=%s matched=%d rows=%d error=%s%n",
             r.status(), r.matchedOntologies(), r.rowsWritten(), r.errorType());
+        checkFetch(catalog, RankingSignalKinds.AUTHORITY_BIOPORTAL, r.status());
+      }
+
+      if (fetchStatus) {
+        String key = System.getenv("BIOPORTAL_API_KEY");
+        if (key == null || key.isBlank()) key = System.getenv("CEDAR_BIOPORTAL_API_KEY");
+        if (key == null || key.isBlank()) throw new IllegalArgumentException("Missing BioPortal credential");
+        var r = new BioPortalStatusCollector(RankingHttpFetcher.client(java.net.http.HttpClient.Redirect.NEVER))
+            .collect(catalog, key);
+        System.out.printf("bioportal publisher status: status=%s observed=%d retired=%d unknown=%d%n",
+            r.status(), r.observed(), r.retired(), r.unknown());
         checkFetch(catalog, RankingSignalKinds.AUTHORITY_BIOPORTAL, r.status());
       }
 
