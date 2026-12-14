@@ -4422,6 +4422,93 @@
         "tags" : [ "Search" ]
       }
     },
+    "/search/suggestions" : {
+      "post" : {
+        "description" : "Returns bounded, provisional first-page grouped suggestions for class and branch matches at 10 or 25 groups from a verified immutable offline SQLite generation. Registered only via explicit local opt-in (defaults to off). Requires authentication. Never executes full search synchronously on a miss and never fabricates complete responses, facet counts, pagination links, or final selections. Valid unsupported requests (scoped, pinned, localized, version-history, alternate-order, non-first-page, or unsupported limits/types), unknown queries, and stale or unavailable generations return 204 No Content with no body.",
+        "operationId" : "searchGroupedSuggestions",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SearchSuggestionsRequest"
+              }
+            }
+          },
+          "description" : "Strictly validated first-page suggestion request using the POST /search field vocabulary. Unknown fields are rejected with 400.",
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SearchSuggestionsResponse"
+                }
+              }
+            },
+            "description" : "Verified provisional grouped class and branch suggestions"
+          },
+          "204" : {
+            "description" : "Miss: valid unsupported request shape, unknown or unsupported query, or absent/stale generation. Fall back to POST /search."
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Malformed JSON, unknown fields, wrong types, or invalid parameters"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Missing or invalid credentials"
+          },
+          "406" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The caller asked for a representation other than application/json"
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The request Content-Type is not application/json"
+          },
+          "500" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Unexpected internal server error; details are logged under errorId"
+          }
+        },
+        "security" : [ {
+          "api_key" : [ ]
+        } ],
+        "summary" : "Provisional grouped class and branch suggestions (opt-in)",
+        "tags" : [ "Search" ]
+      }
+    },
     "/terminology-report" : {
       "get" : {
         "operationId" : "terminologyReport",
@@ -6346,6 +6433,102 @@
           }
         }
       },
+      "SearchSuggestionsRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "Strictly validated first-page grouped suggestion request for class and branch suggestions at 10 or 25 groups without scope, pins, version history, alternate order, or locale.",
+        "properties" : {
+          "includeVersions" : {
+            "type" : "boolean",
+            "description" : "Whether to include version history. True is unsupported and returns 204."
+          },
+          "lang" : {
+            "type" : "string",
+            "description" : "Optional display locale. Any locale is unsupported and returns 204."
+          },
+          "limit" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Maximum group window size. Only 10 or 25 is supported for fast suggestions; other values in 1..500 return 204.",
+            "maximum" : 500,
+            "minimum" : 1
+          },
+          "offset" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 0,
+            "description" : "Zero-based group offset. Only 0 (or omitted) is supported; positive offsets return 204.",
+            "minimum" : 0
+          },
+          "ontologyOrder" : {
+            "type" : "string",
+            "description" : "Optional ontology ordering. Any explicit order is unsupported and returns 204."
+          },
+          "query" : {
+            "type" : "string",
+            "description" : "Exact literal query string (at least 2 non-whitespace characters, at most 500)."
+          },
+          "sources" : {
+            "type" : "array",
+            "description" : "Optional source scopes or version pins. Any non-empty list is unsupported and returns 204 so restricted requests are never widened.",
+            "items" : {
+              "$ref" : "#/components/schemas/SourceSelector"
+            }
+          },
+          "types" : {
+            "type" : "array",
+            "description" : "Requested constraint types. Only the exact pair [\"class\", \"branch\"] (in either order) is supported for fast suggestions; other valid values return 204.",
+            "items" : {
+              "type" : "string",
+              "description" : "Requested constraint types. Only the exact pair [\"class\", \"branch\"] (in either order) is supported for fast suggestions; other valid values return 204."
+            }
+          }
+        },
+        "required" : [ "query" ]
+      },
+      "SearchSuggestionsResponse" : {
+        "type" : "object",
+        "description" : "Provisional grouped class and branch suggestions served from a verified immutable offline generation. Omits facet counts, links, pagination envelopes, and final selection state.",
+        "properties" : {
+          "branches" : {
+            "type" : "array",
+            "description" : "Ordered branch suggestion groups (at most limit groups, independently ranked and branch-eligible).",
+            "items" : {
+              "$ref" : "#/components/schemas/SuggestionGroup"
+            }
+          },
+          "classes" : {
+            "type" : "array",
+            "description" : "Ordered class suggestion groups (at most limit groups, with complete group membership).",
+            "items" : {
+              "$ref" : "#/components/schemas/SuggestionGroup"
+            }
+          },
+          "generationId" : {
+            "type" : "string",
+            "description" : "Immutable content-addressed generation identifier that answered this request."
+          },
+          "limit" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Requested group window (10 or 25).",
+            "enum" : [ 10, 25 ]
+          },
+          "mode" : {
+            "type" : "string",
+            "description" : "Response discriminator identifying provisional grouped suggestions."
+          },
+          "provisional" : {
+            "type" : "boolean",
+            "description" : "Always true: identifies these results as provisional suggestions rather than a full /search response."
+          },
+          "query" : {
+            "type" : "string",
+            "description" : "Trimmed literal query string that matched."
+          }
+        },
+        "required" : [ "branches", "classes", "generationId", "limit", "mode", "provisional", "query" ]
+      },
       "SelectionEventRequest" : {
         "type" : "object",
         "additionalProperties" : false,
@@ -6500,6 +6683,101 @@
             "$ref" : "#/components/schemas/VersionSelector"
           }
         }
+      },
+      "SuggestionGroup" : {
+        "type" : "object",
+        "description" : "One ordered folded label group containing complete member entries.",
+        "properties" : {
+          "labelKey" : {
+            "type" : "string",
+            "description" : "ASCII-folded preferred label key grouping equivalent labels."
+          },
+          "members" : {
+            "type" : "array",
+            "description" : "Complete ordered members of this label group.",
+            "items" : {
+              "$ref" : "#/components/schemas/SuggestionMember"
+            }
+          }
+        },
+        "required" : [ "labelKey", "members" ]
+      },
+      "SuggestionMember" : {
+        "type" : "object",
+        "description" : "One ordered suggestion member bound to its exact local source release.",
+        "properties" : {
+          "authority" : {
+            "type" : "string",
+            "description" : "Ingestion authority that supplied the release bytes, when recorded."
+          },
+          "declaredVersion" : {
+            "type" : "string",
+            "description" : "Source-declared version label, when recorded."
+          },
+          "descendantCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Descendant count in the indexed release."
+          },
+          "effectiveDate" : {
+            "type" : "string",
+            "description" : "Release effective date (YYYY-MM-DD) recorded in the catalog."
+          },
+          "hasChildren" : {
+            "type" : "boolean",
+            "description" : "Whether the concept has descendants in its release."
+          },
+          "imported" : {
+            "type" : "boolean",
+            "description" : "True when the term IRI is known to be imported from another ontology; absent when native or unknown."
+          },
+          "matchType" : {
+            "type" : "string",
+            "description" : "Match evidence kind: identifier, termLabel, or synonym.",
+            "enum" : [ "identifier", "termLabel", "synonym" ]
+          },
+          "matchedLabels" : {
+            "type" : "array",
+            "description" : "Matched synonyms or alternate labels when the served preferred label did not directly explain the match.",
+            "items" : {
+              "$ref" : "#/components/schemas/MatchedLabel"
+            }
+          },
+          "obsolete" : {
+            "type" : "boolean",
+            "description" : "Whether the concept is marked obsolete in its release."
+          },
+          "sourceAcronym" : {
+            "type" : "string",
+            "description" : "Source ontology acronym."
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "Source addressing system (for example bioportal or agroportal)."
+          },
+          "superseded" : {
+            "type" : "boolean",
+            "description" : "True when a later extraction of the same source bytes exists."
+          },
+          "termIri" : {
+            "type" : "string",
+            "description" : "Exact raw term or branch base IRI."
+          },
+          "termLabel" : {
+            "type" : "string",
+            "description" : "Served preferred label."
+          },
+          "type" : {
+            "type" : "string",
+            "description" : "Constraint kind: class or branch.",
+            "enum" : [ "class", "branch" ]
+          },
+          "versionId" : {
+            "type" : "string",
+            "description" : "Exact local snapshot content-hash version ID that answered this member."
+          }
+        },
+        "required" : [ "descendantCount", "hasChildren", "matchType", "obsolete", "sourceAcronym", "sourceSystem", "termIri", "termLabel", "type", "versionId" ]
       },
       "Summary" : {
         "type" : "object",

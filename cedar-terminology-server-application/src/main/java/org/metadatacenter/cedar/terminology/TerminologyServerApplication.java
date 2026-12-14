@@ -4,6 +4,7 @@ import io.dropwizard.core.setup.Bootstrap;
 import io.dropwizard.core.setup.Environment;
 import org.metadatacenter.cedar.cache.Cache;
 import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerResource;
+import org.metadatacenter.cedar.terminology.resources.SearchSuggestionsResource;
 import org.metadatacenter.cedar.terminology.resources.VersionAwareSearchResource;
 import org.metadatacenter.cedar.terminology.resources.ResourceDescriptionResource;
 import org.metadatacenter.cedar.terminology.resources.VersionedPropertyResource;
@@ -23,6 +24,9 @@ import org.metadatacenter.terms.TerminologyService;
 import org.metadatacenter.terms.TerminologyMonitor;
 import org.metadatacenter.terms.refresh.RefreshManager;
 import org.metadatacenter.cedar.terminology.resources.TerminologyReportResource;
+import org.metadatacenter.terms.completion.GroupedSuggestionsBuilderCommand;
+import org.metadatacenter.terms.completion.GroupedSuggestionsContract;
+import org.metadatacenter.terms.completion.GroupedSuggestionsReader;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
 import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -70,9 +74,15 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   // Separate SQLite WAL store for shadow-logged picker selection events (never touches catalog.sqlite).
   static final String PROP_TELEMETRY_ENABLED = "terminologyStore.telemetryEnabled";
   static final String PROP_TELEMETRY_PATH = "terminologyStore.telemetryPath";
+  // Opt-in grouped search suggestions backed by an offline-built immutable SQLite generation.
+  // Defaults to off: POST /search/suggestions is not registered unless explicitly enabled.
+  static final String PROP_SUGGESTIONS_ENABLED = "terminologyStore.suggestionsEnabled";
+  static final String PROP_SUGGESTIONS_DIR = "terminologyStore.suggestionsDir";
 
   private @Nullable TerminologyMonitor monitor;
   private @Nullable RefreshManager refresh;
+  private boolean suggestionsEnabled;
+  private @Nullable GroupedSuggestionsReader groupedSuggestionsReader;
   // The configured cross-snapshot index, and why it could not be opened. Both are null when no index
   // is configured; the failure is null when it opened.
   private @Nullable String searchIndexPath;
@@ -85,6 +95,14 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   protected static @Nullable AsyncPickerTelemetryWriter pickerTelemetryWriter;
 
   public static void main(String[] args) throws Exception {
+    if (args.length > 0 && "build-suggestions".equals(args[0])) {
+      int exit = GroupedSuggestionsBuilderCommand.run(
+          Arrays.copyOfRange(args, 1, args.length), System.out, System.err);
+      if (exit != 0) {
+        System.exit(exit);
+      }
+      return;
+    }
     new TerminologyServerApplication().run(args);
   }
 
@@ -137,6 +155,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     // JVM opened, or it serves that store instead of answering that none is configured.
     monitor = null;
     refresh = null;
+    suggestionsEnabled = false;
+    groupedSuggestionsReader = null;
     searchIndexPath = null;
     searchIndexFailure = null;
     versionAwareSearchService = null;
@@ -144,6 +164,14 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     VersionAwareSearchResource.injectTelemetryWriter(null);
     VersionedPropertyResource.injectService(null);
     ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(null));
+    boolean optInSuggestions = Boolean.parseBoolean(System.getProperty(PROP_SUGGESTIONS_ENABLED, "false"));
+    String suggestionsDir = System.getProperty(PROP_SUGGESTIONS_DIR);
+    if (optInSuggestions && suggestionsDir != null && !suggestionsDir.isBlank()) {
+      suggestionsEnabled = true;
+    } else if (optInSuggestions) {
+      log.warn("Grouped suggestions opt-in ({}=true) requires {}; route remains unregistered",
+          PROP_SUGGESTIONS_ENABLED, PROP_SUGGESTIONS_DIR);
+    }
     Set<String> localOntologies = parseAllowlist(firstNonBlank(System.getProperty(PROP_LOCAL_ONTOLOGIES),
         localStore == null ? null : localStore.getLocalOntologies()));
     if (catalogPath == null || catalogPath.isBlank() || localOntologies.isEmpty()) {
@@ -186,6 +214,19 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       versionAwareSearchService = new VersionAwareSearchService(
           provider, index, rankingEnabled, rankingDefBeforePrior, rankingDefBonus,
           rankingBranchDefBonus, rankingBranchBreadthBonus);
+      if (suggestionsEnabled && index != null && searchIndexPath != null && suggestionsDir != null) {
+        GroupedSuggestionsContract.RankingConfig rankingConfig =
+            new GroupedSuggestionsContract.RankingConfig(
+                rankingEnabled, rankingDefBeforePrior, rankingDefBonus,
+                rankingBranchDefBonus, rankingBranchBreadthBonus);
+        GroupedSuggestionsReader reader = new GroupedSuggestionsReader(
+            Path.of(suggestionsDir), Path.of(catalogPath), Path.of(searchIndexPath),
+            provider, index, rankingConfig);
+        boolean active = reader.reloadNow();
+        groupedSuggestionsReader = reader;
+        log.info("Opt-in grouped suggestions enabled from {} (generation={})",
+            suggestionsDir, active ? reader.activeGenerationId().orElse("inactive") : "inactive");
+      }
       pickerTelemetryWriter = openPickerTelemetry(catalogPath);
       VersionAwareSearchResource.injectTelemetryWriter(pickerTelemetryWriter);
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));
@@ -210,6 +251,10 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       }
       return new RoutingTerminologyService(bioPortalService, local, search, browse, localOnly);
     } catch (Exception e) {
+      if (groupedSuggestionsReader != null) {
+        groupedSuggestionsReader.close();
+        groupedSuggestionsReader = null;
+      }
       log.error("Failed to enable local terminology store from {}; serving via BioPortal only",
           catalogPath, e);
       return new RoutingTerminologyService(bioPortalService);
@@ -325,6 +370,21 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new TerminologyReportResource(cedarConfig, monitor, manager));
     environment.jersey().register(new SearchResource(cedarConfig));
     environment.jersey().register(new VersionAwareSearchResource(cedarConfig, environment.metrics()));
+    if (suggestionsEnabled) {
+      GroupedSuggestionsReader reader = groupedSuggestionsReader;
+      if (reader != null) {
+        environment.lifecycle().manage(new io.dropwizard.lifecycle.Managed() {
+          @Override
+          public void start() {}
+
+          @Override
+          public void stop() {
+            reader.close();
+          }
+        });
+      }
+      environment.jersey().register(new SearchSuggestionsResource(cedarConfig, reader));
+    }
     environment.jersey().register(new VersionedPropertyResource());
     environment.jersey().register(new ResourceDescriptionResource());
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.ResourceIconResource());

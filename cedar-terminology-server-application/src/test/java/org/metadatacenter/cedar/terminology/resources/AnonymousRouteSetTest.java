@@ -107,6 +107,7 @@ public class AnonymousRouteSetTest {
 
   @Test
   public void exactlyTheseRoutesAnswerAnAnonymousCaller() throws Exception {
+    Map<String, Method> registered = registeredHandlers();
     TreeSet<String> anonymous = new TreeSet<>();
     TreeMap<String, Integer> statuses = new TreeMap<>();
     JsonNode paths = readSpec().path("paths");
@@ -118,6 +119,10 @@ public class AnonymousRouteSetTest {
         String route = method + " " + path.getKey();
         int status = send(method, path.getKey(), operation.getValue()).statusCode();
         statuses.put(route, status);
+        if (!registered.containsKey(route)) {
+          assertEquals(404, status, "Unregistered opt-in route must return 404 when disabled: " + route);
+          continue;
+        }
         if (status != 401) {
           anonymous.add(route);
         }
@@ -128,6 +133,16 @@ public class AnonymousRouteSetTest {
 
   @Test
   public void everyAnonymousRouteDeclaresIt() {
+    Map<String, Method> handlers = registeredHandlers();
+    for (String route : ANONYMOUS_ROUTES) {
+      Method handler = handlers.get(route);
+      assertNotNull(handler, "no handler found for " + route + " among " + handlers.keySet());
+      assertTrue(handler.isAnnotationPresent(AnonymousAccess.class),
+          route + " answers an anonymous caller, so " + handler + " must declare @AnonymousAccess");
+    }
+  }
+
+  private static Map<String, Method> registeredHandlers() {
     Map<String, Method> handlers = new TreeMap<>();
     List<Class<?>> resources = new java.util.ArrayList<>(SERVER.getEnvironment().jersey().getResourceConfig().getClasses());
     for (Object instance : SERVER.getEnvironment().jersey().getResourceConfig().getInstances()) {
@@ -146,12 +161,7 @@ public class AnonymousRouteSetTest {
         }
       }
     }
-    for (String route : ANONYMOUS_ROUTES) {
-      Method handler = handlers.get(route);
-      assertNotNull(handler, "no handler found for " + route + " among " + handlers.keySet());
-      assertTrue(handler.isAnnotationPresent(AnonymousAccess.class),
-          route + " answers an anonymous caller, so " + handler + " must declare @AnonymousAccess");
-    }
+    return handlers;
   }
 
   private static @Nullable String httpMethod(Method method) {
