@@ -775,7 +775,7 @@ class PartitionedSuggestionsDifferentialTest {
         "--workers", "2",
         "--spill-dir", spillDir.toString(),
         "--working-bytes", "131072")
-        .redirectErrorStream(true)
+        .redirectError(ProcessBuilder.Redirect.INHERIT)
         .start();
     String procOut = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
     assertEquals(0, proc.waitFor(), "Subprocess partitioned build failed: " + procOut);

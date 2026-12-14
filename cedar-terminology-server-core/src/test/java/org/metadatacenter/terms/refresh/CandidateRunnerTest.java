@@ -4,6 +4,7 @@ import org.jspecify.annotations.Nullable;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.config.TerminologyPolicy.Ingestion;
@@ -20,6 +21,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Runs CandidateRunner against the stand-in worker on the test classpath, in a real child JVM. */
+@Tag("integration")
 class CandidateRunnerTest {
   private static final String HASH = "c".repeat(64);
   private static final String APPROVAL = "d".repeat(64);

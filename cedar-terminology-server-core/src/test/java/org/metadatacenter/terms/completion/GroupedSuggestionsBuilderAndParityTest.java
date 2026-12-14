@@ -565,7 +565,7 @@ class GroupedSuggestionsBuilderAndParityTest {
         "--local-ontologies", "CL,GO,AGRO",
         "--queries", queriesFile.toString(),
         "--output", subprocessOut.toString())
-        .redirectErrorStream(true)
+        .redirectError(ProcessBuilder.Redirect.INHERIT)
         .start();
     String procOut = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
     assertEquals(0, proc.waitFor(), "Subprocess build failed: " + procOut);

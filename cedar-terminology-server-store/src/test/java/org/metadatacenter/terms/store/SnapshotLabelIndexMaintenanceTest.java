@@ -957,7 +957,7 @@ class SnapshotLabelIndexMaintenanceTest {
     Process child = new ProcessBuilder(
         javaBin, "-cp", System.getProperty("java.class.path"),
         CrossProcessLockHolder.class.getName(), lockPath.toString())
-        .redirectErrorStream(true)
+        .redirectError(ProcessBuilder.Redirect.INHERIT)
         .start();
     try {
       try (BufferedReader br = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
