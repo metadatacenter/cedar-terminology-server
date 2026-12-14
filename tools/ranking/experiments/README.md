@@ -341,3 +341,64 @@ that shuffle cannot test whether the particular repeated source helped.
 Omit --match-counts for the broader control. Inspect entries, exits, deep
 promotions, full-label echoes and source concentration before interpreting
 a change in hit rate. No result here is a live search acceptance test.
+
+### Which ontology should lead when a label expands?
+
+The source replay keeps label groups fixed and changes the order of rows
+inside a group. The baseline is the server order that the Terms picker
+retains when folding rows by label. Use private directories and a read-only
+snapshot. The capture includes source acronyms, IRIs, match types, import
+flags, obsolete status and served version IDs in response order.
+
+```sh
+umask 077
+./run.sh concepts STORE ALLOWLIST CORPUS CAPTURE --members
+python3 -B ../concepts/source_cases.py harvest SNAPSHOT.tar.zst CAPTURE HISTORY
+python3 -B ../concepts/source_cases.py prepare CAPTURE HISTORY SIBLINGS SOURCE_CASES
+./run.sh sources CAPTURE SOURCE_CASES SOURCE_REPLAY FOCUSED_NEAR
+python3 -B ../concepts/source_evaluation.py CAPTURE SOURCE_CASES SOURCE_REPLAY SCORES
+```
+
+Build SIBLINGS as above with --match-counts and captures with identical
+active evidence and refined traces. Keep the two standard stress settings
+in their original order. The Java replay reads ranking inputs only. The
+separate scorer joins targets and checks baseline membership and source
+order. Use fresh output directories for each replay. The final argument
+selects which policy gets shuffle controls and the two stress settings.
+Every historical trial also evaluates all the other policies.
+
+| Policy | Information used inside the group |
+|---|---|
+| FIELD | Field and template words matched to definitions and parent labels |
+| NAMES | Sibling names alone |
+| SOURCES | Bounded score adjustment from sibling source votes |
+| FULL | Text and votes together |
+| SINGLE | Unique leading source in the active defining prefix, one vote sufficient |
+| REPEAT | As above, at least two votes required |
+| NEAR | REPEAT restricted to the first five original rows |
+| FOCUSED | One vote suffices when there are at most two sibling votes in total, otherwise require two |
+| FOCUSED_NEAR | FOCUSED restricted to the first five original rows |
+
+The direct promotion policies move just the first row of the winning
+source. They preserve relative order within each ontology. The replay
+abstains on identifiers, mixed match types and missing releases. Imported,
+unknown and obsolete rows keep their positions. It never changes the IRI,
+release, membership, paging, browser selection or a live service.
+
+Use authored as the primary cohort. A saved class requires its source and
+IRI together, plus the version if pinned. Recorded is a secondary proxy
+restricted to an IRI offered by just one active source in a multi-source
+group. Count missing or ambiguous cases separately. Results distinguish
+first distinct ontology, first exact row, top three distinct ontologies,
+reciprocal rank, and changes weighted by query or distinct target.
+Repeated template choices are not independent search sessions.
+Order and target indices are zero-based. Ranks in changes.jsonl start at one.
+
+Default controls inherit sibling swaps within query, cohort and repeated
+source count. For a separate comparison add --cross-template to prepare
+and replay in a fresh directory. This draws other normalized template
+texts within cohort, total source votes and repeated source count. It
+allows different queries and retains the original profile if no donor is
+available. Both controls keep the target field, template and candidate
+list fixed. Neither establishes real author intent or guards against
+shared conventions across related templates.
