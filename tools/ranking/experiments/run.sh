@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+if [[ -n "${CEDAR_SERVER_JAR:-}" ]]; then
+  jar=$CEDAR_SERVER_JAR
+else
+  jars=("$root"/cedar-terminology-server-application/target/cedar-terminology-server-application-*.jar)
+  [[ ${#jars[@]} -eq 1 ]] || { echo "Set CEDAR_SERVER_JAR to one shaded application JAR" >&2; exit 2; }
+  jar=${jars[0]}
+fi
+[[ "$jar" == /* && -f "$jar" ]] || { echo "Build the server first or set an absolute CEDAR_SERVER_JAR" >&2; exit 2; }
+case "${1:-}" in
+  test) exec "$root/mvnw" -B -ntp -o -f "$here/pom.xml" -Dcedar.server.jar="$jar" clean test ;;
+  pinned) main=org.metadatacenter.terms.pinnedlab.PinnedReplay ;;
+  *) echo "Usage: run.sh test | pinned SNAPSHOT NEW_DIRECTORY AUTHORITY ACRONYM VERSION [REPEATS]" >&2; exit 2 ;;
+esac
+shift
+"$root/mvnw" -B -ntp -o -q -f "$here/pom.xml" -Dcedar.server.jar="$jar" compile
+exec java -Xmx1g -cp "$here/target/classes:$jar" "$main" "$@"
