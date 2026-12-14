@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.domainObjects;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -24,6 +25,18 @@ public class SearchResult {
   @Schema(nullable = true)
   private @Nullable String matchType;
   private @Nullable List<String> matchedSynonyms;
+
+  // Local ordering metadata for merging constrained searches. Keep the legacy response unchanged.
+  @JsonIgnore
+  private boolean obsolete;
+
+  public boolean isObsolete() {
+    return obsolete;
+  }
+
+  public void setObsolete(boolean obsolete) {
+    this.obsolete = obsolete;
+  }
 
   // The default constructor is used by Jackson for deserialization
   public SearchResult() {

@@ -1546,11 +1546,12 @@ public class SnapshotStore implements AutoCloseable {
    * {@code prefixOnly} is true the name must start with the query (type-ahead style); otherwise the
    * query may occur anywhere in it. Matching is case-insensitive (SQLite {@code LIKE} folds ASCII
    * case). Outside type-ahead, a query of several words matches a name holding each word anywhere.
-   * Results are ranked by match quality: identifier match, preferred label equal to the query,
+   * Exact identifiers lead, then live concepts, then obsolete ones. Within each group rank by
+   * preferred label equal to the query,
    * captured name equal to the query, preferred label holding every query word as a whole word,
    * preferred label starting with the query, preferred label holding every word at the start of a
    * word, preferred label holding them anywhere, and last a concept matched non-exactly only
-   * through another captured name. Within a rank non-obsolete concepts lead, then shortest label,
+   * through another captured name. Break ties by shortest label,
    * label, and IRI. The result is capped at {@code limit} ({@code <= 0} means no cap).
    */
   public List<Concept> searchByLabel(String query, boolean prefixOnly, int limit) throws SQLException {
@@ -1678,10 +1679,10 @@ public class SnapshotStore implements AutoCloseable {
     // Ranked by how the concept's identifier, preferred label, or captured names match. A concept
     // matched non-exactly only through another name comes last: shortest first alone put MESH's
     // Tylophora, matched through "Tylophora asthmatica", above "Asthma, Occupational", and the drug
-    // "asthmalgine" above both. A browse has no query to rank against, so it keeps the plain order.
+    // "asthmalgine" above both. Browsing keeps live concepts first, then sorts by length.
     if (query != null && !query.isEmpty()) {
       List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
-      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params)).append(" THEN -2\n")
+      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params)).append(" THEN 0 ELSE 1 END, c.obsolete, CASE\n")
           .append(" WHEN lower(c.pref_label) = lower(?) THEN -1\n");
       params.add(query);
       if (searchNames) {
@@ -1703,9 +1704,9 @@ public class SnapshotStore implements AutoCloseable {
         sql.append("              WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
             .append("              ELSE 5");
       }
-      sql.append(" END, c.obsolete, length(c.pref_label), c.pref_label, c.iri");
+      sql.append(" END, length(c.pref_label), c.pref_label, c.iri");
     } else {
-      sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
+      sql.append("ORDER BY c.obsolete, length(c.pref_label), c.pref_label, c.iri");
     }
     // Only single-type scans can push their limit into SQL. In a combined scan an arbitrary
     // number of leaves may precede the last eligible branch. Stop the cursor once both windows fill.

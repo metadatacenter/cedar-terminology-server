@@ -661,7 +661,8 @@ final class ExactCandidateEvaluator {
       TermFoldComparator comp = branch ? ctx.branchFoldComparator() : ctx.classFoldComparator();
       Comparator<IndexHit> withinLabel = comp != null
           ? comp.forIndexHits(query)
-          : Comparator.comparing((IndexHit h) -> h.term().acronym())
+          : Comparator.comparing((IndexHit h) -> h.term().obsolete())
+              .thenComparing(h -> h.term().acronym())
               .thenComparing(h -> h.term().iri());
       hits.sort(withinLabel);
 

@@ -262,6 +262,25 @@ public class SqliteTerminologyServiceTest {
 
 
   @Test
+  public void retiredTextMatchesStayLastWhenValueSetsAndCombinedSourcesReorderResults() throws Exception {
+    String old = iri("retired");
+    String live = iri("current");
+    store.addConcept(old, "Melanoma", true, null);
+    store.addConcept(live, "Z melanoma " + old);
+    for (String id : List.of(old, live)) store.addEdge(id, iri("mammal"), "rdfs:subClassOf");
+    store.materialize();
+    String set = "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\"}]";
+    String ontology = "\"ontologies\":[{\"acronym\":\"EX\"}]";
+    for (String part : List.of(set, ontology, set + "," + ontology)) {
+      String vc = "{" + part + "}";
+      var text = integrated(Optional.of("melanoma"), vc).getCollection();
+      assertEquals(List.of(live, old), ldIds(text), vc);
+      assertFalse(VC_MAPPER.valueToTree(text.get(1)).has("obsolete"));
+      assertEquals(List.of(old, live), ldIds(integrated(Optional.of(old), vc).getCollection()), vc);
+    }
+  }
+
+  @Test
   public void escapedQuoteQueriesFindReadableLabelsAcrossSnapshotSearchShapes() throws Exception {
     String label = "11'-[2-amino-3-(4\"-O-methyl-alpha-ribopyranosyloxy)phenyl]undecanoic acid";
     store.addConcept(iri("quoted"), label);

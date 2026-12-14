@@ -15,6 +15,7 @@ import org.metadatacenter.terms.domainObjects.*;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotDiff;
 import org.metadatacenter.terms.store.SearchIndexStore;
+import org.metadatacenter.terms.store.TermIdentifiers;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.util.ObjectConverter;
 import org.metadatacenter.terms.util.Util;
@@ -251,7 +252,7 @@ public class SqliteTerminologyService implements ITerminologyService {
    *
    * Matching differs: a snapshot finds every query word anywhere in one label or captured name;
    * the index matches tokens by prefix. Both rank exact and whole-word matches before word parts
-   * and demote obsolete terms within a match tier. The index also ranks by the matched name's
+   * and put live text matches ahead of obsolete ones. The index also ranks by the matched name's
    * property, while a snapshot ranks by the preferred label and puts synonym-only matches last.
    */
   private @Nullable PagedResults<SearchResult> indexAnswer(OntologyValueConstraint ont, String query,
@@ -295,6 +296,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       SearchIndexStore.IndexedTerm t = hit.term();
       SearchResult result = ObjectConverter.toSearchResult(toClass(
           new SnapshotStore.Concept(t.iri(), requireNonNull(t.prefLabel()), t.obsolete(), t.hasChildren()), acronym));
+      result.setObsolete(t.obsolete());
       result.setDefinition(t.definition());
       result.setMatchedSynonyms(hit.matched().stream().map(SearchIndexStore.IndexedName::value)
           .filter(name -> !name.equalsIgnoreCase(t.prefLabel())).distinct().toList());
@@ -355,6 +357,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         c = new SnapshotStore.Concept(c.iri(), label, c.obsolete(), c.hasChildren());
       }
       SearchResult result = ObjectConverter.toSearchResult(st == null ? toClass(c, ontology) : toClass(st, c, ontology, lang));
+      result.setObsolete(c.obsolete());
       if (st != null && query != null && !query.isBlank()) {
         String displayedLabel = c.prefLabel();
         result.setMatchedSynonyms(st.matchingLabels(c.iri(), query).stream()
@@ -618,7 +621,7 @@ public class SqliteTerminologyService implements ITerminologyService {
    *
    * <p>Matching finds every query word, case-insensitively, anywhere in one preferred label or
    * captured name. Exact labels and whole words rank ahead of word parts, with synonym-only
-   * matches last and obsolete terms demoted within each tier. This is not BioPortal's Solr behaviour:
+   * matches last within each live or obsolete group. This is not BioPortal's Solr behaviour:
    * {@code suggest} is treated the same as a normal search, and {@code maxDepth} is not honoured —
    * a branch search returns the whole subtree. The route defaults it to 1, so honouring it here would
    * narrow every caller that leaves it out; integrated search honours the depth a constraint states.
@@ -707,8 +710,10 @@ public class SqliteTerminologyService implements ITerminologyService {
         List<SnapshotStore.Concept> values = new ArrayList<>(query.isEmpty()
             ? st.childrenDetailed(decodeIri(vs.getUri()))
             : st.searchByLabelUnderRoot(decodeIri(vs.getUri()), query, false, 0, 1));
-        values.sort(Comparator.comparing(c -> c.prefLabel() == null ? "" : c.prefLabel(),
-            String.CASE_INSENSITIVE_ORDER));
+        var iris = TermIdentifiers.exactIris(query);
+        values.sort(Comparator.comparing((SnapshotStore.Concept c) -> !iris.contains(c.iri()))
+            .thenComparing(SnapshotStore.Concept::obsolete)
+            .thenComparing(c -> c.prefLabel() == null ? "" : c.prefLabel(), String.CASE_INSENSITIVE_ORDER));
         return pagedSearchResults(values, acronym, page, pageSize, st, lang, query);
       } catch (SQLException e) {
         throw new IOException(e);
@@ -730,8 +735,13 @@ public class SqliteTerminologyService implements ITerminologyService {
           return fromIndex;
         }
         SnapshotStore st = store(ont.getAcronym(), ont.getVersion());
-        List<SnapshotStore.Concept> rows =
-            query.isEmpty() ? st.allConceptsDetailed() : st.searchByLabel(query, false, 0);
+        List<SnapshotStore.Concept> rows;
+        if (query.isEmpty()) {
+          rows = new ArrayList<>(st.allConceptsDetailed());
+          rows.sort(Comparator.comparing(SnapshotStore.Concept::obsolete));
+        } else {
+          rows = st.searchByLabel(query, false, 0);
+        }
         return pagedSearchResults(rows, ont.getAcronym(), page, pageSize, st, lang, query);
       } catch (SQLException e) {
         throw new IOException(e);
@@ -793,7 +803,8 @@ public class SqliteTerminologyService implements ITerminologyService {
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(sources);
     Map<String, SearchResult> once = new LinkedHashMap<>();
     for (SearchResult result : window.results()) {
-      once.putIfAbsent(result.getLdId() != null ? result.getLdId() : result.getId(), result);
+      once.merge(result.getLdId() != null ? result.getLdId() : result.getId(), result,
+          (first, next) -> first.isObsolete() && !next.isObsolete() ? next : first);
     }
     List<SearchResult> ordered = new ArrayList<>(once.values());
     String query = normalizeSearchText(q.orElse(""));
@@ -803,6 +814,10 @@ public class SqliteTerminologyService implements ITerminologyService {
     } else {
       Util.sortByClosestMatch(query, ordered);
     }
+    // Stable partition after the cross-source sort, before slicing the merged page.
+    var iris = TermIdentifiers.exactIris(query);
+    ordered.sort(Comparator.comparing((SearchResult r) -> r.getLdId() == null || !iris.contains(r.getLdId()))
+        .thenComparing(SearchResult::isObsolete));
     PagedResults<SearchResult> results = Util.generatePaginatedResults(ordered, page, pageSize, Optional.empty());
     if (window.truncated()) {
       results.setCountCapped(true);

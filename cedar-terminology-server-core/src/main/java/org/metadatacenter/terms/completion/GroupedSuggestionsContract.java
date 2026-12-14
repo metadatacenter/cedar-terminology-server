@@ -24,7 +24,7 @@ public final class GroupedSuggestionsContract {
 
   public static final int SCHEMA_VERSION = 1;
   public static final String FORMAT = "cedar.terminology.grouped-suggestions.v1";
-  public static final int SEMANTICS_VERSION = 1;
+  public static final int SEMANTICS_VERSION = 2;
   public static final String RESPONSE_MODE = "provisionalGroupedSuggestions";
 
   public static final String ARTIFACT_FILE = "suggestions.sqlite";

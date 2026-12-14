@@ -823,11 +823,9 @@ public class SearchIndexStore implements AutoCloseable {
     // Ranked here rather than by the caller: the limit truncates before a caller can reorder, so
     // ordering by label length alone fills the cap with the shortest labels in the corpus — the
     // numeric codes of coded vocabularies — and drops the terms actually named after the query.
-    // Obsolete after the match rank rather than before it: a deprecated term is shown and marked,
-    // and demoted below the live terms that answer as well — not below every live term that answers
-    // worse. It ranks second so an exact hit on a retired label still beats a distant live one.
-    sql.append(" ORDER BY ").append(ranking.sql())
-        .append(", t.obsolete, LENGTH(n.value), n.value, t.iri LIMIT ?");
+    // Exact identifiers use the grouped path above. Rank text matches live-first before LIMIT.
+    sql.append(" ORDER BY t.obsolete, ").append(ranking.sql())
+        .append(", LENGTH(n.value), n.value, t.iri LIMIT ?");
 
     Map<Long, IndexHit> byTerm = new LinkedHashMap<>();
     try (PreparedStatement ps = connection().prepareStatement(sql.toString())) {
@@ -1053,8 +1051,8 @@ public class SearchIndexStore implements AutoCloseable {
     String scope = acronymFilter(acronyms);
     PageNames names = pageNames();
     String residual = names.filter() + residualFilter(plan);
-    String order = (branchesOnly ? "score, breadth DESC, outdated, votes DESC, "
-        : "score, outdated, shortest, votes DESC, ") + source.order("label");
+    String order = (branchesOnly ? "outdated, score, breadth DESC, votes DESC, "
+        : "outdated, score, shortest, votes DESC, ") + source.order("label");
     // Branch searches benefit from rejecting leaves before scoring. Class searches keep all
     // matches, so combine synonyms by term before joining the same metadata for every name.
     String candidates = branchesOnly ? """
@@ -1164,7 +1162,8 @@ public class SearchIndexStore implements AutoCloseable {
           h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE));
       Comparator<IndexHit> withinLabel = intraFoldOrder != null
           ? intraFoldOrder
-          : Comparator.comparing((IndexHit h) -> h.term().acronym())
+          : Comparator.comparing((IndexHit h) -> h.term().obsolete())
+              .thenComparing(h -> h.term().acronym())
               .thenComparing(h -> h.term().iri());
       if (!iris.isEmpty()) {
         withinLabel = Comparator.comparing(IndexHit::identifier).reversed().thenComparing(withinLabel);
@@ -1306,6 +1305,8 @@ public class SearchIndexStore implements AutoCloseable {
           SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, acronym, COUNT(*)
           FROM candidates GROUP BY acronym
         """ : "";
+    // Only a term contributed by the exact IRI union scores -1. Keep that group ahead
+    // of live text matches even when the identifier also matches other labels via FTS.
     return candidates + """
         , folds AS MATERIALIZED (
           SELECT label, MIN(score) class_rank, MIN(obsolete) class_obsolete, MIN(len) shortest,
@@ -1316,14 +1317,14 @@ public class SearchIndexStore implements AutoCloseable {
                  %s branch_votes, COUNT(*) FILTER (WHERE has_children = 1) branches
           FROM candidates GROUP BY label
         ), classes AS (
-          SELECT 0 kind, label, class_rank score, 0 beneath, class_obsolete outdated,
+          SELECT 0 kind, label, class_rank score, 0 beneath, CASE WHEN class_rank = -1 THEN -1 ELSE class_obsolete END priority,
                  shortest len, class_votes votes, ids member_ids
-          FROM folds ORDER BY score, outdated, len, votes DESC, %s LIMIT ? OFFSET ?
+          FROM folds ORDER BY priority, score, len, votes DESC, %s LIMIT ? OFFSET ?
         ), roots AS (
-          SELECT 1 kind, label, branch_rank score, breadth beneath, branch_obsolete outdated,
+          SELECT 1 kind, label, branch_rank score, breadth beneath, CASE WHEN branch_rank = -1 THEN -1 ELSE branch_obsolete END priority,
                  0 len, branch_votes votes, ids member_ids
           FROM folds WHERE branches > 0
-          ORDER BY score, beneath DESC, outdated, votes DESC, %s LIMIT ? OFFSET ?
+          ORDER BY priority, score, beneath DESC, votes DESC, %s LIMIT ? OFFSET ?
         ), page AS (
           SELECT *, NULL vocabulary, NULL matches FROM classes
           UNION ALL SELECT *, NULL, NULL FROM roots
@@ -1341,7 +1342,7 @@ public class SearchIndexStore implements AutoCloseable {
         %s
         LEFT JOIN term t ON t.term_id = n.term_id
         WHERE page.kind IS NOT 1 OR t.has_children = 1
-        ORDER BY page.kind, page.score, page.beneath DESC, page.outdated, page.len,
+        ORDER BY page.kind, page.priority, page.score, page.beneath DESC, page.len,
                  page.votes DESC, %s, n.name_id, page.matches DESC, page.vocabulary
         """.formatted(classVotes ? "COUNT(DISTINCT acronym)" : "0",
             shareVocabulary ? "NULL" : "group_concat(ids)",

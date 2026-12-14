@@ -157,7 +157,7 @@ public final class QueryPlanInspector {
     }
     if (query != null && !query.isEmpty()) {
       List<String> rankWords = words.isEmpty() ? StoreOracleBridge.searchWords(query) : words;
-      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params)).append(" THEN -2\n")
+      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params)).append(" THEN 0 ELSE 1 END, c.obsolete, CASE\n")
           .append(" WHEN lower(c.pref_label) = lower(?) THEN -1\n");
       params.add(query);
       if (searchNames) {
@@ -179,9 +179,9 @@ public final class QueryPlanInspector {
         sql.append(" WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
             .append(" ELSE 5");
       }
-      sql.append(" END, c.obsolete, length(c.pref_label), c.pref_label, c.iri");
+      sql.append(" END, length(c.pref_label), c.pref_label, c.iri");
     } else {
-      sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
+      sql.append("ORDER BY c.obsolete, length(c.pref_label), c.pref_label, c.iri");
     }
     if (branchesOnly && branchLimit > 0) sql.append(" LIMIT ").append(branchLimit);
     if (branchLimit == 0 && classLimit > 0) sql.append(" LIMIT ").append(classLimit);

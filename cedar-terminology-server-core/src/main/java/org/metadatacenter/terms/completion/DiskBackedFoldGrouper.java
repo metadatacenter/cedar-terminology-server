@@ -49,14 +49,14 @@ final class DiskBackedFoldGrouper implements AutoCloseable {
       int termMinLen,
       List<IndexedName> matchedNames) {}
 
-  /** Exact SQLite class-fold sort key: {@code (score, obsolete, shortest, votes DESC, labelKey)}. */
+  /** Exact SQLite class-fold sort key: {@code (obsolete, score, shortest, votes DESC, labelKey)}. */
   record ClassFoldKey(int score, int obsolete, int shortest, int votes, String labelKey)
       implements Comparable<ClassFoldKey> {
     @Override
     public int compareTo(ClassFoldKey o) {
-      int c = Integer.compare(score, o.score);
+      int c = Integer.compare(obsolete, o.obsolete);
       if (c != 0) return c;
-      c = Integer.compare(obsolete, o.obsolete);
+      c = Integer.compare(score, o.score);
       if (c != 0) return c;
       c = Integer.compare(shortest, o.shortest);
       if (c != 0) return c;
@@ -66,16 +66,16 @@ final class DiskBackedFoldGrouper implements AutoCloseable {
     }
   }
 
-  /** Exact SQLite branch-fold sort key: {@code (score, breadth DESC, obsolete, votes DESC, labelKey)}. */
+  /** Exact SQLite branch-fold sort key: {@code (obsolete, score, breadth DESC, votes DESC, labelKey)}. */
   record BranchFoldKey(int score, int breadth, int obsolete, int votes, String labelKey)
       implements Comparable<BranchFoldKey> {
     @Override
     public int compareTo(BranchFoldKey o) {
-      int c = Integer.compare(score, o.score);
+      int c = Integer.compare(obsolete, o.obsolete);
+      if (c != 0) return c;
+      c = Integer.compare(score, o.score);
       if (c != 0) return c;
       c = Integer.compare(o.breadth, breadth);
-      if (c != 0) return c;
-      c = Integer.compare(obsolete, o.obsolete);
       if (c != 0) return c;
       c = Integer.compare(o.votes, votes);
       if (c != 0) return c;

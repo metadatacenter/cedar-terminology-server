@@ -527,8 +527,11 @@ public final class AcceleratedSnapshotReader implements AutoCloseable {
 
     if (tierMinus2To1.size() > maxCand) return null;
 
-    int classesFound = tierMinus2To1.size();
-    int branchesFound = needBranches > 0 ? countBranchesInSet(db, tierMinus2To1) : 0;
+    // Only live matches prove that weaker text tiers cannot change the requested page.
+    // Counting identifiers conservatively can trigger a fallback but never drops a hit.
+    LiveCounts found = liveCounts(db, tierMinus2To1);
+    int classesFound = found.classes();
+    int branchesFound = found.branches();
     if ((needClasses == 0 || classesFound >= needClasses) && (needBranches == 0 || branchesFound >= needBranches)) {
       return toSortedArray(tierMinus2To1);
     }
@@ -561,6 +564,7 @@ public final class AcceleratedSnapshotReader implements AutoCloseable {
               prevObs = obs;
               prevLen = plen;
             }
+            if (obs != 0) return null;
             if (!tierMinus2To1.contains(cid)) {
               tier2Ids.add(cid);
               classesFound++;
@@ -585,10 +589,9 @@ public final class AcceleratedSnapshotReader implements AutoCloseable {
     queryPrefixTable(db, "aux.pref_prefix", qLower, upper, tier2Unseen);
     tier2Unseen.removeAll(tierMinus2To1);
     if (tierMinus2To1.size() + tier2Unseen.size() > maxCand) return null;
-    classesFound += tier2Unseen.size();
-    if (needBranches > 0 && !tier2Unseen.isEmpty()) {
-      branchesFound += countBranchesInSet(db, tier2Unseen);
-    }
+    LiveCounts additional = liveCounts(db, tier2Unseen);
+    classesFound += additional.classes();
+    branchesFound += additional.branches();
     if ((needClasses == 0 || classesFound >= needClasses) && (needBranches == 0 || branchesFound >= needBranches)) {
       tierMinus2To1.addAll(tier2Unseen);
       return toSortedArray(tierMinus2To1);
@@ -596,14 +599,17 @@ public final class AcceleratedSnapshotReader implements AutoCloseable {
     return null;
   }
 
-  private static int countBranchesInSet(Connection db, Set<Long> ids) throws SQLException {
-    if (ids.isEmpty()) return 0;
+  private record LiveCounts(int classes, int branches) {}
+
+  private static LiveCounts liveCounts(Connection db, Set<Long> ids) throws SQLException {
+    if (ids.isEmpty()) return new LiveCounts(0, 0);
     try (PreparedStatement ps = db.prepareStatement(
-        "SELECT COUNT(*) FROM concept c WHERE c.id IN (SELECT value FROM json_each(?)) "
-            + "AND EXISTS(SELECT 1 FROM edge e WHERE e.parent_id = c.id)")) {
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE EXISTS(SELECT 1 FROM edge e WHERE e.parent_id = c.id)) "
+            + "FROM concept c WHERE c.obsolete = 0 AND c.id IN (SELECT value FROM json_each(?))")) {
       ps.setString(1, toJsonIntArray(toSortedArray(ids)));
       try (ResultSet rs = ps.executeQuery()) {
-        return rs.next() ? rs.getInt(1) : 0;
+        rs.next();
+        return new LiveCounts(rs.getInt(1), rs.getInt(2));
       }
     }
   }
@@ -796,7 +802,7 @@ public final class AcceleratedSnapshotReader implements AutoCloseable {
 
     if (query != null && !query.isEmpty()) {
       List<String> rankWords = words.isEmpty() ? StoreOracleBridge.searchWords(query) : words;
-      sql.append("ORDER BY CASE WHEN ").append(identifierMatchSql(query, params)).append(" THEN -2\n")
+      sql.append("ORDER BY CASE WHEN ").append(identifierMatchSql(query, params)).append(" THEN 0 ELSE 1 END, c.obsolete, CASE\n")
           .append(" WHEN lower(c.pref_label) = lower(?) THEN -1\n");
       params.add(query);
       if (searchNames) {
@@ -818,9 +824,9 @@ public final class AcceleratedSnapshotReader implements AutoCloseable {
         sql.append(" WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
             .append(" ELSE 5");
       }
-      sql.append(" END, c.obsolete, length(c.pref_label), c.pref_label, c.iri");
+      sql.append(" END, length(c.pref_label), c.pref_label, c.iri");
     } else {
-      sql.append("ORDER BY length(c.pref_label), c.pref_label, c.iri");
+      sql.append("ORDER BY c.obsolete, length(c.pref_label), c.pref_label, c.iri");
     }
 
     if (branchesOnly && branchLimit > 0) sql.append(" LIMIT ").append(branchLimit);

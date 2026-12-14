@@ -125,6 +125,33 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void obsoleteExactSynonymFollowsLiveTextEvenAcrossPagesButExactIdentifierLeads() throws Exception {
+    String retired = "http://purl.obolibrary.org/obo/GO_0000001";
+    var scope = List.of("TEST");
+    index.replaceOntology("TEST", "one", "now", List.of(
+        new SearchIndexStore.IndexedTerm("TEST", retired, "obsolete_melanoma", true, null, true, 500),
+        new SearchIndexStore.IndexedTerm("TEST", "urn:live", "Malignant melanoma", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("TEST", "urn:text", "GO:0000001", false, null, true, 1)),
+        Map.of(retired, List.of(new SearchIndexStore.IndexedName("oboInOwl:hasExactSynonym", "en", "melanoma"))));
+    for (boolean branch : List.of(false, true)) {
+      assertEquals("urn:live", index.search("melanoma", scope, branch, 1).get(0).term().iri());
+      for (int offset : List.of(0, 1)) {
+        var single = index.searchLabelPage("melanoma", scope, branch, offset, 1, 99, null);
+        assertEquals(2, single.terms());
+        assertEquals(offset == 0 ? "urn:live" : retired, single.hits().get(0).term().iri());
+        for (boolean facets : List.of(false, true)) {
+          var pair = index.searchLabelPages("melanoma", scope, offset, 1, 99, null, null, facets);
+          assertEquals(single, branch ? pair.branches() : pair.classes());
+        }
+      }
+      var exact = index.searchLabelPage("GO:0000001", scope, branch, 0, 1, 99, null);
+      assertEquals(2, exact.terms());
+      assertEquals(retired, exact.hits().get(0).term().iri());
+      assertTrue(exact.hits().get(0).identifier());
+    }
+  }
+
+  @Test
   public void aLabelPageReusesMatchingNamesWithoutScanningCandidatesAgain() throws Exception {
     try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
          var store = new SearchIndexStore(connection)) {
@@ -808,7 +835,7 @@ public class SearchIndexStoreTest {
     index.rebuildFullText();
 
     var scope = List.of("MESH");
-    var expected = List.of("asthma", "occupational", "cough", "retired", "synonym", "drug", "hidden");
+    var expected = List.of("asthma", "occupational", "cough", "synonym", "drug", "hidden", "retired");
     for (boolean branchesOnly : List.of(false, true)) {
       assertEquals(expected, orderedIris(index.search("ASTHMA", scope, branchesOnly, 20)));
       assertEquals(expected, orderedIris(index.searchByLabelRange("asthma", scope, branchesOnly, 0, 20)));
