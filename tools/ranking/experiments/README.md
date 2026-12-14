@@ -71,3 +71,41 @@ median times after warm-up. Every read must equal a fresh projection of full sea
 at the requested page size, including member order. This tests known-query latency
 and storage only. It cannot estimate the share of real traffic covered, the cost of
 refresh under load, or time to visible suggestions. Full search does more work.
+
+## Ordering concepts across the Terms tab
+
+Run `./run.sh concepts STORE ALLOWLIST CORPUS NEW_DIRECTORY` with the same shaded server
+JAR as the baseline. Use a quiescent local store containing the catalog, index and served
+snapshots. Supply one allowed acronym per line and a JSONL file with unique string `id`
+and nonempty `query` per row. Keep outputs outside Git. Only the query is passed to the
+ranker. Record the checkout and JAR identity alongside the run.
+
+The control is the unmodified version-aware search service with ranking enabled, Terms
+only, no vocabulary filter, and the first 100 distinct labels. Each competing model sees
+exactly these groups in the same order, including all members. An omitted group cannot
+be recovered by this experiment. The output describes display order, never a preferred
+ontology within the group or an answer recommendation. Exact identifier groups come
+first, then exact active preferred labels, other active groups, and retired-only groups.
+A group with live and retired sources remains active. Retired sources supply no bonuses.
+
+The cost starts at four times the one-based baseline position. Lower costs win inside
+each tier. Equal costs retain baseline order. Each variant adds one hypothesis.
+
+* **lexical** finds the query as consecutive whole words in the preferred label. Add one
+  per extra word up to six, subtract five for a suffix match and four for an exact captured
+  alias. An exact alternative label can therefore compete with a declared exact synonym.
+  Hidden labels are excluded from the bonus. The extra lookup of typed names is offline only.
+* **qualifiers** adds twenty for an unrequested category word such as *pathway* or
+  *terminology* in such a label. The penalty applies once. It is an English lexical
+  heuristic. A query explicitly containing *pathway* incurs no penalty for that word.
+* **support** additionally subtracts up to four for extra defining sources. Count distinct
+  defining acronyms and cap by distinct defining IRIs. Repeated imports and unknown
+  ownership contribute nothing. This is a proxy for agreement, since separate publishers
+  may share upstream material. Historical clicks supply no evidence here.
+
+Each variant produces a JSONL comparison (`id`, `query`, `baseline`, `candidate`) and a
+`-trace.jsonl` file showing each group's original position, member count, evidence, costs,
+and resulting order. Only accept a completed run with a manifest. The manifest binds the
+corpus and scope hashes to the serving context, including source releases and ranking
+signals. The replay checks for changes to those inputs before writing results.
+It neither activates a ranking policy nor writes to the terminology store.

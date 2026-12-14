@@ -14,8 +14,9 @@ fi
 case "${1:-}" in
   test) exec "$root/mvnw" -B -ntp -o -f "$here/pom.xml" -Dcedar.server.jar="$jar" clean test ;;
   pinned) main=org.metadatacenter.terms.pinnedlab.PinnedReplay ;;
+  concepts) main=org.metadatacenter.terms.concepts.ConceptReplay ;;
   prefixes) main=org.metadatacenter.terms.completion.PrefixReplay ;;
-  *) echo "Usage: run.sh test | pinned SNAPSHOT NEW_DIRECTORY AUTHORITY ACRONYM VERSION [REPEATS] | prefixes STORE NEW_DIRECTORY REPEATS" >&2; exit 2 ;;
+  *) echo "Usage: run.sh test | concepts STORE ALLOWLIST CORPUS NEW_DIRECTORY | pinned SNAPSHOT NEW_DIRECTORY AUTHORITY ACRONYM VERSION [REPEATS] | prefixes STORE NEW_DIRECTORY REPEATS" >&2; exit 2 ;;
 esac
 shift
 "$root/mvnw" -B -ntp -o -q -f "$here/pom.xml" -Dcedar.server.jar="$jar" compile
