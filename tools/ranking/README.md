@@ -577,3 +577,46 @@ namespace to agree. HTTP IRIs are looked up literally. This experiment excludes 
 scopes, pins, branch leaves, obsolete hits and ordinary text. Timings cover the in-process
 lookup after one warmup. The prototype does not merge label matches, compute full counts,
 replace the picker or change a production request handler.
+
+## Concurrent page costs
+
+Use the same offline setup as the first-suggestion check. The Java driver accepts one
+SearchRequest per line. Use public or synthetic prompts in a private output directory.
+The example covers a broad class query, a scoped class query, an explicit historical
+pin and a scoped branch query. Supply a stable catalog and matching index. The driver
+uses all catalogued sources with the same ranking setup as SearchReplay.
+
+```bash
+set -eo pipefail
+umask 077
+T=tools/ranking
+cat > "$W/batch-input.jsonl" <<'QUERIES'
+{"query":"melanoma","types":["class"],"limit":10}
+{"query":"cell","types":["class"],"sources":[{"sourceAcronym":"CL"}],"limit":10}
+{"query":"cell","types":["class"],"sources":[{"sourceAcronym":"CL","version":{"id":"b7f8737b79453d6e5736901ff74362e6b0918e27ad285a2fb1d07669dec9979b"}}],"limit":10}
+{"query":"epithelial","types":["branch"],"sources":[{"sourceAcronym":"CL"}],"limit":10}
+QUERIES
+for trial in 1 2; do
+  java -Xmx1500m -cp "$W/server.jar" "$T/SearchBatchReplay.java" "$STORE" 3 10 \
+    < "$W/batch-input.jsonl" > "$W/batch-$trial.jsonl"
+done
+python3 -B "$T/page_costs.py" "$W/batch-1.jsonl" "$W/batch-2.jsonl"
+```
+
+The last two Java arguments select the width (2–8 workers) and measured cycles (1–100).
+Use a single class or branch result type, an explicit limit from 1 through 100 and
+initial offset zero. Every requested page must be nonempty. The driver records serial
+answers, warms up one cycle and rotates the order of the three batch shapes. Each cycle
+takes every page as the starting offset once per shape. A single call, simultaneous
+calls for that page and simultaneous calls for distinct pages therefore cover the same
+distribution of offsets. Every result is compared to the entire serial response,
+including counts, source versions and ordered hits. The checker recomputes statistics
+from the batches and rejects repeats with differing requests or serial page digests.
+
+Process CPU covers all JVM threads, including compilation and garbage collection.
+Batch wall time starts at barrier release. Call times measure the Java service method.
+Response serialization and verification happen afterwards. Overlap means every call
+in the batch was in progress at the same moment. It cannot establish that the database
+shared a query. Inspect the overlap counts before comparing costs. These synthetic
+batches cannot establish production request frequency, browser latency or throughput
+under ordinary traffic. Measure the actual workload separately before changing caching.
