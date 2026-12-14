@@ -164,3 +164,24 @@ These thresholds are exploratory. Alias collisions, unrelated senses,
 negation scope and language-specific inflections require separate review.
 The test topics used to investigate regressions have become development
 evidence. Reserve fresh topics and independent judgments for confirmation.
+
+### Inspect the evidence behind a group
+
+Run the normal concepts capture with an optional trailing `--evidence` to
+record `evidence.jsonl` alongside the original traces. It binds each active
+member's source, IRI, ownership flag, definition and up to three indexed
+display parents to the one-based original group position. The first parent
+is the nearest. Traversal stops at a cycle or retired intermediate node.
+These are display paths, which may omit other parents and mix relation types.
+A missing link is inconclusive. Store captures privately. The additional
+lookups are for offline analysis only. Label-only rescoring does not copy
+the member file.
+
+From this directory, validate the manifest and summarize the evidence with
+`python3 -B ../concepts/evidence_coverage.py CAPTURE CORPUS ALLOWLIST`.
+Each cutoff counts active alternatives in the refined order, excluding the
+winner and protected tiers. A path link requires a defining member's ancestor
+IRI to match a defining IRI of the exact live winning label. The two-source
+count requires at least two different source acronyms and at least two
+different linked child IRIs. Neither test establishes independent curation,
+a specific relation type or a user's intended meaning.

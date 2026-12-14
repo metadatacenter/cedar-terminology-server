@@ -158,6 +158,7 @@ public final class ConceptReplay {
     var out = Files.createDirectory(output);
     runs.writeTo(out);
     var derived = (com.fasterxml.jackson.databind.node.ObjectNode) manifest;
+    derived.remove("evidenceSha256"); // Rescoring labels does not copy member evidence.
     derived.put("rescoredLexicalTraceSha256", hash);
     derived.set("variants", JSON.valueToTree(Variant.values()));
     JSON.writerWithDefaultPrettyPrinter().writeValue(out.resolve("manifest.json").toFile(), derived);
@@ -168,7 +169,8 @@ public final class ConceptReplay {
       rescore(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]));
       return;
     }
-    if (args.length != 4) throw new IllegalArgumentException("STORE ALLOWLIST CORPUS NEW_OUTPUT_DIR");
+    boolean capture = args.length == 5 && args[4].equals("--evidence");
+    if (!capture && args.length != 4) throw new IllegalArgumentException("STORE ALLOWLIST CORPUS NEW_OUTPUT_DIR [--evidence]");
     Path store = Path.of(args[0]), scope = Path.of(args[1]), corpus = Path.of(args[2]);
     Path db = store.resolve("catalog.sqlite"), search = store.resolve("search-index.sqlite");
     String inputHash = ServingContextFingerprint.sha256File(corpus);
@@ -180,7 +182,8 @@ public final class ConceptReplay {
     Path out = Files.createDirectory(Path.of(args[3]));
     try (var catalog = CatalogStore.openForRead(db.toString());
          var index = SearchIndexStore.openForRead(search.toString());
-         var provider = new CatalogSnapshotProvider(catalog, allowed)) {
+         var provider = new CatalogSnapshotProvider(catalog, allowed);
+         var evidence = capture ? new EvidenceCapture(out, index) : null) {
       var context = ServingContextFingerprint.capture(db, search, provider, index,
           GroupedSuggestionsContract.RankingConfig.defaults());
       var prefixes = catalog.loadRankingSnapshot().basePrefixes();
@@ -196,6 +199,7 @@ public final class ConceptReplay {
         // of these same hits in one offline lookup to distinguish exact aliases from hidden labels.
         var names = index.namesOf(hits.stream().map(ClassHit::termIri).toList());
         var groups = groups(q, hits, prefixes, names);
+        if (evidence != null) evidence.capture(task, hits, prefixes);
         runs.add(task, groups, page.totalCount(), page.distinctLabelCount(),
             page.countCapped() || Boolean.TRUE.equals(page.distinctLabelCountCapped()));
         if (++done % 25 == 0) System.err.println("Replayed " + done + " / " + cases.size());
@@ -207,9 +211,10 @@ public final class ConceptReplay {
         throw new IllegalStateException("Inputs changed during replay");
       }
       runs.writeTo(out);
-      JSON.writerWithDefaultPrettyPrinter().writeValue(out.resolve("manifest.json").toFile(),
-          Map.of("servingContext", context.servingContext(), "depth", DEPTH, "cases", cases.size(),
+      Map<String, Object> manifest = new TreeMap<>(Map.of("servingContext", context.servingContext(), "depth", DEPTH, "cases", cases.size(),
               "corpusSha256", inputHash, "allowlistSha256", scopeHash, "variants", Variant.values()));
+      if (evidence != null) manifest.put("evidenceSha256", evidence.finish(out));
+      JSON.writerWithDefaultPrettyPrinter().writeValue(out.resolve("manifest.json").toFile(), manifest);
     }
   }
 }
