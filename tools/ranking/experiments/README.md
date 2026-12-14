@@ -526,3 +526,62 @@ leave-one-family-out comparison after scoring, solely for comparison. It
 uses target-family peers unavailable to the frozen model. Source rank and
 exact row rank start at one. Divide the reciprocal rank sums by cases for
 mean reciprocal rank. Interpret all results as agreement with saved choices.
+
+### Test richer history and confidence within a label
+
+Use a frozen preference plan and the matching preference replay from above.
+The capture must include definition evidence. STORE is the same local store
+used for the capture. Keep all output directories private. Run from this
+directory, adding `--folds` to all three commands for a five-fold plan.
+
+```bash
+python3 -B ../concepts/preference_signals.py STORE CAPTURE PLAN SIGNALS
+./run.sh confidence PLAN SIGNALS PREDICTIONS
+python3 -B ../concepts/confidence_evaluation.py PLAN PREVIOUS_REPLAY SIGNALS PREDICTIONS REPORT
+```
+
+The extractor checks the catalog and search-index headers, ranking revision,
+candidate versions and definition evidence. It reads local SQLite snapshots
+in read-only mode and reconstructs the term comparator's numeric component
+from the ontology prior and definition bonus, rounded to thousandths.
+A score can exceed one. It does not express a probability. Do not use this
+replay for branch searches. The replay reads training, candidates and aligned
+signals. Only the scorer joins authored choices to predictions.
+
+The index tries the exact family vote first. Only missing evidence permits
+a fallback, in order of unchanged source and IRI, explicit one-hop equivalence,
+then a unique active owner of a full curated alias for a missing or obsolete
+historical identifier. Matching stays within the saved source and respects
+version pins. The mapping reader accepts SKOS exact match, OWL same-as and
+equivalent class edges between named concepts present in a snapshot. It
+ignores related and broader concepts. Alias evidence uses English or untagged
+exact synonyms, alternative labels and NCIT synonyms, excluding short labels
+under three characters. A tie or blocked leader ends the history lookup.
+
+Confidence combines family support, votes from sibling fields and the relative
+score gap to the first source. Disagreeing leaders retain server order.
+Direct history alone needs majority support from at least two families.
+Mappings and aliases alone require at least three and a small gap. A single
+sibling vote can count in a neighborhood of at most two votes. Relative gaps
+of 12.5%, 50% and 75% are experimental thresholds. The ranker may promote
+one row from the first five consecutive active defining rows, respecting
+source order and retired, imported, identifier, release and match boundaries.
+
+Read `summary.json` with `cases.jsonl`. The previous combined rule gives
+history priority and uses siblings as fallback. Compare the following variants.
+
+| Key | Ordering policy |
+|---|---|
+| rich | Extended history only |
+| rich_combined | Extended history with the prior sibling fallback |
+| full | Confidence with all available evidence |
+| plain | Confidence with exact history only |
+| position | Omit scores and use candidate position to estimate the gap |
+| flat | Set all scores equal to remove the gap test |
+| moderate | Apply only MEDIUM or HIGH decisions from full |
+
+Confidence levels describe evidence strength and include unchanged orders.
+Use gains and losses to distinguish their effects. Intervals resample families
+or labels with predictions held fixed. For a broad plan without judgments,
+inspect unprofiled_moves and unprofiled_queries only. Empty sibling profiles
+use an empty vote list. Never infer accuracy from movement.
