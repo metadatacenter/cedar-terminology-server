@@ -33,6 +33,8 @@ import java.util.List;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE;
+
 /**
  * Read-only single and batched lookups using CEDAR constraint identity and the core model links schema.
  *
@@ -295,12 +297,12 @@ public class ResourceDescriptionResource {
   })
   public Response revisions(
       @Parameter(
-          name = "source",
+          name = QP_SOURCE,
           in = ParameterIn.QUERY,
           description = "Source acronym, repeated for each source; duplicates are answered once.",
           array = @ArraySchema(maxItems = ResourceRevisions.MAX_SOURCES,
               schema = @Schema(type = "string", minLength = 1, maxLength = BatchResourceDescription.MAX_TOKEN_LENGTH)))
-      @QueryParam("source") @Nullable List<String> sources,
+      @QueryParam(QP_SOURCE) @Nullable List<String> sources,
       @Parameter(
           name = "If-None-Match",
           in = ParameterIn.HEADER,
