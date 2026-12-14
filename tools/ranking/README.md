@@ -522,3 +522,58 @@ switch triggers the optional terminal question. The pooled report groups the
 answer by that switch's own exposure, independent of removed or cancelled picks.
 A skipped response stays separate from the category for other reasons. An absent
 source in a search group says nothing definitive about the ontology's coverage.
+
+## First suggestions and exact identifier controls
+
+Use the local Java 17 bridge and the bundled picker folding script from the setup above.
+Set `STORE` to the directory containing a stable catalog, snapshots and search index. Run
+in a private directory for outputs. The public case file fixes 30 search tasks, including
+four historical CL requests. That exact release must be available. These are engineering
+expectations for the Terms and Branches tabs. They carry no judgment about what a scientist
+should enter in a field.
+
+```bash
+set -eo pipefail
+umask 077
+T=tools/ranking
+for size in 10 25; do
+  python3 -B "$T/completion.py" requests --limit "$size" |
+    java -Xmx1500m -cp "$W/server.jar" "$T/SearchReplay.java" "$STORE" |
+    node "$W/fold.mjs" > "$W/terms-$size.jsonl"
+done
+python3 -B "$T/completion.py" score "$W/terms-10.jsonl" "$W/terms-25.jsonl" \
+  --require-parity > "$W/score.json"
+```
+
+The initial control uses the same full search at two page sizes. A future candidate can
+supply the short file in the same format. Freeze both files and the store selection before
+comparing. The scorer verifies the requests and hit scope, checks ordered label groups and
+all their source, IRI and release tuples, and reports rank in the group list separately from
+row within the group. Zero rank denotes a miss in the requested window. A matching IRI from
+another source is counted separately. Preferred ordering is observed only when both terms
+appear in the reference window. Inspect `preferredOrder` for unobserved pairs. Prefix parity
+alone cannot detect a term lost from both files. For a repeat, supply `--baseline` pointing
+to a frozen score report and redirect to a new path. This fails on per-case rank losses or
+ordering inversions. Check that the catalog, index, allowlist and pinned releases match when
+isolating code effects. The scorer does not certify a whole-store identity.
+
+To separate identifier handling from release coverage, pair an unpinned named source with
+the exact same release explicitly pinned. The control first checks for the expected concept
+in both SQLite stores. It then checks the source version in each raw response, even for a
+miss. The final commands test an offline Java point lookup separately.
+
+```bash
+python3 -B "$T/identifier_paths.py" "$STORE" |
+  java -Xmx1500m -cp "$W/server.jar" "$T/SearchReplay.java" "$STORE" > "$W/identifiers.jsonl"
+python3 -B "$T/identifier_paths.py" "$STORE" "$W/identifiers.jsonl"
+python3 -B "$T/identifier_paths.py" "$STORE" --experiment |
+  java -cp "$W/server.jar" "$T/ExactIdentifierProbe.java" "$STORE" 100 > "$W/probe.jsonl"
+python3 -B "$T/identifier_paths.py" "$STORE" "$W/probe.jsonl" --experiment
+```
+
+The probe uses the existing exact term index for one named unpinned source with matching
+catalog and indexed versions. A numeric OBO identifier also requires the recorded raw
+namespace to agree. HTTP IRIs are looked up literally. This experiment excludes unrelated
+scopes, pins, branch leaves, obsolete hits and ordinary text. Timings cover the in-process
+lookup after one warmup. The prototype does not merge label matches, compute full counts,
+replace the picker or change a production request handler.
