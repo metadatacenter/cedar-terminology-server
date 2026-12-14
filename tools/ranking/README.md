@@ -586,6 +586,28 @@ scopes, pins, branch leaves, obsolete hits and ordinary text. Timings cover the 
 lookup after one warmup. The prototype does not merge label matches, compute full counts,
 replace the picker or change a production request handler.
 
+### Exact identifiers across the catalog
+
+Use a stable store and the same local Java bridge to check one live, labelled, absolute
+IRI per indexed source. Keep generated requests and responses in the private workspace.
+
+```bash
+set -eo pipefail
+umask 077
+python3 -B "$T/identifier_coverage.py" "$STORE" > "$W/absolute.in"
+java -Xmx1500m -cp "$W/server.jar" "$T/SearchReplay.java" "$STORE" \
+  < "$W/absolute.in" > "$W/absolute.jsonl"
+python3 -B "$T/identifier_coverage.py" "$STORE" "$W/absolute.jsonl"
+```
+
+The sampler takes the first eligible term in index row order. It reports unaligned
+releases, sources without an eligible term and blank nodes or relative keys passed
+over while finding that sample. The checker requires the target in first place with
+its exact source, indexed release, label and match reason. It checks the branch tab
+independently and rejects a leaf returned as a branch. A missing grouped count would
+indicate snapshot fallback and fails the check. This is deterministic coverage across
+sources. It cannot estimate the proportion of all identifiers that will succeed.
+
 ## Concurrent page costs
 
 Use the same offline setup as the first-suggestion check. The Java driver accepts one
@@ -628,3 +650,71 @@ in the batch was in progress at the same moment. It cannot establish that the da
 shared a query. Inspect the overlap counts before comparing costs. These synthetic
 batches cannot establish production request frequency, browser latency or throughput
 under ordinary traffic. Measure the actual workload separately before changing caching.
+
+### Local HTTP page measurements
+
+On an idle native workstation with the same public requests and stable service, reuse the
+driver with the native terminology PID file. Verify the service is healthy and current with
+`cedarcli native status` first. Use Java 17 on the same host as the service.
+
+```bash
+set -eo pipefail
+umask 077
+for trial in 1 2; do
+  java -cp "$W/server.jar" "$T/SearchBatchReplay.java" --local-http \
+    "$CEDAR_HOME/log/run/terminology.pid" 3 10 \
+    < "$W/batch-input.jsonl" > "$W/http-$trial.jsonl"
+done
+python3 -B "$T/page_costs.py" "$W/http-1.jsonl" "$W/http-2.jsonl"
+```
+
+The HTTP client posts only to `127.0.0.1:9004/search`, with no proxy, redirects or
+authentication. Each timed call includes request serialization, HTTP and reading the
+response bytes. JSON parsing and comparison follow the timers. The CPU measurement comes
+from the native server process, including its other work. On macOS, when the Java
+process API has no CPU duration, the driver reads cumulative CPU time using
+`/bin/ps` outside the wall timer. This counter has 10 ms resolution. Compare many
+balanced batches and inspect the recorded counter before interpreting small differences.
+A PID or start-time change,
+a different transport or different serial pages invalidates paired trials. Discard any
+partial output if the driver fails. Compare ratios within each mode. Different JSON
+serialization or server configuration can change the digests between modes.
+
+### Interactive picker timing
+
+Check the built picker against its working-tree source, then use its own Playwright
+installation, Chromium and label folding code. The local service must have the historical
+CL release used by the completion cases. Use the repository's pinned Node version.
+
+```bash
+set -eo pipefail
+umask 077
+P="$CEDAR_HOME/cedar-embeddable-term-picker"
+npm --prefix "$P" run check:fresh
+"$P/node_modules/.bin/esbuild" "$T/picker-latency.mjs" \
+  --bundle --platform=node --format=esm --outfile="$W/picker-latency.mjs"
+for clients in 1 2; do
+  node "$W/picker-latency.mjs" "$P" 5 "$clients" > "$W/picker-$clients.json"
+done
+```
+
+The final two arguments are measured cycles (1–30) and concurrent browser contexts
+(1–4). Each case uses a fresh page and its own context. The driver supplies just the
+built static assets, permits local POST requests to `/search` and blocks other network
+destinations. It makes no selection. Each run checks a deliberately delayed older
+answer, warms each case once, then rotates case order across measured cycles.
+
+The five identifier cases simulate pasting. Additional inputs exercise the unscoped,
+source-scoped and pinned picker with pauses on both sides of its debounce interval.
+The intended source, IRI and pin must be in the response and the target label must
+be visible. The first milestone is the animation frame showing that label after
+the final response is decoded. The second requires the idle state and accurate
+tab badges. The ordered groups on screen are compared with the first page using
+the picker's own folding function. Simultaneous fetch intervals are counted separately.
+
+Both milestones run from the last input event. Frame sampling estimates display
+readiness in headless Chromium. It cannot measure actual display scanout, the
+suitability of an answer, or internet latency. Dispatch time includes debounce.
+Fetch and decode time includes local transport and browser processing. Neither is
+the server's internal request timer. Use many repetitions for tail estimates and
+keep smoke, rebuilds and other benchmarks off the stack while measuring.

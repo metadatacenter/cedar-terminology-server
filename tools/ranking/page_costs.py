@@ -30,6 +30,8 @@ def check(trial):
             raise ValueError("Unbalanced starting offsets")
         for b in rows:
             pages = b["offsets"]
+            if type(b["allOverlapped"]) is not bool or (n == 1 and b["allOverlapped"]):
+                raise ValueError("Invalid overlap flag")
             if (len(b["callMs"]) != n or len(pages) != n
                     or (sorted(pages) != offsets if shape == "mixed" else len(set(pages)) != 1)):
                 raise ValueError("Incorrect page assignment")
@@ -52,12 +54,24 @@ def check(trial):
 
 def compare(trials):
     results = []
+    target = None
     for aligned in zip(*trials, strict=True):
         first = aligned[0]
+        # Older reports predate HTTP support and always measured their own JVM.
+        for row in aligned:
+            identity = row.get("target", {"mode": "offline"})
+            if identity != {"mode": "offline"} and (
+                    identity.get("mode") != "local-http" or type(identity.get("pid")) is not int
+                    or identity["pid"] <= 0 or not isinstance(identity.get("started"), str)
+                    or not identity["started"].strip()):
+                raise ValueError("Invalid benchmark target")
+            if target is not None and target != identity:
+                raise ValueError("Changed transport or server process")
+            target = identity
         keys = ("request", "width", "cycles", "serialPageDigests")
         if any(row[k] != first[k] for k in keys for row in aligned[1:]):
             raise ValueError("Changed workload or serial page")
-        results.append(dict(request=first["request"], trials=[check(r) for r in aligned]))
+        results.append(dict(target=target, request=first["request"], trials=[check(r) for r in aligned]))
     if not results:
         raise ValueError("No measurements")
     return results
