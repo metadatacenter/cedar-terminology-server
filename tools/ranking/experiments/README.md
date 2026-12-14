@@ -453,3 +453,76 @@ Intervals resample recipient families with predictions and donor pools held fixe
 They do not estimate uncertainty from the choice of donors or shared projects.
 Treat the largest-gain-source exclusion as exploratory. Saved templates cannot
 establish the words typed or which neighbors existed at selection time.
+
+### Replay historical source preferences
+
+Use the independent family PLAN and EXACT capture above. BROAD is the original
+broad search capture with --members. Keep all generated files private. The
+following commands run from tools/ranking/experiments. Use new output paths.
+
+```bash
+set -e
+umask 077
+python3 -B ../concepts/preference_cases.py EXACT FIXED --plan PLAN
+./run.sh preferences FIXED RANKED_HISTORY
+python3 -B ../concepts/preference_evaluation.py FIXED RANKED_HISTORY SCORED_HISTORY
+```
+
+The fitting file contains the earlier development families' explicit class
+choices. The evaluation uses all other eligible families. Only an active
+source and IRI pair surviving in the current label group can vote. A pinned
+choice must also match the release. A family has one vote per normalized
+preferred label, divided equally across distinct eligible sources. A label
+can represent several concepts. Do not use a target identifier to choose
+which historical votes count. The Java ranker never opens targets.jsonl.
+
+The single policy promotes the first row of a unique winner within the
+first five active defining rows at the head of the group. Confirmed requires
+two supporting families. Deep removes the five-row limit. Imports, unknowns
+and obsolete rows block promotion across them. Identifier lookups, missing
+releases and mixed match types keep server order. Combined uses single and
+falls back to the existing FOCUSED_NEAR sibling rule on a tie, missing
+evidence or blocked promotion. Already-first winners stay first.
+
+Run the five-fold sensitivity analysis with and without creator isolation.
+
+```bash
+python3 -B ../concepts/preference_cases.py EXACT FOLDS --plan PLAN --folds
+python3 -B ../concepts/preference_cases.py EXACT ISOLATED --plan PLAN --folds --isolate-creators SNAPSHOT.tar.zst
+for split in FOLDS ISOLATED; do
+  ./run.sh preferences "$split" "$split-replay" --folds
+  python3 -B ../concepts/preference_evaluation.py "$split" "$split-replay" "$split-scores" --folds
+done
+```
+
+A deterministic hash of the family ID assigns each family to one test fold.
+The optional creator check removes entire training families sharing any known
+creator with a test family or lacking creator metadata. Test cases stay fixed.
+This also reduces training coverage. The combined five-fold score includes
+development data in its test rotation. Treat it as a sensitivity analysis.
+Bootstrap intervals resample families or labels separately, conditional on
+the fitted predictions. They do not refit the model.
+
+To replay a later snapshot against earlier history, capture the later preferred
+labels and use EARLIER and LATER in chronological order. The earlier archive
+alone determines training votes. Transitive links over both archives exclude
+related test templates. NEW captures the label groups from the later snapshot.
+The broad workload checks movement only.
+
+```bash
+python3 -B ../concepts/preference_cases.py NEW DATED --snapshots EARLIER LATER
+python3 -B ../concepts/preference_cases.py BROAD STRESS --plan PLAN --broad
+for split in DATED STRESS; do
+  ./run.sh preferences "$split" "$split-replay"
+  python3 -B ../concepts/preference_evaluation.py "$split" "$split-replay" "$split-scores"
+done
+```
+
+Read the reasons and coverage before interpreting scores. The count of
+leader_correct measures the raw historical leader before the promotion
+limit. Counts under leader include fallback to server order for blocked
+moves. The previous_coverage calculation reconstructs the retrospective
+leave-one-family-out comparison after scoring, solely for comparison. It
+uses target-family peers unavailable to the frozen model. Source rank and
+exact row rank start at one. Divide the reciprocal rank sums by cases for
+mean reciprocal rank. Interpret all results as agreement with saved choices.
