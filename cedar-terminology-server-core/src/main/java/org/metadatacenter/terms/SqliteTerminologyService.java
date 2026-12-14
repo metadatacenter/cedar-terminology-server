@@ -815,18 +815,20 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   /**
-   * Filters an explicit set of enumerated classes by preferred label (case-insensitive substring),
-   * sorted by preferred label as BioPortal does, then paginates. The classes are self-describing, so
-   * this needs no snapshot.
+   * Return exact, case-sensitive IRIs first. Keep label substring matching and alphabetical
+   * order for the remaining offers. A saved offer is not a release membership verdict.
    */
   private PagedResults<SearchResult> integratedSearchEnumeratedClasses(Optional<String> q,
                                                                        List<ClassValueConstraint> classes,
                                                                        int page, int pageSize) {
-    String query = normalizeSearchText(q.orElse("")).toLowerCase(Locale.ROOT);
+    String identifier = normalizeSearchText(q.orElse(""));
+    String query = identifier.toLowerCase(Locale.ROOT);
     List<SearchResult> all = new ArrayList<>();
     classes.stream()
-        .filter(c -> c.getPrefLabel() != null && c.getPrefLabel().toLowerCase(Locale.ROOT).contains(query))
-        .sorted(Comparator.comparing(ClassValueConstraint::getPrefLabel, String.CASE_INSENSITIVE_ORDER))
+        .filter(c -> c.getPrefLabel() != null && (identifier.equals(c.getUri())
+            || c.getPrefLabel().toLowerCase(Locale.ROOT).contains(query)))
+        .sorted(Comparator.comparing((ClassValueConstraint c) -> !identifier.equals(c.getUri()))
+            .thenComparing(ClassValueConstraint::getPrefLabel, String.CASE_INSENSITIVE_ORDER))
         .forEach(c -> all.add(ObjectConverter.toSearchResult(c)));
     return pageOf(all, page, pageSize);
   }

@@ -494,6 +494,23 @@ public class SqliteTerminologyServiceTest {
   }
 
   @Test
+  public void enumeratedClassIdentifiersAreExactAndRankAheadOfLabelMatches() throws Exception {
+    String target = iri("A+B%20c");
+    String json = """
+        {"classes":[
+          {"uri":"http://ex/A+B%20c","prefLabel":"Zebra","type":"OntologyClass","source":"EX"},
+          {"uri":"http://ex/other","prefLabel":"A http://ex/A+B%20c","type":"OntologyClass","source":"EX"}
+        ]}""";
+    List<String> ids = List.of(target, iri("other"));
+    assertEquals(ids, ldIds(integrated(Optional.of(" " + target + " "), json).getCollection()));
+    assertEquals(List.of(iri("other")), ldIds(integrated(Optional.of(iri("a+b%20c")), json).getCollection()));
+    assertEquals(List.of(), ldIds(integrated(Optional.of(iri("A+B c")), json).getCollection()));
+    var remoteOffers = org.metadatacenter.terms.util.Util.filterByQuery(target,
+        integrated(Optional.empty(), json).getCollection());
+    assertEquals(ids, ldIds(org.metadatacenter.terms.util.Util.sortByClosestMatch(target, remoteOffers)));
+  }
+
+  @Test
   public void integratedSearch_valueSetEnumeratesChildrenOfTheValueSetClass() throws Exception {
     // A value set's values are the children of the value-set class in its collection snapshot (EX
     // stands in as the collection here). mammal's children are cat and dog, sorted by preferred label.
@@ -618,6 +635,7 @@ public class SqliteTerminologyServiceTest {
         + "\"source\":\"EX\"}]}";
     assertEquals(List.of(iri("animal"), iri("cat"), iri("pet")),
         ldIds(integrated(Optional.empty(), json).getCollection()));
+    assertEquals(List.of(iri("cat")), ldIds(integrated(Optional.of(iri("cat")), json).getCollection()));
   }
 
   @Test

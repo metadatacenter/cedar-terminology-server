@@ -13,13 +13,19 @@ public class SearchResultComparator implements Comparator<SearchResult> {
   private static final LevenshteinDistance LEVENSHTEIN_DISTANCE = LevenshteinDistance.getDefaultInstance();
 
   private final String query;
+  private final String identifier;
 
   public SearchResultComparator(String query) {
-    this.query = query.toLowerCase(Locale.ROOT);
+    this.identifier = query.trim();
+    this.query = identifier.toLowerCase(Locale.ROOT);
   }
 
   @Override
   public int compare(SearchResult r1, SearchResult r2) {
+    if (!identifier.isEmpty()) {
+      int exact = Boolean.compare(identifier.equals(r2.getLdId()), identifier.equals(r1.getLdId()));
+      if (exact != 0) return exact;
+    }
     // A result without a label sorts as if its label were empty, so it never ranks as a match.
     String prefLabel1 = Objects.requireNonNullElse(r1.getPrefLabel(), "").toLowerCase(Locale.ROOT);
     String prefLabel2 = Objects.requireNonNullElse(r2.getPrefLabel(), "").toLowerCase(Locale.ROOT);

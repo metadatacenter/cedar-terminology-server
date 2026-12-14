@@ -189,9 +189,11 @@ public class Util {
 
   public static List<SearchResult> filterByQuery(String query, List<SearchResult> results) {
     List<SearchResult> selectedResults = new ArrayList<>();
+    String identifier = query.trim();
+    String text = identifier.toLowerCase(Locale.ROOT);
     for (SearchResult result : results) {
       String label = result.getPrefLabel();
-      if (label != null && label.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))) { // Label contains the query
+      if (label != null && (identifier.equals(result.getLdId()) || label.toLowerCase(Locale.ROOT).contains(text))) {
         selectedResults.add(result);
       }
     }
