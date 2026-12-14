@@ -18,6 +18,7 @@ import org.metadatacenter.terms.store.CatalogStore.RankingSnapshot;
 import org.metadatacenter.terms.store.DefiningOntologyMatcher;
 import org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent;
 import org.metadatacenter.terms.store.TermFoldComparator;
+import org.metadatacenter.terms.store.TermIdentifiers;
 import org.metadatacenter.terms.util.OffsetPaging;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -291,9 +292,10 @@ public class VersionAwareSearchService {
         ? index().searchLabelPages(query, scope, offset, limit, FACET_CAP,
             foldOrder(query, false, ranking), foldOrder(query, true, ranking),
             corpusWide && types.contains(SearchRequest.TYPE_ONTOLOGY)) : null;
-    // Cache only the default namespace of indexed hits for this request. Versioned
-    // source blocks still use their own snapshot, identity and presentation.
+    // A named source already resolved its addressing namespace. Falling back to the
+    // catalog default here could give an indexed hit a different system from its block.
     Map<String, String> systems = new LinkedHashMap<>();
+    for (Resolved source : searchable) systems.putIfAbsent(source.acronym(), source.block().sourceSystem());
     Map<String, TypeResults> results = new LinkedHashMap<>();
     for (String type : SearchRequest.ALL_TYPES) {
       if (!types.contains(type)) {
@@ -607,7 +609,7 @@ public class VersionAwareSearchService {
     return 1;
   }
 
-  private record SnapshotMatch(Resolved source, SnapshotStore.Concept concept, String label) {}
+  private record SnapshotMatch(Resolved source, SnapshotStore.Concept concept, String label, boolean identifier) {}
 
   /**
    * Snapshot results page individual terms. Most can be ordered on the displayed label and
@@ -618,6 +620,7 @@ public class VersionAwareSearchService {
                                    Map<Resolved, SnapshotStore.LabelMatches> snapshotLabels,
                                    @Nullable String lang, boolean branches, int offset, int limit) throws SQLException {
     List<SnapshotMatch> matches = new ArrayList<>();
+    var iris = TermIdentifiers.exactIris(query);
     boolean truncated = false;
     for (Resolved source : sources) {
       SnapshotStore store = source.servedStore();
@@ -631,7 +634,7 @@ public class VersionAwareSearchService {
       }
       truncated |= found.size() > COUNT_CAP;
       for (var concept : found.subList(0, Math.min(COUNT_CAP, found.size()))) {
-        matches.add(new SnapshotMatch(source, concept, displayLabel(store, concept, lang)));
+        matches.add(new SnapshotMatch(source, concept, displayLabel(store, concept, lang), iris.contains(concept.iri())));
       }
     }
     int total = matches.size();
@@ -642,10 +645,13 @@ public class VersionAwareSearchService {
     if (from == to) return TypeResults.at(total, capped, offset, limit, List.of());
 
     RankingSnapshot ranking = rankingEnabled ? rankingSnapshot() : RankingSnapshot.EMPTY;
+    // Snapshot SQL already puts identifiers first. Preserve that precedence when merging
+    // multiple sources, translating labels and applying the final page boundary.
+    Comparator<SnapshotMatch> identifierFirst = Comparator.comparing(SnapshotMatch::identifier).reversed();
     if (rankingEnabled) {
       String needle = query.toLowerCase(Locale.ROOT);
-      Comparator<SnapshotMatch> order = Comparator
-          .comparing((SnapshotMatch m) -> m.concept().obsolete())
+      Comparator<SnapshotMatch> order = identifierFirst
+          .thenComparing(m -> m.concept().obsolete())
           .thenComparingInt(m -> labelRank(m.label(), needle))
           .thenComparingInt(m -> m.label() == null ? Integer.MAX_VALUE : m.label().length())
           .thenComparing(m -> m.label() == null ? "" : m.label().toLowerCase(Locale.ROOT));
@@ -661,7 +667,8 @@ public class VersionAwareSearchService {
         start = end;
       }
     } else {
-      matches.sort(hitOrder(query, SnapshotMatch::label, m -> m.concept().obsolete(), m -> m.concept().iri()));
+      matches.sort(identifierFirst.thenComparing(
+          hitOrder(query, SnapshotMatch::label, m -> m.concept().obsolete(), m -> m.concept().iri())));
     }
     List<Hit> page = new ArrayList<>();
     for (var match : matches.subList(from, to)) page.add(snapshotHit(match, query, branches, ranking));
@@ -675,7 +682,7 @@ public class VersionAwareSearchService {
       var store = match.source().servedStore();
       var concept = match.concept();
       String iri = concept.iri();
-      boolean direct = matchedLabels(store, concept, query, match.label()).isEmpty();
+      boolean direct = match.identifier() || matchedLabels(store, concept, query, match.label()).isEmpty();
       String definition = SnapshotStore.servedDefinition(store.definitions(iri));
       ranks.put(match, new TermFoldComparator.Candidate(match.source().acronym(), iri, concept.obsolete(),
           direct ? 0 : 2, definition != null && !definition.isBlank(), branches ? store.descendantCount(iri) : 0));
@@ -690,8 +697,9 @@ public class VersionAwareSearchService {
     var concept = match.concept();
     String iri = concept.iri();
     String label = match.label();
-    List<MatchedLabel> matched = matchedLabels(store, concept, query, label);
-    String kind = matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM;
+    List<MatchedLabel> matched = match.identifier() ? List.of() : matchedLabels(store, concept, query, label);
+    String kind = match.identifier() ? SearchResponse.MATCH_IDENTIFIER
+        : matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM;
     Boolean imported = DefiningOntologyMatcher.isImported(
         source.acronym(), iri, ranking.basePrefixes()) ? Boolean.TRUE : null;
     if (branches) {
@@ -795,7 +803,8 @@ public class VersionAwareSearchService {
           }
         }
       }
-      String matchType = matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM;
+      String matchType = hit.identifier() ? SearchResponse.MATCH_IDENTIFIER
+          : matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM;
       // A one-step path, which is what the index holds and what a label often needs: fifteen classes
       // labelled "Disease" in one vocabulary are told apart by their parent and by nothing else on
       // the row, and a vocabulary can label two of its own classes the same. Classes carry it for

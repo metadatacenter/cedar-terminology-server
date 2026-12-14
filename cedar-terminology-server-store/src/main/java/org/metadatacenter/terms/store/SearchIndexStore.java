@@ -80,8 +80,12 @@ public class SearchIndexStore implements AutoCloseable {
   /** A searchable name of a term: its preferred label, a synonym, or a label in another language. */
   public record IndexedName(String property, @Nullable String lang, String value) {}
 
-  /** A hit: the term, and the names of it that matched. */
-  public record IndexHit(IndexedTerm term, List<IndexedName> matched) {}
+  /** An identifier match needs no label explanation. */
+  public record IndexHit(IndexedTerm term, List<IndexedName> matched, boolean identifier) {
+    public IndexHit(IndexedTerm term, List<IndexedName> matched) {
+      this(term, matched, false);
+    }
+  }
 
   /**
    * Every name a page of terms carries, keyed by acronym and IRI.
@@ -786,6 +790,10 @@ public class SearchIndexStore implements AutoCloseable {
    */
   public List<IndexHit> search(String query, Collection<String> acronyms, boolean branchesOnly, int limit)
       throws SQLException {
+    if (!TermIdentifiers.exactIris(query).isEmpty()) {
+      return searchLabelPage(query, acronyms, branchesOnly, 0, limit, Integer.MAX_VALUE, null)
+          .hits().stream().limit(Math.max(0, limit)).toList();
+    }
     MatchPlan plan = planFor(query, acronyms);
     String match = plan.match();
     if (match.isEmpty()) {
@@ -1020,6 +1028,13 @@ public class SearchIndexStore implements AutoCloseable {
   public LabelPage searchLabelPage(String query, Collection<String> acronyms, boolean branchesOnly, int offset,
                                    int limit, int cap, @Nullable Comparator<IndexHit> intraFoldOrder)
       throws SQLException {
+    // Use one term-level union for identifier searches, including branch-only requests.
+    // The ordinary single-type fast paths below can still prune leaves before scoring.
+    if (!TermIdentifiers.exactIris(query).isEmpty()) {
+      var both = searchLabelPages(query, acronyms, offset, limit, cap,
+          branchesOnly ? null : intraFoldOrder, branchesOnly ? intraFoldOrder : null);
+      return branchesOnly ? both.branches() : both.classes();
+    }
     MatchPlan plan = planFor(query, acronyms);
     if (plan.match().isEmpty()) return new LabelPage(List.of(), 0, 0);
     boolean votes = countVotes(acronyms, intraFoldOrder);
@@ -1050,7 +1065,7 @@ public class SearchIndexStore implements AutoCloseable {
           WHERE name_fts MATCH ? AND t.has_children = 1%s%s LIMIT -1 OFFSET 0
         )
         """.formatted(source.key(), ranking.sql(), source.table(), residual, scope)
-        : groupedCandidates(ranking.sql(), scope, residual, false, source);
+        : groupedCandidates(ranking.sql(), scope, residual, false, source, List.of());
     // Expand names in their original order only for selected labels. A null label occupies a
     // position but cannot supply a hit.
     String sql = candidates + """
@@ -1075,9 +1090,9 @@ public class SearchIndexStore implements AutoCloseable {
             votes ? "COUNT(DISTINCT acronym)" : "0",
             branchesOnly ? "json_group_array(id)" : "'[' || group_concat(ids) || ']'",
             branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, names.expansion(), order);
-    LabelRows rows = new LabelRows();
+    LabelRows rows = new LabelRows(List.of());
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
+      int p = bindLabelMatch(ps, ranking, match, acronyms, plan, List.of());
       ps.setInt(p++, Math.max(key.limit(), 1));
       ps.setInt(p, Math.max(key.offset(), 0));
       try (ResultSet rs = ps.executeQuery()) {
@@ -1104,11 +1119,12 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   private static int bindLabelMatch(PreparedStatement ps, MatchRank ranking, String match,
-                                    Collection<String> acronyms, MatchPlan plan) throws SQLException {
+                                    Collection<String> acronyms, MatchPlan plan, List<String> iris) throws SQLException {
     int p = 1;
     for (String parameter : ranking.parameters()) ps.setString(p++, parameter);
     ps.setString(p++, match);
     if (!plan.residual().isEmpty()) ps.setString(p++, String.join(" ", plan.residual()));
+    for (String iri : iris) ps.setString(p++, iri);
     if (acronyms != null) {
       for (String acronym : acronyms) ps.setString(p++, acronym);
     }
@@ -1118,6 +1134,11 @@ public class SearchIndexStore implements AutoCloseable {
   private static final class LabelRows {
     private final Map<Long, IndexHit> byTerm = new LinkedHashMap<>();
     private final Map<String, Integer> order = new LinkedHashMap<>();
+    private final List<String> iris;
+
+    LabelRows(List<String> iris) {
+      this.iris = iris;
+    }
 
     void add(ResultSet rs) throws SQLException {
       order.putIfAbsent(rs.getString(15), order.size());
@@ -1126,23 +1147,28 @@ public class SearchIndexStore implements AutoCloseable {
       if (hit == null) {
         hit = new IndexHit(new IndexedTerm(rs.getString(1), rs.getString(2), rs.getString(3),
             rs.getInt(4) != 0, rs.getString(5), rs.getInt(6) != 0, rs.getInt(7),
-            rs.getString(12), rs.getString(13), rs.getString(14)), new ArrayList<>());
+            rs.getString(12), rs.getString(13), rs.getString(14)), new ArrayList<>(), iris.contains(rs.getString(2)));
         byTerm.put(termId, hit);
       }
-      hit.matched().add(new IndexedName(rs.getString(8), rs.getString(9), rs.getString(10)));
+      if (!hit.identifier()) hit.matched().add(new IndexedName(rs.getString(8), rs.getString(9), rs.getString(10)));
     }
 
     List<IndexHit> ordered(@Nullable Comparator<IndexHit> intraFoldOrder) {
       // Returned in the label order the ranking chose, so a client folds contiguous runs.
       // A comparator and its caller must only see their own mutable matched-name lists.
       List<IndexHit> hits = new ArrayList<>(byTerm.size());
-      for (IndexHit hit : byTerm.values()) hits.add(new IndexHit(hit.term(), new ArrayList<>(hit.matched())));
+      for (IndexHit hit : byTerm.values()) {
+        hits.add(new IndexHit(hit.term(), new ArrayList<>(hit.matched()), hit.identifier()));
+      }
       Comparator<IndexHit> byLabel = Comparator.comparingInt((IndexHit h) -> order.getOrDefault(
           h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE));
       Comparator<IndexHit> withinLabel = intraFoldOrder != null
           ? intraFoldOrder
           : Comparator.comparing((IndexHit h) -> h.term().acronym())
               .thenComparing(h -> h.term().iri());
+      if (!iris.isEmpty()) {
+        withinLabel = Comparator.comparing(IndexHit::identifier).reversed().thenComparing(withinLabel);
+      }
       hits.sort(byLabel.thenComparing(withinLabel));
       return List.copyOf(hits);
     }
@@ -1195,12 +1221,13 @@ public class SearchIndexStore implements AutoCloseable {
     List<String> acronyms = key.scope();
     String match = scopedMatch(plan.match(), acronyms);
     MatchRank ranking = matchRank(key.query());
+    List<String> iris = TermIdentifiers.exactIris(key.query());
     String sql = labelPagesSql(ranking.sql(), acronymFilter(acronyms), residualFilter(plan), pageNames(), source,
-        key.vocabulary(), key.classVotes(), key.branchVotes());
-    LabelRows classes = new LabelRows();
-    LabelRows branches = new LabelRows();
+        key.vocabulary(), key.classVotes(), key.branchVotes(), iris);
+    LabelRows classes = new LabelRows(iris);
+    LabelRows branches = new LabelRows(iris);
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      int p = bindLabelMatch(ps, ranking, match, acronyms, plan);
+      int p = bindLabelMatch(ps, ranking, match, acronyms, plan, iris);
       for (int i = 0; i < 2; i++) {
         ps.setInt(p++, Math.max(key.limit(), 1));
         ps.setInt(p++, Math.max(key.offset(), 0));
@@ -1227,31 +1254,41 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   private static String groupedCandidates(String rank, String scope, String residual, boolean shareVocabulary,
-                                          FoldSource source) {
+                                          FoldSource source, List<String> iris) {
     // OFFSET 0 prevents SQLite from flattening the projection. Compute rank and length before
     // sorting so the sort carries only integers, even for long preferred labels and synonyms.
     // Group the matching names by term before joining the wider metadata. Each term then
     // contributes exactly once both to its label and to any requested vocabulary counts.
     // Let SQLite stream namesByTerm into the join even when two consumers share candidates.
     // Only the latter needs to be materialized for the vocabulary counts.
+    // The preferred name supplies the row for the existing page expansion. Its text is
+    // never presented as the reason for an IRI match. Grouping by term_id absorbs overlaps
+    // with FTS before scope, branch eligibility, vocabulary counts and label pagination.
+    String identifiers = iris.isEmpty() ? "" : """
+                UNION ALL
+                SELECT i.term_id, n.name_id, LENGTH(i.pref_label), -1
+                FROM term i JOIN name n ON n.term_id = i.term_id
+                WHERE i.iri IN (%s) AND n.property = 'prefLabel' AND n.value = i.pref_label
+        """.formatted(String.join(",", Collections.nCopies(iris.size(), "?")));
     return """
         WITH namesByTerm AS NOT MATERIALIZED (
-          SELECT term_id, MIN(score) score, MIN(len) len, group_concat(name_id) ids
+          SELECT term_id, MIN(score) score, MIN(len) len, group_concat(%sname_id) ids
           FROM (SELECT n.term_id, n.name_id, LENGTH(n.value) len, %s score
                 FROM name_fts f JOIN name n ON n.name_id = f.rowid
-                WHERE name_fts MATCH ?%s LIMIT -1 OFFSET 0)
+                WHERE name_fts MATCH ?%s%s LIMIT -1 OFFSET 0)
           GROUP BY term_id
         ), candidates AS %s (
           SELECT m.score, m.len, m.ids, t.acronym, %s label,
                  t.has_children, t.obsolete, t.descendant_count
           FROM namesByTerm m JOIN %s t ON t.term_id = m.term_id WHERE 1%s
         )
-        """.formatted(rank, residual, shareVocabulary ? "MATERIALIZED" : "", source.key(), source.table(), scope);
+        """.formatted(iris.isEmpty() ? "" : "DISTINCT ", rank, residual, identifiers,
+            shareVocabulary ? "MATERIALIZED" : "", source.key(), source.table(), scope);
   }
 
   private static String labelPagesSql(String rank, String scope, String residual, PageNames names, FoldSource source,
-                                      boolean shareVocabulary, boolean classVotes, boolean branchVotes) {
-    String candidates = groupedCandidates(rank, scope, names.filter() + residual, shareVocabulary, source);
+                                      boolean shareVocabulary, boolean classVotes, boolean branchVotes, List<String> iris) {
+    String candidates = groupedCandidates(rank, scope, names.filter() + residual, shareVocabulary, source, iris);
     // Vocabulary counts already materialize candidates. In that case keep name ID
     // lists out of the label sort and collect them only for labels on either page.
     // Without the facet we can stream candidates directly into the groups instead.
@@ -1410,6 +1447,10 @@ public class SearchIndexStore implements AutoCloseable {
    */
   public int matchCount(String query, Collection<String> acronyms, boolean distinctLabels,
                         boolean branchesOnly, int cap) throws SQLException {
+    if (!TermIdentifiers.exactIris(query).isEmpty()) {
+      var page = searchLabelPage(query, acronyms, branchesOnly, 0, 1, cap, null);
+      return distinctLabels ? page.labels() : page.terms();
+    }
     MatchPlan plan = planFor(query, acronyms);
     String match = plan.match();
     if (match.isEmpty()) {
@@ -1468,6 +1509,10 @@ public class SearchIndexStore implements AutoCloseable {
    * ranked list; neither term nor ontology limits belong before that pagination.
    */
   public List<VocabularyMatch> vocabularyFacet(String query) throws SQLException {
+    if (!TermIdentifiers.exactIris(query).isEmpty()) {
+      return java.util.Objects.requireNonNull(
+          searchLabelPages(query, List.of(), 0, 1, 1, null, null, true).vocabulary());
+    }
     MatchPlan plan = planFor(query, List.of());
     String match = plan.match();
     if (match.isEmpty()) {

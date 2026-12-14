@@ -165,6 +165,8 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record MatchedLabel(String label, @Nullable String language) {}
 
+  /** An exact stored IRI or its numeric OBO spelling. */
+  public static final String MATCH_IDENTIFIER = "identifier";
   /** Matched on the served preferred label. */
   public static final String MATCH_TERM_LABEL = "termLabel";
   /** Matched on a synonym or on a label in another language; {@code matchedLabels} says which. */

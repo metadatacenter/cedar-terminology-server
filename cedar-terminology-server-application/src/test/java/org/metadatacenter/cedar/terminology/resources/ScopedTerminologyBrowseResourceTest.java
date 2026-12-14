@@ -154,6 +154,32 @@ class ScopedTerminologyBrowseResourceTest {
   }
 
   @Test
+  void identifierSearchNamesTheMatchAndHonorsVisibilityOnTheWire() throws Exception {
+    var types = List.of("class", "branch");
+    for (String source : List.of("BROWSE", "FALLBACK")) {
+      for (boolean pinned : List.of(true, false)) {
+        var selector = new SearchRequest.SourceSelector(null, source,
+            pinned ? new SearchRequest.VersionSelector(requireNonNull(VERSIONS.get(source))) : null);
+        String query = iri(source, "Beta");
+        var response = search(SearchRequest.paged(query, types, List.of(selector), null, 1, 0), true);
+        assertEquals(VERSIONS.get(source), response.path("sources").get(0).path("version").path("id").asText());
+        for (String type : types) {
+          var page = response.path("results").path(type);
+          assertEquals(1, page.path("totalCount").asInt());
+          assertEquals(!pinned && source.equals("BROWSE"), page.hasNonNull("distinctLabelCount"));
+          var hit = page.path("collection").get(0);
+          assertEquals(query, hit.path(type.equals("branch") ? "termBaseIri" : "termIri").asText());
+          assertEquals("identifier", hit.path("matchType").asText());
+          assertFalse(hit.hasNonNull("matchedLabels"));
+        }
+      }
+    }
+    var hidden = search(new SearchRequest(iri("HIDDEN", "Alpha"), types, List.of(), null), true);
+    assertTrue(hidden.path("sources").isEmpty());
+    for (String type : types) assertEquals(0, hidden.path("results").path(type).path("totalCount").asInt());
+  }
+
+  @Test
   void browsingDoesNotOpenTheCorpusOrAnUnservedSourceAndNonemptyQueriesStillUseTheIndex() throws Exception {
     for (String query : new String[]{null, ""}) {
       for (String type : List.of("class", "branch")) {
