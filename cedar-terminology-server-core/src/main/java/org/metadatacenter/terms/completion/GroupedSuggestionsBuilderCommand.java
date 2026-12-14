@@ -7,6 +7,8 @@ import org.metadatacenter.terms.completion.GroupedSuggestionsBuilder.BuildConfig
 import org.metadatacenter.terms.completion.GroupedSuggestionsBuilder.BuildResult;
 import org.metadatacenter.terms.completion.GroupedSuggestionsContract.BuildBounds;
 import org.metadatacenter.terms.completion.GroupedSuggestionsContract.RankingConfig;
+import org.metadatacenter.terms.completion.PartitionedSuggestionsConfig.PartitionOptions;
+import org.metadatacenter.terms.completion.PartitionedSuggestionsConfig.PartitionedBuildResult;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
 
 import java.io.PrintStream;
@@ -47,16 +49,28 @@ public final class GroupedSuggestionsBuilderCommand {
           return 0;
         }
       }
-      BuildConfig config = parseArgs(args);
-      BuildResult result = GroupedSuggestionsBuilder.build(config);
+      ParsedInvocation invocation = parseInvocation(args);
       Map<String, Object> summary = new LinkedHashMap<>();
-      summary.put("generationId", result.manifest().generationId());
-      summary.put("contextDigest", result.manifest().servingContext().contextDigest());
-      summary.put("artifactSha256", result.manifest().artifactSha256());
-      summary.put("artifactBytes", result.manifest().artifactBytes());
-      summary.put("servedReleaseCount", result.manifest().servingContext().servedReleaseCount());
-      summary.put("counters", result.manifest().counters());
-      out.println(JSON.writeValueAsString(summary));
+      BuildResult result;
+      if (invocation.partitionOptions() == null) {
+        result = GroupedSuggestionsBuilder.build(invocation.config());
+      } else {
+        PartitionedBuildResult partitioned = PartitionedSuggestionsBuilder.build(
+            invocation.config(), invocation.partitionOptions());
+        result = partitioned.buildResult();
+        summary.put("partitioned", partitioned.metrics());
+      }
+      Map<String, Object> orderedSummary = new LinkedHashMap<>();
+      orderedSummary.put("generationId", result.manifest().generationId());
+      orderedSummary.put("contextDigest", result.manifest().servingContext().contextDigest());
+      orderedSummary.put("artifactSha256", result.manifest().artifactSha256());
+      orderedSummary.put("artifactBytes", result.manifest().artifactBytes());
+      orderedSummary.put("servedReleaseCount", result.manifest().servingContext().servedReleaseCount());
+      orderedSummary.put("counters", result.manifest().counters());
+      if (summary.containsKey("partitioned")) {
+        orderedSummary.put("partitioned", summary.get("partitioned"));
+      }
+      out.println(JSON.writeValueAsString(orderedSummary));
       return 0;
     } catch (IllegalArgumentException e) {
       err.println("Invalid arguments: " + e.getMessage());
@@ -68,11 +82,22 @@ public final class GroupedSuggestionsBuilderCommand {
     }
   }
 
+  record ParsedInvocation(BuildConfig config, @Nullable PartitionOptions partitionOptions) {}
+
   static BuildConfig parseArgs(String[] args) {
+    ParsedInvocation invocation = parseInvocation(args);
+    if (invocation.partitionOptions() != null) {
+      throw new IllegalArgumentException("Partitioned options require parseInvocation");
+    }
+    return invocation.config();
+  }
+
+  static ParsedInvocation parseInvocation(String[] args) {
     Path catalog = null;
     Path index = null;
     Set<String> allowed = new LinkedHashSet<>();
     Path queries = null;
+    Path sortedQueries = null;
     Path output = null;
 
     boolean rankingEnabled = true;
@@ -90,6 +115,18 @@ public final class GroupedSuggestionsBuilderCommand {
     long maxTotalPayloadBytes = BuildBounds.DEFAULT_MAX_TOTAL_PAYLOAD_BYTES;
     long maxWorkMillis = BuildBounds.DEFAULT_MAX_WORK_MILLIS;
 
+    boolean partitionedMode = false;
+    boolean anyPartitionedSubOption = false;
+    int partitions = 0;
+    int partitionSize = 0;
+    int workers = PartitionOptions.defaultWorkers();
+    Path spillDir = null;
+    long workingBytes = PartitionedSuggestionsConfig.DEFAULT_WORKING_BYTES;
+    Long maxSpillBytes = null;
+    boolean resume = false;
+    boolean keepWork = false;
+    boolean allowEquivalenceReuse = true;
+
     for (int i = 0; i < args.length; i++) {
       String flag = args[i];
       switch (flag) {
@@ -97,6 +134,10 @@ public final class GroupedSuggestionsBuilderCommand {
         case "--index" -> index = Path.of(requireValue(args, ++i, flag));
         case "--local-ontologies", "--local-roots-ontologies" -> addCsv(allowed, requireValue(args, ++i, flag));
         case "--queries" -> queries = Path.of(requireValue(args, ++i, flag));
+        case "--sorted-queries" -> {
+          sortedQueries = Path.of(requireValue(args, ++i, flag));
+          anyPartitionedSubOption = true;
+        }
         case "--output" -> output = Path.of(requireValue(args, ++i, flag));
         case "--ranking-enabled" -> rankingEnabled = parseBooleanStrict(requireValue(args, ++i, flag), flag);
         case "--ranking-definition-before-prior" ->
@@ -112,10 +153,59 @@ public final class GroupedSuggestionsBuilderCommand {
         case "--max-query-bytes" -> maxQueryBytes = Integer.parseInt(requireValue(args, ++i, flag));
         case "--max-total-payload-bytes" -> maxTotalPayloadBytes = Long.parseLong(requireValue(args, ++i, flag));
         case "--max-work-ms" -> maxWorkMillis = Long.parseLong(requireValue(args, ++i, flag));
+        case "--partitioned" -> partitionedMode = true;
+        case "--partitions" -> {
+          partitionedMode = true;
+          partitions = Integer.parseInt(requireValue(args, ++i, flag));
+          if (partitions < 1) {
+            throw new IllegalArgumentException("--partitions must be >= 1");
+          }
+        }
+        case "--partition-size" -> {
+          partitionedMode = true;
+          partitionSize = Integer.parseInt(requireValue(args, ++i, flag));
+          if (partitionSize < 1) {
+            throw new IllegalArgumentException("--partition-size must be >= 1");
+          }
+        }
+        case "--workers" -> {
+          workers = Integer.parseInt(requireValue(args, ++i, flag));
+          anyPartitionedSubOption = true;
+        }
+        case "--spill-dir" -> {
+          spillDir = Path.of(requireValue(args, ++i, flag));
+          anyPartitionedSubOption = true;
+        }
+        case "--working-bytes" -> {
+          workingBytes = Long.parseLong(requireValue(args, ++i, flag));
+          anyPartitionedSubOption = true;
+        }
+        case "--max-spill-bytes" -> {
+          maxSpillBytes = Long.parseLong(requireValue(args, ++i, flag));
+          anyPartitionedSubOption = true;
+        }
+        case "--resume" -> {
+          resume = true;
+          anyPartitionedSubOption = true;
+        }
+        case "--keep-work" -> {
+          keepWork = true;
+          anyPartitionedSubOption = true;
+        }
+        case "--disable-equivalence-reuse" -> {
+          allowEquivalenceReuse = false;
+          anyPartitionedSubOption = true;
+        }
         default -> throw new IllegalArgumentException("Unknown option: " + flag);
       }
     }
 
+    if (anyPartitionedSubOption && !partitionedMode) {
+      throw new IllegalArgumentException(
+          "Partitioned options (--workers, --spill-dir, --working-bytes, --max-spill-bytes, --resume, "
+              + "--sorted-queries, --keep-work, --disable-equivalence-reuse) require --partitioned, "
+              + "--partitions <n>, or --partition-size <n>");
+    }
     if (catalog == null) {
       throw new IllegalArgumentException("--catalog is required");
     }
@@ -125,8 +215,12 @@ public final class GroupedSuggestionsBuilderCommand {
     if (allowed.isEmpty()) {
       throw new IllegalArgumentException("--local-ontologies must name at least one authorized ontology");
     }
-    if (queries == null) {
-      throw new IllegalArgumentException("--queries is required");
+    if (queries != null && sortedQueries != null) {
+      throw new IllegalArgumentException("Specify either --queries or --sorted-queries, not both");
+    }
+    Path effectiveQueries = sortedQueries != null ? sortedQueries : queries;
+    if (effectiveQueries == null) {
+      throw new IllegalArgumentException("--queries (or --sorted-queries in partitioned mode) is required");
     }
     if (output == null) {
       throw new IllegalArgumentException("--output is required");
@@ -137,7 +231,25 @@ public final class GroupedSuggestionsBuilderCommand {
     BuildBounds bounds = new BuildBounds(
         maxInputs, maxQueryLength, maxMembersPerGroup, maxGroupBytes,
         maxMembersPerQuery, maxQueryBytes, maxTotalPayloadBytes, maxWorkMillis);
-    return BuildConfig.fromQueryFile(catalog, index, allowed, queries, output, rankingConfig, bounds);
+    BuildConfig buildConfig = BuildConfig.fromQueryFile(
+        catalog, index, allowed, effectiveQueries, output, rankingConfig, bounds);
+    if (!partitionedMode) {
+      return new ParsedInvocation(buildConfig, null);
+    }
+    long effectiveMaxSpill = maxSpillBytes != null
+        ? maxSpillBytes : PartitionOptions.defaultMaxSpillBytes(bounds);
+    PartitionOptions partitionOptions = new PartitionOptions(
+        partitions,
+        partitionSize,
+        workers,
+        spillDir,
+        workingBytes,
+        effectiveMaxSpill,
+        resume,
+        sortedQueries != null,
+        !keepWork,
+        allowEquivalenceReuse);
+    return new ParsedInvocation(buildConfig, partitionOptions);
   }
 
   private static String requireValue(String[] args, int index, String flag) {
@@ -174,8 +286,16 @@ public final class GroupedSuggestionsBuilderCommand {
           --index <search-index.sqlite> \\
           --local-ontologies <A,B,...> \\
           [--local-roots-ontologies <C,D,...>] \\
-          --queries <reviewed-queries.txt> \\
+          --queries <reviewed-queries.txt> | --sorted-queries <sorted-queries.txt> \\
           --output <dedicated-suggestions-dir> \\
+          [--partitioned | --partitions <int> | --partition-size <int>] \\
+          [--workers <int>] \\
+          [--spill-dir <dedicated-work-dir>] \\
+          [--working-bytes <long>] \\
+          [--max-spill-bytes <long>] \\
+          [--resume] \\
+          [--keep-work] \\
+          [--disable-equivalence-reuse] \\
           [--ranking-enabled true|false] \\
           [--ranking-definition-before-prior true|false] \\
           [--ranking-definition-bonus <double>] \\

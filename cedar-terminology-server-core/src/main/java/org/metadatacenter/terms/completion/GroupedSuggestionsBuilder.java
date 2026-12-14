@@ -204,8 +204,7 @@ public final class GroupedSuggestionsBuilder {
             outcome.counters(),
             before.servingContext());
 
-        byte[] manifestBytes = (JSON.writer(CANONICAL_PRINTER).writeValueAsString(manifest) + "\n")
-            .getBytes(StandardCharsets.UTF_8);
+        byte[] manifestBytes = writeCanonicalManifest(manifest);
         Files.write(stagedManifest, manifestBytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
 
         // Full staging validation: re-open read-only, check PRAGMA quick_check, meta, payload digest,
@@ -502,10 +501,15 @@ public final class GroupedSuggestionsBuilder {
     }
   }
 
-  private static EvaluatedQuery serializeAndCheckBounds(ProjectedSuggestions proj25,
-                                                        @Nullable ProjectedSuggestions proj10,
-                                                        BuildBounds bounds,
-                                                        long cumulativePayloadBytes) throws IOException {
+  static byte[] writeCanonicalManifest(Manifest manifest) throws IOException {
+    return (JSON.writer(CANONICAL_PRINTER).writeValueAsString(manifest) + "\n")
+        .getBytes(StandardCharsets.UTF_8);
+  }
+
+  static EvaluatedQuery serializeAndCheckBounds(ProjectedSuggestions proj25,
+                                                @Nullable ProjectedSuggestions proj10,
+                                                BuildBounds bounds,
+                                                long cumulativePayloadBytes) throws IOException {
     List<byte[]> classBlobs25 = new ArrayList<>(proj25.classes().size());
     List<byte[]> branchBlobs25 = new ArrayList<>(proj25.branches().size());
     List<byte[]> classBlobs10 = proj10 == null ? List.of() : new ArrayList<>(proj10.classes().size());
@@ -578,12 +582,12 @@ public final class GroupedSuggestionsBuilder {
         primaryMembers, totalQueryBytes);
   }
 
-  private static List<SuggestionGroup> prefix(List<SuggestionGroup> groups, int limit) {
+  static List<SuggestionGroup> prefix(List<SuggestionGroup> groups, int limit) {
     return groups.size() <= limit ? groups : groups.subList(0, limit);
   }
 
-  private static void writeHeads(PreparedStatement insHead, String query, String kind, int window,
-                                 List<byte[]> blobs) throws SQLException {
+  static void writeHeads(PreparedStatement insHead, String query, String kind, int window,
+                         List<byte[]> blobs) throws SQLException {
     int pos = 0;
     for (byte[] blob : blobs) {
       insHead.setString(1, query);
@@ -595,7 +599,7 @@ public final class GroupedSuggestionsBuilder {
     }
   }
 
-  private static String computePayloadDigestFromDb(Connection db) throws SQLException {
+  static String computePayloadDigestFromDb(Connection db) throws SQLException {
     MessageDigest md = ServingContextFingerprint.sha256();
     try (Statement st = db.createStatement();
          ResultSet rs = st.executeQuery(
@@ -618,20 +622,27 @@ public final class GroupedSuggestionsBuilder {
   }
 
   private static String computeGenerationId(String contextDigest, String payloadDigest, PreparedInputs inputs, BuildBounds bounds) {
+    return computeGenerationId(
+        contextDigest, payloadDigest, inputs.inputListSha256(), bounds,
+        inputs.blankLines(), inputs.duplicateInputs(), inputs.excludedInvalid());
+  }
+
+  static String computeGenerationId(String contextDigest, String payloadDigest, String inputListSha256,
+                                    BuildBounds bounds, int blankLines, int duplicateInputs, int excludedInvalid) {
     MessageDigest md = ServingContextFingerprint.sha256();
     ServingContextFingerprint.updateField(md, GroupedSuggestionsContract.FORMAT);
     ServingContextFingerprint.updateField(md, Integer.toString(GroupedSuggestionsContract.SCHEMA_VERSION));
     ServingContextFingerprint.updateField(md, contextDigest);
     ServingContextFingerprint.updateField(md, payloadDigest);
-    ServingContextFingerprint.updateField(md, inputs.inputListSha256());
+    ServingContextFingerprint.updateField(md, inputListSha256);
     ServingContextFingerprint.updateField(md, bounds.toString());
-    ServingContextFingerprint.updateField(md, Integer.toString(inputs.blankLines()));
-    ServingContextFingerprint.updateField(md, Integer.toString(inputs.duplicateInputs()));
-    ServingContextFingerprint.updateField(md, Integer.toString(inputs.excludedInvalid()));
+    ServingContextFingerprint.updateField(md, Integer.toString(blankLines));
+    ServingContextFingerprint.updateField(md, Integer.toString(duplicateInputs));
+    ServingContextFingerprint.updateField(md, Integer.toString(excludedInvalid));
     return "gen-" + ServingContextFingerprint.hex(md).substring(0, 32);
   }
 
-  private static void insertMeta(PreparedStatement ps, String key, String value) throws SQLException {
+  static void insertMeta(PreparedStatement ps, String key, String value) throws SQLException {
     ps.setString(1, key);
     ps.setString(2, value);
     ps.executeUpdate();
@@ -713,7 +724,7 @@ public final class GroupedSuggestionsBuilder {
     }
   }
 
-  private static void rejectFileOverlap(Path resolvedOutput, Path resolvedInput, String description) {
+  static void rejectFileOverlap(Path resolvedOutput, Path resolvedInput, String description) {
     if (resolvedOutput.equals(resolvedInput)
         || resolvedInput.startsWith(resolvedOutput)
         || resolvedOutput.startsWith(resolvedInput)) {
@@ -722,7 +733,7 @@ public final class GroupedSuggestionsBuilder {
     }
   }
 
-  private static Path resolveRealOrNormalized(Path path) throws IOException {
+  static Path resolveRealOrNormalized(Path path) throws IOException {
     Path abs = path.toAbsolutePath().normalize();
     if (Files.exists(abs)) {
       return abs.toRealPath();
@@ -743,7 +754,7 @@ public final class GroupedSuggestionsBuilder {
     return base.normalize();
   }
 
-  private static void verifyExistingGenerationMatches(Path existingDir, Manifest expected, byte[] expectedManifestBytes)
+  static void verifyExistingGenerationMatches(Path existingDir, Manifest expected, byte[] expectedManifestBytes)
       throws IOException {
     Path existingArtifact = existingDir.resolve(GroupedSuggestionsContract.ARTIFACT_FILE);
     Path existingManifest = existingDir.resolve(GroupedSuggestionsContract.MANIFEST_FILE);
@@ -758,7 +769,7 @@ public final class GroupedSuggestionsBuilder {
     }
   }
 
-  private static void moveDirectoryAtomically(Path source, Path target) throws IOException {
+  static void moveDirectoryAtomically(Path source, Path target) throws IOException {
     try {
       Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
     } catch (AtomicMoveNotSupportedException e) {
@@ -766,7 +777,7 @@ public final class GroupedSuggestionsBuilder {
     }
   }
 
-  private static void publishPointerAtomically(Path stagingRoot, Path currentPointer, String generationId)
+  static void publishPointerAtomically(Path stagingRoot, Path currentPointer, String generationId)
       throws IOException {
     Path tmpPointer = stagingRoot.resolve("CURRENT." + UUID.randomUUID() + ".tmp");
     byte[] content = (generationId + "\n").getBytes(StandardCharsets.UTF_8);
@@ -789,7 +800,7 @@ public final class GroupedSuggestionsBuilder {
     }
   }
 
-  private static void deleteRecursivelyQuietly(Path dir) {
+  static void deleteRecursivelyQuietly(Path dir) {
     if (!Files.exists(dir)) {
       return;
     }
@@ -815,7 +826,7 @@ public final class GroupedSuggestionsBuilder {
 
   private record BuildOutcome(String generationId, String payloadDigest, BuildCounters counters) {}
 
-  private record EvaluatedQuery(
+  record EvaluatedQuery(
       @Nullable String unsupportedReason,
       List<byte[]> classBlobs25,
       List<byte[]> branchBlobs25,
