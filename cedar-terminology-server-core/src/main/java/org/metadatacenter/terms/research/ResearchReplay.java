@@ -86,6 +86,10 @@ public final class ResearchReplay {
       System.exit(runEvidenceQuery(Arrays.copyOfRange(args, 1, args.length)));
       return;
     }
+    if (args.length > 0 && "--companion-export".equals(args[0])) {
+      System.exit(CompanionIndexExporter.runCli(Arrays.copyOfRange(args, 1, args.length)));
+      return;
+    }
     WorkerCliArgs cli;
     try {
       cli = parseWorkerArgs(args);

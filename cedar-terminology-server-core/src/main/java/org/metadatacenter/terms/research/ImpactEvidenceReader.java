@@ -6,6 +6,7 @@ import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteOpenMode;
 
 import java.io.BufferedReader;
@@ -287,9 +288,8 @@ public final class ImpactEvidenceReader implements AutoCloseable {
     JsonNode summary = ResearchJson.readTreeStrict(dir.resolve("summary.json"));
     JsonNode manifest = ResearchJson.readTreeStrict(dir.resolve("manifest.json"));
     Path dbPath = dir.resolve("evidence.sqlite");
-    String url = "jdbc:sqlite:" + dbPath + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
     try {
-      Connection conn = DriverManager.getConnection(url);
+      Connection conn = openReadOnlySqlite(dbPath);
       try (Statement st = conn.createStatement()) {
         st.execute("PRAGMA query_only = ON");
         st.execute("PRAGMA cache_size = -8192");
@@ -301,6 +301,17 @@ public final class ImpactEvidenceReader implements AutoCloseable {
     }
   }
 
+  private static Connection openReadOnlySqlite(Path dbPath) throws SQLException {
+    SQLiteConfig cfg = new SQLiteConfig();
+    cfg.setReadOnly(true);
+    cfg.resetOpenMode(SQLiteOpenMode.READWRITE);
+    cfg.resetOpenMode(SQLiteOpenMode.CREATE);
+    cfg.setOpenMode(SQLiteOpenMode.READONLY);
+    cfg.setOpenMode(SQLiteOpenMode.OPEN_URI);
+    return DriverManager.getConnection("jdbc:sqlite:" + ResearchJson.readOnlySqliteUri(dbPath), cfg.toProperties());
+  }
+
+  Connection connection() { return connection; }
   public VerificationReport verification() { return verification; }
   public JsonNode summary() { return summaryJson; }
   public JsonNode manifest() { return manifestJson; }
@@ -1092,8 +1103,7 @@ public final class ImpactEvidenceReader implements AutoCloseable {
       int maxWholeConcepts,
       List<String> errors
   ) {
-    String url = "jdbc:sqlite:" + dbPath.toAbsolutePath().normalize() + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
-    try (Connection conn = DriverManager.getConnection(url); Statement st = conn.createStatement()) {
+    try (Connection conn = openReadOnlySqlite(dbPath); Statement st = conn.createStatement()) {
       st.execute("PRAGMA query_only = ON");
       try (ResultSet rs = st.executeQuery("PRAGMA quick_check")) {
         if (!rs.next() || !"ok".equalsIgnoreCase(rs.getString(1))) {
