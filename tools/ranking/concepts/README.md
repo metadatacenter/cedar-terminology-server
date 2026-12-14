@@ -93,6 +93,9 @@ the original provisional expectations. See the [independent review protocol](../
 
 ## Review results below first place
 
+Use the [sensitivity report](SENSITIVITY.md) to measure lower-rank corrections,
+regressions, cutoff crossings and unjudged movement.
+
 Keep the original benchmark intact. Run the same validated replay a second time
 with [below_first.jsonl](below_first.jsonl). This separate diagnostic sample adds
 288 machine-authored preferences on 164 queries from the original split, including
