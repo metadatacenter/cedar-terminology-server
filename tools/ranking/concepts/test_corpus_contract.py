@@ -32,6 +32,37 @@ class CorpusContract(unittest.TestCase):
         probes = json.loads((HERE.parent / "eval-queries.json").read_text(encoding="utf-8"))
         self.assertFalse(labels["test"] & {normalize_label(q["query"]) for q in probes["queries"]})
 
+    def test_below_first_supplement_does_not_reuse_or_contradict_the_original(self):
+        from evaluate import _check_preference_dag
+        original = load_corpus(HERE / "corpus.jsonl")
+        extra = load_corpus(HERE / "below_first.jsonl")
+        self.assertEqual(len(original), len(extra))
+        labels = {"dev": set(), "test": set()}
+        strata = set()
+        for q, e in zip(original, extra):
+            for field in ("id", "query", "category", "split", "topic_family"):
+                self.assertEqual(getattr(q, field), getattr(e, field))
+            self.assertEqual(e.judgment_status, "provisional_machine_hypothesis")
+            self.assertFalse(e.exact_first_label or e.relevant_norms or e.undesirable_norms)
+            group = labels[q.split]
+            group.add(normalize_label(q.query))
+            group.update(q.relevant_norms | q.undesirable_norms)
+            if q.exact_first_norm:
+                group.add(q.exact_first_norm)
+            pairs = q.preferences + e.preferences
+            _check_preference_dag(pairs, q.id)
+            seen = set()
+            for p in pairs:
+                key = frozenset((p.preferred_norm, p.dispreferred_norm))
+                group.update(key)
+                self.assertNotIn(key, seen)
+                seen.add(key)
+                self.assertNotIn(p.preferred_norm, q.undesirable_norms)
+                self.assertNotIn(p.dispreferred_norm, q.preferred_norms)
+            strata.update((q.split, p.pair_type) for p in e.preferences)
+        self.assertFalse(labels["test"] & labels["dev"])
+        self.assertEqual(strata, {(s, t) for s in labels for t in ("control", "change")})
+
     def test_reject_duplicate_json_keys_and_non_finite_numbers(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "queries"

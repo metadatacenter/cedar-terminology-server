@@ -90,3 +90,53 @@ python3 -B evaluate.py export-review --mode side-by-side --corpus corpus.jsonl \
 The JSONL packet preserves exact display text. Use the key matching that export and
 seed. Distinct exports may reuse review IDs. Keep expert judgments separate from
 the original provisional expectations. See the [independent review protocol](../VALIDATION.md).
+
+## Review results below first place
+
+Keep the original benchmark intact. Run the same validated replay a second time
+with [below_first.jsonl](below_first.jsonl). This separate diagnostic sample adds
+288 machine-authored preferences on 164 queries from the original split, including
+78 on test queries. All 289 IDs remain so the same replay can be checked strictly.
+An empty preference list contributes no evidence about quality.
+
+These are **post-replay hypotheses**. We pooled reversals touching the top five
+across the lexical, qualifiers, support and guarded variants, mixed in adjacent
+comparisons with stable order, and considered the query, category and two labels
+with ranks and model names hidden. A directional rationale was recorded for
+162 changed pairs and 126 controls. Uncertain comparisons, conflicting grades
+and cross-split label overlap were left out. The pair type describes the sampling
+stratum across the original variants. A particular candidate can leave a
+`change` pair untouched. Keep this sample separate in every comparison. Its
+test topics remain distinct from development, but disagreement sampling and
+machine preferences make it unsuitable for estimating population gains or
+selecting a production model.
+
+To collect independent judgments, set REPLAYS to the directory of validated
+four-column scorer inputs and WORK to a **private** working directory. Use the
+same inputs, depth, split and seed for export and import.
+
+```bash
+python3 -B review_pool.py --corpus corpus.jsonl --depth 5 --seed 1 \
+  --replays "$REPLAYS"/*.jsonl --out "$WORK/packet"
+# After two independent reviews
+python3 -B review_pool.py --corpus corpus.jsonl --depth 5 --seed 1 \
+  --replays "$REPLAYS"/*.jsonl --out "$WORK/reviewed" \
+  --reviews "$WORK/first.csv" "$WORK/second.csv"
+```
+
+The sampler excludes previously judged pairs, the baseline winner and any new
+winner. An inversion qualifies if either order places either label within the
+cutoff. Each query also contributes at most one unjudged adjacent baseline pair
+inside the cutoff whose order stays stable. Use `--split test` to limit both steps
+to the test packet. Consensus retains all query IDs for strict replay validation.
+
+Give each reviewer **only** a copy of `review.csv`. Keep the key, provisional
+answers, and model outputs private. Import every column as text and preserve the
+original rows. Choose which label to show earlier for the given query and category.
+Enter `a` or `b` and a short reason, `tie`, `both_poor`, or `unclear`. Leave
+unfinished rows blank. Do not infer which ontology or identifier a user should
+select. Only matching directional votes with reasons enter `consensus.jsonl`.
+Other outcomes remain in `unresolved.json`. No consensus file is produced without
+directional agreement. Check reviewers' independence and resolve cycles or
+split overlap before using a reviewed corpus. Run the same evaluator on the
+consensus file separately from all provisional hypotheses.
