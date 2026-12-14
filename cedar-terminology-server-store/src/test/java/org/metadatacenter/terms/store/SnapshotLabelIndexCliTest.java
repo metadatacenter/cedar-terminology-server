@@ -397,4 +397,164 @@ class SnapshotLabelIndexCliTest {
     assertTrue(s.startsWith(lit, p[0]), "Expected literal " + lit + " at " + p[0]);
     p[0] += lit.length();
   }
+
+  @Test
+  void ambiguousSelectionsAndBadIdentityFiltersNeverStartRepairs(@TempDir Path dir) throws Exception {
+    var f = buildFixture(dir);
+    String catalog = f.catalog().toString();
+    for (String action : List.of("inspect", "repair")) {
+      for (String[] args : List.of(
+          new String[]{action},
+          new String[]{action, "--catalog", catalog},
+          new String[]{action, "--catalog", catalog, "--version", f.v1()},
+          new String[]{action, "--catalog", catalog, "--acronym", "ONTO", "--version", " "},
+          new String[]{action, "--catalog", catalog, "--acronym", "ONTO", "--acronym", "OTHER", "--version", f.v1()},
+          new String[]{action, "--catalog", catalog, "--acronym", "ONTO", "--expected-source-sha256", "xyz"},
+          new String[]{action, "--catalog", catalog, "--unexpected"},
+          new String[]{action, "--catalog", catalog, "--version"},
+          new String[]{action, "--catalog", dir.toString(), "--acronym", "ONTO", "--version", f.v1()},
+          new String[]{action, "--catalog", catalog, "--acronym", "ONTO"})) {
+        var response = exec(args);
+        assertEquals(2, response.exitCode(), String.join(" ", args));
+        assertFalse(response.stderr().isBlank());
+      }
+      var guarded = exec(action, "--catalog", catalog, "--version", f.v1(), "--acronym", "ONTO",
+          "--expected-ontology-iri", "http://purl.obolibrary.org/obo/onto", "--expected-file-hash", "wrong",
+          "--expected-source-sha256", SnapshotLabelIndex.hash(f.v1File()), "--format", "text");
+      assertEquals(4, guarded.exitCode(), guarded.stderr());
+      assertTrue(guarded.stdout().contains("identity_mismatch"), guarded.stdout());
+    }
+    for (String flag : List.of("--expected-source-sha256", "--expected-ontology-iri",
+        "--expected-backend", "--expected-file-hash", "--version")) {
+      assertEquals(2, exec("inspect", "--catalog", catalog, "--inventory", flag, f.v1()).exitCode());
+    }
+    assertEquals(2, exec("inspect", "--catalog", catalog, "--inventory", "--limit", "abc").exitCode());
+    assertFalse(Files.exists(SnapshotLabelIndex.fileFor(f.v1File())));
+  }
+
+  @Test
+  void backupReservationsIncludeRelativeAndRelocatedFilesAndCatchCatalogChanges(@TempDir Path dir)
+      throws Exception {
+    var f = buildFixture(dir);
+    var backups = Files.createDirectories(dir.resolve("backups"));
+    var historical = Files.copy(f.catalog(), backups.resolve("catalog.2024.bak"));
+    Path extra = Files.copy(f.catalog(), dir.resolve("old.archive"));
+    Files.copy(f.v1File(), dir.resolve("telemetry.db"));
+    Files.writeString(dir.resolve("skip.sqlite-wal"), "not a database");
+    Files.writeString(dir.resolve("unrelated.txt"), "ignored");
+    try (var current = CatalogStore.openFile(f.catalog().toString())) {
+      for (boolean apply : List.of(true, false)) {
+        try (var refs = new SnapshotReferences()) {
+          refs.collect(current, dir.resolve("snapshots"), List.of(extra), apply);
+          assertEquals(2, refs.otherCatalogs());
+          assertTrue(refs.active(f.v1File().toRealPath()));
+          assertTrue(refs.shared(f.v1File().toRealPath()));
+          assertTrue(refs.shared(backups.toRealPath().resolve("snapshots/ONTO/v1.sqlite")));
+          refs.checkCatalogsUnchanged();
+          if (apply) {
+            try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + historical);
+                 var statement = db.createStatement()) {
+              statement.execute("PRAGMA busy_timeout=0");
+              assertThrows(java.sql.SQLException.class, () -> statement.execute("BEGIN IMMEDIATE"));
+            }
+          }
+          Path other = Files.copy(f.catalog(), dir.resolve("second.sqlite3"));
+          assertThrows(java.io.IOException.class, refs::checkCatalogsUnchanged);
+          Files.delete(other);
+        }
+      }
+      try (var refs = new SnapshotReferences()) {
+        assertThrows(java.sql.SQLException.class, () -> refs.collect(current, dir.resolve("snapshots"),
+            List.of(dir.resolve("telemetry.db")), false));
+      }
+      Files.createDirectory(dir.resolve("unsafe.db"));
+      try (var refs = new SnapshotReferences()) {
+        assertThrows(java.io.IOException.class,
+            () -> refs.collect(current, dir.resolve("snapshots"), List.of(), false));
+      }
+    }
+  }
+
+  @Test
+  void inventoryDistinguishesAbandonedWorkFromLiveLocksAndIneligibleIndexes(@TempDir Path dir) throws Exception {
+    var f = buildFixture(dir);
+    Path index = SnapshotLabelIndex.build(f.latestFile());
+    Path folder = java.util.Objects.requireNonNull(index.getParent());
+    Files.createDirectory(folder.resolve(".repair-run-interrupted"));
+    Files.createFile(folder.resolve("labels-old.tmp"));
+    Files.createFile(folder.resolve("labels-do-not-touch"));
+    Files.createFile(folder.resolve("abandoned.repair.lock"));
+    Files.createDirectory(folder.resolve("invalid.repair.lock"));
+    Path held = folder.resolve("held.repair.lock");
+    try (var ch = java.nio.channels.FileChannel.open(held, java.nio.file.StandardOpenOption.CREATE_NEW,
+        java.nio.file.StandardOpenOption.WRITE); var lock = ch.lock()) {
+      assertTrue(lock.isValid());
+      var report = SnapshotLabelIndexMaintenance.inspectInventory(f.catalog(), List.of("ONTO"), 10, false);
+      var kinds = report.orphanArtifacts().stream().map(SnapshotLabelIndexMaintenance.OrphanArtifact::kind).toList();
+      assertTrue(kinds.containsAll(List.of("active_maintenance_lock", "temp_or_lock_artifact",
+          "unreferenced_artifact", "artifact_outside_eligibility")), kinds.toString());
+      assertTrue(Files.isRegularFile(index));
+    }
+    var finished = SnapshotLabelIndexMaintenance.inspectInventory(f.catalog(), List.of("ONTO"), 10, true);
+    assertFalse(finished.orphanArtifacts().stream().anyMatch(o ->
+        o.kind().equals("active_maintenance_lock") || o.kind().equals("artifact_outside_eligibility")));
+  }
+
+  @Test
+  void closedSnapshotAndManifestAreRequiredBeforePublishing(@TempDir Path dir) throws Exception {
+    var f = buildFixture(dir);
+    Path source = f.v1File();
+    var stamp = SnapshotLabelIndex.Stamp.of(source);
+    String digest = SnapshotLabelIndex.hash(source);
+    for (String extension : List.of("-wal", "-journal")) {
+      Path busy = Files.createFile(Path.of(source + extension));
+      assertThrows(java.io.IOException.class, () -> SnapshotLabelIndex.Stamp.of(source));
+      Files.delete(busy);
+    }
+    assertThrows(java.io.IOException.class, () -> SnapshotLabelIndex.Stamp.of(dir));
+    assertThrows(java.io.IOException.class, () -> SnapshotLabelIndex.Stamp.of(Files.createFile(dir.resolve("empty"))));
+    var sums = dir.resolve("pair.sha256");
+    assertNull(SnapshotLabelIndex.forCandidate(source, dir.resolve("absent")));
+    assertNull(SnapshotLabelIndex.parseManifest(sums));
+    for (String text : List.of("x", digest + " " + digest + "\n", digest + "\n" + digest + " ",
+        "g".repeat(64) + "\n" + digest + "\n", digest + "\n" + "/".repeat(64) + "\n",
+        digest + "\n" + "A".repeat(64) + "\n", "é".repeat(65))) {
+      Files.writeString(sums, text);
+      assertNull(SnapshotLabelIndex.parseManifest(sums));
+    }
+    assertFalse(SnapshotLabelIndex.isLowerHex64(null));
+    assertFalse(SnapshotLabelIndex.isLowerHex64(":".repeat(64)));
+    assertThrows(java.io.IOException.class,
+        () -> SnapshotLabelIndex.buildCandidate(source, dir.resolve("changed.db"), sums, stamp, "0".repeat(64)));
+    assertThrows(java.io.IOException.class,
+        () -> SnapshotLabelIndex.buildCandidate(source, dir.resolve("other.db"), sums,
+            SnapshotLabelIndex.Stamp.of(f.v2File()), digest));
+    assertFalse(Files.exists(SnapshotLabelIndex.fileFor(source)));
+  }
+
+  @Test
+  void legacyEntryPointsKeepHistoricalAndLatestReleasesSeparate(@TempDir Path dir) throws Exception {
+    var f = buildFixture(dir);
+    String catalog = f.catalog().toString();
+    assertThrows(IllegalArgumentException.class, () -> SnapshotLabelIndex.main(new String[]{}));
+    assertThrows(IllegalArgumentException.class, () -> SnapshotLabelIndex.main(new String[]{"--history", catalog}));
+    assertThrows(IllegalArgumentException.class,
+        () -> SnapshotLabelIndex.main(new String[]{"--history", catalog, "--apply"}));
+    SnapshotLabelIndex.main(new String[]{"--history", catalog, "ONTO"});
+    assertFalse(Files.exists(SnapshotLabelIndex.fileFor(f.v1File())));
+    assertThrows(IllegalArgumentException.class,
+        () -> SnapshotLabelIndex.history(catalog, List.of("ONTO", "absent"), true, System.out));
+    assertFalse(Files.exists(SnapshotLabelIndex.fileFor(f.v1File())));
+    SnapshotLabelIndex.main(new String[]{f.v1File().toString()});
+    assertTrue(Files.exists(SnapshotLabelIndex.fileFor(f.v1File())));
+    assertEquals(0, exec("inspect", "--catalog", catalog, "--acronym", "ONTO",
+        "--version", f.v1(), "--format", "text").exitCode());
+    Files.delete(f.v2File());
+    var bytes = new ByteArrayOutputStream();
+    try (var out = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
+      SnapshotLabelIndex.history(catalog, List.of("ONTO"), false, out);
+    }
+    assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("missing snapshot"));
+    assertFalse(Files.exists(SnapshotLabelIndex.fileFor(f.latestFile())));
+  }
 }

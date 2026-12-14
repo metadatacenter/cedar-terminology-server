@@ -149,7 +149,12 @@ public final class SnapshotLabelIndex {
     if (!Files.isRegularFile(sums) || Files.size(sums) != 130) {
       return null;
     }
-    String content = Files.readString(sums, StandardCharsets.US_ASCII);
+    String content;
+    try {
+      content = Files.readString(sums, StandardCharsets.US_ASCII);
+    } catch (java.nio.charset.MalformedInputException badEncoding) {
+      return null;
+    }
     if (content.length() != 130 || content.charAt(64) != '\n' || content.charAt(129) != '\n') {
       return null;
     }

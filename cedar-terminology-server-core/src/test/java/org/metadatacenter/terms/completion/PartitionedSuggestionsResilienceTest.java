@@ -621,4 +621,73 @@ class PartitionedSuggestionsResilienceTest {
     Files.move(b, a, StandardCopyOption.REPLACE_EXISTING);
     Files.move(tmp, b, StandardCopyOption.REPLACE_EXISTING);
   }
+
+  @Test
+  void rejectsCheckpointDriftAndCorruptRowsEvenWhenDatabaseChecksumIsUpdated() throws Exception {
+    var fixture = PartitionedSuggestionsDifferentialTest.createExtendedFixture(tempDir);
+    Path work = tempDir.resolve("checkpoint");
+    var bounds = BuildBounds.defaults();
+    var config = BuildConfig.fromQueries(fixture.catalogPath(), fixture.indexPath(), fixture.authorized(),
+        sampleQueries(), tempDir.resolve("out"), RankingConfig.defaults(), bounds);
+    PartitionedSuggestionsBuilder.build(config, PartitionOptions.defaults(bounds)
+        .withPartitions(2).withWorkers(1).withSpillDir(work).withCleanupWorkOnSuccess(false));
+    var job = PartitionedJobManifest.readJobManifest(Files.readAllBytes(
+        work.resolve(PartitionedJobManifest.JOB_MANIFEST_FILE)));
+    var part = job.partitions().get(0);
+    Path shards = work.resolve(PartitionedJobManifest.SHARDS_DIR);
+    Path keys = work.resolve(PartitionedJobManifest.KEYS_DIR);
+    Path manifest = shards.resolve(PartitionedJobManifest.shardManifestFileName(part.partitionIndex()));
+    Path database = shards.resolve(PartitionedJobManifest.shardSqliteFileName(part.partitionIndex()));
+    byte[] original = Files.readAllBytes(manifest);
+    byte[] data = Files.readAllBytes(database);
+    var json = new com.fasterxml.jackson.databind.ObjectMapper();
+    var valid = PartitionedShardStore.validateCommittedShard(shards, keys, job.binding(), part);
+    assertTrue(valid.candidateReadyQueries() > 0);
+    for (String field : List.of("shardSchemaVersion", "compilerVersion", "jobDigest", "contextDigest",
+        "allowedOntologiesDigest", "inputListSha256", "normalizationVersion", "rankingConfig", "bounds",
+        "partitionIndex", "partitionCount", "globalStartIndex", "globalEndIndex", "keyCount", "firstKey",
+        "lastKey", "keysSha256", "shardFile", "shardBytes", "shardSha256", "shardPayloadDigest",
+        "evaluatedQueries", "unsupportedQueries")) {
+      var changed = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(original);
+      assertTrue(changed.has(field), field);
+      if (changed.path(field).isIntegralNumber()) changed.put(field, -1);
+      else if (changed.path(field).isObject()) changed.putNull(field);
+      else changed.put(field, "stale");
+      Files.write(manifest, json.writeValueAsBytes(changed));
+      assertThrows(InvalidShardException.class,
+          () -> PartitionedShardStore.validateCommittedShard(shards, keys, job.binding(), part), field);
+    }
+    for (String sql : List.of("UPDATE shard_entry SET q='changed' WHERE seq=0",
+        "DELETE FROM shard_entry WHERE seq=0", "UPDATE shard_entry SET status='unknown'",
+        "UPDATE shard_entry SET class_groups=-1", "UPDATE shard_entry SET class_groups=99999",
+        "UPDATE shard_entry SET branch_groups=-1", "UPDATE shard_entry SET branch_groups=99999",
+        "UPDATE shard_entry SET has_window_10=4", "UPDATE shard_entry SET primary_members=-1",
+        "UPDATE shard_entry SET total_blob_bytes=-1", "UPDATE shard_entry SET total_blob_bytes=total_blob_bytes+1",
+        "UPDATE shard_entry SET status='UNSUPPORTED', reason=NULL", "UPDATE shard_head SET pos=pos+1000",
+        "UPDATE shard_head SET members=x''", "UPDATE shard_head SET seq=seq+10000",
+        "UPDATE shard_head SET kind='unsupported' WHERE kind=(SELECT kind FROM shard_head LIMIT 1)",
+        "UPDATE shard_head SET window=42 WHERE window=(SELECT window FROM shard_head LIMIT 1)")) {
+      Files.write(database, data);
+      try (var db = DriverManager.getConnection("jdbc:sqlite:" + database); var update = db.createStatement()) {
+        assertTrue(update.executeUpdate(sql) > 0, sql);
+      }
+      var changed = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(original);
+      changed.put("shardBytes", Files.size(database));
+      changed.put("shardSha256", ServingContextFingerprint.sha256File(database));
+      Files.write(manifest, json.writeValueAsBytes(changed));
+      assertThrows(InvalidShardException.class,
+          () -> PartitionedShardStore.validateCommittedShard(shards, keys, job.binding(), part), sql);
+    }
+    Files.write(database, data);
+    for (String text : List.of("{", "x".repeat(65537))) {
+      Files.writeString(manifest, text);
+      assertThrows(InvalidShardException.class,
+          () -> PartitionedShardStore.validateCommittedShard(shards, keys, job.binding(), part));
+    }
+    Files.write(manifest, original);
+    Path alias = Files.createSymbolicLink(tempDir.resolve("alias"), keys);
+    assertThrows(InvalidShardException.class,
+        () -> PartitionedShardStore.validateCommittedShard(shards, alias, job.binding(), part));
+    assertEquals(valid, PartitionedShardStore.validateCommittedShard(shards, keys, job.binding(), part));
+  }
 }

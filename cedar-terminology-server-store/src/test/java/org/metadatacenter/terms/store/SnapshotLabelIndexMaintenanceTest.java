@@ -1263,4 +1263,130 @@ class SnapshotLabelIndexMaintenanceTest {
         SnapshotLabelIndexMaintenance.inspectRelease(catalogPath, "NOSRC", orphanSource.versionId(), ExpectedIdentity.NONE)
             .releases().get(0).status());
   }
+
+  private static FixtureRelease historical(Path dir) throws Exception {
+    var rel = createRichSnapshot(dir, "HIST", "one.sqlite", false, false);
+    try (var db = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      db.initSchema();
+      registerRelease(db, rel, 130_000, "one", "2025-01-01T00:00:00Z", "2025-01-01T01:00:00Z",
+          "raw", "bioportal", false);
+    }
+    return rel;
+  }
+
+  private static IndexStatus inspect(Path catalog, FixtureRelease release) throws Exception {
+    return SnapshotLabelIndexMaintenance.inspectRelease(catalog, release.acronym(), release.versionId(),
+        ExpectedIdentity.NONE).releases().get(0).status();
+  }
+
+  @Test
+  void distinguishesUnreadableSourcesAndNeverBuildsOverThem(@TempDir Path dir) throws Exception {
+    var rel = historical(dir);
+    Path catalog = dir.resolve("catalog.sqlite");
+    byte[] bytes = Files.readAllBytes(rel.file());
+    for (String invalid : List.of("", "not sqlite", "DROP TABLE edge", "ALTER TABLE concept RENAME COLUMN iri TO gone",
+        "ALTER TABLE relation RENAME COLUMN subject_id TO missing", "DROP TABLE label")) {
+      Files.write(rel.file(), bytes);
+      if (invalid.isEmpty() || invalid.startsWith("not")) {
+        Files.writeString(rel.file(), invalid);
+      } else {
+        try (var db = DriverManager.getConnection("jdbc:sqlite:" + rel.file()); var sql = db.createStatement()) {
+          if (invalid.equals("DROP TABLE label")) {
+            sql.execute("INSERT OR REPLACE INTO meta(key,value) VALUES ('" + SnapshotStore.HASH_ALL_NAMES + "','true')");
+          }
+          sql.execute(invalid);
+        }
+      }
+      assertEquals(invalid.equals("DROP TABLE label") ? IndexStatus.UNSUPPORTED_LABEL_PROFILE
+          : IndexStatus.INACCESSIBLE_SNAPSHOT, inspect(catalog, rel), invalid);
+      assertEquals(4, SnapshotLabelIndexMaintenance.repairRelease(catalog, rel.acronym(), rel.versionId(),
+          ExpectedIdentity.NONE, true, true).exitCode());
+      assertFalse(Files.exists(SnapshotLabelIndex.fileFor(rel.file())));
+    }
+    Files.delete(rel.file());
+    Files.createDirectory(rel.file());
+    assertEquals(IndexStatus.INACCESSIBLE_SNAPSHOT, inspect(catalog, rel));
+    assertThrows(IllegalArgumentException.class,
+        () -> SnapshotLabelIndexMaintenance.inspectInventory(catalog, List.of(), 0, true));
+    for (Path malformed : List.of(dir, Files.createFile(dir.resolve("empty.db")))) {
+      assertThrows(IOException.class, () -> SnapshotLabelIndexMaintenance.inspectInventory(malformed, List.of(), 1, true));
+    }
+  }
+
+  @Test
+  void refusesInvalidCompanionTypesAndUnknownPostingSchemasEvenWithMatchingHashes(@TempDir Path dir)
+      throws Exception {
+    var rel = historical(dir);
+    var catalog = dir.resolve("catalog.sqlite");
+    SnapshotLabelIndex.build(rel.file());
+    Path index = SnapshotLabelIndex.fileFor(rel.file());
+    Path manifest = SnapshotLabelIndex.manifestFor(index);
+    byte[] original = Files.readAllBytes(index);
+    String sha = SnapshotLabelIndex.hash(rel.file());
+    for (String sql : List.of("DROP TABLE label_trigram", "CREATE TABLE unrelated (id INTEGER)",
+        "DELETE FROM label_index_info", "DROP TABLE label_index_info",
+        "ALTER TABLE label_index_info RENAME COLUMN preferred_only TO unknown")) {
+      Files.write(index, original);
+      try (var db = DriverManager.getConnection("jdbc:sqlite:" + index); var cmd = db.createStatement()) {
+        cmd.execute(sql);
+        if (sql.equals("DROP TABLE label_index_info")) {
+          cmd.execute("CREATE TABLE label_index_info (id INTEGER, preferred_only INTEGER)");
+          cmd.execute("INSERT INTO label_index_info VALUES(2,1)");
+        }
+      }
+      Files.writeString(manifest, SnapshotLabelIndex.formatManifest(sha, SnapshotLabelIndex.hash(index)));
+      assertEquals(IndexStatus.INCOMPATIBLE_COMPANION, inspect(catalog, rel), sql);
+    }
+    Files.write(index, new byte[0]);
+    assertEquals(IndexStatus.INCOMPATIBLE_COMPANION, inspect(catalog, rel));
+    Files.delete(index);
+    Files.createDirectory(index);
+    assertEquals(IndexStatus.INCOMPATIBLE_COMPANION, inspect(catalog, rel));
+    Files.delete(index);
+    Files.write(index, original);
+    Files.delete(manifest);
+    Files.createDirectory(manifest);
+    assertEquals(IndexStatus.INVALID_MANIFEST, inspect(catalog, rel));
+    assertEquals(sha, SnapshotLabelIndex.hash(rel.file()));
+  }
+
+  @Test
+  void validatesIdentityAgainAtEachRepairBoundary(@TempDir Path dir) throws Exception {
+    var rel = historical(dir);
+    Path catalog = dir.resolve("catalog.sqlite");
+    String sha = SnapshotLabelIndex.hash(rel.file());
+    var expected = new ExpectedIdentity(sha, null, null, "raw");
+    Path sidecar = rel.file().resolveSibling(rel.file().getFileName() + "-journal");
+    Path index = SnapshotLabelIndex.fileFor(rel.file());
+    for (var missing : List.of(ExpectedIdentity.NONE, new ExpectedIdentity("short", null, null, null))) {
+      assertEquals(4, SnapshotLabelIndexMaintenance.repairRelease(
+          catalog, rel.acronym(), rel.versionId(), missing, true, false).exitCode());
+    }
+    for (String point : List.of("lock", "build", "schema", "source", "digest", "sums", "published")) {
+      RepairHooks race = new RepairHooks() {
+        @Override public void afterLockAcquired(Path stage) throws IOException {
+          if (point.equals("lock")) Files.createFile(sidecar);
+          if (point.equals("build")) Files.createDirectory(stage.resolve("candidate.fts5"));
+        }
+        @Override public void afterStagingBuilt(Path file, Path sums) throws IOException {
+          if (point.equals("schema")) Files.writeString(file, "damaged");
+          if (point.equals("source")) Files.createFile(sidecar);
+        }
+        @Override public void beforePromotion(Path file, Path sums) throws IOException {
+          if (point.equals("digest")) Files.writeString(file, "changed");
+          if (point.equals("sums")) Files.writeString(sums, "changed");
+        }
+        @Override public void afterPublicationBeforeVerify(Path file, Path sums) throws IOException {
+          if (point.equals("published")) Files.writeString(rel.file(), "changed", StandardOpenOption.APPEND);
+        }
+      };
+      var result = SnapshotLabelIndexMaintenance.repairRelease(
+          catalog, rel.acronym(), rel.versionId(), expected, true, false, race);
+      Files.deleteIfExists(sidecar);
+      assertEquals(List.of("lock", "source", "digest", "sums").contains(point) ? 4 : 6,
+          result.exitCode(), point + " " + result.detail());
+      assertFalse(Files.exists(index), point);
+      assertFalse(Files.exists(SnapshotLabelIndex.manifestFor(index)), point);
+    }
+  }
 }
