@@ -56,6 +56,26 @@ class CandidateRunnerTest {
 
   private Path candidates() { return root.resolve("catalog.sqlite.refresh").resolve("candidates"); }
 
+  @Test void isolatesStagingCredentialsAndClearsTheActivationEnvironment() throws Exception {
+    var runner = runner(null);
+    for (String provider : Set.of("bioportal", "epa", "obofoundry")) {
+      var builder = new ProcessBuilder("java", "Worker");
+      builder.environment().clear();
+      builder.environment().put("UNRELATED", "must not reach worker");
+      runner.configureWorker(builder, provider, root);
+      var expected = switch (provider) {
+        case "bioportal" -> Map.of("CEDAR_BIOPORTAL_API_KEY", "portal-key");
+        case "epa" -> Map.of("CEDAR_COMP_TOX_API_KEY", "epa-key");
+        default -> Map.<String,String>of();
+      };
+      assertEquals(expected, builder.environment());
+      assertFalse(builder.command().contains("portal-key"));
+      assertFalse(builder.command().contains("epa-key"));
+      runner.configureWorker(builder, provider, null);
+      assertTrue(builder.environment().isEmpty());
+    }
+  }
+
   @Test void retainsAReadyCandidateStagedWithThePortalKey() throws Exception {
     var result = runner(null).stage(source("READY", "bioportal"), Result.of("Changed", "5"), null);
     assertEquals(new Result("Ready", "5", null, HASH, APPROVAL), result);

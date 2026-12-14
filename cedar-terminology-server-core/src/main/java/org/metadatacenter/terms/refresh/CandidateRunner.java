@@ -71,12 +71,7 @@ final class CandidateRunner {
         "-Xmx" + settings.heapMiB() + "m", "-cp", cp, "org.metadatacenter.terms.ingest.RefreshCandidate",
         catalog.toString(),root.toString(),source.acronym(),source.version(),source.provider(),
         Objects.toString(check.upstream(),""),operation,first,second);
-    builder.environment().clear();
-    if (area != null) {
-      builder.command().add(1, "-Djava.io.tmpdir=" + root.toAbsolutePath());
-      if (source.provider().equals("bioportal")) builder.environment().put("CEDAR_BIOPORTAL_API_KEY",key);
-      if (source.provider().equals("epa")) builder.environment().put("CEDAR_COMP_TOX_API_KEY",epaKey);
-    }
+    configureWorker(builder, source.provider(), area == null ? null : root);
     Path output = Files.createTempFile(root,"run-", ".txt");
     try {
       var process = builder.redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD).start();
@@ -97,5 +92,15 @@ final class CandidateRunner {
     } finally {
       Files.deleteIfExists(output);
     }
+  }
+
+  /** Only the staging worker for a protected provider receives that provider's key. */
+  void configureWorker(ProcessBuilder builder, String provider, @Nullable Path stagingRoot) {
+    var environment = builder.environment();
+    environment.clear();
+    if (stagingRoot == null) return;
+    builder.command().add(1, "-Djava.io.tmpdir=" + stagingRoot.toAbsolutePath());
+    if (provider.equals("bioportal")) environment.put("CEDAR_BIOPORTAL_API_KEY", key);
+    if (provider.equals("epa")) environment.put("CEDAR_COMP_TOX_API_KEY", epaKey);
   }
 }
