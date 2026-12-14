@@ -30,6 +30,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -444,9 +445,12 @@ class PartitionedSuggestionsResilienceTest {
       assertEquals(g1Id, reader.activeGenerationId().orElseThrow());
 
       AtomicBoolean stopReaders = new AtomicBoolean(false);
-      ExecutorService readerPool = Executors.newFixedThreadPool(6);
+      int readerCount = 6;
+      CountDownLatch servingInitial = new CountDownLatch(readerCount);
+      CompletableFuture<String> firstReplacement = new CompletableFuture<>();
+      ExecutorService readerPool = Executors.newFixedThreadPool(readerCount);
       List<Future<Integer>> readerFutures = new ArrayList<>();
-      for (int t = 0; t < 6; t++) {
+      for (int t = 0; t < readerCount; t++) {
         readerFutures.add(readerPool.submit(() -> {
           int hits = 0;
           while (!stopReaders.get()) {
@@ -454,6 +458,13 @@ class PartitionedSuggestionsResilienceTest {
             if (r.isPresent()) {
               assertEquals("cell", r.get().query());
               assertFalse(r.get().classes().isEmpty());
+              if (hits == 0) {
+                assertEquals(g1Id, r.get().generationId());
+                servingInitial.countDown();
+              }
+              if (!g1Id.equals(r.get().generationId())) {
+                firstReplacement.complete(r.get().generationId());
+              }
               hits++;
             }
           }
@@ -461,6 +472,7 @@ class PartitionedSuggestionsResilienceTest {
         }));
       }
       try {
+        assertTrue(servingInitial.await(5, TimeUnit.SECONDS), "All readers must see G1 before the merge");
         // Trigger a failed merge while readers hammer G1.
         LifecycleHook failMerge = new LifecycleHook() {
           @Override
@@ -484,17 +496,20 @@ class PartitionedSuggestionsResilienceTest {
         String g2Id = g2.buildResult().manifest().generationId();
         assertNotEquals(g1Id, g2Id);
 
-        // Wait for reader background reload and verify transition to G2!
-        reader.lookup("cell", 10);
-        reader.awaitIdle(5, TimeUnit.SECONDS);
+        // Another reader can invalidate G1 before it enqueues verification. A barrier
+        // on the executor could run first. Observe an actual hit across the switch.
+        assertEquals(g2Id, firstReplacement.get(5, TimeUnit.SECONDS));
         assertEquals(g2Id, reader.activeGenerationId().orElseThrow());
-        assertTrue(reader.lookup("protein", 10).isPresent());
+        assertEquals(g2Id, reader.lookup("protein", 10).orElseThrow().generationId());
       } finally {
         stopReaders.set(true);
-        for (Future<Integer> f : readerFutures) {
-          assertTrue(f.get(15, TimeUnit.SECONDS) > 0);
+        try {
+          for (Future<Integer> f : readerFutures) {
+            assertTrue(f.get(15, TimeUnit.SECONDS) > 0);
+          }
+        } finally {
+          readerPool.shutdownNow();
         }
-        readerPool.shutdownNow();
       }
     }
 
