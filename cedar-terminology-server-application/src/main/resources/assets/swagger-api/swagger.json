@@ -4105,6 +4105,105 @@
         "summary" : "Ontology releases and their property extraction availability"
       }
     },
+    "/resources/describe" : {
+      "post" : {
+        "description" : "Resolves 1 to 100 correlated CEDAR constraint references in deterministic request order using the same authority, type, IRI and version resolution contract as POST /resources/description. Exact duplicate references are deduplicated within the batch. Each valid correlation key receives either a resolved ResourceDescription or an independent CedarError; one malformed reference, missing pin, or transient store failure does not discard other results.",
+        "operationId" : "describeTerminologyResources",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "examples" : {
+                "mixedBatch" : {
+                  "description" : "mixedBatch",
+                  "summary" : "Pinned class and latest value set in one request",
+                  "value" : {
+                    "items" : [ {
+                      "key" : "k1",
+                      "reference" : {
+                        "type" : "class",
+                        "sourceSystem" : "bioportal",
+                        "sourceAcronym" : "DOID",
+                        "termIri" : "http://purl.obolibrary.org/obo/DOID_9351",
+                        "version" : {
+                          "id" : "e1dc041e"
+                        }
+                      }
+                    }, {
+                      "key" : "k2",
+                      "reference" : {
+                        "type" : "valueSet",
+                        "sourceSystem" : "epa",
+                        "sourceAcronym" : "EPA-PFAS",
+                        "termBaseIri" : "https://cdxapps.epa.gov/oms-substance-registry-services/substance-list-details/477",
+                        "version" : "latest"
+                      }
+                    } ]
+                  }
+                }
+              },
+              "schema" : {
+                "$ref" : "#/components/schemas/BatchResourceDescriptionRequest"
+              }
+            }
+          },
+          "description" : "Bounded batch of 1 to 100 correlated constraint references (at most 256 KiB).",
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BatchResourceDescriptionResponse"
+                }
+              }
+            },
+            "description" : "Per-key descriptions and independent item errors in deterministic request order"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Invalid batch envelope, malformed JSON, empty or oversized items array, or invalid, duplicate, or ambiguous correlation keys"
+          },
+          "413" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Batch request or serialized response exceeds maximum allowed size"
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Unsupported media type"
+          },
+          "500" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Unexpected error encoding the batch response; response carries errorId"
+          }
+        },
+        "summary" : "Resolve public links for a bounded batch of CEDAR constraint references"
+      }
+    },
     "/resources/description" : {
       "post" : {
         "operationId" : "describeTerminologyResource",
@@ -4753,6 +4852,73 @@
           }
         },
         "required" : [ "action", "source", "termUri", "type" ]
+      },
+      "BatchResourceDescriptionItem" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "One correlated CEDAR constraint reference in a batch describe request.",
+        "properties" : {
+          "key" : {
+            "type" : "string",
+            "description" : "Opaque client correlation key echoed verbatim in the corresponding result entry.",
+            "maxLength" : 128,
+            "minLength" : 1
+          },
+          "reference" : {
+            "$ref" : "#/components/schemas/ConstraintReference"
+          }
+        },
+        "required" : [ "key", "reference" ]
+      },
+      "BatchResourceDescriptionRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "Bounded batch of CEDAR constraint references with opaque client correlation keys.",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "description" : "Ordered list of 1 to 100 reference items. Correlation keys must be unique, non-blank, at most 128 characters, and free of control characters or surrounding whitespace.",
+            "items" : {
+              "$ref" : "#/components/schemas/BatchResourceDescriptionItem"
+            },
+            "maxItems" : 100,
+            "minItems" : 1
+          }
+        },
+        "required" : [ "items" ]
+      },
+      "BatchResourceDescriptionResponse" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "Independent per-key resolution outcomes in deterministic request order.",
+        "properties" : {
+          "results" : {
+            "type" : "array",
+            "description" : "One result per valid request key in exact request order.",
+            "items" : {
+              "$ref" : "#/components/schemas/BatchResourceDescriptionResult"
+            }
+          }
+        },
+        "required" : [ "results" ]
+      },
+      "BatchResourceDescriptionResult" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "Independent outcome for one correlation key: either description or error is present, never both.",
+        "properties" : {
+          "description" : {
+            "$ref" : "#/components/schemas/ResourceDescription"
+          },
+          "error" : {
+            "$ref" : "#/components/schemas/CedarError"
+          },
+          "key" : {
+            "type" : "string",
+            "description" : "Opaque client correlation key echoed verbatim from the request item."
+          }
+        },
+        "required" : [ "key" ]
       },
       "BranchHit" : {
         "type" : "object",
@@ -6258,6 +6424,7 @@
       "ResourceDescription" : {
         "type" : "object",
         "additionalProperties" : false,
+        "description" : "Resolved constraint identity and optional public links when resolution succeeded.",
         "properties" : {
           "constraint" : {
             "$ref" : "#/components/schemas/ConstraintReference"

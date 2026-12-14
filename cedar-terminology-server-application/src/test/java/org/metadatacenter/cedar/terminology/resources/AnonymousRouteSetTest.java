@@ -90,6 +90,7 @@ public class AnonymousRouteSetTest {
       "POST /bioportal/integrated-search",
       "POST /bioportal/validate-term",
       "POST /properties/search",
+      "POST /resources/describe",
       "POST /resources/description",
       "POST /search",
       "POST /search/selections"));

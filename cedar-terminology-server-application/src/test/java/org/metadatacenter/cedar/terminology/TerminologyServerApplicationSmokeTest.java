@@ -235,6 +235,7 @@ public class TerminologyServerApplicationSmokeTest {
       "POST /search",
       "POST /search/selections",
       "GET /search/hierarchy",
+      "POST /resources/describe",
       "POST /resources/description",
       "GET /resources/icons/bioportal.png",
       "POST /bioportal/integrated-search",
