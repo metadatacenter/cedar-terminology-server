@@ -57,6 +57,55 @@ class ConstraintEvaluatorTest {
         List.of("root", "a", "b", "c", "other", "absent"), null);
   }
 
+  @Test void membershipBatchesMatchExpansionWithMixedPinsBranchesAndActions() throws Exception {
+    var mixed = """
+        {"ontologies":[{"acronym":"EX","version":"old"}],
+         "branches":[{"acronym":"EX","uri":"root"}],
+         "actions":[{"action":"delete","termUri":"a","type":"OntologyClass","source":"EX"},
+                    {"action":"move","termUri":"other","type":"OntologyClass","source":"EX","to":0}]}
+        """;
+    for (var raw : List.of(mixed, BRANCH, UNION)) {
+      for (var version : List.of("old","next")) {
+        for (var policy : List.of(INCLUSIVE, DESCENDANTS)) {
+          var definition = JSON.readTree(raw);
+          var releases = Map.of("EX", version);
+          var all = engine.evaluate(definition, releases, policy, List.of(), null);
+          assertEquals("complete", all.status());
+          for (var batch : List.of(List.of("root","a","absent"), List.of("b","other","c"), List.<String>of())) {
+            var projected = engine.project(definition, releases, policy, batch);
+            assertEquals("complete", projected.status());
+            var expected = new HashSet<>(all.members().keySet());
+            expected.retainAll(batch);
+            assertEquals(expected, projected.included());
+          }
+        }
+      }
+    }
+  }
+
+  @Test void projectionsBoundWorkAndNeverCountMissingCompanionsAsExclusions() throws Exception {
+    var small = new ConstraintEvaluator(provider, 2);
+    var versions = Map.of("EX","old");
+    var source = JSON.readTree("""
+        {"ontologies":[{"acronym":"EX"}],"branches":[{"acronym":"EX","uri":"root"}]}
+        """);
+    assertNotEquals("complete", small.evaluate(source, versions, INCLUSIVE, List.of(), null).status());
+    assertEquals(Set.of("c"), small.project(source, versions, DESCENDANTS, List.of("c","absent")).included());
+    assertThrows(IllegalArgumentException.class, () -> small.project(source, versions, INCLUSIVE, List.of("a","b","c")));
+    for (var raw : List.of("""
+        {"ontologies":[{"acronym":"EX"},{"acronym":"UNKNOWN"}]}
+        """, """
+        {"ontologies":[{"acronym":"EX"}],"branches":[{"acronym":"EX","uri":"missing"}]}
+        """, """
+        {"ontologies":[{"acronym":"EX"}],"actions":[{"action":"move","source":"UNKNOWN","termUri":"missing"}]}
+        """)) {
+      var projection = small.project(JSON.readTree(raw), versions, DESCENDANTS, List.of("a"));
+      assertEquals("unresolved", projection.status());
+      assertFalse(projection.diagnostics().isEmpty());
+      assertNull(projection.included());
+    }
+  }
+
   @Test void branchPolicyAndShortestPathsAreIndependentOfExactVerification() throws Exception {
     var inclusive = run(BRANCH, "old");
     assertEquals("complete", inclusive.status());

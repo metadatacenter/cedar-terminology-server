@@ -106,9 +106,29 @@ public final class ConstraintEvaluator {
   /** Only exact pins matching this baseline and vocabulary participate in this hypothetical change. */
   record PinUpgrade(String acronym, String baseline) {}
 
+  /** Membership on the requested keys only. Never treat this as an enumeration or compare its size to one. */
+  record Projection(String status, List<String> diagnostics, @Nullable Set<String> included) {}
+
+  Projection project(JsonNode definition, Map<String,String> versions, RootPolicy policy,
+                     Collection<String> identifiers) throws SQLException {
+    if (identifiers.size() > limit || identifiers.stream().anyMatch(iri -> iri == null || iri.isBlank()))
+      throw new IllegalArgumentException("Provide a bounded batch of nonblank IRIs");
+    var requested = new TreeSet<>(identifiers);
+    var result = evaluateInternal(definition, versions, policy, List.of(), null, null, new HashSet<>(requested));
+    if (!result.status.equals("complete")) return new Projection("unresolved", result.diagnostics, null);
+    requested.retainAll(result.members.keySet());
+    return new Projection("complete", result.diagnostics, requested);
+  }
+
   Expansion evaluate(JsonNode definition, Map<String,String> versions, RootPolicy policy,
                      Collection<String> probes, @Nullable List<List<String>> observations,
                      @Nullable PinUpgrade upgrade) throws SQLException {
+    return evaluateInternal(definition, versions, policy, probes, observations, upgrade, null);
+  }
+
+  private Expansion evaluateInternal(JsonNode definition, Map<String,String> versions, RootPolicy policy,
+                                    Collection<String> probes, @Nullable List<List<String>> observations,
+                                    @Nullable PinUpgrade upgrade, @Nullable Set<String> projection) throws SQLException {
     Objects.requireNonNull(policy);
     if (upgrade != null) {
       String candidate = versions.get(upgrade.acronym);
@@ -161,6 +181,8 @@ public final class ConstraintEvaluator {
         if (action == null || !Set.of("move", "delete").contains(Objects.toString(action.getAction(), ""))
             || action.getTermUri() == null || action.getSource() == null || action.getSource().isBlank()
             || action.getTermUri().isBlank()) throw new IllegalArgumentException();
+        // A move can depend on membership even when its target is outside the requested batch.
+        if (projection != null) projection.add(action.getTermUri());
       }
       if (state.sources.isEmpty()) state.problems.add("No supported terminology constraint");
       for (Source source : state.sources) {
@@ -170,9 +192,19 @@ public final class ConstraintEvaluator {
         if (store == null) continue;
         state.stores.add(store);
         if (source.kind.equals("ontologies")) {
-          state.ontology(store, source);
+          if (projection == null) state.ontology(store, source);
+          else {
+            // No paths or labels leave the projection. Keep keys for union and action semantics only.
+            for (String iri : projection) {
+              if (!state.members.containsKey(iri) && store.contains(iri)) state.members.put(iri, new ArrayList<>());
+            }
+          }
         } else if (!store.contains(source.target)) {
           state.problems.add("Missing target: " + source.target);
+        } else if (projection != null && state.sources.stream().anyMatch(s -> s.kind.equals("ontologies")
+            && s.acronym.equals(source.acronym) && Objects.equals(s.resolved, source.resolved))) {
+          // This exact release already contributes every concept. The target must still resolve.
+          continue;
         } else if (source.kind.equals("classes")) {
           state.add(store, source, List.of(source.target));
         } else {
