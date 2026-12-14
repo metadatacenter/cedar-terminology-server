@@ -718,3 +718,27 @@ suitability of an answer, or internet latency. Dispatch time includes debounce.
 Fetch and decode time includes local transport and browser processing. Neither is
 the server's internal request timer. Use many repetitions for tail estimates and
 keep smoke, rebuilds and other benchmarks off the stack while measuring.
+
+### Offline search and typing experiments
+
+The [Java experiments](experiments/README.md) compare short queries in a pinned
+snapshot against its verified trigram companion and test bounded precomputation
+of literal corpus-wide queries. Both run against the local shaded server JAR.
+They do not participate in the server build or change its lookup behavior.
+
+The [typing harness](typing/README.md) builds controlled picker variants, measures
+request amplification with simulated delays and runs three-browser race checks.
+After a passing gate, compare the same assets on a quiet local stack using the
+bundled interactive timing driver above. Its optional fourth argument names
+one variant directory. The driver verifies its assets against the adjacent
+manifest and refuses the deliberately broken control.
+
+```bash
+for variant in baseline-250ms adaptive debounce-150ms; do
+  node "$W/picker-latency.mjs" "$P" 3 1 "$T/typing/variants/$variant" > "$W/native-$variant.json"
+done
+```
+
+Confirm the same prompts, targets, releases and bundle digests. These direct
+comparisons use Chromium. They include the current server and page counts.
+Keep their timings separate from the synthetic multi-browser trial.

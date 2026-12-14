@@ -3,17 +3,25 @@ import {searchKey} from '../../../cedar-embeddable-term-picker/src/app/search/te
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
-import {resolve} from 'node:path';
+import {basename, dirname, resolve} from 'node:path';
+import {verifyAssets} from './typing/src/verify-assets.ts';
 import assert from 'node:assert/strict';
 
-const [picker, samples = '5', clients = '1'] = process.argv.slice(2);
+const [picker, samples = '5', clients = '1', variantDir] = process.argv.slice(2);
 const cycles = Number(samples), width = Number(clients);
 if (!picker || !Number.isInteger(cycles) || cycles < 1 || cycles > 30 ||
     !Number.isInteger(width) || width < 1 || width > 4) {
-  throw Error('Expected PICKER_CHECKOUT [MEASURED_CYCLES 1–30] [BROWSERS 1–4]');
+  throw Error('Expected PICKER_CHECKOUT [MEASURED_CYCLES 1–30] [BROWSERS 1–4] [VARIANT_DIRECTORY]');
 }
 const {chromium} = createRequire(resolve(picker, 'browser/package.json'))('playwright');
-const dist = resolve(picker, 'dist/cedar-embeddable-term-picker/browser');
+const variant = variantDir ? basename(resolve(variantDir)) : null;
+if (variant) {
+  const root = dirname(resolve(variantDir));
+  const manifest = JSON.parse(readFileSync(resolve(root, 'manifest.json'), 'utf8'));
+  verifyAssets(manifest, [variant], root);
+  assert.notEqual(manifest.variants[variant].role, 'negative-control');
+}
+const dist = variantDir ? resolve(variantDir, 'browser') : resolve(picker, 'dist/cedar-embeddable-term-picker/browser');
 const assets = new Map(['index.html', 'styles.css', 'main.js', 'favicon.ico'].map(name =>
   ['/' + name, readFileSync(resolve(dist, name))]));
 const hash = createHash('sha256').update(assets.get('/main.js')).digest('hex');
@@ -108,10 +116,10 @@ async function measure(test) {
   host.sources = test.all ? [] : [selector];
   host.disableSelectionTelemetry = true;
   await frame();
-  const type = value => {
+  const type = (value, inputType = 'insertText') => {
     input.value = value;
     const start = now();
-    input.dispatchEvent(new InputEvent('input', {bubbles:true, composed:true, inputType:'insertText'}));
+    input.dispatchEvent(new InputEvent('input', {bubbles:true, composed:true, inputType}));
     return start;
   };
   const deadline = now() + 30000;
@@ -127,7 +135,7 @@ async function measure(test) {
     type(text);
     await wait(delay);
   }
-  const start = type(test.query);
+  const start = type(test.query, test.steps ? 'insertText' : 'insertFromPaste');
   while (!answer) { check(); await frame(); }
   const {req, payload, call} = answer;
   const block = payload.sources.find(s => s.sourceAcronym === source);
@@ -234,7 +242,7 @@ try {
     return {query:test.query, scope, timings, overlapCycles:hits.filter(r => r.client===0 && r.allOverlapped).length,
       within250ms:hits.filter(r => r.firstMs < 250).length, within500ms:hits.filter(r => r.fullMs < 500).length};
   });
-  console.log(JSON.stringify({bundleSha256:hash, chromium:browser.version(), cycles, width, race, summary, rows}));
+  console.log(JSON.stringify({variant, bundleSha256:hash, chromium:browser.version(), cycles, width, race, summary, rows}));
 } finally {
   await browser.close();
 }
