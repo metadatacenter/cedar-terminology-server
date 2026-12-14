@@ -109,3 +109,10 @@ and resulting order. Only accept a completed run with a manifest. The manifest b
 corpus and scope hashes to the serving context, including source releases and ranking
 signals. The replay checks for changes to those inputs before writing results.
 It neither activates a ranking policy nor writes to the terminology store.
+
+**guarded** is a separate, conservative alternative. Leave the baseline untouched unless
+a label ending in the query has an exact alias, support from at least two defining
+sources, and no unrequested qualifier. Move that label ahead of at most five immediately
+preceding groups bearing extra qualifiers. It can cross neither a protected tier nor a
+plain synonym. For example, *pH Meter* should not leapfrog *Metre* for *meter* merely
+because the query is a suffix.

@@ -46,6 +46,21 @@ class ConceptRankerTest {
     }
   }
 
+  @Test void guardedRequiresCorroboratedAliasAndOnlyCrossesAdjacentExtraCategories() {
+    Group disease = new Group("Malignant melanoma", false, false, true, 2, 7);
+    Group first = live("Melanoma"), pathway = live("Melanoma Pathway"), list = live("Melanoma terminology");
+    assertEquals(List.of(first, disease, pathway, list),
+        order("melanoma", List.of(first, pathway, list, disease), Variant.GUARDED));
+    for (var pair : List.of(List.of(live("Metre"), live("pH Meter")),
+        List.of(pathway, live("Malignant melanoma")),
+        List.of(pathway, new Group("Ocular melanoma", false, false, false, 10, 20)),
+        List.of(pathway, live("Unrelated"), disease))) {
+      assertEquals(pair, order("melanoma", pair, Variant.GUARDED));
+    }
+    var meter = List.of(live("Meter"), live("Metre"), new Group("pH Meter", false, false, false, 3, 4));
+    assertEquals(meter, order("meter", meter, Variant.GUARDED));
+  }
+
   @Test void modifiersAndOwnerSupportAreAblatedAndBounded() {
     var g = new Group("B-cell panel", false, false, true, 100, 500);
     var lexical = ConceptRanker.rank("b cell", List.of(g), Variant.LEXICAL).get(0);
