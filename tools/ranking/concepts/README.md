@@ -143,3 +143,35 @@ Other outcomes remain in `unresolved.json`. No consensus file is produced withou
 directional agreement. Check reviewers' independence and resolve cycles or
 split overlap before using a reviewed corpus. Run the same evaluator on the
 consensus file separately from all provisional hypotheses.
+
+## Stress test broad searches
+
+Freeze queries before examining any candidate. From the server checkout, use a new
+private directory for WORK, the local terminology store for STORE and its one-acronym
+per line allowlist for SCOPE.
+
+```bash
+set -e
+umask 077
+C=tools/ranking/concepts
+python3 -B "$C/broad_queries.py" "$STORE/search-index.sqlite" "$WORK/broad.jsonl"
+tools/ranking/experiments/run.sh concepts "$STORE" "$SCOPE" "$WORK/broad.jsonl" "$WORK/capture"
+python3 -B "$C/check_replay.py" "$WORK/capture" "$WORK/broad.jsonl" "$SCOPE"
+```
+
+The query generator takes a read-only transaction over active preferred labels from
+twelve source acronyms. It selects simple English spellings of up to four words.
+It excludes normalized queries from the original benchmark and removes duplicates
+in selection order. The sample contains 20 anchors such as *cell*, *heart* and
+*cancer*, 280 frequent words, 100 labels with explicit qualifier intent, 300
+labels with many descendants, 150 leaf labels and 150 common five-letter
+prefixes. Prefixes can themselves be words. Sources rotate for the three
+label samples. Within-source ties and random selections use a seeded digest.
+The source marks where a query came from. It never filters search results.
+
+This is a diagnostic workload. Frequent here means frequent in selected terminology
+labels. It says nothing about user traffic. Labels can be imported across sources,
+topics can overlap with the development corpus, and sampling preferred labels
+makes exact hits likely. Retain the input file and its hash because releases
+change. There are no relevance grades in this file. Inspect broad queries,
+explicit intent and partial input separately before drawing conclusions.

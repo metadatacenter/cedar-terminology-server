@@ -93,7 +93,81 @@ public final class ConceptReplay {
     }
   }
 
+  private static final class Runs {
+    private final Map<Variant, List<Comparison>> comparisons = new EnumMap<>(Variant.class);
+    private final Map<Variant, List<Trace>> traces = new EnumMap<>(Variant.class);
+
+    void add(Task task, List<Group> groups, long hits, Integer labels, boolean capped) {
+      var baseline = groups.stream().map(Group::label).toList();
+      for (Variant variant : Variant.values()) {
+        var scores = ConceptRanker.rank(task.query(), groups, variant);
+        var candidate = scores.stream().map(s -> s.group().label()).toList();
+        comparisons.computeIfAbsent(variant, k -> new ArrayList<>())
+            .add(new Comparison(task.id(), task.query(), baseline, candidate));
+        traces.computeIfAbsent(variant, k -> new ArrayList<>())
+            .add(new Trace(task.id(), task.query(), hits, labels, capped, scores));
+      }
+    }
+
+    void writeTo(Path out) throws Exception {
+      for (var v : Variant.values()) {
+        String name = v.name().toLowerCase(Locale.ROOT);
+        write(out.resolve(name + ".jsonl"), comparisons.get(v));
+        write(out.resolve(name + "-trace.jsonl"), traces.get(v));
+      }
+    }
+  }
+
+  /** Recover only the original evidence. Never feed an earlier candidate order into a new model. */
+  static List<Group> recover(Task task, Trace trace) {
+    if (!task.id().equals(trace.id()) || !task.query().equals(trace.query())
+        || trace.candidate().size() > DEPTH) throw new IllegalArgumentException("Wrong trace for " + task.id());
+    var groups = trace.candidate().stream().sorted(Comparator.comparingInt(Score::position))
+        .map(Score::group).toList();
+    if (!ConceptRanker.rank(task.query(), groups, Variant.LEXICAL).equals(trace.candidate())) {
+      throw new IllegalArgumentException("Cannot reproduce lexical control for " + task.id());
+    }
+    return groups;
+  }
+
+  // Reuse an already verified capture without accessing the service or its store.
+  static void rescore(Path archive, Path corpus, Path output) throws Exception {
+    Path source = archive.resolve("lexical-trace.jsonl");
+    String hash = ServingContextFingerprint.sha256File(source);
+    var manifest = JSON.readTree(Files.readString(archive.resolve("manifest.json")));
+    var cases = tasks(corpus);
+    if (!manifest.isObject() || !manifest.path("servingContext").isObject()
+        || !manifest.path("allowlistSha256").isTextual() || manifest.path("depth").asInt() != DEPTH
+        || cases.size() != manifest.path("cases").asInt()
+        || !ServingContextFingerprint.sha256File(corpus).equals(manifest.path("corpusSha256").textValue())) {
+      throw new IllegalArgumentException("Capture does not match the corpus or depth");
+    }
+    Runs runs = new Runs();
+    try (var reader = Files.newBufferedReader(source)) {
+      for (var task : cases) {
+        String line = reader.readLine();
+        if (line == null) throw new IllegalArgumentException("Missing case " + task.id());
+        var trace = JSON.readValue(line, Trace.class);
+        runs.add(task, recover(task, trace), trace.totalHits(), trace.totalLabels(), trace.capped());
+      }
+      if (reader.readLine() != null || !hash.equals(ServingContextFingerprint.sha256File(source))
+          || !ServingContextFingerprint.sha256File(corpus).equals(manifest.path("corpusSha256").textValue())) {
+        throw new IllegalArgumentException("Extra cases or changing inputs");
+      }
+    }
+    var out = Files.createDirectory(output);
+    runs.writeTo(out);
+    var derived = (com.fasterxml.jackson.databind.node.ObjectNode) manifest;
+    derived.put("rescoredLexicalTraceSha256", hash);
+    derived.set("variants", JSON.valueToTree(Variant.values()));
+    JSON.writerWithDefaultPrettyPrinter().writeValue(out.resolve("manifest.json").toFile(), derived);
+  }
+
   public static void main(String[] args) throws Exception {
+    if (args.length == 4 && args[0].equals("--rescore")) {
+      rescore(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]));
+      return;
+    }
     if (args.length != 4) throw new IllegalArgumentException("STORE ALLOWLIST CORPUS NEW_OUTPUT_DIR");
     Path store = Path.of(args[0]), scope = Path.of(args[1]), corpus = Path.of(args[2]);
     Path db = store.resolve("catalog.sqlite"), search = store.resolve("search-index.sqlite");
@@ -111,8 +185,7 @@ public final class ConceptReplay {
           GroupedSuggestionsContract.RankingConfig.defaults());
       var prefixes = catalog.loadRankingSnapshot().basePrefixes();
       var service = new VersionAwareSearchService(provider, index);
-      Map<Variant, List<Comparison>> runs = new EnumMap<>(Variant.class);
-      Map<Variant, List<Trace>> traces = new EnumMap<>(Variant.class);
+      Runs runs = new Runs();
       int done = 0;
       for (Task task : cases) {
         String q = task.query();
@@ -123,16 +196,8 @@ public final class ConceptReplay {
         // of these same hits in one offline lookup to distinguish exact aliases from hidden labels.
         var names = index.namesOf(hits.stream().map(ClassHit::termIri).toList());
         var groups = groups(q, hits, prefixes, names);
-        var baseline = groups.stream().map(Group::label).toList();
-        for (Variant variant : Variant.values()) {
-          var scores = ConceptRanker.rank(q, groups, variant);
-          var candidate = scores.stream().map(s -> s.group().label()).toList();
-          runs.computeIfAbsent(variant, k -> new ArrayList<>())
-              .add(new Comparison(task.id(), q, baseline, candidate));
-          traces.computeIfAbsent(variant, k -> new ArrayList<>())
-              .add(new Trace(task.id(), q, page.totalCount(), page.distinctLabelCount(),
-                  page.countCapped() || Boolean.TRUE.equals(page.distinctLabelCountCapped()), scores));
-        }
+        runs.add(task, groups, page.totalCount(), page.distinctLabelCount(),
+            page.countCapped() || Boolean.TRUE.equals(page.distinctLabelCountCapped()));
         if (++done % 25 == 0) System.err.println("Replayed " + done + " / " + cases.size());
       }
       if (!ServingContextFingerprint.isFastCheckValid(context, db, search)
@@ -141,11 +206,7 @@ public final class ConceptReplay {
           || !scopeHash.equals(ServingContextFingerprint.sha256File(scope))) {
         throw new IllegalStateException("Inputs changed during replay");
       }
-      for (var v : Variant.values()) {
-        String name = v.name().toLowerCase(Locale.ROOT);
-        write(out.resolve(name + ".jsonl"), runs.get(v));
-        write(out.resolve(name + "-trace.jsonl"), traces.get(v));
-      }
+      runs.writeTo(out);
       JSON.writerWithDefaultPrettyPrinter().writeValue(out.resolve("manifest.json").toFile(),
           Map.of("servingContext", context.servingContext(), "depth", DEPTH, "cases", cases.size(),
               "corpusSha256", inputHash, "allowlistSha256", scopeHash, "variants", Variant.values()));

@@ -103,6 +103,21 @@ class ConceptRankerTest {
     }
   }
 
+  @Test void archivedLexicalControlRecoversBaselineAndRejectsAlteredRanks() {
+    var task = new ConceptReplay.Task("id", "cell");
+    var groups = List.of(live("Cell count"), live("Blood cell"), live("Cell"));
+    var scores = ConceptRanker.rank(task.query(), groups, Variant.LEXICAL);
+    var trace = new ConceptReplay.Trace("id", "cell", 3, 3, false, scores);
+    assertNotEquals(groups, scores.stream().map(Score::group).toList());
+    assertEquals(groups, ConceptReplay.recover(task, trace));
+    assertThrows(IllegalArgumentException.class,
+        () -> ConceptReplay.recover(new ConceptReplay.Task("id", "heart"), trace));
+    var damaged = new ArrayList<>(scores);
+    Collections.swap(damaged, 1, 2);
+    assertThrows(IllegalArgumentException.class,
+        () -> ConceptReplay.recover(task, new ConceptReplay.Trace("id", "cell", 3, 3, false, damaged)));
+  }
+
   @Test void readsOnlyQueryAndCaseIdentityAndRejectsAmbiguousInput(@TempDir Path dir) throws Exception {
     Path corpus = dir.resolve("cases");
     String valid = "{\"id\":\"1\",\"query\":\"blood\",\"preferred\":[\"ignored\"]}";

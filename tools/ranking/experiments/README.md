@@ -116,3 +116,17 @@ sources, and no unrequested qualifier. Move that label ahead of at most five imm
 preceding groups bearing extra qualifiers. It can cross neither a protected tier nor a
 plain synonym. For example, *pH Meter* should not leapfrog *Metre* for *meter* merely
 because the query is a suffix.
+
+### Reuse captured label groups
+
+For changes that only reorder existing groups, run
+`./run.sh concepts --rescore CAPTURE CORPUS NEW_DIRECTORY`. First check the
+capture with `concepts/check_replay.py` and the original allowlist. The Java
+command requires a complete manifest and matching corpus, restores baseline
+positions from the lexical trace, checks that the lexical control is reproducible,
+and recomputes all variants without contacting the store. The new manifest
+retains the original serving context and records the source trace hash. Check
+the derived directory again and compare unchanged variants with the originals.
+Keep both directories private. A hash recorded on reuse does not authenticate
+the original evidence. Recapture after any retrieval, evidence, scope or index
+change or when evaluating a different server build.
