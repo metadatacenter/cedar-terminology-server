@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.refresh;
 
+import static java.util.Objects.requireNonNull;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.dropwizard.util.Duration;
 import org.junit.jupiter.api.Test;
@@ -125,9 +126,9 @@ class RefreshManagerTest {
                })) {
         for (var job : manager.sweep(state)) job.get();
         assertEquals(hour == 0 ? 1 : 2, count.get());
-        assertEquals("Paused", manager.statuses().get("B").status());
+        assertEquals("Paused", requireNonNull(manager.statuses().get("B")).status());
         assertFalse(manager.statuses().containsKey("C"));
-        assertEquals(hour == 0 ? "IOException" : null, manager.statuses().get("A").reason());
+        assertEquals(hour == 0 ? "IOException" : null, requireNonNull(manager.statuses().get("A")).reason());
       }
     }
   }

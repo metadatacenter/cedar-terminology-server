@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.refresh;
 
+import static java.util.Objects.requireNonNull;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -16,7 +17,7 @@ class RefreshStateTest {
       c.addSnapshot(new CatalogStore.SnapshotInfo("v", "UO", null, null, "2026-01-01", "OWL", "subsumption",
           1, 0, "f", "original", "public"), new CatalogStore.SnapshotProvenance("obofoundry", 1, null));
       c.setTag("UO", "latest", "v");
-      assertEquals("original", RefreshState.inventory(file).get("UO").rawHash());
+      assertEquals("original", requireNonNull(RefreshState.inventory(file).get("UO")).rawHash());
       for (String hash : new String[]{"accepted", "old", "failed", "other", "different"}) {
         c.recordIngestEvent(new CatalogStore.IngestEvent(hash, "UO", hash.equals("different") ? "v2" : "v",
             "ingest", hash.equals("failed") ? "failed" : "succeeded", hash.equals("other") ? "ols" : "obofoundry",
@@ -24,7 +25,7 @@ class RefreshStateTest {
             null, hash, null));
       }
     }
-    assertEquals("accepted", RefreshState.inventory(file).get("UO").rawHash());
+    assertEquals("accepted", requireNonNull(RefreshState.inventory(file).get("UO")).rawHash());
   }
 
   @Test void staleApprovalLosesEligibilityBeforeStartupPublication() throws Exception {

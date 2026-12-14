@@ -1,5 +1,6 @@
 package org.metadatacenter.terms;
 
+import static java.util.Objects.requireNonNull;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -74,8 +75,8 @@ class TerminologyMonitorTest {
       assertEquals(DATE, report.lastSuccess());
       assertEquals(FAILED, report.failedIngests().get(0).completedAt());
       assertEquals(REEXTRACTED, source.lastSnapshot());
-      assertEquals(3, monitor.history("TEST").events().size());
-      assertNull(monitor.history("TEST").snapshots().get(0).bytes());
+      assertEquals(3, requireNonNull(monitor.history("TEST")).events().size());
+      assertNull(requireNonNull(monitor.history("TEST")).snapshots().get(0).bytes());
       assertEquals(16, report.storage().snapshots());
       assertEquals(11, report.storage().downloads());
       assertEquals(12, report.storage().workingCopies());
@@ -124,7 +125,7 @@ class TerminologyMonitorTest {
       var source = monitor.report().sources().get(0);
       assertEquals(later, source.lastSuccess());
       assertEquals(later, monitor.report().lastSuccess());
-      assertEquals(later, monitor.history("TEST").events().get(1).completedAt());
+      assertEquals(later, requireNonNull(monitor.history("TEST")).events().get(1).completedAt());
       assertEquals(DATE, source.lastSnapshot());
       assertEquals(1, source.snapshots());
     }

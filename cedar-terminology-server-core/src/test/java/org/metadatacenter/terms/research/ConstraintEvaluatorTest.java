@@ -1,5 +1,7 @@
 package org.metadatacenter.terms.research;
 
+import static java.util.Objects.requireNonNull;
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 import org.metadatacenter.terms.SqliteTerminologyService.SnapshotProvider;
@@ -23,9 +25,9 @@ class ConstraintEvaluatorTest {
   private ConstraintEvaluator engine;
   private final SnapshotProvider provider = new SnapshotProvider() {
     public boolean supportsVersionPins() { return true; }
-    public Optional<SnapshotStore> forOntology(String name) { throw new AssertionError("No latest"); }
-    public Optional<SnapshotStore> forOntology(String name, String version) {
-      if (!"EX".equals(name)) return Optional.empty();
+    public Optional<SnapshotStore> forOntology(@Nullable String name) { throw new AssertionError("No latest"); }
+    public Optional<SnapshotStore> forOntology(@Nullable String name, @Nullable String version) {
+      if (!"EX".equals(name) || version == null) return Optional.empty();
       return Optional.ofNullable(switch (version) { case "old" -> old; case "next" -> next; default -> null; });
     }
   };
@@ -109,24 +111,24 @@ class ConstraintEvaluatorTest {
   @Test void branchPolicyAndShortestPathsAreIndependentOfExactVerification() throws Exception {
     var inclusive = run(BRANCH, "old");
     assertEquals("complete", inclusive.status());
-    assertEquals(List.of("root","a","c"), inclusive.members().get("c").get(0).path());
+    assertEquals(List.of("root","a","c"), requireNonNull(inclusive.members().get("c")).get(0).path());
     assertTrue(inclusive.diagnostics().contains("Cycle: root -> root"));
     assertEquals(Set.of("root","a","b","c"), inclusive.members().keySet());
     inclusive.checks().forEach((iri, check) -> assertEquals(
         inclusive.members().containsKey(iri) ? "passed" : "failed", check.verification().status()));
     var strict = engine.evaluate(JSON.readTree(BRANCH), Map.of("EX","old"), DESCENDANTS,
         List.of("root"), List.of(List.of("root","a"), List.of("b"), List.of(), List.of("")));
-    assertEquals("passed", strict.checks().get("root").verification().status());
+    assertEquals("passed", requireNonNull(strict.checks().get("root")).verification().status());
     assertEquals("excluded", strict.decision("root"));
     assertEquals(Set.of("root"), ConstraintEvaluator.compare(strict, inclusive).added());
-    assertEquals(Map.of("excluded",1,"included",1,"missing",2), strict.coverage().records());
-    assertEquals(Map.of("excluded",1,"included",2,"missing",1), strict.coverage().occurrences());
+    assertEquals(Map.of("excluded",1,"included",1,"missing",2), requireNonNull(strict.coverage()).records());
+    assertEquals(Map.of("excluded",1,"included",2,"missing",1), requireNonNull(strict.coverage()).occurrences());
   }
 
   @Test void depthValueSetsAndComparison() throws Exception {
     var direct = run(BRANCH.replace("\"uri\"", "\"maxDepth\":1,\"uri\""), "old");
     assertEquals(Set.of("root","a","b"), direct.members().keySet());
-    assertEquals("failed", direct.checks().get("c").verification().status());
+    assertEquals("failed", requireNonNull(direct.checks().get("c")).verification().status());
     var values = run(BRANCH.replace("branches","valueSets").replace("acronym","vsCollection"), "old");
     assertEquals(Set.of("a","b"), values.members().keySet());
     var diff = ConstraintEvaluator.compare(run(BRANCH, "old"), run(BRANCH, "next"));
@@ -141,9 +143,9 @@ class ConstraintEvaluatorTest {
     var result = run(UNION, "next");
     assertEquals("old", result.sources().get(0).resolved());
     assertEquals("next", result.sources().get(1).resolved());
-    assertEquals(2, result.members().get("a").size());
-    assertEquals(1, result.members().get("other").size());
-    assertEquals("passed", result.checks().get("other").verification().status());
+    assertEquals(2, requireNonNull(result.members().get("a")).size());
+    assertEquals(1, requireNonNull(result.members().get("other")).size());
+    assertEquals("passed", requireNonNull(result.checks().get("other")).verification().status());
   }
 
   @Test void upgradeOnlyTheSelectedBaselineAndPreserveOriginalPins() throws Exception {
@@ -157,10 +159,10 @@ class ConstraintEvaluatorTest {
     assertEquals("old", input.at("/branches/0/version/id").asText());
     assertEquals(List.of("old","next","old"), result.sources().stream().map(ConstraintEvaluator.Source::declared).toList());
     assertTrue(result.sources().stream().allMatch(s -> "next".equals(s.resolved())));
-    assertEquals("passed", result.checks().get("other").verification().status());
+    assertEquals("passed", requireNonNull(result.checks().get("other")).verification().status());
     var fixed = engine.evaluate(input, Map.of("EX","next","ZZ","next"), DESCENDANTS, List.of("other"), null,
         new ConstraintEvaluator.PinUpgrade("ZZ","old"));
-    assertEquals("failed", fixed.checks().get("other").verification().status());
+    assertEquals("failed", requireNonNull(fixed.checks().get("other")).verification().status());
     assertEquals(Set.of("other"), ConstraintEvaluator.compare(fixed, result).added());
     assertThrows(IllegalArgumentException.class, () -> engine.evaluate(input, Map.of("EX","latest"),
         INCLUSIVE, List.of(), null, change));
@@ -194,8 +196,8 @@ class ConstraintEvaluatorTest {
     var expansion = run(json, "old");
     assertEquals("complete", expansion.status());
     assertEquals(5, expansion.members().size());
-    assertEquals(2, expansion.members().get("a").size());
-    assertEquals("passed", expansion.checks().get("other").verification().status());
+    assertEquals(2, requireNonNull(expansion.members().get("a")).size());
+    assertEquals("passed", requireNonNull(expansion.checks().get("other")).verification().status());
     engine = new ConstraintEvaluator(provider, 3);
     assertEquals("unresolved", run(json,"old").decision("other"));
   }
@@ -208,8 +210,8 @@ class ConstraintEvaluatorTest {
         """;
     var result = run(actions,"old");
     assertEquals(Set.of("root","b","c","other"), result.members().keySet());
-    assertEquals("passed", result.checks().get("other").verification().status());
-    assertEquals("failed", result.checks().get("a").verification().status());
+    assertEquals("passed", requireNonNull(result.checks().get("other")).verification().status());
+    assertEquals("failed", requireNonNull(result.checks().get("a")).verification().status());
     assertEquals("included", run(actions.replace("\"other\"","\"a\""), "old").decision("a"));
   }
 
@@ -220,15 +222,15 @@ class ConstraintEvaluatorTest {
     assertEquals("latest", definition.at("/branches/0/version").asText());
     assertEquals("latest", result.sources().get(0).declared());
     assertEquals("old", result.sources().get(0).resolved());
-    assertEquals("failed", result.checks().get("absent").verification().status());
-    assertEquals(Map.of("unresolved",1, "excluded",1, "included",1), result.coverage().records());
+    assertEquals("failed", requireNonNull(result.checks().get("absent")).verification().status());
+    assertEquals(Map.of("unresolved",1, "excluded",1, "included",1), requireNonNull(result.coverage()).records());
   }
 
   @Test void aSurvivingAlternativeSourceProtectsMembership() throws Exception {
     var left = run(UNION, "old");
     var right = run(UNION.replace("{\"source\":\"EX\",\"uri\":\"a\"},", ""), "old");
     var diff = ConstraintEvaluator.compare(left, right);
-    assertTrue(diff.removed().isEmpty());
+    assertTrue(requireNonNull(diff.removed()).isEmpty());
     assertEquals(Set.of("a"), diff.pathsChanged());
   }
 }

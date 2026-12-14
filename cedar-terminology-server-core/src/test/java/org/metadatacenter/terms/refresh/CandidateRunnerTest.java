@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.refresh;
 
+import org.jspecify.annotations.Nullable;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,7 +44,7 @@ class CandidateRunnerTest {
 
   @AfterEach void tearDown() { portal.stop(0); }
 
-  private CandidateRunner runner(Path index) throws IOException {
+  private CandidateRunner runner(@Nullable Path index) throws IOException {
     var settings = new Ingestion(true, classpath.toString(), 64, 1, Set.of("READY"), 64, 1, 7, Map.of());
     String origin = "http://127.0.0.1:" + portal.getAddress().getPort();
     return new CandidateRunner(catalog, index, settings, origin, "portal-key", "epa-key",

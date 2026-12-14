@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.refresh;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -23,7 +24,7 @@ class ReleaseProbeTest {
   private volatile int code = 200;
   private volatile String body = "[]";
   private volatile boolean partial;
-  private volatile String authorization;
+  private volatile @Nullable String authorization;
 
   @BeforeEach void setUp() throws Exception {
     portal = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

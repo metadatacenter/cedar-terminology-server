@@ -235,7 +235,7 @@ class SearchSuggestionsResourceIntegrationTest {
     return TestAuthUtil.getTestUser1AuthHeader(config);
   }
 
-  private static HttpResponse<String> post(int port, String path, String body, String authHeader,
+  private static HttpResponse<String> post(int port, String path, String body, @org.jspecify.annotations.Nullable String authHeader,
                                            String contentType, String accept) throws Exception {
     HttpRequest.Builder req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
         .header("Content-Type", contentType)
@@ -495,9 +495,9 @@ class SearchSuggestionsResourceIntegrationTest {
 
       // 8. Rebuild new generation G2 offline for mutated catalog and observe live HTTP rotation!
       runOfflineBuilderCli(fx);
-      HttpResponse<String> rotated = null;
+      HttpResponse<String> rotated;
       long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
-      while (System.nanoTime() < deadline) {
+      do {
         rotated = post(port, "/search/suggestions",
             "{\"query\":\"cell\",\"types\":[\"class\",\"branch\"],\"limit\":10}", auth,
             "application/json", "application/json");
@@ -505,7 +505,7 @@ class SearchSuggestionsResourceIntegrationTest {
           break;
         }
         Thread.sleep(25);
-      }
+      } while (System.nanoTime() < deadline);
       assertEquals(200, rotated.statusCode(), "Background verifier must activate rotated generation G2");
       String gen2Id = JSON.readTree(rotated.body()).path("generationId").asText();
       assertNotEquals(gen1Id, gen2Id);
