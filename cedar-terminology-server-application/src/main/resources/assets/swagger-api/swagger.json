@@ -4107,7 +4107,7 @@
     },
     "/resources/describe" : {
       "post" : {
-        "description" : "Resolves 1 to 100 correlated CEDAR constraint references in deterministic request order using the same authority, type, IRI and version resolution contract as POST /resources/description. Exact duplicate references are deduplicated within the batch. Each valid correlation key receives either a resolved ResourceDescription or an independent CedarError; one malformed reference, missing pin, or transient store failure does not discard other results.",
+        "description" : "Resolves 1 to 100 correlated CEDAR constraint references in deterministic request order using the same authority, type, IRI and version resolution contract as POST /resources/description. Exact duplicate references are deduplicated within the batch. Each valid correlation key receives either a resolved ResourceDescription or an independent CedarError; one malformed reference, missing pin, or transient store failure does not discard other results. A client that accepts application/vnd.cedar.resource-revision+json receives the revision extension: a validator with each description and the revision of each named source. Sending that media type as the request content type lets each item carry ifNoneMatch; every reference is resolved again under current rules, and one whose description is unchanged is answered with unchanged and its validator instead of the description. The extension never answers 304.",
         "operationId" : "describeTerminologyResources",
         "requestBody" : {
           "content" : {
@@ -4144,6 +4144,35 @@
               "schema" : {
                 "$ref" : "#/components/schemas/BatchResourceDescriptionRequest"
               }
+            },
+            "application/vnd.cedar.resource-revision+json" : {
+              "examples" : {
+                "revalidation" : {
+                  "description" : "revalidation",
+                  "summary" : "Revalidate a held description and resolve a new reference",
+                  "value" : {
+                    "items" : [ {
+                      "key" : "k1",
+                      "reference" : {
+                        "type" : "class",
+                        "sourceSystem" : "bioportal",
+                        "sourceAcronym" : "DOID",
+                        "termIri" : "http://purl.obolibrary.org/obo/DOID_9351"
+                      },
+                      "ifNoneMatch" : "v1-3q2YvG0bHn0y4N8xJxQ1aA"
+                    }, {
+                      "key" : "k2",
+                      "reference" : {
+                        "type" : "ontology",
+                        "sourceAcronym" : "DOID"
+                      }
+                    } ]
+                  }
+                }
+              },
+              "schema" : {
+                "$ref" : "#/components/schemas/BatchResourceRevalidationRequest"
+              }
             }
           },
           "description" : "Bounded batch of 1 to 100 correlated constraint references (at most 256 KiB).",
@@ -4155,6 +4184,11 @@
               "application/json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/BatchResourceDescriptionResponse"
+                }
+              },
+              "application/vnd.cedar.resource-revision+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BatchResourceRevisionResponse"
                 }
               }
             },
@@ -4188,7 +4222,7 @@
                 }
               }
             },
-            "description" : "Unsupported media type"
+            "description" : "Unsupported media type; an older server also answers a revalidation request this way"
           },
           "500" : {
             "content" : {
@@ -4279,6 +4313,59 @@
           }
         },
         "summary" : "Get the BioPortal source icon"
+      }
+    },
+    "/resources/revision" : {
+      "get" : {
+        "description" : "Returns an opaque revision for each named source acronym, at most 100. A revision changes when the source starts or stops being served, a release is added or removed, latest moves, or the current release's identity or stored public-link presentation changes. A client compares them with the revisions it received from POST /resources/describe and revalidates descriptions only from sources that changed. The answer carries a strong entity tag and answers If-None-Match with 304, so an unchanged poll transfers no body. Revisions are computed from public catalog data and reused for at most two seconds.",
+        "operationId" : "describeTerminologyResourceRevisions",
+        "parameters" : [ {
+          "description" : "Source acronym, repeated for each source; duplicates are answered once.",
+          "in" : "query",
+          "name" : "source",
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "maxLength" : 256,
+              "minLength" : 1
+            },
+            "maxItems" : 100
+          }
+        }, {
+          "description" : "Entity tag of a previous answer for the same sources.",
+          "in" : "header",
+          "name" : "If-None-Match",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ResourceRevisionSignal"
+                }
+              }
+            },
+            "description" : "Revision of each named source"
+          },
+          "304" : {
+            "description" : "The revisions are those the entity tag in If-None-Match names"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "More than 100 sources, or a blank, oversized or control-character acronym"
+          }
+        },
+        "summary" : "Report the current revision of terminology sources whose descriptions a client holds"
       }
     },
     "/search" : {
@@ -4916,6 +5003,96 @@
           "key" : {
             "type" : "string",
             "description" : "Opaque client correlation key echoed verbatim from the request item."
+          }
+        },
+        "required" : [ "key" ]
+      },
+      "BatchResourceRevalidationItem" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "One correlated CEDAR constraint reference, optionally with the validator of the description the client holds for it.",
+        "properties" : {
+          "ifNoneMatch" : {
+            "type" : "string",
+            "description" : "Validator the server returned with the description the client holds. The reference is always resolved again; a malformed or outdated validator is answered with the full description.",
+            "maxLength" : 64,
+            "pattern" : "^[A-Za-z0-9._-]+$"
+          },
+          "key" : {
+            "type" : "string",
+            "description" : "Opaque client correlation key echoed verbatim in the corresponding result entry.",
+            "maxLength" : 128,
+            "minLength" : 1
+          },
+          "reference" : {
+            "$ref" : "#/components/schemas/ConstraintReference"
+          }
+        },
+        "required" : [ "key", "reference" ]
+      },
+      "BatchResourceRevalidationRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "Bounded batch of CEDAR constraint references with correlation keys and optional validators.",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "description" : "Ordered list of 1 to 100 reference items under the same key rules as the plain request.",
+            "items" : {
+              "$ref" : "#/components/schemas/BatchResourceRevalidationItem"
+            },
+            "maxItems" : 100,
+            "minItems" : 1
+          }
+        },
+        "required" : [ "items" ]
+      },
+      "BatchResourceRevisionResponse" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "Independent per-key outcomes with validators, and the revision of every source the valid references name.",
+        "properties" : {
+          "results" : {
+            "type" : "array",
+            "description" : "One result per valid request key in exact request order.",
+            "items" : {
+              "$ref" : "#/components/schemas/BatchResourceRevisionResult"
+            }
+          },
+          "sources" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string",
+              "description" : "Source acronym to opaque source revision, read before the items were resolved. A source whose catalog state could not be read is omitted."
+            },
+            "description" : "Source acronym to opaque source revision, read before the items were resolved. A source whose catalog state could not be read is omitted."
+          }
+        },
+        "required" : [ "results", "sources" ]
+      },
+      "BatchResourceRevisionResult" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "Exactly one of description, unchanged or error is present. A validator accompanies a description or an unchanged marker, never an error.",
+        "properties" : {
+          "description" : {
+            "$ref" : "#/components/schemas/ResourceDescription"
+          },
+          "error" : {
+            "$ref" : "#/components/schemas/CedarError"
+          },
+          "key" : {
+            "type" : "string",
+            "description" : "Opaque client correlation key echoed verbatim from the request item."
+          },
+          "unchanged" : {
+            "type" : "boolean",
+            "description" : "Present and true when the reference resolved again to exactly the description the client's validator names."
+          },
+          "validator" : {
+            "type" : "string",
+            "description" : "Opaque validator of the current description for this reference.",
+            "maxLength" : 64
           }
         },
         "required" : [ "key" ]
@@ -6433,6 +6610,22 @@
             "$ref" : "#/components/schemas/ConstraintLinks"
           }
         }
+      },
+      "ResourceRevisionSignal" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "Opaque revision of each requested source acronym. A changed value means descriptions from that source must be revalidated; an unchanged value does not prove that a stored public link is current, which per-reference validators decide.",
+        "properties" : {
+          "sources" : {
+            "type" : "object",
+            "additionalProperties" : {
+              "type" : "string",
+              "description" : "Source acronym to opaque source revision, in acronym order. An acronym the server does not serve has a revision too, so a source that stops being served is reported as a change."
+            },
+            "description" : "Source acronym to opaque source revision, in acronym order. An acronym the server does not serve has a revision too, so a source that stops being served is reported as a change."
+          }
+        },
+        "required" : [ "sources" ]
       },
       "Result" : {
         "type" : "object",

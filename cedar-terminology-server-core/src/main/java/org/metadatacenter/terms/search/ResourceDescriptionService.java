@@ -26,6 +26,7 @@ public final class ResourceDescriptionService {
   private final @Nullable CatalogSnapshotProvider provider;
   private static @Nullable String publicBase;
   public static void configurePublicBase(String base) { publicBase = base == null ? null : base.replaceAll("/+$", ""); }
+  static @Nullable String publicBase() { return publicBase; }
 
 
   private record Release(String acronym, String version) {}
@@ -38,11 +39,24 @@ public final class ResourceDescriptionService {
       @Nullable String termIri,
       @Nullable String termBaseIri,
       @Nullable String versionId) {}
-  private record ItemOutcome(@Nullable ResourceDescription description, @Nullable CedarError error) {
+  /** A description together with the release it was resolved from, which a validator needs. */
+  private record Resolved(ResourceDescription description, CatalogStore.SnapshotInfo release) {}
+  private record ItemOutcome(@Nullable ResourceDescription description, @Nullable String validator,
+                             @Nullable CedarError error) {
     BatchResourceDescription.Result toResult(String key) {
       return description != null
           ? BatchResourceDescription.Result.ofDescription(key, description)
           : BatchResourceDescription.Result.ofError(key, Objects.requireNonNull(error));
+    }
+
+    // An item is reported unchanged only after it resolved again under the current catalog and access
+    // rules; a validator is never compared with anything a failed resolution produced.
+    BatchResourceDescription.RevisionResult toRevisionResult(String key, @Nullable String ifNoneMatch) {
+      if (description == null) return BatchResourceDescription.RevisionResult.ofError(key, Objects.requireNonNull(error));
+      String current = Objects.requireNonNull(validator);
+      return current.equals(ifNoneMatch)
+          ? BatchResourceDescription.RevisionResult.ofUnchanged(key, current)
+          : BatchResourceDescription.RevisionResult.ofDescription(key, description, current);
     }
   }
 
@@ -52,20 +66,27 @@ public final class ResourceDescriptionService {
   private final @Nullable Map<Release, Metadata> releases;
 
   private final boolean bindBatchAliases;
+  private final ResourceRevisions revisions;
 
   public ResourceDescriptionService(@Nullable CatalogSnapshotProvider provider) {
-    this(provider, null, false);
+    this(provider, new ResourceRevisions(provider));
+  }
+
+  /** A service whose revision signals come from the given tracker, which tests use to control its clock. */
+  public ResourceDescriptionService(@Nullable CatalogSnapshotProvider provider, ResourceRevisions revisions) {
+    this(provider, null, false, revisions);
   }
 
   private ResourceDescriptionService(@Nullable CatalogSnapshotProvider provider, @Nullable Map<Release, Metadata> releases,
-                                     boolean bindBatchAliases) {
+                                     boolean bindBatchAliases, ResourceRevisions revisions) {
     this.bindBatchAliases = bindBatchAliases;
     this.provider = provider;
     this.releases = releases;
+    this.revisions = revisions;
   }
 
   static ResourceDescriptionService forSearchResponse(CatalogSnapshotProvider provider) {
-    return new ResourceDescriptionService(provider, new HashMap<>(), false);
+    return new ResourceDescriptionService(provider, new HashMap<>(), false, new ResourceRevisions(provider));
   }
 
   void remember(CatalogStore.IndexedRelease release, Optional<SourcePresentation> profile) {
@@ -100,6 +121,10 @@ public final class ResourceDescriptionService {
   }
 
   public ResourceDescription describe(ResourceDescription.Reference requested) throws SQLException {
+    return resolve(requested).description();
+  }
+
+  private Resolved resolve(ResourceDescription.Reference requested) throws SQLException {
     String type = requested.type();
     if (type == null || !Set.of("class", "branch", "ontology", "valueSet", "property").contains(type))
       throw new IllegalArgumentException("Unknown constraint type");
@@ -162,8 +187,8 @@ public final class ResourceDescriptionService {
     } else if (!type.equals("ontology") && snapshot.get(iri).isEmpty()) {
       throw new NotFoundException("The resource is not held in this version");
     }
-    return new ResourceDescription(constraint,
-        profile.map(p -> landingPage(p, type, acronym, iri, info.versionId())).orElse(null));
+    return new Resolved(new ResourceDescription(constraint,
+        profile.map(p -> landingPage(p, type, acronym, iri, info.versionId())).orElse(null)), info);
   }
 
   /**
@@ -172,52 +197,108 @@ public final class ResourceDescriptionService {
    * not-found, and transient store failures without discarding other results.
    */
   public BatchResourceDescription.Response describeBatch(List<BatchResourceDescription.ParsedItem> items) {
+    List<ItemOutcome> outcomes = resolveBatch(items, false);
+    List<BatchResourceDescription.Result> results = new ArrayList<>(items.size());
+    for (int i = 0; i < items.size(); i++) {
+      results.add(outcomes.get(i).toResult(items.get(i).key()));
+    }
+    return new BatchResourceDescription.Response(List.copyOf(results));
+  }
+
+  /**
+   * The negotiated revision extension of {@link #describeBatch}: the same resolution, plus a validator
+   * for every description and the revision of every source a valid reference names. An item whose
+   * {@code ifNoneMatch} equals the validator of its fresh resolution is reported unchanged instead of
+   * carrying the description again. Source revisions are read before any item is resolved, so a change
+   * landing during the batch makes the client revalidate once more rather than miss the change.
+   */
+  public BatchResourceDescription.RevisionResponse describeBatchWithRevisions(
+      List<BatchResourceDescription.ParsedItem> items) {
     if (items.size() > BatchResourceDescription.MAX_ITEMS) {
       throw new IllegalArgumentException(
           "items must contain at most " + BatchResourceDescription.MAX_ITEMS + " references");
     }
-    var scoped = new ResourceDescriptionService(provider, new HashMap<>(), true);
+    Set<String> acronyms = new TreeSet<>();
+    for (BatchResourceDescription.ParsedItem item : items) {
+      ResourceDescription.Reference reference = item.reference();
+      if (item.validationError() == null && reference != null && reference.sourceAcronym() != null) {
+        acronyms.add(reference.sourceAcronym());
+      }
+    }
+    var sources = revisions.sourceRevisions(acronyms);
+    List<ItemOutcome> outcomes = resolveBatch(items, true);
+    List<BatchResourceDescription.RevisionResult> results = new ArrayList<>(items.size());
+    for (int i = 0; i < items.size(); i++) {
+      var item = items.get(i);
+      results.add(outcomes.get(i).toRevisionResult(item.key(), item.ifNoneMatch()));
+    }
+    return new BatchResourceDescription.RevisionResponse(List.copyOf(results), sources);
+  }
+
+  /** Current revision of each named source, for {@code GET /resources/revision}. */
+  public ResourceRevisions.Signal sourceRevisions(Collection<String> acronyms) {
+    return new ResourceRevisions.Signal(revisions.sourceRevisions(acronyms));
+  }
+
+  private List<ItemOutcome> resolveBatch(List<BatchResourceDescription.ParsedItem> items, boolean withValidators) {
+    if (items.size() > BatchResourceDescription.MAX_ITEMS) {
+      throw new IllegalArgumentException(
+          "items must contain at most " + BatchResourceDescription.MAX_ITEMS + " references");
+    }
+    var scoped = new ResourceDescriptionService(provider, new HashMap<>(), true, revisions);
     Map<CanonicalLookupKey, ItemOutcome> outcomes = new HashMap<>(items.size() * 2);
-    List<BatchResourceDescription.Result> results = new ArrayList<>(items.size());
+    List<ItemOutcome> results = new ArrayList<>(items.size());
     for (BatchResourceDescription.ParsedItem item : items) {
       String validationError = item.validationError();
       ResourceDescription.Reference reference = item.reference();
       if (validationError != null || reference == null) {
         String message = validationError == null || validationError.isBlank()
             ? "Invalid constraint reference" : validationError;
-        results.add(BatchResourceDescription.Result.ofError(
-            item.key(), cedarError(CedarResponseStatus.BAD_REQUEST, message, null)));
+        results.add(new ItemOutcome(null, null, cedarError(CedarResponseStatus.BAD_REQUEST, message, null)));
         continue;
       }
       CanonicalLookupKey lookupKey = canonicalKey(reference);
       ItemOutcome outcome = outcomes.get(lookupKey);
       if (outcome == null) {
-        outcome = resolveSingleOutcome(scoped, reference);
+        outcome = resolveSingleOutcome(scoped, reference, withValidators ? lookupKey : null);
         outcomes.put(lookupKey, outcome);
       }
-      results.add(outcome.toResult(item.key()));
+      results.add(outcome);
     }
-    return new BatchResourceDescription.Response(List.copyOf(results));
+    return results;
   }
 
   private static ItemOutcome resolveSingleOutcome(ResourceDescriptionService scoped,
-                                                  ResourceDescription.Reference reference) {
+                                                  ResourceDescription.Reference reference,
+                                                  @Nullable CanonicalLookupKey validatedIdentity) {
     try {
-      return new ItemOutcome(scoped.describe(reference), null);
+      Resolved resolved = scoped.resolve(reference);
+      String validator = validatedIdentity == null ? null : validatorOf(validatedIdentity, resolved);
+      return new ItemOutcome(resolved.description(), validator, null);
     } catch (NotFoundException e) {
       String message = e.getMessage();
-      return new ItemOutcome(null, cedarError(CedarResponseStatus.NOT_FOUND,
+      return new ItemOutcome(null, null, cedarError(CedarResponseStatus.NOT_FOUND,
           message == null || message.isBlank() ? "The resource is not available" : message, null));
     } catch (IllegalArgumentException e) {
       String message = e.getMessage();
-      return new ItemOutcome(null, cedarError(CedarResponseStatus.BAD_REQUEST,
+      return new ItemOutcome(null, null, cedarError(CedarResponseStatus.BAD_REQUEST,
           message == null || message.isBlank() ? "Invalid constraint reference" : message, null));
-    } catch (SQLException e) {
+    } catch (SQLException | java.io.IOException e) {
       String errorId = UUID.randomUUID().toString();
       log.error("Could not describe terminology resource in batch (errorId={})", errorId, e);
-      return new ItemOutcome(null, cedarError(CedarResponseStatus.INTERNAL_SERVER_ERROR,
+      return new ItemOutcome(null, null, cedarError(CedarResponseStatus.INTERNAL_SERVER_ERROR,
           "Could not describe the terminology resource", errorId));
     }
+  }
+
+  // The requested identity is bound into the validator, so a validator issued for an exact release
+  // never confirms the moving alias that happens to resolve to it, or the other way round.
+  private static String validatorOf(CanonicalLookupKey requested, Resolved resolved) throws java.io.IOException {
+    List<@Nullable String> identity = Arrays.asList(requested.type(), requested.sourceSystem(),
+        requested.sourceAcronym(), requested.sourceIri(), requested.termIri(), requested.termBaseIri(),
+        requested.versionId() == null ? "alias:latest" : "pin:" + requested.versionId());
+    return ResourceRevisions.validator(identity, resolved.release().licenseTier(),
+        JSON.writeValueAsBytes(resolved.description()));
   }
 
   private static CanonicalLookupKey canonicalKey(ResourceDescription.Reference ref) {

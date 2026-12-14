@@ -94,10 +94,24 @@ public final class TerminologyLinksContract {
    * reference never discards the other results.
    */
   public static List<BatchResourceDescription.ParsedItem> readBatchRequest(byte @Nullable [] rawBody) {
-    return readBatchRequest(rawBody, BatchResourceDescription.MAX_REQUEST_BYTES);
+    return readBatchRequest(rawBody, BatchResourceDescription.MAX_REQUEST_BYTES, false);
+  }
+
+  /**
+   * As {@link #readBatchRequest(byte[])}, except that a revalidation request, sent with the negotiated
+   * {@value ResourceRevisions#MEDIA_TYPE} content type, may give each item an {@code ifNoneMatch}
+   * validator. The plain request keeps its closed shape.
+   */
+  public static List<BatchResourceDescription.ParsedItem> readBatchRequest(byte @Nullable [] rawBody, boolean revalidation) {
+    return readBatchRequest(rawBody, BatchResourceDescription.MAX_REQUEST_BYTES, revalidation);
   }
 
   static List<BatchResourceDescription.ParsedItem> readBatchRequest(byte @Nullable [] rawBody, int maxRequestBytes) {
+    return readBatchRequest(rawBody, maxRequestBytes, false);
+  }
+
+  static List<BatchResourceDescription.ParsedItem> readBatchRequest(byte @Nullable [] rawBody, int maxRequestBytes,
+                                                                  boolean revalidation) {
     if (rawBody == null || rawBody.length == 0) {
       throw new InvalidBatchRequestException(400, "A JSON batch request body with an items array is required");
     }
@@ -111,10 +125,14 @@ public final class TerminologyLinksContract {
     } catch (IOException e) {
       throw new InvalidBatchRequestException(400, "Malformed JSON batch request or duplicate object property");
     }
-    return readBatchRequest(root);
+    return readBatchRequest(root, revalidation);
   }
 
   public static List<BatchResourceDescription.ParsedItem> readBatchRequest(@Nullable JsonNode root) {
+    return readBatchRequest(root, false);
+  }
+
+  public static List<BatchResourceDescription.ParsedItem> readBatchRequest(@Nullable JsonNode root, boolean revalidation) {
     if (root == null || !root.isObject()) {
       throw new InvalidBatchRequestException(400, "Expected a JSON object containing only an items array");
     }
@@ -144,8 +162,10 @@ public final class TerminologyLinksContract {
       }
       for (Iterator<String> names = entry.fieldNames(); names.hasNext(); ) {
         String field = names.next();
-        if (!"key".equals(field) && !"reference".equals(field)) {
-          throw new InvalidBatchRequestException(400, "Batch items permit only key and reference properties");
+        if (!"key".equals(field) && !"reference".equals(field) && !(revalidation && "ifNoneMatch".equals(field))) {
+          throw new InvalidBatchRequestException(400, revalidation
+              ? "Revalidation items permit only key, reference and ifNoneMatch properties"
+              : "Batch items permit only key and reference properties");
         }
       }
       JsonNode keyNode = entry.get("key");
@@ -166,8 +186,13 @@ public final class TerminologyLinksContract {
             "Expected a CEDAR constraint reference with only type, source, term and version fields"));
         continue;
       }
+      // A validator is only a hint: one that this server could not have issued can never match, so the
+      // item is answered with its full description rather than refused.
+      JsonNode validatorNode = entry.get("ifNoneMatch");
+      String ifNoneMatch = validatorNode != null && validatorNode.isTextual()
+          && ResourceRevisions.isWellFormedToken(validatorNode.textValue()) ? validatorNode.textValue() : null;
       try {
-        parsed.add(BatchResourceDescription.ParsedItem.valid(key, readReference(referenceNode)));
+        parsed.add(BatchResourceDescription.ParsedItem.valid(key, readReference(referenceNode), ifNoneMatch));
       } catch (IllegalArgumentException e) {
         String message = e.getMessage();
         parsed.add(BatchResourceDescription.ParsedItem.invalid(key,
