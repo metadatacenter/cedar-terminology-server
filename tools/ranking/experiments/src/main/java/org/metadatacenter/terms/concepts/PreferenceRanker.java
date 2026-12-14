@@ -4,7 +4,6 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -132,18 +131,14 @@ public final class PreferenceRanker {
       return new Decision(base, "no-evidence", 0, 0, "");
     }
 
-    // Index present ACTIVE source+IRI pairs -> active versions, plus first row & display acronym per source.
+    // Index present ACTIVE source+IRI pairs -> active versions.
     Map<SourceIri, Set<String>> activeVersions = new HashMap<>();
-    Map<String, Integer> firstRowBySource = new LinkedHashMap<>();
-    Map<String, String> displaySource = new HashMap<>();
     for (int i = 0; i < rows.size(); i++) {
       Candidate c = rows.get(i);
       String srcRaw = c.source() == null ? "" : c.source().trim();
       String iriRaw = c.iri() == null ? "" : c.iri().trim();
       if (srcRaw.isEmpty()) continue;
       String srcKey = normalizeSource(srcRaw);
-      firstRowBySource.putIfAbsent(srcKey, i);
-      displaySource.putIfAbsent(srcKey, srcRaw);
       if (!c.obsolete() && !iriRaw.isEmpty()) {
         activeVersions.computeIfAbsent(new SourceIri(srcKey, iriRaw), k -> new HashSet<>())
             .add(c.version().trim());
@@ -159,6 +154,13 @@ public final class PreferenceRanker {
       familyEligibleSources.computeIfAbsent(e.family(), k -> new HashSet<>()).add(e.sourceKey());
     }
 
+    return decide(rows, familyEligibleSources, minSupport, maxRows);
+  }
+
+  /** Share exact split voting and movement limits across all eligible evidence channels. */
+  static Decision decide(List<Candidate> rows, Map<String, Set<String>> familyEligibleSources,
+                         int minSupport, int maxRows) {
+    List<Integer> base = IntStream.range(0, rows.size()).boxed().toList();
     int totalFamilies = familyEligibleSources.size();
     if (totalFamilies == 0) {
       return new Decision(base, "no-evidence", 0, 0, "");
@@ -194,7 +196,12 @@ public final class PreferenceRanker {
     }
 
     int supporters = supportCounts.getOrDefault(leaderKey, 0);
-    String winner = displaySource.getOrDefault(leaderKey, leaderKey);
+    int pick = 0;
+    while (pick < rows.size() && !leaderKey.equalsIgnoreCase(Objects.toString(rows.get(pick).source(), "").trim())) {
+      pick++;
+    }
+    if (pick == rows.size()) throw new IllegalArgumentException("Winner missing from candidate group");
+    String winner = rows.get(pick).source().trim();
 
     if (supporters < minSupport) {
       return new Decision(base, "below-support", totalFamilies, supporters, winner);
@@ -211,8 +218,6 @@ public final class PreferenceRanker {
       prefixLen++;
     }
 
-    Integer pickObj = firstRowBySource.get(leaderKey);
-    int pick = pickObj == null ? -1 : pickObj;
     if (pick < 0 || pick >= prefixLen) {
       return new Decision(base, "outside-prefix", totalFamilies, supporters, winner);
     }
