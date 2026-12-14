@@ -28,6 +28,8 @@ public final class ConceptReplay {
       .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
       .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
   private static final int DEPTH = 100;
+  record SourceRow(String source, String iri, String version, String match, boolean obsolete, boolean imported) {}
+  record SourceGroups(String id, String query, List<List<SourceRow>> groups) {}
   record Task(String id, String query) {}
   record Comparison(String id, String query, List<String> baseline, List<String> candidate) {}
   record Trace(String id, String query, long totalHits, Integer totalLabels, boolean capped,
@@ -158,6 +160,7 @@ public final class ConceptReplay {
     var out = Files.createDirectory(output);
     runs.writeTo(out);
     var derived = (com.fasterxml.jackson.databind.node.ObjectNode) manifest;
+    derived.remove("membersSha256");
     derived.remove("evidenceSha256"); // Rescoring labels does not copy member evidence.
     derived.put("rescoredLexicalTraceSha256", hash);
     derived.set("variants", JSON.valueToTree(Variant.values()));
@@ -169,8 +172,9 @@ public final class ConceptReplay {
       rescore(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]));
       return;
     }
-    boolean capture = args.length == 5 && args[4].equals("--evidence");
-    if (!capture && args.length != 4) throw new IllegalArgumentException("STORE ALLOWLIST CORPUS NEW_OUTPUT_DIR [--evidence]");
+    boolean members = args.length == 5 && args[4].equals("--members");
+    boolean capture = members || args.length == 5 && args[4].equals("--evidence");
+    if (!capture && args.length != 4) throw new IllegalArgumentException("STORE ALLOWLIST CORPUS NEW_OUTPUT_DIR [--evidence|--members]");
     Path store = Path.of(args[0]), scope = Path.of(args[1]), corpus = Path.of(args[2]);
     Path db = store.resolve("catalog.sqlite"), search = store.resolve("search-index.sqlite");
     String inputHash = ServingContextFingerprint.sha256File(corpus);
@@ -183,6 +187,7 @@ public final class ConceptReplay {
     try (var catalog = CatalogStore.openForRead(db.toString());
          var index = SearchIndexStore.openForRead(search.toString());
          var provider = new CatalogSnapshotProvider(catalog, allowed);
+         var detail = members ? Files.newBufferedWriter(out.resolve("members.jsonl")) : null;
          var evidence = capture ? new EvidenceCapture(out, index) : null) {
       var context = ServingContextFingerprint.capture(db, search, provider, index,
           GroupedSuggestionsContract.RankingConfig.defaults());
@@ -199,6 +204,20 @@ public final class ConceptReplay {
         // of these same hits in one offline lookup to distinguish exact aliases from hidden labels.
         var names = index.namesOf(hits.stream().map(ClassHit::termIri).toList());
         var groups = groups(q, hits, prefixes, names);
+        if (detail != null) {
+          var versions = new TreeMap<String, String>();
+          for (var source : response.sources()) {
+            if (source.version() != null) versions.put(source.sourceAcronym(), source.version().id());
+          }
+          var rows = new LinkedHashMap<String, List<SourceRow>>();
+          for (var hit : hits) {
+            var member = new SourceRow(hit.sourceAcronym(), hit.termIri(), versions.get(hit.sourceAcronym()),
+                hit.matchType(), hit.obsolete(), Boolean.TRUE.equals(hit.imported()));
+            rows.computeIfAbsent(GroupedSuggestionsContract.labelKey(hit.termLabel()), k -> new ArrayList<>()).add(member);
+          }
+          detail.write(JSON.writeValueAsString(new SourceGroups(task.id(), task.query(), List.copyOf(rows.values()))));
+          detail.newLine();
+        }
         if (evidence != null) evidence.capture(task, hits, prefixes);
         runs.add(task, groups, page.totalCount(), page.distinctLabelCount(),
             page.countCapped() || Boolean.TRUE.equals(page.distinctLabelCountCapped()));
@@ -213,6 +232,10 @@ public final class ConceptReplay {
       runs.writeTo(out);
       Map<String, Object> manifest = new TreeMap<>(Map.of("servingContext", context.servingContext(), "depth", DEPTH, "cases", cases.size(),
               "corpusSha256", inputHash, "allowlistSha256", scopeHash, "variants", Variant.values()));
+      if (detail != null) {
+        detail.flush();
+        manifest.put("membersSha256", ServingContextFingerprint.sha256File(out.resolve("members.jsonl")));
+      }
       if (evidence != null) manifest.put("evidenceSha256", evidence.finish(out));
       JSON.writerWithDefaultPrettyPrinter().writeValue(out.resolve("manifest.json").toFile(), manifest);
     }
