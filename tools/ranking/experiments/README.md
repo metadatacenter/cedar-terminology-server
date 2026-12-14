@@ -185,3 +185,43 @@ IRI to match a defining IRI of the exact live winning label. The two-source
 count requires at least two different source acronyms and at least two
 different linked child IRIs. Neither test establishes independent curation,
 a specific relation type or a user's intended meaning.
+
+### Test semantic signals below the winner
+
+Use the same corpus and the directory captured with `--evidence`. Supply a
+judgment file in the concept corpus format with the same IDs and queries.
+An empty preference list retains the query for movement counts. Keep all
+outputs private. From this directory run
+
+```sh
+./run.sh semantic CAPTURE CORPUS NEW_REPLAY 24
+python3 -B ../concepts/semantic_evaluation.py NEW_REPLAY CORPUS JUDGMENTS NEW_SUMMARY
+```
+
+The replay rebuilds the REFINED order and checks it against the saved trace.
+Only an active exact label in first place can anchor a change. The offline
+candidate scores the first 16 groups and can promote a group by up to six
+places, preserving the winner, identifier, exact and obsolete tiers. It
+compares individual defining members, excludes query stems from definition
+overlap and uses at most two display parent steps. A shared IRI is direct
+evidence. Other promotions require multiple defining sources and distinct
+IRIs for the anchor. Definition overlap measures shared words and can
+reward boilerplate. Paths can reward a narrow subtype over a synonym.
+
+Read `summary.json` by split and category. EMPTY must reproduce REFINED.
+IDENTITY retains IRIs alone. HIERARCHY withholds definitions under the
+combined rule, which requires text to promote a path match. PATHS_ONLY
+separately allows a promotion with linked children from multiple defining
+sources and distinct child IRIs. DEFINITIONS withholds paths. FULL uses
+all signals. SHUFFLED permutes paths and definitions together within
+each query among nonwinning defining members with the same availability,
+preserving identities, ownership and the winner. Small strata may stay
+unchanged. The example requests 24 additional seeds, giving 25 controls
+in `controls.json` including SHUFFLED.
+
+`changes.jsonl` lists changed FULL cases, the first ten labels on each side,
+decisions keyed by original group position and flips of comparable pairs.
+`scoring.jsonl` contains every case for the below-first sensitivity report.
+Count changed top fives separately from corrected and broken preferences.
+Only observed pairs below the winner are scored. Use independent judgments
+on fresh topics before drawing conclusions about relevance.
