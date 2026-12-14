@@ -110,10 +110,62 @@ public final class ImpactEvidenceReader implements AutoCloseable {
     if (schemaVersion != ImpactWorkDatabase.EVIDENCE_SCHEMA_VERSION) {
       errors.add("Unsupported evidence schemaVersion: " + schemaVersion);
     }
-    if (!ImpactWorkDatabase.ENGINE_VERSION.equals(engineVersion)) errors.add("Unsupported engine version");
+    boolean supportedEngine = ImpactWorkDatabase.SUPPORTED_ENGINE_VERSIONS.contains(engineVersion);
+    if (!supportedEngine) {
+      errors.add("Unsupported engine version: " + engineVersion);
+    }
     if (!Set.of("complete", "unavailable").contains(status)) errors.add("Invalid comparison status");
     if (fingerprint.isBlank()) {
       errors.add("Missing manifest fingerprint");
+    }
+
+    boolean legacyV100 = "1.0.0".equals(engineVersion);
+    String mode = manifest.has("mode") && manifest.get("mode").isTextual() ? manifest.get("mode").asText() : "";
+    boolean allowLargeOntologies = false;
+    int maxWholeConcepts = manifest.path("limits").path("maxWholeOntologyConcepts")
+        .asInt(ImpactLimits.DEFAULT_MAX_WHOLE_ONTOLOGY_CONCEPTS);
+    if (legacyV100) {
+      if (!mode.isEmpty() && !"large-branches".equals(mode)) {
+        errors.add("Incompatible mode for legacy 1.0.0 evidence: " + mode);
+      }
+      if (manifest.path("limits").path("allowLargeOntologies").asBoolean(false)
+          || manifest.path("request").path("largeOntologies").asBoolean(false)) {
+        errors.add("Legacy 1.0.0 evidence cannot declare largeOntologies enabled");
+      }
+      mode = "large-branches";
+    } else if (supportedEngine) {
+      if (!ImpactWorkDatabase.SUPPORTED_MODES.contains(mode)) {
+        errors.add("Unsupported or missing comparison mode: " + mode);
+      } else {
+        allowLargeOntologies = "large-branches+large-ontologies".equals(mode);
+      }
+      JsonNode reqLargeOnt = manifest.path("request").get("largeOntologies");
+      JsonNode limLargeOnt = manifest.path("limits").get("allowLargeOntologies");
+      if (reqLargeOnt == null || !reqLargeOnt.isBoolean() || reqLargeOnt.asBoolean() != allowLargeOntologies) {
+        errors.add("Manifest request.largeOntologies is missing or does not match mode");
+      }
+      if (limLargeOnt == null || !limLargeOnt.isBoolean() || limLargeOnt.asBoolean() != allowLargeOntologies) {
+        errors.add("Manifest limits.allowLargeOntologies is missing or does not match mode");
+      }
+      JsonNode limObj = manifest.path("limits");
+      long expectedEffWhole = allowLargeOntologies
+          ? limObj.path("maxMembers").asLong(-1L)
+          : limObj.path("maxWholeOntologyConcepts").asLong(-1L);
+      if (!limObj.has("effectiveWholeOntologyConceptLimit")
+          || limObj.path("effectiveWholeOntologyConceptLimit").asLong(-2L) != expectedEffWhole) {
+        errors.add("Manifest limits.effectiveWholeOntologyConceptLimit does not match effective budget");
+      }
+      JsonNode workerNode = manifest.path("worker");
+      if (!workerNode.isObject()
+          || !engineVersion.equals(workerNode.path("engineVersion").asText(""))
+          || workerNode.path("schemaVersion").asInt(-1) != schemaVersion
+          || workerNode.path("mainClass").asText("").isBlank()) {
+        errors.add("Missing or inconsistent worker identity in manifest.json");
+      }
+      String orderedInputsSha = manifest.path("inputs").path("orderedInputsSha256").asText("");
+      if (!orderedInputsSha.matches("[0-9a-f]{64}") || !manifest.path("inputs").path("orderedSources").isObject()) {
+        errors.add("Missing or invalid ordered inputs provenance in manifest.json");
+      }
     }
 
     JsonNode outputs = manifest.path("outputs");
@@ -151,6 +203,15 @@ public final class ImpactEvidenceReader implements AutoCloseable {
         if (!status.equals(summary.path("status").asText(""))) {
           errors.add("summary.json status does not match manifest.json status");
         }
+        if (!legacyV100 && supportedEngine) {
+          if (!mode.equals(summary.path("mode").asText(""))) {
+            errors.add("summary.json mode does not match manifest.json mode");
+          }
+          JsonNode sumLargeOnt = summary.get("largeOntologies");
+          if (sumLargeOnt == null || !sumLargeOnt.isBoolean() || sumLargeOnt.asBoolean() != allowLargeOntologies) {
+            errors.add("summary.json largeOntologies does not match manifest.json");
+          }
+        }
         if ("complete".equals(status)) {
           long before = summary.path("before").asLong(-1);
           long after = summary.path("after").asLong(-1);
@@ -187,7 +248,10 @@ public final class ImpactEvidenceReader implements AutoCloseable {
 
     Path dbPath = dir.resolve("evidence.sqlite");
     if (Files.isRegularFile(dbPath)) {
-      verifySqliteReadOnly(dbPath, fingerprint, status, errors);
+      verifySqliteReadOnly(
+          dbPath, manifest, fingerprint, status, schemaVersion, engineVersion,
+          legacyV100, mode, allowLargeOntologies, maxWholeConcepts, errors
+      );
     } else {
       errors.add("Missing evidence.sqlite");
     }
@@ -514,12 +578,15 @@ public final class ImpactEvidenceReader implements AutoCloseable {
         readersByDir.put(dir, reader);
         JsonNode manifest = reader.manifest();
         JsonNode request = manifest.path("request");
+        String effectiveMode = manifest.has("mode") && manifest.get("mode").isTextual()
+            ? manifest.get("mode").asText() : "large-branches";
         var binding = List.of(manifest.path("scope"), manifest.path("corpus"),
+            ResearchJson.mapper().valueToTree(effectiveMode),
             manifest.path("inputs").path("catalogSha256"), request.path("before"),
             request.path("after"), request.path("policy"), request.path("upgradePinsFor"),
             request.path("allowedAcronyms"));
         if (scenario != null && !scenario.equals(binding)) {
-          throw new ImpactLimits.InvalidInputException("Observation batch mixes scopes or release scenarios");
+          throw new ImpactLimits.InvalidInputException("Observation batch mixes scopes, modes, or release scenarios");
         }
         scenario = binding;
         snapshots.put(dir, manifest.path("inputs").path("snapshots"));
@@ -624,7 +691,8 @@ public final class ImpactEvidenceReader implements AutoCloseable {
               classified = "malformed";
             } else {
               ImpactEvidenceReader reader = readersByDir.computeIfAbsent(dir, ImpactEvidenceReader::openVerified);
-              if (!"complete".equals(reader.summary().path("status").asText())) {
+              if (!"complete".equals(reader.summary().path("status").asText())
+                  || "limit_exceeded".equals(reader.summary().path("inlineMode").asText(""))) {
                 classified = "unresolved";
               } else {
                 String cacheKey = dir + "\0" + code;
@@ -1011,7 +1079,19 @@ public final class ImpactEvidenceReader implements AutoCloseable {
     }
   }
 
-  private static void verifySqliteReadOnly(Path dbPath, String expectedFingerprint, String expectedStatus, List<String> errors) {
+  private static void verifySqliteReadOnly(
+      Path dbPath,
+      JsonNode manifest,
+      String expectedFingerprint,
+      String expectedStatus,
+      int expectedSchemaVersion,
+      String expectedEngineVersion,
+      boolean legacyV100,
+      String expectedMode,
+      boolean allowLargeOntologies,
+      int maxWholeConcepts,
+      List<String> errors
+  ) {
     String url = "jdbc:sqlite:" + dbPath.toAbsolutePath().normalize() + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
     try (Connection conn = DriverManager.getConnection(url); Statement st = conn.createStatement()) {
       st.execute("PRAGMA query_only = ON");
@@ -1021,11 +1101,63 @@ public final class ImpactEvidenceReader implements AutoCloseable {
           return;
         }
       }
-      try (ResultSet rs = st.executeQuery("SELECT key, value FROM meta WHERE key IN ('fingerprint', 'status')")) {
-        Map<String, String> meta = new LinkedHashMap<>();
+      Set<String> tables = new HashSet<>();
+      try (ResultSet rs = st.executeQuery("SELECT name FROM sqlite_master WHERE type = 'table'")) {
+        while (rs.next()) tables.add(rs.getString(1));
+      }
+      for (String required : List.of("meta", "source_spec", "term_dict", "witness", "member_diff", "diff_category")) {
+        if (!tables.contains(required)) {
+          errors.add("evidence.sqlite missing required table: " + required);
+          return;
+        }
+      }
+      Map<String, String> meta = new LinkedHashMap<>();
+      try (ResultSet rs = st.executeQuery(
+          "SELECT key, value FROM meta WHERE key IN ("
+              + "'fingerprint','status','schema_version','engine_version','mode',"
+              + "'allow_large_ontologies','worker_identity_json','effective_limits_json','ordered_inputs_sha256')")) {
         while (rs.next()) meta.put(rs.getString(1), rs.getString(2));
-        if (!expectedFingerprint.equals(meta.get("fingerprint"))) errors.add("evidence.sqlite fingerprint does not match manifest");
-        if (!expectedStatus.equals(meta.get("status"))) errors.add("evidence.sqlite status does not match manifest");
+      }
+      if (!expectedFingerprint.equals(meta.get("fingerprint"))) errors.add("evidence.sqlite fingerprint does not match manifest");
+      if (!expectedStatus.equals(meta.get("status"))) errors.add("evidence.sqlite status does not match manifest");
+      if (meta.containsKey("schema_version") && !String.valueOf(expectedSchemaVersion).equals(meta.get("schema_version"))) {
+        errors.add("evidence.sqlite schema_version does not match manifest");
+      }
+      if (meta.containsKey("engine_version") && !expectedEngineVersion.equals(meta.get("engine_version"))) {
+        errors.add("evidence.sqlite engine_version does not match manifest");
+      }
+      if (!legacyV100 && ImpactWorkDatabase.SUPPORTED_ENGINE_VERSIONS.contains(expectedEngineVersion)) {
+        if (!expectedMode.equals(meta.get("mode"))) {
+          errors.add("evidence.sqlite mode does not match manifest");
+        }
+        if (!String.valueOf(allowLargeOntologies).equals(meta.get("allow_large_ontologies"))) {
+          errors.add("evidence.sqlite allow_large_ontologies does not match manifest");
+        }
+        String expectedWorker = manifest.has("worker") ? ResearchJson.toCanonicalJson(manifest.get("worker")) : "";
+        if (!expectedWorker.equals(meta.get("worker_identity_json"))) {
+          errors.add("evidence.sqlite worker_identity_json does not match manifest");
+        }
+        String expectedLimits = manifest.has("limits") ? ResearchJson.toCanonicalJson(manifest.get("limits")) : "";
+        if (!expectedLimits.equals(meta.get("effective_limits_json"))) {
+          errors.add("evidence.sqlite effective_limits_json does not match manifest");
+        }
+        String expectedInputsSha = manifest.path("inputs").path("orderedInputsSha256").asText("");
+        if (!expectedInputsSha.equals(meta.get("ordered_inputs_sha256"))) {
+          errors.add("evidence.sqlite ordered_inputs_sha256 does not match manifest");
+        }
+      }
+      if (!allowLargeOntologies) {
+        try (PreparedStatement ps = conn.prepareStatement(
+            "SELECT acronym, member_count FROM source_spec "
+                + "WHERE kind = 'ontologies' AND status = 'complete' AND member_count > ? LIMIT 1")) {
+          ps.setInt(1, maxWholeConcepts);
+          try (ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) {
+              errors.add("Whole-ontology source " + rs.getString(1) + " (" + rs.getLong(2)
+                  + " concepts) exceeds non-opt-in limit without large-ontologies mode");
+            }
+          }
+        }
       }
     } catch (SQLException e) {
       errors.add("Corrupted or unreadable evidence.sqlite");

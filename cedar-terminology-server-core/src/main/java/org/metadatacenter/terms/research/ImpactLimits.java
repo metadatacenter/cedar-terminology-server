@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Configurable resource limits, cooperative cancellation, and typed exceptions for
- * bounded-memory large branch and value-set release-impact comparisons.
+ * bounded-memory large branch, value-set, and whole-ontology release-impact comparisons.
  */
 public record ImpactLimits(
     long maxMembers,
@@ -20,7 +20,8 @@ public record ImpactLimits(
     int sqliteCacheKib,
     int maxCycleWarnings,
     int maxWholeOntologyConcepts,
-    long inlineMemberLimit
+    long inlineMemberLimit,
+    boolean allowLargeOntologies
 ) {
   public static final long DEFAULT_MAX_MEMBERS = 2_000_000L;
   public static final int DEFAULT_MAX_PATH_DEPTH = 256;
@@ -31,6 +32,23 @@ public record ImpactLimits(
   public static final int DEFAULT_MAX_CYCLE_WARNINGS = 100;
   public static final int DEFAULT_MAX_WHOLE_ONTOLOGY_CONCEPTS = 25_000;
   public static final long DEFAULT_INLINE_MEMBER_LIMIT = 100_000L;
+  public static final boolean DEFAULT_ALLOW_LARGE_ONTOLOGIES = false;
+
+  /** Backward-compatible constructor keeping large-ontology opt-in disabled by default. */
+  public ImpactLimits(
+      long maxMembers,
+      int maxPathDepth,
+      long maxTempBytes,
+      long timeoutMillis,
+      int batchSize,
+      int sqliteCacheKib,
+      int maxCycleWarnings,
+      int maxWholeOntologyConcepts,
+      long inlineMemberLimit
+  ) {
+    this(maxMembers, maxPathDepth, maxTempBytes, timeoutMillis, batchSize, sqliteCacheKib,
+        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit, DEFAULT_ALLOW_LARGE_ONTOLOGIES);
+  }
 
   public ImpactLimits {
     if (maxMembers < 1L) throw new IllegalArgumentException("maxMembers must be positive");
@@ -54,38 +72,66 @@ public record ImpactLimits(
         DEFAULT_SQLITE_CACHE_KIB,
         DEFAULT_MAX_CYCLE_WARNINGS,
         DEFAULT_MAX_WHOLE_ONTOLOGY_CONCEPTS,
-        DEFAULT_INLINE_MEMBER_LIMIT
+        DEFAULT_INLINE_MEMBER_LIMIT,
+        DEFAULT_ALLOW_LARGE_ONTOLOGIES
     );
   }
 
   public ImpactLimits withMaxMembers(long value) {
     return new ImpactLimits(value, maxPathDepth, maxTempBytes, timeoutMillis, batchSize, sqliteCacheKib,
-        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit);
+        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit, allowLargeOntologies);
   }
 
   public ImpactLimits withMaxPathDepth(int value) {
     return new ImpactLimits(maxMembers, value, maxTempBytes, timeoutMillis, batchSize, sqliteCacheKib,
-        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit);
+        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit, allowLargeOntologies);
   }
 
   public ImpactLimits withMaxTempBytes(long value) {
     return new ImpactLimits(maxMembers, maxPathDepth, value, timeoutMillis, batchSize, sqliteCacheKib,
-        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit);
+        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit, allowLargeOntologies);
   }
 
   public ImpactLimits withTimeoutMillis(long value) {
     return new ImpactLimits(maxMembers, maxPathDepth, maxTempBytes, value, batchSize, sqliteCacheKib,
-        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit);
+        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit, allowLargeOntologies);
+  }
+
+  public ImpactLimits withBatchSize(int value) {
+    return new ImpactLimits(maxMembers, maxPathDepth, maxTempBytes, timeoutMillis, value, sqliteCacheKib,
+        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit, allowLargeOntologies);
   }
 
   public ImpactLimits withInlineMemberLimit(long value) {
     return new ImpactLimits(maxMembers, maxPathDepth, maxTempBytes, timeoutMillis, batchSize, sqliteCacheKib,
-        maxCycleWarnings, maxWholeOntologyConcepts, value);
+        maxCycleWarnings, maxWholeOntologyConcepts, value, allowLargeOntologies);
   }
 
   public ImpactLimits withSqliteCacheKib(int value) {
     return new ImpactLimits(maxMembers, maxPathDepth, maxTempBytes, timeoutMillis, batchSize, value,
-        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit);
+        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit, allowLargeOntologies);
+  }
+
+  public ImpactLimits withMaxWholeOntologyConcepts(int value) {
+    return new ImpactLimits(maxMembers, maxPathDepth, maxTempBytes, timeoutMillis, batchSize, sqliteCacheKib,
+        maxCycleWarnings, value, inlineMemberLimit, allowLargeOntologies);
+  }
+
+  public ImpactLimits withAllowLargeOntologies(boolean value) {
+    return new ImpactLimits(maxMembers, maxPathDepth, maxTempBytes, timeoutMillis, batchSize, sqliteCacheKib,
+        maxCycleWarnings, maxWholeOntologyConcepts, inlineMemberLimit, value);
+  }
+
+  public String mode() {
+    return allowLargeOntologies ? "large-branches+large-ontologies" : "large-branches";
+  }
+
+  public long effectiveWholeOntologyConceptLimit() {
+    return allowLargeOntologies ? maxMembers : maxWholeOntologyConcepts;
+  }
+
+  public int wholeOntologyPageSize() {
+    return Math.min(16_384, Math.max(batchSize * 4, 512));
   }
 
   /** Cooperative cancellation token that can also cancel an active SQLite JDBC statement. */

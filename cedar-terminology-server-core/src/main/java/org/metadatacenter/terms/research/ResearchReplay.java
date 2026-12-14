@@ -32,8 +32,49 @@ public final class ResearchReplay {
       @Nullable Long timeoutMillis,
       @Nullable Integer sqliteCacheKib,
       @Nullable Long inlineMemberLimit,
-      @Nullable Boolean publishCompanion
+      @Nullable Boolean publishCompanion,
+      @Nullable Boolean largeOntologies
   ) {}
+
+  record WorkerCliArgs(
+      boolean largeBranches,
+      boolean largeOntologies,
+      String catalogPath,
+      Set<String> allowedAcronyms
+  ) {}
+
+  static WorkerCliArgs parseWorkerArgs(String[] args) {
+    boolean largeBranches = false;
+    boolean largeOntologies = false;
+    int idx = 0;
+    while (idx < args.length) {
+      String arg = args[idx];
+      if ("--".equals(arg)) {
+        idx++;
+        break;
+      }
+      if ("--large-branches".equals(arg)) {
+        largeBranches = true;
+        idx++;
+      } else if ("--large-ontologies".equals(arg)) {
+        largeOntologies = true;
+        idx++;
+      } else if (arg.startsWith("--")) {
+        throw new ImpactLimits.InvalidInputException("Unknown flag: " + arg);
+      } else {
+        break;
+      }
+    }
+    if (largeOntologies && !largeBranches) {
+      throw new ImpactLimits.InvalidInputException("--large-ontologies requires --large-branches");
+    }
+    if (args.length - idx < 2) {
+      throw new ImpactLimits.InvalidInputException("Expected catalog and allowed acronyms");
+    }
+    String catalogPath = args[idx];
+    Set<String> allowed = new HashSet<>(Arrays.asList(args).subList(idx + 1, args.length));
+    return new WorkerCliArgs(largeBranches, largeOntologies, catalogPath, Set.copyOf(allowed));
+  }
 
   record Request(JsonNode constraints, Map<String,String> before, @Nullable Map<String,String> after,
                  ConstraintEvaluator.RootPolicy policy, @Nullable List<String> probes, @Nullable List<List<String>> observations,
@@ -45,9 +86,16 @@ public final class ResearchReplay {
       System.exit(runEvidenceQuery(Arrays.copyOfRange(args, 1, args.length)));
       return;
     }
-    if (args.length < 2) throw new IllegalArgumentException("Expected catalog and allowed acronyms");
+    WorkerCliArgs cli;
+    try {
+      cli = parseWorkerArgs(args);
+    } catch (ImpactLimits.ImpactException e) {
+      System.err.println("error: " + e.getMessage());
+      System.exit(e.exitCode());
+      return;
+    }
     var mapper = ResearchJson.mapper();
-    Set<String> allowed = new HashSet<>(Arrays.asList(args).subList(1, args.length));
+    Set<String> allowed = cli.allowedAcronyms();
     ImpactLimits.CancellationToken cancellation = new ImpactLimits.CancellationToken();
     Path[] sessionCacheDir = new Path[1];
     ImpactWorkDatabase.SharedSourceCache[] sessionCache = new ImpactWorkDatabase.SharedSourceCache[1];
@@ -60,7 +108,7 @@ public final class ResearchReplay {
     }, "cedar-research-replay-cleanup");
     Runtime.getRuntime().addShutdownHook(shutdownHook);
 
-    try (var catalog = CatalogStore.openForRead(args[0]);
+    try (var catalog = CatalogStore.openForRead(cli.catalogPath());
          var provider = new CatalogSnapshotProvider(catalog, allowed);
          var lines = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
       var engine = new ConstraintEvaluator(provider, 25000);
@@ -72,7 +120,7 @@ public final class ResearchReplay {
             throw new IllegalArgumentException("Large-branch mode cannot be combined with membershipOnly");
           }
           LargeBranchOptions opts = request.largeBranch;
-          ImpactLimits limits = resolveLimits(opts);
+          ImpactLimits limits = resolveLimits(opts, cli.largeOntologies());
           if (sessionCache[0] == null) {
             sessionCacheDir[0] = Files.createTempDirectory(".cedar-replay-cache-");
             ResearchJson.setOwnerOnlyDir(sessionCacheDir[0]);
@@ -99,9 +147,12 @@ public final class ResearchReplay {
           LargeBranchImpactEngine.Outcome outcome = largeEngine.evaluate(largeReq, limits, cancellation, sessionCache[0]);
           Map<String, Object> response = new LinkedHashMap<>();
           response.put("status", outcome.status());
+          response.put("mode", limits.mode());
+          response.put("largeOntologies", limits.allowLargeOntologies());
           response.put("inlineMode", outcome.inlineMode());
           response.put("fingerprint", outcome.fingerprint());
           response.put("summary", outcome.summary());
+          response.put("worker", LargeBranchImpactEngine.workerIdentity());
           if (outcome.manifest() != null) {
             response.put("manifestOutputs", outcome.manifest().get("outputs"));
           }
@@ -155,7 +206,11 @@ public final class ResearchReplay {
     }
   }
 
-  private static ImpactLimits resolveLimits(LargeBranchOptions opts) {
+  static ImpactLimits resolveLimits(LargeBranchOptions opts, boolean workerLargeOntologies) {
+    if (Boolean.TRUE.equals(opts.largeOntologies) && !workerLargeOntologies) {
+      throw new ImpactLimits.InvalidInputException(
+          "Large-ontology mode requires launching the worker with --large-branches and --large-ontologies");
+    }
     ImpactLimits limits = ImpactLimits.defaults();
     if (opts.maxMembers != null) limits = limits.withMaxMembers(opts.maxMembers);
     if (opts.maxPathDepth != null) limits = limits.withMaxPathDepth(opts.maxPathDepth);
@@ -163,6 +218,8 @@ public final class ResearchReplay {
     if (opts.timeoutMillis != null) limits = limits.withTimeoutMillis(opts.timeoutMillis);
     if (opts.sqliteCacheKib != null) limits = limits.withSqliteCacheKib(opts.sqliteCacheKib);
     if (opts.inlineMemberLimit != null) limits = limits.withInlineMemberLimit(opts.inlineMemberLimit);
+    boolean allowLargeOntologies = opts.largeOntologies != null ? opts.largeOntologies : workerLargeOntologies;
+    limits = limits.withAllowLargeOntologies(allowLargeOntologies);
     return limits;
   }
 

@@ -11,17 +11,22 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.SnapshotStore;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URISyntaxException;
+import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.security.CodeSource;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -219,6 +224,22 @@ final class ResearchJson {
       hex[i * 2 + 1] = digits[v & 0x0F];
     }
     return new String(hex);
+  }
+
+  static @Nullable String codeSourceSha256(Class<?> clazz) {
+    ProtectionDomain domain = clazz.getProtectionDomain();
+    if (domain == null) return null;
+    CodeSource source = domain.getCodeSource();
+    if (source == null) return null;
+    URL location = source.getLocation();
+    if (location == null || !"file".equalsIgnoreCase(location.getProtocol())) return null;
+    try {
+      Path path = Path.of(location.toURI()).toAbsolutePath().normalize();
+      if (!Files.isRegularFile(path)) return null;
+      return sha256File(path);
+    } catch (URISyntaxException | IllegalArgumentException | IOException e) {
+      return null;
+    }
   }
 
   static void setOwnerOnlyDir(Path dir) throws IOException {

@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Manages the disk-backed staging {@code evidence.sqlite} and transient {@code scratch.sqlite}
@@ -28,7 +29,9 @@ import java.util.Map;
  */
 final class ImpactWorkDatabase implements AutoCloseable {
   static final int EVIDENCE_SCHEMA_VERSION = 1;
-  static final String ENGINE_VERSION = "1.0.0";
+  static final String ENGINE_VERSION = "1.1.0";
+  static final Set<String> SUPPORTED_ENGINE_VERSIONS = Set.of("1.0.0", "1.1.0");
+  static final Set<String> SUPPORTED_MODES = Set.of("large-branches", "large-branches+large-ontologies");
 
   private final Path stageDir;
   private final Path scratchDir;
@@ -51,6 +54,8 @@ final class ImpactWorkDatabase implements AutoCloseable {
   private long peakTempBytes = 0L;
   private int pendingEvidenceOps = 0;
   private boolean attachedSnapshot = false;
+  private boolean attachedSnapshotPair = false;
+  private boolean attachedEvidenceSnapshot = false;
 
   private ImpactWorkDatabase(
       Path stageDir,
@@ -333,6 +338,7 @@ final class ImpactWorkDatabase implements AutoCloseable {
   }
 
   void attachReadOnlySnapshot(Path snapshotPath) throws SQLException {
+    detachSnapshotPair();
     detachSnapshot();
     scratchConn.commit();
     scratchConn.setAutoCommit(true);
@@ -354,6 +360,89 @@ final class ImpactWorkDatabase implements AutoCloseable {
     } finally {
       attachedSnapshot = false;
       scratchConn.setAutoCommit(false);
+    }
+  }
+
+  void attachReadOnlySnapshotPair(Path beforePath, Path afterPath) throws SQLException {
+    detachSnapshot();
+    detachSnapshotPair();
+    scratchConn.commit();
+    scratchConn.setAutoCommit(true);
+    boolean attachedBefore = false;
+    try {
+      try (PreparedStatement ps = scratchConn.prepareStatement("ATTACH DATABASE ? AS snap_b")) {
+        ps.setString(1, ResearchJson.readOnlySqliteUri(beforePath));
+        ps.execute();
+      }
+      attachedBefore = true;
+      try (PreparedStatement ps = scratchConn.prepareStatement("ATTACH DATABASE ? AS snap_a")) {
+        ps.setString(1, ResearchJson.readOnlySqliteUri(afterPath));
+        ps.execute();
+      }
+      attachedSnapshotPair = true;
+      scratchConn.setAutoCommit(false);
+    } catch (SQLException | RuntimeException e) {
+      if (attachedBefore) {
+        try (Statement st = scratchConn.createStatement()) {
+          st.execute("DETACH DATABASE snap_b");
+        } catch (SQLException ignored) {
+          // Best-effort cleanup
+        }
+      }
+      try {
+        scratchConn.setAutoCommit(false);
+      } catch (SQLException ignored) {
+        // Best-effort cleanup
+      }
+      throw e;
+    }
+  }
+
+  void detachSnapshotPair() throws SQLException {
+    if (!attachedSnapshotPair) return;
+    scratchConn.commit();
+    scratchConn.setAutoCommit(true);
+    try (Statement st = scratchConn.createStatement()) {
+      try {
+        st.execute("DETACH DATABASE snap_a");
+      } finally {
+        st.execute("DETACH DATABASE snap_b");
+      }
+    } finally {
+      attachedSnapshotPair = false;
+      scratchConn.setAutoCommit(false);
+    }
+  }
+
+  void attachReadOnlySnapshotToEvidence(Path snapshotPath) throws SQLException {
+    detachEvidenceSnapshot();
+    commitEvidence();
+    evidenceConn.setAutoCommit(true);
+    String uri = ResearchJson.readOnlySqliteUri(snapshotPath);
+    try (PreparedStatement ps = evidenceConn.prepareStatement("ATTACH DATABASE ? AS snap")) {
+      ps.setString(1, uri);
+      ps.execute();
+    } catch (SQLException | RuntimeException e) {
+      try {
+        evidenceConn.setAutoCommit(false);
+      } catch (SQLException ignored) {
+        // Best-effort cleanup
+      }
+      throw e;
+    }
+    attachedEvidenceSnapshot = true;
+    evidenceConn.setAutoCommit(false);
+  }
+
+  void detachEvidenceSnapshot() throws SQLException {
+    if (!attachedEvidenceSnapshot) return;
+    commitEvidence();
+    evidenceConn.setAutoCommit(true);
+    try (Statement st = evidenceConn.createStatement()) {
+      st.execute("DETACH DATABASE snap");
+    } finally {
+      attachedEvidenceSnapshot = false;
+      evidenceConn.setAutoCommit(false);
     }
   }
 
@@ -461,14 +550,15 @@ final class ImpactWorkDatabase implements AutoCloseable {
   }
 
   void createDiffIndexes() throws SQLException {
-    evidenceConn.commit();
+    commitEvidence();
     try (Statement st = evidenceConn.createStatement()) {
-      st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_witness_tid_side ON witness(tid, side, source_id)");
-      st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_witness_active ON witness(tid, side, source_id) WHERE included = 1 AND masked_by_delete = 0");
+      st.executeUpdate(
+          "CREATE INDEX IF NOT EXISTS idx_witness_tid_side ON witness(tid, side, source_id, included, masked_by_delete)");
       st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_source_root_tid ON source_root(tid, side)");
       st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_obs_code_iri ON obs_code_summary(iri, field_key)");
     }
-    evidenceConn.commit();
+    commitEvidence();
+    checkDiskBudget();
   }
 
   void finalizeEvidence() throws SQLException, IOException {
@@ -514,7 +604,9 @@ final class ImpactWorkDatabase implements AutoCloseable {
 
   @Override
   public void close() {
+    try { detachSnapshotPair(); } catch (SQLException ignored) {}
     try { detachSnapshot(); } catch (SQLException ignored) {}
+    try { detachEvidenceSnapshot(); } catch (SQLException ignored) {}
     try { insertTermStmt.close(); } catch (SQLException ignored) {}
     try { selectTermIdStmt.close(); } catch (SQLException ignored) {}
     try { selectTermIriStmt.close(); } catch (SQLException ignored) {}
@@ -564,6 +656,24 @@ final class ImpactWorkDatabase implements AutoCloseable {
               message TEXT NOT NULL,
               PRIMARY KEY (cache_key, seq)
             ) WITHOUT ROWID""");
+        st.executeUpdate("""
+            CREATE TABLE cache_snapshot_meta (
+              sqlite_sha256 TEXT PRIMARY KEY,
+              concept_count INTEGER NOT NULL
+            ) WITHOUT ROWID""");
+        st.executeUpdate("""
+            CREATE TABLE cache_whole_pair (
+              pair_key TEXT PRIMARY KEY,
+              before_sha TEXT NOT NULL,
+              after_sha TEXT NOT NULL,
+              delta_count INTEGER NOT NULL
+            ) WITHOUT ROWID""");
+        st.executeUpdate("""
+            CREATE TABLE cache_whole_pair_iri (
+              pair_key TEXT NOT NULL,
+              iri TEXT NOT NULL,
+              PRIMARY KEY (pair_key, iri)
+            ) WITHOUT ROWID""");
       }
       c.setAutoCommit(false);
       ResearchJson.setOwnerOnlyFile(dbPath);
@@ -572,6 +682,233 @@ final class ImpactWorkDatabase implements AutoCloseable {
 
     long hits() { return hits; }
     long misses() { return misses; }
+
+    long witnessRowCount() throws SQLException {
+      try (Statement st = conn.createStatement();
+           ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM cache_witness")) {
+        return rs.next() ? rs.getLong(1) : 0L;
+      }
+    }
+
+    long wholePairDeltaRowCount() throws SQLException {
+      try (Statement st = conn.createStatement();
+           ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM cache_whole_pair_iri")) {
+        return rs.next() ? rs.getLong(1) : 0L;
+      }
+    }
+
+    static String wholePairKey(String beforeSha, String afterSha) {
+      return ResearchJson.sha256Hex(beforeSha + "\0" + afterSha);
+    }
+
+    @Nullable Long lookupConceptCount(String sqliteSha256) throws SQLException {
+      try (PreparedStatement ps = conn.prepareStatement(
+          "SELECT concept_count FROM cache_snapshot_meta WHERE sqlite_sha256 = ?")) {
+        ps.setString(1, sqliteSha256);
+        try (ResultSet rs = ps.executeQuery()) {
+          if (rs.next()) {
+            hits++;
+            return rs.getLong(1);
+          }
+          misses++;
+          return null;
+        }
+      }
+    }
+
+    void recordConceptCount(String sqliteSha256, long conceptCount) throws SQLException {
+      try (PreparedStatement ps = conn.prepareStatement(
+          "INSERT OR REPLACE INTO cache_snapshot_meta(sqlite_sha256, concept_count) VALUES (?, ?)")) {
+        ps.setString(1, sqliteSha256);
+        ps.setLong(2, conceptCount);
+        ps.executeUpdate();
+      }
+      conn.commit();
+    }
+
+    /**
+     * Caches only the differing IRIs (added, removed, or label/obsolete/replacedBy changed)
+     * between two immutable whole-ontology snapshots, never duplicating unchanged vocabularies.
+     * Returns {@code false} if the delta exceeds the cache disk budget (rolling back cleanly).
+     */
+    boolean ensureWholePairDelta(
+        String beforeSha,
+        Path beforeFile,
+        String afterSha,
+        Path afterFile,
+        ImpactWorkDatabase work
+    ) throws SQLException {
+      String pairKey = wholePairKey(beforeSha, afterSha);
+      try (PreparedStatement check = conn.prepareStatement(
+          "SELECT 1 FROM cache_whole_pair WHERE pair_key = ?")) {
+        check.setString(1, pairKey);
+        try (ResultSet rs = check.executeQuery()) {
+          if (rs.next()) {
+            hits++;
+            return true;
+          }
+        }
+      }
+      misses++;
+
+      int pageSize = work.limits().wholeOntologyPageSize();
+      long deltaCount = 0L;
+      work.attachReadOnlySnapshotPair(beforeFile, afterFile);
+      try (PreparedStatement insIri = conn.prepareStatement(
+              "INSERT OR IGNORE INTO cache_whole_pair_iri(pair_key, iri) VALUES (?, ?)");
+           PreparedStatement insPair = conn.prepareStatement(
+              "INSERT OR IGNORE INTO cache_whole_pair(pair_key, before_sha, after_sha, delta_count) VALUES (?, ?, ?, ?)")) {
+        // Pass 1: concepts in before that are absent or changed in after.
+        deltaCount = scanPairDiffSide(work, "snap_b", "snap_a", true, pairKey, pageSize, insIri, deltaCount);
+        if (deltaCount < 0L) {
+          conn.rollback();
+          return false;
+        }
+        // Pass 2: concepts in after that are absent in before.
+        deltaCount = scanPairDiffSide(work, "snap_a", "snap_b", false, pairKey, pageSize, insIri, deltaCount);
+        if (deltaCount < 0L) {
+          conn.rollback();
+          return false;
+        }
+        insPair.setString(1, pairKey);
+        insPair.setString(2, beforeSha);
+        insPair.setString(3, afterSha);
+        insPair.setLong(4, deltaCount);
+        insPair.executeUpdate();
+        conn.commit();
+        return true;
+      } catch (SQLException | RuntimeException e) {
+        try { conn.rollback(); } catch (SQLException ignored) {}
+        throw e;
+      } finally {
+        work.detachSnapshotPair();
+      }
+    }
+
+    private long scanPairDiffSide(
+        ImpactWorkDatabase work,
+        String primaryAlias,
+        String secondaryAlias,
+        boolean checkAttributeChanges,
+        String pairKey,
+        int pageSize,
+        PreparedStatement insIri,
+        long deltaCount
+    ) throws SQLException {
+      Connection sc = work.scratchConn();
+      String firstBoundSql = "SELECT MAX(iri), COUNT(*) FROM ("
+          + "SELECT iri FROM " + primaryAlias + ".concept ORDER BY iri COLLATE BINARY ASC LIMIT ?)";
+      String nextBoundSql = "SELECT MAX(iri), COUNT(*) FROM ("
+          + "SELECT iri FROM " + primaryAlias + ".concept WHERE iri > ? ORDER BY iri COLLATE BINARY ASC LIMIT ?)";
+      String predicate = checkAttributeChanges
+          ? "(s.iri IS NULL OR p.pref_label IS NOT s.pref_label OR p.obsolete <> s.obsolete OR p.replaced_by IS NOT s.replaced_by)"
+          : "s.iri IS NULL";
+      String firstDiffSql = "SELECT p.iri FROM " + primaryAlias + ".concept p "
+          + "LEFT JOIN " + secondaryAlias + ".concept s ON s.iri = p.iri "
+          + "WHERE p.iri <= ? AND " + predicate;
+      String nextDiffSql = "SELECT p.iri FROM " + primaryAlias + ".concept p "
+          + "LEFT JOIN " + secondaryAlias + ".concept s ON s.iri = p.iri "
+          + "WHERE p.iri > ? AND p.iri <= ? AND " + predicate;
+
+      String cursor = null;
+      try (PreparedStatement firstBound = sc.prepareStatement(firstBoundSql);
+           PreparedStatement nextBound = sc.prepareStatement(nextBoundSql);
+           PreparedStatement firstDiff = sc.prepareStatement(firstDiffSql);
+           PreparedStatement nextDiff = sc.prepareStatement(nextDiffSql)) {
+        while (true) {
+          work.checkSafeguards();
+          String hiIri;
+          long chunkRows;
+          PreparedStatement boundPs = cursor == null ? firstBound : nextBound;
+          if (cursor == null) {
+            boundPs.setInt(1, pageSize);
+          } else {
+            boundPs.setString(1, cursor);
+            boundPs.setInt(2, pageSize);
+          }
+          work.cancellation().registerStatement(boundPs);
+          try (ResultSet brs = boundPs.executeQuery()) {
+            if (!brs.next()) break;
+            hiIri = brs.getString(1);
+            chunkRows = brs.getLong(2);
+          } finally {
+            work.cancellation().clearStatement(boundPs);
+          }
+          if (chunkRows == 0L || hiIri == null) break;
+
+          PreparedStatement diffPs = cursor == null ? firstDiff : nextDiff;
+          if (cursor == null) {
+            diffPs.setString(1, hiIri);
+          } else {
+            diffPs.setString(1, cursor);
+            diffPs.setString(2, hiIri);
+          }
+          work.cancellation().registerStatement(diffPs);
+          try (ResultSet drs = diffPs.executeQuery()) {
+            while (drs.next()) {
+              insIri.setString(1, pairKey);
+              insIri.setString(2, drs.getString(1));
+              insIri.executeUpdate();
+              deltaCount++;
+              if ((deltaCount & 1023L) == 0L) {
+                work.checkSafeguards();
+                if (dbPath.toFile().length() > work.limits().maxTempBytes()) {
+                  return -1L;
+                }
+              }
+            }
+          } finally {
+            work.cancellation().clearStatement(diffPs);
+          }
+          if (dbPath.toFile().length() > work.limits().maxTempBytes()) {
+            return -1L;
+          }
+          cursor = hiIri;
+          if (chunkRows < pageSize) break;
+        }
+      }
+      return deltaCount;
+    }
+
+    /** Streams cached differing IRIs for a whole-ontology pair into {@code temp_changed_tid} in batches. */
+    void populateChangedTidsForPair(String pairKey, ImpactWorkDatabase work) throws SQLException {
+      final int batchLimit = 400;
+      List<String> batch = new ArrayList<>(batchLimit);
+      try (PreparedStatement sel = conn.prepareStatement(
+          "SELECT iri FROM cache_whole_pair_iri WHERE pair_key = ? ORDER BY iri COLLATE BINARY ASC")) {
+        sel.setString(1, pairKey);
+        try (ResultSet rs = sel.executeQuery()) {
+          while (rs.next()) {
+            batch.add(rs.getString(1));
+            if (batch.size() >= batchLimit) {
+              work.checkSafeguards();
+              insertTempChangedBatch(work.evidenceConn(), batch);
+              batch.clear();
+            }
+          }
+        }
+      }
+      if (!batch.isEmpty()) {
+        work.checkSafeguards();
+        insertTempChangedBatch(work.evidenceConn(), batch);
+      }
+    }
+
+    private static void insertTempChangedBatch(Connection evidenceConn, List<String> iris) throws SQLException {
+      StringBuilder sql = new StringBuilder(
+          "INSERT OR IGNORE INTO temp_changed_tid(tid) SELECT tid FROM term_dict WHERE iri IN (");
+      for (int i = 0; i < iris.size(); i++) {
+        if (i > 0) sql.append(',');
+        sql.append('?');
+      }
+      sql.append(')');
+      try (PreparedStatement ps = evidenceConn.prepareStatement(sql.toString())) {
+        for (int i = 0; i < iris.size(); i++) {
+          ps.setString(i + 1, iris.get(i));
+        }
+        ps.executeUpdate();
+      }
+    }
 
     /** Replays a previously verified complete traversal into {@code work}; returns null on cache miss. */
     @Nullable Long tryReplay(

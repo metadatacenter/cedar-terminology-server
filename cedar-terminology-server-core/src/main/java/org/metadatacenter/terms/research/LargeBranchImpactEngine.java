@@ -146,6 +146,7 @@ public final class LargeBranchImpactEngine {
       boolean unresolved,
       @Nullable Long distinctMemberCount,
       long observedActiveWitnesses,
+      int totalSourceSpecs,
       List<BoundSource> sources,
       List<String> diagnostics,
       List<String> problems,
@@ -154,6 +155,9 @@ public final class LargeBranchImpactEngine {
       Map<String, VerifiedSnapshot> verifiedSnapshots,
       Map<String, SnapshotStore> openStores
   ) {}
+
+  private record ExpandedWholeRef(String side, int sourceId) {}
+  private record ActionApplyResult(boolean unresolved, int totalSourceSpecs) {}
 
   private record DiffCounts(
       long before,
@@ -278,6 +282,7 @@ public final class LargeBranchImpactEngine {
     }
 
     Map<String, VerifiedSnapshot> verifiedPool = new LinkedHashMap<>();
+    Map<String, ExpandedWholeRef> expandedWholeBySha = new HashMap<>();
 
     try (ImpactWorkDatabase work = ImpactWorkDatabase.create(stageDir, scratchDir, limits, cancellation)) {
       Optional<Path> catalogFile = provider.catalog().databaseFile();
@@ -287,12 +292,12 @@ public final class LargeBranchImpactEngine {
 
       SideExpansion beforeSide = expandSide(
           "before", request.constraints(), request.before(), request.policy(), null,
-          work, verifiedPool, sourceCache
+          work, verifiedPool, expandedWholeBySha, sourceCache
       );
 
       SideExpansion afterSide = expandSide(
           "after", request.constraints(), request.after(), request.policy(), pinUpgrade,
-          work, verifiedPool, sourceCache
+          work, verifiedPool, expandedWholeBySha, sourceCache
       );
       boolean bothComplete = "complete".equals(beforeSide.status()) && "complete".equals(afterSide.status());
 
@@ -301,7 +306,7 @@ public final class LargeBranchImpactEngine {
       Path removedPath = stageDir.resolve("removed.jsonl");
 
       if (bothComplete) {
-        diffCounts = computeAndWriteDiff(work, beforeSide, afterSide, addedPath, removedPath);
+        diffCounts = computeAndWriteDiff(work, beforeSide, afterSide, addedPath, removedPath, sourceCache);
       } else {
         work.createDiffIndexes();
       }
@@ -333,7 +338,7 @@ public final class LargeBranchImpactEngine {
 
       String fingerprint = request.fingerprint() != null && !request.fingerprint().isBlank()
           ? request.fingerprint()
-          : computeDefinitionFingerprint(request);
+          : computeDefinitionFingerprint(request, limits);
 
       String overallStatus = afterSide == null ? beforeSide.status()
           : (bothComplete ? "complete" : "unavailable");
@@ -354,12 +359,24 @@ public final class LargeBranchImpactEngine {
       }
 
       Map<String, Object> summary = buildSummary(
-          request, fingerprint, overallStatus, inlineMode, beforeSide, afterSide, diffCounts,
+          request, limits, fingerprint, overallStatus, inlineMode, beforeSide, afterSide, diffCounts,
           probeEval, beforeCoverage, afterCoverage, observationImpact
+      );
+      Map<String, Object> workerMeta = workerIdentity();
+      Map<String, Object> limitsMeta = buildLimitsMap(limits);
+      List<Map<String, Object>> snapshotsMeta = buildSnapshotsList(verifiedPool);
+      Map<String, Object> orderedSources = buildOrderedSources(beforeSide, afterSide);
+      String orderedInputsSha = computeOrderedInputsSha256(
+          request, catalogShaBefore, obsShaBefore, snapshotsMeta, orderedSources
       );
 
       work.putMeta("schema_version", String.valueOf(ImpactWorkDatabase.EVIDENCE_SCHEMA_VERSION));
       work.putMeta("engine_version", ImpactWorkDatabase.ENGINE_VERSION);
+      work.putMeta("mode", limits.mode());
+      work.putMeta("allow_large_ontologies", String.valueOf(limits.allowLargeOntologies()));
+      work.putMeta("worker_identity_json", ResearchJson.toCanonicalJson(workerMeta));
+      work.putMeta("effective_limits_json", ResearchJson.toCanonicalJson(limitsMeta));
+      work.putMeta("ordered_inputs_sha256", orderedInputsSha);
       work.putMeta("status", overallStatus);
       work.putMeta("policy", request.policy().name());
       work.putMeta("fingerprint", fingerprint);
@@ -393,7 +410,7 @@ public final class LargeBranchImpactEngine {
 
       Map<String, Object> manifest = buildManifest(
           request, fingerprint, overallStatus, catalogShaBefore, obsShaBefore,
-          verifiedPool, outputHashes, invariants, limits
+          snapshotsMeta, orderedSources, orderedInputsSha, workerMeta, outputHashes, invariants, limits, limitsMeta
       );
       Path manifestPath = stageDir.resolve("manifest.json");
       Files.writeString(manifestPath, ResearchJson.toPrettyJson(manifest), StandardCharsets.UTF_8);
@@ -454,6 +471,7 @@ public final class LargeBranchImpactEngine {
       ConstraintEvaluator.@Nullable PinUpgrade upgrade,
       ImpactWorkDatabase work,
       Map<String, VerifiedSnapshot> verifiedPool,
+      Map<String, ExpandedWholeRef> expandedWholeBySha,
       ImpactWorkDatabase.@Nullable SharedSourceCache sourceCache
   ) throws SQLException, IOException {
     work.checkSafeguards();
@@ -466,6 +484,7 @@ public final class LargeBranchImpactEngine {
     boolean unresolved = false;
     ValueConstraints constraints = null;
     long[] totalWitnessCount = new long[]{0L};
+    int totalSourceSpecs = 0;
 
     try {
       if (!(definition instanceof ObjectNode object)) {
@@ -608,15 +627,19 @@ public final class LargeBranchImpactEngine {
         sideStores.put(snapKey, store);
 
         if (source.kind().equals("ontologies")) {
-          long concepts = store.conceptCount();
-          if (concepts > work.limits().maxWholeOntologyConcepts()) {
+          long concepts = resolveConceptCount(store, verified, sourceCache);
+          if (!work.limits().allowLargeOntologies() && concepts > work.limits().maxWholeOntologyConcepts()) {
             unresolved = true;
             problems.add("Unsupported large whole-ontology source: " + source.acronym()
                 + " (" + concepts + " concepts exceeds " + work.limits().maxWholeOntologyConcepts() + ")");
             recordSourceSpec(work, side, source, "unsupported_large_ontology", null, verified.sqliteSha256(), info.fileHash());
             continue;
           }
-          long count = expandSmallOntology(side, source, verified, work, totalWitnessCount);
+          if (concepts > work.limits().maxMembers() - totalWitnessCount[0]) {
+            throw new ExpansionBoundReached(
+                "Expansion limit reached: maxMembers (" + work.limits().maxMembers() + ")");
+          }
+          long count = expandWholeOntology(side, source, verified, concepts, work, totalWitnessCount, expandedWholeBySha);
           recordSourceSpec(work, side, source, "complete", count, verified.sqliteSha256(), info.fileHash());
         } else {
           Optional<SnapshotStore.ConceptMeta> targetMeta = store.conceptMeta(source.target());
@@ -644,10 +667,13 @@ public final class LargeBranchImpactEngine {
         }
       }
 
-      unresolved = applyActions(
+      totalSourceSpecs = sources.size();
+      ActionApplyResult actionRes = applyActions(
           side, constraints, sources, unresolved, problems, warnings,
           work, verifiedPool, sideVerified, sideStores, totalWitnessCount
       );
+      unresolved = actionRes.unresolved();
+      totalSourceSpecs = actionRes.totalSourceSpecs();
     } catch (IllegalArgumentException | JsonProcessingException e) {
       problems.add("Malformed or unsupported constraint");
       constraints = null;
@@ -658,7 +684,7 @@ public final class LargeBranchImpactEngine {
     }
 
     work.commitEvidence();
-    long activeDistinct = countDistinctActiveMembers(work, side);
+    long activeDistinct = countDistinctActiveMembers(work, side, totalSourceSpecs);
     String status = problems.isEmpty() ? "complete" : (activeDistinct == 0L ? "unavailable" : "partial");
 
     List<String> allDiagnostics = new ArrayList<>(warnings.size() + problems.size());
@@ -671,42 +697,228 @@ public final class LargeBranchImpactEngine {
         side, status, unresolved,
         "complete".equals(status) ? activeDistinct : null,
         totalWitnessCount[0],
+        totalSourceSpecs,
         List.copyOf(sources), List.copyOf(allDiagnostics), List.copyOf(problems), List.copyOf(warnings),
         constraints, sideVerified, sideStores
     );
   }
 
-  private static long expandSmallOntology(
+  private static long resolveConceptCount(
+      SnapshotStore store,
+      VerifiedSnapshot verified,
+      ImpactWorkDatabase.@Nullable SharedSourceCache sourceCache
+  ) throws SQLException {
+    if (sourceCache != null) {
+      Long cached = sourceCache.lookupConceptCount(verified.sqliteSha256());
+      if (cached != null) return cached;
+      long count = store.conceptCount();
+      sourceCache.recordConceptCount(verified.sqliteSha256(), count);
+      return count;
+    }
+    return store.conceptCount();
+  }
+
+  /**
+   * Set-based, paged binary-IRI expansion for whole-ontology sources.
+   * Avoids per-concept JVM objects, point lookups, and duplicate copies into the shared source cache.
+   */
+  private static long expandWholeOntology(
       String side,
       BoundSource source,
       VerifiedSnapshot verified,
+      long expectedConcepts,
+      ImpactWorkDatabase work,
+      long[] totalWitnessCount,
+      Map<String, ExpandedWholeRef> expandedWholeBySha
+  ) throws SQLException {
+    if (expectedConcepts == 0L) {
+      return 0L;
+    }
+    int pageSize = work.limits().wholeOntologyPageSize();
+    long maxMembers = work.limits().maxMembers();
+    ExpandedWholeRef prior = expandedWholeBySha.get(verified.sqliteSha256());
+    if (prior != null) {
+      long copied = copyExpandedWholeWitnesses(
+          prior.side(), prior.sourceId(), side, source.sourceId(), pageSize, maxMembers, work, totalWitnessCount
+      );
+      if (copied != expectedConcepts) {
+        throw new ImpactLimits.OperationalFailureException(
+            "Whole-ontology witness copy mismatch for " + source.acronym() + ": expected "
+                + expectedConcepts + " got " + copied);
+      }
+      return copied;
+    }
+
+    Connection ev = work.evidenceConn();
+    work.attachReadOnlySnapshotToEvidence(verified.filePath());
+    long count = 0L;
+    String cursor = null;
+    try (PreparedStatement firstBound = ev.prepareStatement(
+            "SELECT MAX(iri), COUNT(*) FROM (SELECT iri FROM snap.concept ORDER BY iri COLLATE BINARY ASC LIMIT ?)");
+         PreparedStatement nextBound = ev.prepareStatement(
+            "SELECT MAX(iri), COUNT(*) FROM (SELECT iri FROM snap.concept WHERE iri > ? ORDER BY iri COLLATE BINARY ASC LIMIT ?)");
+         PreparedStatement firstTerms = ev.prepareStatement(
+            "INSERT OR IGNORE INTO term_dict(iri) "
+                + "SELECT iri FROM snap.concept WHERE iri <= ? ORDER BY iri COLLATE BINARY ASC");
+         PreparedStatement nextTerms = ev.prepareStatement(
+            "INSERT OR IGNORE INTO term_dict(iri) "
+                + "SELECT iri FROM snap.concept WHERE iri > ? AND iri <= ? ORDER BY iri COLLATE BINARY ASC");
+         PreparedStatement firstWitness = ev.prepareStatement(
+            "INSERT OR REPLACE INTO witness("
+                + "side, source_id, tid, parent_tid, depth, included, masked_by_delete, "
+                + "pref_label, obsolete, replaced_by, path_hash) "
+                + "SELECT ?, ?, t.tid, NULL, 0, 1, 0, c.pref_label, c.obsolete, c.replaced_by, X'' "
+                + "FROM snap.concept c JOIN term_dict t ON t.iri = c.iri WHERE c.iri <= ?");
+         PreparedStatement nextWitness = ev.prepareStatement(
+            "INSERT OR REPLACE INTO witness("
+                + "side, source_id, tid, parent_tid, depth, included, masked_by_delete, "
+                + "pref_label, obsolete, replaced_by, path_hash) "
+                + "SELECT ?, ?, t.tid, NULL, 0, 1, 0, c.pref_label, c.obsolete, c.replaced_by, X'' "
+                + "FROM snap.concept c JOIN term_dict t ON t.iri = c.iri WHERE c.iri > ? AND c.iri <= ?")) {
+      while (true) {
+        work.checkSafeguards();
+        String hiIri;
+        long chunkRows;
+        PreparedStatement boundPs = cursor == null ? firstBound : nextBound;
+        if (cursor == null) {
+          boundPs.setInt(1, pageSize);
+        } else {
+          boundPs.setString(1, cursor);
+          boundPs.setInt(2, pageSize);
+        }
+        work.cancellation().registerStatement(boundPs);
+        try (ResultSet rs = boundPs.executeQuery()) {
+          if (!rs.next()) break;
+          hiIri = rs.getString(1);
+          chunkRows = rs.getLong(2);
+        } finally {
+          work.cancellation().clearStatement(boundPs);
+        }
+        if (chunkRows == 0L || hiIri == null) break;
+        if (chunkRows > maxMembers - totalWitnessCount[0]) {
+          throw new ExpansionBoundReached(
+              "Expansion limit reached: maxMembers (" + maxMembers + ")");
+        }
+
+        PreparedStatement termsPs = cursor == null ? firstTerms : nextTerms;
+        if (cursor == null) {
+          termsPs.setString(1, hiIri);
+        } else {
+          termsPs.setString(1, cursor);
+          termsPs.setString(2, hiIri);
+        }
+        work.cancellation().registerStatement(termsPs);
+        try {
+          termsPs.executeUpdate();
+        } finally {
+          work.cancellation().clearStatement(termsPs);
+        }
+
+        PreparedStatement witnessPs = cursor == null ? firstWitness : nextWitness;
+        witnessPs.setString(1, side);
+        witnessPs.setInt(2, source.sourceId());
+        if (cursor == null) {
+          witnessPs.setString(3, hiIri);
+        } else {
+          witnessPs.setString(3, cursor);
+          witnessPs.setString(4, hiIri);
+        }
+        work.cancellation().registerStatement(witnessPs);
+        int inserted;
+        try {
+          inserted = witnessPs.executeUpdate();
+        } finally {
+          work.cancellation().clearStatement(witnessPs);
+        }
+        if (inserted != chunkRows) {
+          throw new ImpactLimits.OperationalFailureException(
+              "Whole-ontology page mismatch for " + source.acronym() + ": expected " + chunkRows + " got " + inserted);
+        }
+        totalWitnessCount[0] += inserted;
+        count += inserted;
+        work.commitEvidence();
+        work.checkDiskBudget();
+        cursor = hiIri;
+        if (chunkRows < pageSize) break;
+      }
+    } finally {
+      work.detachEvidenceSnapshot();
+    }
+    if (count != expectedConcepts) {
+      throw new ImpactLimits.OperationalFailureException(
+          "Snapshot concept count changed during expansion for " + source.acronym()
+              + ": expected " + expectedConcepts + " got " + count);
+    }
+    expandedWholeBySha.put(verified.sqliteSha256(), new ExpandedWholeRef(side, source.sourceId()));
+    return count;
+  }
+
+  private static long copyExpandedWholeWitnesses(
+      String srcSide,
+      int srcSourceId,
+      String dstSide,
+      int dstSourceId,
+      int pageSize,
+      long maxMembers,
       ImpactWorkDatabase work,
       long[] totalWitnessCount
   ) throws SQLException {
-    work.attachReadOnlySnapshot(verified.filePath());
-    long count = 0L;
-    try (PreparedStatement ps = work.scratchConn().prepareStatement(
-        "SELECT iri, pref_label, obsolete, replaced_by FROM snap.concept ORDER BY iri")) {
-      work.cancellation().registerStatement(ps);
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          if ((count & 511L) == 0L) work.checkSafeguards();
-          incrementWitnessCount(totalWitnessCount, work);
-          String iri = rs.getString(1);
-          long tid = work.internTerm(iri);
-          byte[] hash = work.chainedPathHash(null, iri);
-          work.putWitness(side, source.sourceId(), tid, null, 0, true,
-              rs.getString(2), rs.getInt(3) != 0, rs.getString(4), hash);
-          count++;
+    Connection ev = work.evidenceConn();
+    long copied = 0L;
+    long cursorTid = -1L;
+    try (PreparedStatement boundPs = ev.prepareStatement(
+            "SELECT MAX(tid), COUNT(*) FROM ("
+                + "SELECT tid FROM witness WHERE side = ? AND source_id = ? AND tid > ? ORDER BY tid ASC LIMIT ?)");
+         PreparedStatement copyPs = ev.prepareStatement(
+            "INSERT OR REPLACE INTO witness("
+                + "side, source_id, tid, parent_tid, depth, included, masked_by_delete, "
+                + "pref_label, obsolete, replaced_by, path_hash) "
+                + "SELECT ?, ?, tid, NULL, 0, 1, 0, pref_label, obsolete, replaced_by, path_hash "
+                + "FROM witness WHERE side = ? AND source_id = ? AND tid > ? AND tid <= ?")) {
+      while (true) {
+        work.checkSafeguards();
+        boundPs.setString(1, srcSide);
+        boundPs.setInt(2, srcSourceId);
+        boundPs.setLong(3, cursorTid);
+        boundPs.setInt(4, pageSize);
+        long hiTid;
+        long chunkRows;
+        work.cancellation().registerStatement(boundPs);
+        try (ResultSet rs = boundPs.executeQuery()) {
+          if (!rs.next()) break;
+          hiTid = rs.getLong(1);
+          chunkRows = rs.getLong(2);
+        } finally {
+          work.cancellation().clearStatement(boundPs);
         }
-      } finally {
-        work.cancellation().clearStatement(ps);
+        if (chunkRows == 0L) break;
+        if (chunkRows > maxMembers - totalWitnessCount[0]) {
+          throw new ExpansionBoundReached(
+              "Expansion limit reached: maxMembers (" + maxMembers + ")");
+        }
+
+        copyPs.setString(1, dstSide);
+        copyPs.setInt(2, dstSourceId);
+        copyPs.setString(3, srcSide);
+        copyPs.setInt(4, srcSourceId);
+        copyPs.setLong(5, cursorTid);
+        copyPs.setLong(6, hiTid);
+        work.cancellation().registerStatement(copyPs);
+        int inserted;
+        try {
+          inserted = copyPs.executeUpdate();
+        } finally {
+          work.cancellation().clearStatement(copyPs);
+        }
+        totalWitnessCount[0] += inserted;
+        copied += inserted;
+        work.commitEvidence();
+        work.checkDiskBudget();
+        cursorTid = hiTid;
+        if (chunkRows < pageSize) break;
       }
-    } finally {
-      work.detachSnapshot();
     }
-    work.commitEvidence();
-    return count;
+    return copied;
   }
 
   private static long expandHierarchy(
@@ -1001,7 +1213,7 @@ public final class LargeBranchImpactEngine {
     }
   }
 
-  private boolean applyActions(
+  private ActionApplyResult applyActions(
       String side,
       ValueConstraints constraints,
       List<BoundSource> sources,
@@ -1015,7 +1227,7 @@ public final class LargeBranchImpactEngine {
       long[] totalWitnessCount
   ) throws SQLException, IOException {
     if (constraints.getActions() == null || constraints.getActions().isEmpty()) {
-      return unresolved;
+      return new ActionApplyResult(unresolved, sources.size());
     }
 
     record ActionRecord(String effectiveAction, int actionIndex, String acronym, boolean movedAbsent) {}
@@ -1034,7 +1246,7 @@ public final class LargeBranchImpactEngine {
       }
       ActionRecord prev = effectiveActions.put(iri, new ActionRecord("move", idx, acronym, false));
       if (prev != null && "move".equals(prev.effectiveAction())) continue;
-      if (hasActiveWitness(work, side, iri)) continue;
+      if (hasActiveWitnessByPk(work, side, iri, nextSourceId)) continue;
 
       List<@Nullable String> releases = sources.stream()
           .filter(s -> s.acronym().equals(acronym))
@@ -1094,7 +1306,7 @@ public final class LargeBranchImpactEngine {
     work.commitEvidence();
 
     try (PreparedStatement maskStmt = work.evidenceConn().prepareStatement(
-            "UPDATE witness SET masked_by_delete = 1 WHERE side = ? AND tid = ? AND included = 1");
+            "UPDATE witness SET masked_by_delete = 1 WHERE side = ? AND source_id = ? AND tid = ? AND included = 1");
          PreparedStatement insEffect = work.evidenceConn().prepareStatement(
              "INSERT OR REPLACE INTO action_effect("
                  + "side, tid, effective_action, action_index, source_acronym, masked_witness_count, moved_absent) "
@@ -1104,9 +1316,12 @@ public final class LargeBranchImpactEngine {
         ActionRecord rec = e.getValue();
         int masked = 0;
         if ("delete".equals(rec.effectiveAction())) {
-          maskStmt.setString(1, side);
-          maskStmt.setLong(2, tid);
-          masked = maskStmt.executeUpdate();
+          for (int srcId = 0; srcId < nextSourceId; srcId++) {
+            maskStmt.setString(1, side);
+            maskStmt.setInt(2, srcId);
+            maskStmt.setLong(3, tid);
+            masked += maskStmt.executeUpdate();
+          }
         }
         insEffect.setString(1, side);
         insEffect.setLong(2, tid);
@@ -1119,7 +1334,7 @@ public final class LargeBranchImpactEngine {
       }
     }
     work.commitEvidence();
-    return unresolved;
+    return new ActionApplyResult(unresolved, nextSourceId);
   }
 
   private static DiffCounts computeAndWriteDiff(
@@ -1127,13 +1342,22 @@ public final class LargeBranchImpactEngine {
       SideExpansion beforeSide,
       SideExpansion afterSide,
       Path addedJsonlPath,
-      Path removedJsonlPath
+      Path removedJsonlPath,
+      ImpactWorkDatabase.@Nullable SharedSourceCache sourceCache
   ) throws SQLException, IOException {
     work.createDiffIndexes();
 
     long added = 0L, removed = 0L, shared = 0L;
     long labelsChanged = 0L, pathsChanged = 0L, metadataChanged = 0L, sharedAltSource = 0L;
     long[] boundaryStats = new long[6];
+
+    long maxTid = queryLong(work.evidenceConn(), "SELECT COALESCE(MAX(tid), 0) FROM term_dict");
+    if (maxTid > 0L) {
+      shared += populateUnchangedSharedDiffs(work, beforeSide, afterSide, maxTid, sourceCache);
+    }
+
+    Set<String> afterWholeSnapKeys = completeWholeSnapshotKeys(afterSide);
+    Set<String> beforeWholeSnapKeys = completeWholeSnapshotKeys(beforeSide);
 
     List<PendingBoundaryItem> removedBatch = new ArrayList<>(400);
     List<PendingBoundaryItem> addedBatch = new ArrayList<>(400);
@@ -1142,9 +1366,11 @@ public final class LargeBranchImpactEngine {
         SELECT t.tid, t.iri, w.side, w.source_id, s.kind, s.ordinal, s.acronym, s.target,
                w.depth, w.pref_label, w.obsolete, w.replaced_by, w.path_hash
         FROM term_dict t
-        JOIN witness w ON w.tid = t.tid AND w.included = 1 AND w.masked_by_delete = 0
-        JOIN source_spec s ON s.side = w.side AND s.source_id = w.source_id
-        ORDER BY t.iri COLLATE BINARY ASC, w.side ASC, w.source_id ASC
+        CROSS JOIN witness w INDEXED BY idx_witness_tid_side
+          ON w.tid = t.tid AND w.included = 1 AND w.masked_by_delete = 0
+        CROSS JOIN source_spec s ON s.side = w.side AND s.source_id = w.source_id
+        WHERE NOT EXISTS (SELECT 1 FROM member_diff md WHERE md.tid = t.tid)
+        ORDER BY t.iri COLLATE BINARY ASC
         """;
 
     try (BufferedWriter addedWriter = Files.newBufferedWriter(addedJsonlPath, StandardCharsets.UTF_8);
@@ -1173,6 +1399,8 @@ public final class LargeBranchImpactEngine {
           long tid = rs.getLong(1);
           String iri = rs.getString(2);
           if (currentIri != null && tid != currentTid) {
+            beforeRows.sort(Comparator.comparingInt(WitnessRow::sourceId));
+            afterRows.sort(Comparator.comparingInt(WitnessRow::sourceId));
             long[] d = processTermGroup(
                 currentTid, currentIri, beforeRows, afterRows,
                 addedWriter, removedWriter, insDiff, insCat, removedBatch, addedBatch
@@ -1183,10 +1411,16 @@ public final class LargeBranchImpactEngine {
             afterRows.clear();
 
             if (removedBatch.size() >= 400) {
-              flushBoundaryBatch(removedBatch, afterSide.openStores(), checkDeleteAction, insDiff, boundaryStats, work);
+              flushBoundaryBatch(
+                  removedBatch, "after", afterSide.openStores(), afterSide.verifiedSnapshots(),
+                  afterWholeSnapKeys, checkDeleteAction, insDiff, boundaryStats, work
+              );
             }
             if (addedBatch.size() >= 400) {
-              flushBoundaryBatch(addedBatch, beforeSide.openStores(), checkDeleteAction, insDiff, boundaryStats, work);
+              flushBoundaryBatch(
+                  addedBatch, "before", beforeSide.openStores(), beforeSide.verifiedSnapshots(),
+                  beforeWholeSnapKeys, checkDeleteAction, insDiff, boundaryStats, work
+              );
             }
             if ((++processedTerms & 2047L) == 0L) {
               work.commitEvidence();
@@ -1208,6 +1442,8 @@ public final class LargeBranchImpactEngine {
       }
 
       if (currentTid != -1L && currentIri != null) {
+        beforeRows.sort(Comparator.comparingInt(WitnessRow::sourceId));
+        afterRows.sort(Comparator.comparingInt(WitnessRow::sourceId));
         long[] d = processTermGroup(
             currentTid, currentIri, beforeRows, afterRows,
             addedWriter, removedWriter, insDiff, insCat, removedBatch, addedBatch
@@ -1217,10 +1453,16 @@ public final class LargeBranchImpactEngine {
       }
 
       if (!removedBatch.isEmpty()) {
-        flushBoundaryBatch(removedBatch, afterSide.openStores(), checkDeleteAction, insDiff, boundaryStats, work);
+        flushBoundaryBatch(
+            removedBatch, "after", afterSide.openStores(), afterSide.verifiedSnapshots(),
+            afterWholeSnapKeys, checkDeleteAction, insDiff, boundaryStats, work
+        );
       }
       if (!addedBatch.isEmpty()) {
-        flushBoundaryBatch(addedBatch, beforeSide.openStores(), checkDeleteAction, insDiff, boundaryStats, work);
+        flushBoundaryBatch(
+            addedBatch, "before", beforeSide.openStores(), beforeSide.verifiedSnapshots(),
+            beforeWholeSnapKeys, checkDeleteAction, insDiff, boundaryStats, work
+        );
       }
       addedWriter.flush();
       removedWriter.flush();
@@ -1248,6 +1490,201 @@ public final class LargeBranchImpactEngine {
         boundaryStats[3], boundaryStats[4], boundaryStats[5],
         sharedAltSource
     );
+  }
+
+  /**
+   * Set-based SQLite fast path that inserts unchanged shared members directly into {@code member_diff}
+   * without instantiating per-concept JVM objects. Uses cached immutable whole-ontology pair deltas
+   * across fields when available, falling back to a chunked set-based witness comparison otherwise.
+   */
+  private static long populateUnchangedSharedDiffs(
+      ImpactWorkDatabase work,
+      SideExpansion beforeSide,
+      SideExpansion afterSide,
+      long maxTid,
+      ImpactWorkDatabase.@Nullable SharedSourceCache sourceCache
+  ) throws SQLException {
+    int declaredSourceCount = beforeSide.sources().size();
+    boolean hasWholeOntology = false;
+    boolean allPairsCached = sourceCache != null && declaredSourceCount == afterSide.sources().size();
+    Set<String> changingPairKeys = new LinkedHashSet<>();
+
+    if (declaredSourceCount == afterSide.sources().size()) {
+      for (int i = 0; i < declaredSourceCount; i++) {
+        BoundSource bs = beforeSide.sources().get(i);
+        BoundSource as = afterSide.sources().get(i);
+        if ("ontologies".equals(bs.kind()) && "ontologies".equals(as.kind())) {
+          hasWholeOntology = true;
+          if (allPairsCached && sourceCache != null && bs.resolved() != null && as.resolved() != null) {
+            VerifiedSnapshot bv = beforeSide.verifiedSnapshots().get(bs.acronym() + "\0" + bs.resolved());
+            VerifiedSnapshot av = afterSide.verifiedSnapshots().get(as.acronym() + "\0" + as.resolved());
+            if (bv == null || av == null) {
+              allPairsCached = false;
+            } else if (!bv.sqliteSha256().equals(av.sqliteSha256())) {
+              boolean ok = sourceCache.ensureWholePairDelta(
+                  bv.sqliteSha256(), bv.filePath(), av.sqliteSha256(), av.filePath(), work);
+              if (ok) {
+                changingPairKeys.add(
+                    ImpactWorkDatabase.SharedSourceCache.wholePairKey(bv.sqliteSha256(), av.sqliteSha256()));
+              } else {
+                allPairsCached = false;
+              }
+            }
+          }
+        }
+      }
+    } else {
+      allPairsCached = false;
+    }
+
+    Connection ev = work.evidenceConn();
+    int chunkSize = work.limits().wholeOntologyPageSize();
+    long unchangedShared = 0L;
+
+    if (hasWholeOntology && allPairsCached && sourceCache != null) {
+      try (Statement st = ev.createStatement()) {
+        st.executeUpdate("DROP TABLE IF EXISTS temp.temp_changed_tid");
+        st.executeUpdate("CREATE TEMP TABLE temp_changed_tid (tid INTEGER PRIMARY KEY)");
+      }
+      try {
+        for (String pairKey : changingPairKeys) {
+          sourceCache.populateChangedTidsForPair(pairKey, work);
+        }
+        try (Statement st = ev.createStatement()) {
+          work.cancellation().registerStatement(st);
+          try {
+            st.executeUpdate("""
+                INSERT OR IGNORE INTO temp_changed_tid(tid)
+                SELECT DISTINCT w.tid
+                FROM witness w
+                JOIN source_spec s ON s.side = w.side AND s.source_id = w.source_id
+                WHERE s.kind <> 'ontologies'
+                """);
+            st.executeUpdate("INSERT OR IGNORE INTO temp_changed_tid(tid) SELECT DISTINCT tid FROM action_effect");
+          } finally {
+            work.cancellation().clearStatement(st);
+          }
+        }
+
+        String fastSql = """
+            WITH first_b AS (
+              SELECT b.tid, MIN(b.source_id) AS min_src
+              FROM witness b INDEXED BY idx_witness_tid_side
+              WHERE b.tid > ? AND b.tid <= ?
+                AND b.side = 'before' AND b.included = 1 AND b.masked_by_delete = 0
+                AND NOT EXISTS (SELECT 1 FROM temp_changed_tid c WHERE c.tid = b.tid)
+              GROUP BY b.tid
+            )
+            INSERT OR REPLACE INTO member_diff(
+              tid, membership, cause, label_changed, path_changed, metadata_changed, retained_alt_source,
+              before_label, after_label, before_obsolete, after_obsolete, before_replaced_by, after_replaced_by,
+              opposite_presence_json, route_detail_json
+            )
+            SELECT
+              fb.tid, 'shared', 'retained_unchanged', 0, 0, 0, 0,
+              wb.pref_label, wb.pref_label, wb.obsolete, wb.obsolete, wb.replaced_by, wb.replaced_by,
+              NULL, NULL
+            FROM first_b fb
+            CROSS JOIN witness wb ON wb.side = 'before' AND wb.source_id = fb.min_src AND wb.tid = fb.tid
+            """;
+        try (PreparedStatement ps = ev.prepareStatement(fastSql)) {
+          for (long lo = 0L; lo < maxTid; lo += chunkSize) {
+            work.checkSafeguards();
+            long hi = Math.min(maxTid, lo + chunkSize);
+            ps.setLong(1, lo);
+            ps.setLong(2, hi);
+            work.cancellation().registerStatement(ps);
+            try {
+              unchangedShared += ps.executeUpdate();
+            } finally {
+              work.cancellation().clearStatement(ps);
+            }
+            work.commitEvidence();
+            work.checkDiskBudget();
+          }
+        }
+      } finally {
+        try (Statement st = ev.createStatement()) {
+          st.executeUpdate("DROP TABLE IF EXISTS temp.temp_changed_tid");
+        }
+        work.commitEvidence();
+      }
+      return unchangedShared;
+    }
+
+    String generalSql = """
+        WITH active_b AS (
+          SELECT b.tid, b.source_id,
+                 CASE WHEN a.tid IS NOT NULL
+                      AND a.included = 1 AND a.masked_by_delete = 0
+                      AND a.depth = b.depth
+                      AND a.pref_label IS b.pref_label
+                      AND a.obsolete = b.obsolete
+                      AND a.replaced_by IS b.replaced_by
+                      AND a.path_hash = b.path_hash
+                 THEN 1 ELSE 0 END AS matched
+          FROM witness b INDEXED BY idx_witness_tid_side
+          LEFT JOIN witness a ON a.side = 'after' AND a.source_id = b.source_id AND a.tid = b.tid
+          WHERE b.tid > ? AND b.tid <= ?
+            AND b.side = 'before' AND b.included = 1 AND b.masked_by_delete = 0
+        ),
+        b_ok AS (
+          SELECT tid, MIN(source_id) AS min_src, COUNT(*) AS b_cnt
+          FROM active_b
+          GROUP BY tid
+          HAVING SUM(matched) = COUNT(*) AND MAX(source_id) < ?
+        ),
+        a_cnt AS (
+          SELECT a.tid, COUNT(*) AS cnt
+          FROM witness a INDEXED BY idx_witness_tid_side
+          WHERE a.tid > ? AND a.tid <= ?
+            AND a.side = 'after' AND a.included = 1 AND a.masked_by_delete = 0
+          GROUP BY a.tid
+        )
+        INSERT OR REPLACE INTO member_diff(
+          tid, membership, cause, label_changed, path_changed, metadata_changed, retained_alt_source,
+          before_label, after_label, before_obsolete, after_obsolete, before_replaced_by, after_replaced_by,
+          opposite_presence_json, route_detail_json
+        )
+        SELECT
+          ok.tid, 'shared', 'retained_unchanged', 0, 0, 0, 0,
+          wb.pref_label, wb.pref_label, wb.obsolete, wb.obsolete, wb.replaced_by, wb.replaced_by,
+          NULL, NULL
+        FROM b_ok ok
+        JOIN a_cnt ac ON ac.tid = ok.tid AND ac.cnt = ok.b_cnt
+        CROSS JOIN witness wb ON wb.side = 'before' AND wb.source_id = ok.min_src AND wb.tid = ok.tid
+        """;
+    try (PreparedStatement ps = ev.prepareStatement(generalSql)) {
+      for (long lo = 0L; lo < maxTid; lo += chunkSize) {
+        work.checkSafeguards();
+        long hi = Math.min(maxTid, lo + chunkSize);
+        ps.setLong(1, lo);
+        ps.setLong(2, hi);
+        ps.setInt(3, declaredSourceCount);
+        ps.setLong(4, lo);
+        ps.setLong(5, hi);
+        work.cancellation().registerStatement(ps);
+        try {
+          unchangedShared += ps.executeUpdate();
+        } finally {
+          work.cancellation().clearStatement(ps);
+        }
+        work.commitEvidence();
+        work.checkDiskBudget();
+      }
+    }
+    return unchangedShared;
+  }
+
+  private static Set<String> completeWholeSnapshotKeys(SideExpansion side) {
+    Set<String> keys = new HashSet<>();
+    if (!"complete".equals(side.status())) return keys;
+    for (BoundSource s : side.sources()) {
+      if ("ontologies".equals(s.kind()) && s.resolved() != null) {
+        keys.add(s.acronym() + "\0" + s.resolved());
+      }
+    }
+    return keys;
   }
 
   private static long[] processTermGroup(
@@ -1359,44 +1796,70 @@ public final class LargeBranchImpactEngine {
 
   private static void flushBoundaryBatch(
       List<PendingBoundaryItem> batch,
+      String oppositeSideName,
       Map<String, SnapshotStore> oppositeStores,
+      Map<String, VerifiedSnapshot> oppositeVerified,
+      Set<String> oppositeWholeSnapKeys,
       PreparedStatement checkDeleteAction,
       PreparedStatement insDiff,
       long[] stats,
       ImpactWorkDatabase work
   ) throws SQLException {
     work.checkSafeguards();
-    Map<String, List<Map<String, Object>>> presenceByIri = new HashMap<>();
-    for (Map.Entry<String, SnapshotStore> e : oppositeStores.entrySet()) {
-      String[] parts = e.getKey().split("\0", 2);
-      String acronym = parts[0];
-      String versionId = parts.length > 1 ? parts[1] : "";
-      SnapshotStore store = e.getValue();
-      for (PendingBoundaryItem item : batch) {
-        Optional<SnapshotStore.ConceptMeta> meta = store.conceptMeta(item.iri());
-        if (meta.isPresent()) {
-          Map<String, Object> entry = new LinkedHashMap<>();
-          entry.put("acronym", acronym);
-          entry.put("versionId", versionId);
-          entry.put("label", store.prefLabel(item.iri()).orElse(null));
-          entry.put("obsolete", meta.get().obsolete());
-          entry.put("replacedBy", meta.get().replacedBy());
-          presenceByIri.computeIfAbsent(item.iri(), ignored -> new ArrayList<>()).add(entry);
+    boolean[] maskedOnOpposite = new boolean[batch.size()];
+    List<String> allIris = new ArrayList<>(batch.size());
+    List<String> maskedIris = new ArrayList<>();
+    for (int i = 0; i < batch.size(); i++) {
+      PendingBoundaryItem item = batch.get(i);
+      allIris.add(item.iri());
+      checkDeleteAction.setString(1, oppositeSideName);
+      checkDeleteAction.setLong(2, item.tid());
+      try (ResultSet drs = checkDeleteAction.executeQuery()) {
+        if (drs.next()) {
+          maskedOnOpposite[i] = true;
+          maskedIris.add(item.iri());
         }
       }
     }
 
-    for (PendingBoundaryItem item : batch) {
+    Map<String, List<Map<String, Object>>> presenceByIri = new HashMap<>();
+    for (Map.Entry<String, SnapshotStore> e : oppositeStores.entrySet()) {
+      String snapKey = e.getKey();
+      // A complete whole-ontology store on the opposite side cannot contain a boundary IRI
+      // unless that IRI was masked by a delete action on the opposite side.
+      List<String> irisToQuery = oppositeWholeSnapKeys.contains(snapKey) ? maskedIris : allIris;
+      if (irisToQuery.isEmpty()) continue;
+
+      String[] parts = snapKey.split("\0", 2);
+      String acronym = parts[0];
+      String versionId = parts.length > 1 ? parts[1] : "";
+      VerifiedSnapshot verified = oppositeVerified.get(snapKey);
+      if (verified != null) {
+        queryConceptPresenceBatch(work, verified.filePath(), irisToQuery, acronym, versionId, presenceByIri);
+      } else {
+        SnapshotStore store = e.getValue();
+        for (String iri : irisToQuery) {
+          Optional<SnapshotStore.ConceptMeta> meta = store.conceptMeta(iri);
+          if (meta.isPresent()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("acronym", acronym);
+            entry.put("versionId", versionId);
+            entry.put("label", store.prefLabel(iri).orElse(null));
+            entry.put("obsolete", meta.get().obsolete());
+            entry.put("replacedBy", meta.get().replacedBy());
+            presenceByIri.computeIfAbsent(iri, ignored -> new ArrayList<>()).add(entry);
+          }
+        }
+      }
+    }
+
+    for (int i = 0; i < batch.size(); i++) {
+      PendingBoundaryItem item = batch.get(i);
       List<Map<String, Object>> oppositeHits = presenceByIri.getOrDefault(item.iri(), List.of());
       String oppositeJson = oppositeHits.isEmpty() ? null : ResearchJson.toCompactJson(oppositeHits);
 
       if ("removed".equals(item.membership())) {
-        checkDeleteAction.setString(1, "after");
-        checkDeleteAction.setLong(2, item.tid());
-        boolean maskedByDelete;
-        try (ResultSet drs = checkDeleteAction.executeQuery()) {
-          maskedByDelete = drs.next();
-        }
+        boolean maskedByDelete = maskedOnOpposite[i];
         String cause;
         if (maskedByDelete) {
           cause = "masked_by_action";
@@ -1435,6 +1898,47 @@ public final class LargeBranchImpactEngine {
       }
     }
     batch.clear();
+  }
+
+  private static void queryConceptPresenceBatch(
+      ImpactWorkDatabase work,
+      Path snapshotFile,
+      List<String> iris,
+      String acronym,
+      String versionId,
+      Map<String, List<Map<String, Object>>> presenceByIri
+  ) throws SQLException {
+    StringBuilder sql = new StringBuilder(
+        "SELECT iri, pref_label, obsolete, replaced_by FROM snap.concept WHERE iri IN (");
+    for (int i = 0; i < iris.size(); i++) {
+      if (i > 0) sql.append(',');
+      sql.append('?');
+    }
+    sql.append(')');
+
+    work.attachReadOnlySnapshot(snapshotFile);
+    try (PreparedStatement ps = work.scratchConn().prepareStatement(sql.toString())) {
+      for (int i = 0; i < iris.size(); i++) {
+        ps.setString(i + 1, iris.get(i));
+      }
+      work.cancellation().registerStatement(ps);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          String iri = rs.getString(1);
+          Map<String, Object> entry = new LinkedHashMap<>();
+          entry.put("acronym", acronym);
+          entry.put("versionId", versionId);
+          entry.put("label", rs.getString(2));
+          entry.put("obsolete", rs.getInt(3) != 0);
+          entry.put("replacedBy", rs.getString(4));
+          presenceByIri.computeIfAbsent(iri, ignored -> new ArrayList<>()).add(entry);
+        }
+      } finally {
+        work.cancellation().clearStatement(ps);
+      }
+    } finally {
+      work.detachSnapshot();
+    }
   }
 
   private record ProbeEvaluation(
@@ -2262,8 +2766,120 @@ public final class LargeBranchImpactEngine {
     else gen.writeStringField(field, value);
   }
 
+  static Map<String, Object> workerIdentity() {
+    Map<String, Object> worker = new LinkedHashMap<>();
+    worker.put("mainClass", ResearchReplay.class.getName());
+    worker.put("engineClass", LargeBranchImpactEngine.class.getName());
+    worker.put("engineVersion", ImpactWorkDatabase.ENGINE_VERSION);
+    worker.put("schemaVersion", ImpactWorkDatabase.EVIDENCE_SCHEMA_VERSION);
+    worker.put("codeSourceSha256", ResearchJson.codeSourceSha256(ResearchReplay.class));
+    return worker;
+  }
+
+  private static Map<String, Object> buildLimitsMap(ImpactLimits limits) {
+    Map<String, Object> limitsMap = new LinkedHashMap<>();
+    limitsMap.put("allowLargeOntologies", limits.allowLargeOntologies());
+    limitsMap.put("maxMembers", limits.maxMembers());
+    limitsMap.put("maxPathDepth", limits.maxPathDepth());
+    limitsMap.put("maxTempBytes", limits.maxTempBytes());
+    limitsMap.put("timeoutMillis", limits.timeoutMillis());
+    limitsMap.put("batchSize", limits.batchSize());
+    limitsMap.put("sqliteCacheKib", limits.sqliteCacheKib());
+    limitsMap.put("maxCycleWarnings", limits.maxCycleWarnings());
+    limitsMap.put("maxWholeOntologyConcepts", limits.maxWholeOntologyConcepts());
+    limitsMap.put("effectiveWholeOntologyConceptLimit", limits.effectiveWholeOntologyConceptLimit());
+    limitsMap.put("wholeOntologyPageSize", limits.wholeOntologyPageSize());
+    limitsMap.put("inlineMemberLimit", limits.inlineMemberLimit());
+    return limitsMap;
+  }
+
+  private static List<Map<String, Object>> buildSnapshotsList(Map<String, VerifiedSnapshot> verifiedPool) {
+    List<Map<String, Object>> snapshots = new ArrayList<>();
+    verifiedPool.values().stream()
+        .sorted(Comparator.comparing((VerifiedSnapshot v) -> v.info().acronym(), ResearchJson.UTF8_UNSIGNED_ORDER)
+            .thenComparing(v -> v.info().versionId(), ResearchJson.UTF8_UNSIGNED_ORDER))
+        .forEach(vs -> {
+          CatalogStore.SnapshotInfo info = vs.info();
+          Map<String, Object> row = new LinkedHashMap<>();
+          row.put("acronym", info.acronym());
+          row.put("versionId", info.versionId());
+          row.put("sqliteSha256", vs.sqliteSha256());
+          row.put("sqliteByteSize", vs.sqliteByteSize());
+          row.put("sourceFileHash", info.fileHash());
+          row.put("declaredVersion", info.declaredVersion());
+          row.put("releasedAt", info.releasedAt());
+          row.put("ingestedAt", info.ingestedAt());
+          if (vs.provenance() != null) {
+            row.put("backend", vs.provenance().backend());
+            row.put("submissionId", vs.provenance().submissionId());
+            row.put("sourceDate", vs.provenance().sourceDate());
+          }
+          if (vs.identity() != null) {
+            Map<String, Object> id = new LinkedHashMap<>();
+            id.put("name", vs.identity().name());
+            id.put("iri", vs.identity().iri());
+            id.put("rawNamespace", vs.identity().rawNamespace());
+            row.put("sourceIdentity", id);
+          } else {
+            row.put("sourceIdentity", null);
+          }
+          snapshots.add(row);
+        });
+    return snapshots;
+  }
+
+  private static Map<String, Object> buildOrderedSources(SideExpansion beforeSide, @Nullable SideExpansion afterSide) {
+    Map<String, Object> ordered = new LinkedHashMap<>();
+    ordered.put("before", buildOrderedSourceList(beforeSide.sources()));
+    if (afterSide != null) {
+      ordered.put("after", buildOrderedSourceList(afterSide.sources()));
+    }
+    return ordered;
+  }
+
+  private static List<Map<String, Object>> buildOrderedSourceList(List<BoundSource> sources) {
+    List<Map<String, Object>> list = new ArrayList<>(sources.size());
+    for (BoundSource s : sources) {
+      Map<String, Object> sm = new LinkedHashMap<>();
+      sm.put("sourceId", s.sourceId());
+      sm.put("kind", s.kind());
+      sm.put("ordinal", s.ordinal());
+      sm.put("acronym", s.acronym());
+      sm.put("declared", s.declared());
+      sm.put("binding", s.binding());
+      sm.put("resolved", s.resolved());
+      sm.put("target", s.target());
+      sm.put("maxDepth", s.maxDepth());
+      list.add(sm);
+    }
+    return list;
+  }
+
+  private String computeOrderedInputsSha256(
+      Request request,
+      @Nullable String catalogSha256,
+      @Nullable String obsSha256,
+      List<Map<String, Object>> snapshots,
+      Map<String, Object> orderedSources
+  ) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("constraints", request.constraints());
+    payload.put("before", new TreeMap<>(request.before()));
+    payload.put("after", request.after() == null ? null : new TreeMap<>(request.after()));
+    payload.put("policy", request.policy().name());
+    payload.put("upgradePinsFor", request.upgradePinsFor());
+    payload.put("allowedAcronyms", allowedAcronyms.stream().sorted(ResearchJson.UTF8_UNSIGNED_ORDER).toList());
+    payload.put("probes", request.probes().stream().filter(Objects::nonNull).distinct().sorted(ResearchJson.UTF8_UNSIGNED_ORDER).toList());
+    payload.put("catalogSha256", catalogSha256);
+    payload.put("observationsSha256", obsSha256);
+    payload.put("snapshots", snapshots);
+    payload.put("orderedSources", orderedSources);
+    return ResearchJson.sha256Hex(ResearchJson.toCanonicalJson(payload));
+  }
+
   private Map<String, Object> buildSummary(
       Request request,
+      ImpactLimits limits,
       String fingerprint,
       String overallStatus,
       String inlineMode,
@@ -2277,6 +2893,8 @@ public final class LargeBranchImpactEngine {
   ) {
     Map<String, Object> summary = new LinkedHashMap<>();
     summary.put("status", overallStatus);
+    summary.put("mode", limits.mode());
+    summary.put("largeOntologies", limits.allowLargeOntologies());
     summary.put("inlineMode", inlineMode);
     summary.put("before", beforeSide.distinctMemberCount());
     summary.put("after", afterSide == null ? null : afterSide.distinctMemberCount());
@@ -2367,14 +2985,20 @@ public final class LargeBranchImpactEngine {
       String status,
       @Nullable String catalogSha256,
       @Nullable String obsSha256,
-      Map<String, VerifiedSnapshot> verifiedPool,
+      List<Map<String, Object>> snapshots,
+      Map<String, Object> orderedSources,
+      String orderedInputsSha256,
+      Map<String, Object> workerMeta,
       Map<String, String> outputHashes,
       Map<String, Object> invariants,
-      ImpactLimits limits
+      ImpactLimits limits,
+      Map<String, Object> limitsMap
   ) {
     Map<String, Object> manifest = new LinkedHashMap<>();
     manifest.put("engineVersion", ImpactWorkDatabase.ENGINE_VERSION);
     manifest.put("schemaVersion", ImpactWorkDatabase.EVIDENCE_SCHEMA_VERSION);
+    manifest.put("mode", limits.mode());
+    manifest.put("worker", workerMeta);
     manifest.put("fingerprint", fingerprint);
     manifest.put("status", status);
     if (request.scope() != null) manifest.put("scope", request.scope());
@@ -2382,10 +3006,12 @@ public final class LargeBranchImpactEngine {
 
     Map<String, Object> reqMeta = new LinkedHashMap<>();
     reqMeta.put("policy", request.policy().name());
+    reqMeta.put("largeOntologies", limits.allowLargeOntologies());
     reqMeta.put("before", new TreeMap<>(request.before()));
     reqMeta.put("after", request.after() == null ? null : new TreeMap<>(request.after()));
     reqMeta.put("upgradePinsFor", request.upgradePinsFor());
     reqMeta.put("allowedAcronyms", allowedAcronyms.stream().sorted(ResearchJson.UTF8_UNSIGNED_ORDER).toList());
+    reqMeta.put("probes", request.probes().stream().filter(Objects::nonNull).distinct().sorted(ResearchJson.UTF8_UNSIGNED_ORDER).toList());
     reqMeta.put("constraintsSha256", ResearchJson.sha256Hex(ResearchJson.toCanonicalJson(request.constraints())));
     reqMeta.put("constraints", request.constraints());
     manifest.put("request", reqMeta);
@@ -2393,60 +3019,27 @@ public final class LargeBranchImpactEngine {
     Map<String, Object> inputs = new LinkedHashMap<>();
     if (catalogSha256 != null) inputs.put("catalogSha256", catalogSha256);
     if (obsSha256 != null) inputs.put("observationsSha256", obsSha256);
-
-    List<Map<String, Object>> snapshots = new ArrayList<>();
-    verifiedPool.values().stream()
-        .sorted(Comparator.comparing((VerifiedSnapshot v) -> v.info().acronym(), ResearchJson.UTF8_UNSIGNED_ORDER)
-            .thenComparing(v -> v.info().versionId(), ResearchJson.UTF8_UNSIGNED_ORDER))
-        .forEach(vs -> {
-          CatalogStore.SnapshotInfo info = vs.info();
-          Map<String, Object> row = new LinkedHashMap<>();
-          row.put("acronym", info.acronym());
-          row.put("versionId", info.versionId());
-          row.put("sqliteSha256", vs.sqliteSha256());
-          row.put("sqliteByteSize", vs.sqliteByteSize());
-          row.put("sourceFileHash", info.fileHash());
-          row.put("declaredVersion", info.declaredVersion());
-          row.put("releasedAt", info.releasedAt());
-          row.put("ingestedAt", info.ingestedAt());
-          if (vs.provenance() != null) {
-            row.put("backend", vs.provenance().backend());
-            row.put("submissionId", vs.provenance().submissionId());
-            row.put("sourceDate", vs.provenance().sourceDate());
-          }
-          if (vs.identity() != null) {
-            Map<String, Object> id = new LinkedHashMap<>();
-            id.put("name", vs.identity().name());
-            id.put("iri", vs.identity().iri());
-            id.put("rawNamespace", vs.identity().rawNamespace());
-            row.put("sourceIdentity", id);
-          } else {
-            row.put("sourceIdentity", null);
-          }
-          snapshots.add(row);
-        });
     inputs.put("snapshots", snapshots);
+    inputs.put("orderedSources", orderedSources);
+    inputs.put("orderedInputsSha256", orderedInputsSha256);
     manifest.put("inputs", inputs);
     manifest.put("outputs", outputHashes);
     manifest.put("invariants", invariants);
-
-    Map<String, Object> limitsMap = new LinkedHashMap<>();
-    limitsMap.put("maxMembers", limits.maxMembers());
-    limitsMap.put("maxPathDepth", limits.maxPathDepth());
-    limitsMap.put("maxTempBytes", limits.maxTempBytes());
-    limitsMap.put("timeoutMillis", limits.timeoutMillis());
-    limitsMap.put("batchSize", limits.batchSize());
-    limitsMap.put("sqliteCacheKib", limits.sqliteCacheKib());
-    limitsMap.put("maxWholeOntologyConcepts", limits.maxWholeOntologyConcepts());
-    limitsMap.put("inlineMemberLimit", limits.inlineMemberLimit());
     manifest.put("limits", limitsMap);
     return manifest;
   }
 
   public String computeDefinitionFingerprint(Request request) {
+    return computeDefinitionFingerprint(request, ImpactLimits.defaults());
+  }
+
+  public String computeDefinitionFingerprint(Request request, ImpactLimits limits) {
     Map<String, Object> key = new LinkedHashMap<>();
     key.put("engineVersion", ImpactWorkDatabase.ENGINE_VERSION);
     key.put("schemaVersion", ImpactWorkDatabase.EVIDENCE_SCHEMA_VERSION);
+    key.put("mode", limits.mode());
+    key.put("allowLargeOntologies", limits.allowLargeOntologies());
+    key.put("effectiveLimits", buildLimitsMap(limits));
     key.put("constraints", request.constraints());
     key.put("before", new TreeMap<>(request.before()));
     key.put("after", request.after() == null ? null : new TreeMap<>(request.after()));
@@ -2535,6 +3128,25 @@ public final class LargeBranchImpactEngine {
     return new DefaultValueSpec(true, null, false);
   }
 
+  private static boolean hasActiveWitnessByPk(ImpactWorkDatabase work, String side, String iri, int sourceCount)
+      throws SQLException {
+    if (sourceCount <= 0) return false;
+    Long tid = work.lookupTermId(iri);
+    if (tid == null) return false;
+    try (PreparedStatement ps = work.evidenceConn().prepareStatement(
+        "SELECT 1 FROM witness WHERE side = ? AND source_id = ? AND tid = ? AND included = 1 AND masked_by_delete = 0 LIMIT 1")) {
+      ps.setString(1, side);
+      ps.setLong(3, tid);
+      for (int srcId = 0; srcId < sourceCount; srcId++) {
+        ps.setInt(2, srcId);
+        try (ResultSet rs = ps.executeQuery()) {
+          if (rs.next()) return true;
+        }
+      }
+      return false;
+    }
+  }
+
   private static boolean hasActiveWitness(ImpactWorkDatabase work, String side, String iri) throws SQLException {
     Long tid = work.lookupTermId(iri);
     if (tid == null) return false;
@@ -2568,9 +3180,13 @@ public final class LargeBranchImpactEngine {
     }
   }
 
-  private static long countDistinctActiveMembers(ImpactWorkDatabase work, String side) throws SQLException {
-    try (PreparedStatement ps = work.evidenceConn().prepareStatement(
-        "SELECT COUNT(DISTINCT tid) FROM witness WHERE side = ? AND included = 1 AND masked_by_delete = 0")) {
+  private static long countDistinctActiveMembers(ImpactWorkDatabase work, String side, int totalSourceSpecs)
+      throws SQLException {
+    if (totalSourceSpecs <= 0) return 0L;
+    String sql = totalSourceSpecs == 1
+        ? "SELECT COUNT(*) FROM witness WHERE side = ? AND source_id = 0 AND included = 1 AND masked_by_delete = 0"
+        : "SELECT COUNT(DISTINCT tid) FROM witness WHERE side = ? AND included = 1 AND masked_by_delete = 0";
+    try (PreparedStatement ps = work.evidenceConn().prepareStatement(sql)) {
       ps.setString(1, side);
       try (ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getLong(1) : 0L; }
     }
