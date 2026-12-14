@@ -167,12 +167,16 @@ public class SnapshotStore implements AutoCloseable {
    * tables and opens it, and the read-write open used to leave exactly such a file behind.
    */
   public static SnapshotStore openForRead(String path) throws SQLException {
+    return openForReadWithCompanion(path, SnapshotLabelIndex.find(new File(path).toPath()));
+  }
+
+  static SnapshotStore openForReadWithCompanion(String path, @Nullable SnapshotLabelIndex index)
+      throws SQLException {
     File file = new File(path);
     if (file.isFile() && file.length() == 0) {
       throw new SQLException("Snapshot file is empty: " + path);
     }
     String readOnly = path + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
-    SnapshotLabelIndex index = SnapshotLabelIndex.find(file.toPath());
     Connection first = openConnection("jdbc:sqlite:" + readOnly);
     return new SnapshotStore(first,
         ReadConnections.of(readOnly, first, SnapshotStore::registerShortRank, READ_CONNECTION_LIMIT), index);
@@ -550,6 +554,33 @@ public class SnapshotStore implements AutoCloseable {
   /** An explicit index check waits for verification. A live search never waits for it. */
   boolean hasLabelIndex() throws SQLException {
     return labelIndexSchema(true) != null;
+  }
+
+  boolean hasEmbeddedLabelTable() throws SQLException {
+    return hasTable("label_trigram");
+  }
+
+  boolean hasEmbeddedLabelIndex() throws SQLException {
+    return hasTable("label_trigram") && hasTable("meta") && getMeta("label_trigram_ready").isPresent();
+  }
+
+  boolean hasMetaTable() throws SQLException {
+    return hasTable("meta");
+  }
+
+  boolean hasPreferredOnlyLabels() throws SQLException {
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("""
+             SELECT NOT EXISTS (
+               SELECT 1 FROM label l JOIN concept c ON c.id = l.concept_id
+               WHERE l.value IS NOT c.pref_label)
+             """)) {
+      return rs.next() && rs.getInt(1) == 1;
+    }
+  }
+
+  String commonIriPrefixForIndex() throws SQLException {
+    return commonIriPrefix();
   }
 
   private @Nullable String labelIndexSchema(boolean waitForVerification) throws SQLException {
