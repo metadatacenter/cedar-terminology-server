@@ -40,3 +40,34 @@ A fallback scan is a cost of the strategy. Synthetic test frequencies do not est
 the share of real short searches. Before adopting an index, measure that share and
 evaluate the latency, storage and rebuild costs over the releases that would need it.
 No production lookup reads these files.
+
+## Frequently typed queries
+
+```bash
+./run.sh prefixes "$CEDAR_HOME/cedar-term" "$new_output_directory" 5
+```
+
+Use a stable store with the usual catalog, search index and release files. The command
+opens both databases read-only and creates a new output directory. It checks their file
+identity, size, timestamp and journal status between queries. Do not run a refresh, a
+ranking update or a snapshot replacement during a trial. Keep the results private.
+
+This variant of precomputed group heads limits the build to the ten literal inputs
+in `PrefixReplay`. It streams one page at a time through the server's ranked search
+implementation. SQLite stores the first 25 ordered label groups separately for classes
+and branches, including every member of each selected group. A query for ten groups
+reads ten complete groups. It never fetches ten individual terms and then folds them.
+The projection retains source, release, import and match evidence. The first-page
+preview has no counts, hierarchy, full definitions, source actions or paging links.
+
+Only a corpus-wide class and branch request for a listed string, with no language,
+history, alternate ordering or offset and a page size of 10 or 25, can use the preview.
+A longer prefix, another source scope or a pin must use full search. A stored empty page
+is distinct from a miss. The trial can read only the index it built in this process.
+It has no serving interface or reusable cross-generation cache.
+
+`results.json` reports build time and bytes, group and member counts, and paired
+median times after warm-up. Every read must equal a fresh projection of full search
+at the requested page size, including member order. This tests known-query latency
+and storage only. It cannot estimate the share of real traffic covered, the cost of
+refresh under load, or time to visible suggestions. Full search does more work.
