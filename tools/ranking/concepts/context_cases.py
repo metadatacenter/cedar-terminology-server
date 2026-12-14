@@ -24,7 +24,7 @@ def echoes(label, context):
     return bool(phrase) and any(f" {phrase} " in f" {tokens(s)} " for s in context)
 
 
-def prepare(capture, harvest, dest, repeats, scenarios=None):
+def prepare(capture, harvest, dest, repeats, scenarios=None, within_query=False):
     manifest = json.loads((harvest/"manifest.json").read_text())
     for key, path in [("trace", capture/"refined-trace.jsonl"), ("matches", harvest/"matches.jsonl"),
                       ("evidence", capture/"evidence.jsonl")]:
@@ -54,7 +54,17 @@ def prepare(capture, harvest, dest, repeats, scenarios=None):
         controls = []
         for _ in range(repeats):
             contexts = [[r["field"], r["template"]] for r in subset]
-            rng.shuffle(contexts)
+            if within_query:
+                blocks = defaultdict(list)
+                for i, r in enumerate(subset):
+                    blocks[r["id"]].append(i)
+                for block in blocks.values():
+                    permutation = rng.sample(block, len(block))
+                    contexts_for_query = [contexts[i] for i in permutation]
+                    for i, context in zip(block, contexts_for_query):
+                        contexts[i] = context
+            else:
+                rng.shuffle(contexts)
             controls.append(contexts)
         for i, row in enumerate(subset):
             cases[row["id"]].append((kind, row["field"], row["template"], row["ranks"],
@@ -74,7 +84,7 @@ def prepare(capture, harvest, dest, repeats, scenarios=None):
             print(json.dumps(dict(id=qid, query=query, labels=labels, keys=keys)), file=truth)
     out = dict(trace=manifest["trace"], evidence=manifest["evidence"], repeats=repeats,
                inputs=digest(dest/"inputs.jsonl"), targets=digest(dest/"targets.jsonl"),
-               snapshot=manifest["snapshot"], queries=len(tasks))
+               snapshot=manifest["snapshot"], queries=len(tasks), within_query=within_query)
     (dest/"manifest.json").write_text(json.dumps(out, indent=2))
 
 
@@ -82,6 +92,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for key in ("capture", "harvest", "dest"):
         p.add_argument(key, type=Path)
+    p.add_argument("--within-query", action="store_true")
     p.add_argument("--scenarios", type=Path)
     p.add_argument("--repeats", type=int, default=10, choices=range(1, 51))
     args = p.parse_args()

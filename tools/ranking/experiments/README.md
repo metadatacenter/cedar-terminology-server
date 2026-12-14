@@ -225,3 +225,61 @@ decisions keyed by original group position and flips of comparable pairs.
 Count changed top fives separately from corrected and broken preferences.
 Only observed pairs below the winner are scored. Use independent judgments
 on fresh topics before drawing conclusions about relevance.
+
+### Compare field and template context on frozen results
+
+From this directory, use a private CEDAR snapshot, the same query corpus
+and the matching concepts capture made with `--evidence`. All output
+directories must be new. Keep snapshots, inputs, targets, outputs and
+review materials on the local machine. Only publish aggregate findings.
+
+```sh
+umask 077
+python3 -B ../concepts/evidence_coverage.py CAPTURE CORPUS ALLOWLIST
+python3 -B ../concepts/context_harvest.py SNAPSHOT.tar.zst CAPTURE HARVEST
+python3 -B ../concepts/context_cases.py CAPTURE HARVEST CASES --within-query --repeats 25
+./run.sh context CAPTURE CASES REPLAY FULL
+python3 -B ../concepts/context_evaluation.py CASES REPLAY SCORES
+```
+
+For a broad capture containing the corresponding labels, add
+`--scenarios ../concepts/fixtures/context_scenarios.jsonl` to context_cases.
+The file pairs opposite intents chosen after inspecting the baseline.
+Use it to diagnose behavior, never as a general relevance estimate.
+All queries also receive two fixed stress contexts for movement counts.
+
+The harvest matches active returned IRIs to explicit class targets in
+templates and to recorded answers in open branch or ontology fields.
+It excludes defaults, explicit lists, value sets and actions from the
+recorded cohort. It uses the template ID and nested schema path to join
+answers, then collapses repeated field and template text within each
+cohort and query. The matching IRIs may come from different members of a
+single group. This estimates rediscovery of familiar groups conditional on
+retrieval. Search sessions, permitted membership and the meaning intended
+by the original author are unknown. Versions and source restrictions are
+not replayed. Do not interpret this test as a CEE recommendation benchmark.
+
+The Java replay receives normalized field labels, names and descriptions
+and template names and descriptions. It has no target file input. Short
+acronyms can lose case in normalization. The scorer preserves the winner
+and protected tiers, moving eligible groups within the first 21 results
+by up to six positions. It weights informative field words more strongly
+than template words and discounts terms common across the candidate pool.
+It pools text from defining members within each group, which can blend
+senses. One indirect template word alone cannot trigger a promotion.
+The optional mode is FULL by default. EMPTY uses only group labels,
+HIERARCHY adds parent labels, DEFINITIONS adds definition text instead.
+
+Read `summary.json` by cohort and mode. The historical hit at k means at
+least one group containing a known target in the first k results. Count
+both entries and exits. The no_echo subset excludes cases containing a
+complete target label in either input. Contrast subsets require distinct
+target sets for the same query and cohort. The query_delta5 interval
+resamples queries with equal weight, keeping all their cases together.
+Within-query controls shuffle whole field/template pairs within each
+query and cohort. Singleton contexts cannot move and repeated target
+sets may be uninformative. Omitting `--within-query` shuffles across
+queries within each cohort. Compare observed results to both the original
+ranking and the shuffle distribution. Inspect individual moves in
+`changes.jsonl`. Its zero-based index points to the context within the
+matching inputs row. Rank numbers in results are one-based REFINED ranks.
