@@ -762,7 +762,7 @@ Q="$C/corpus.jsonl"
 python3 -B "$C/evaluate.py" validate-corpus --corpus "$Q" --strict-hygiene
 tools/ranking/experiments/run.sh concepts "$STORE" "$SCOPE" "$Q" "$W/replay"
 python3 -B "$C/check_replay.py" "$W/replay" "$Q" "$SCOPE" --output "$W/scoring" > "$W/movement.json"
-for variant in lexical qualifiers support guarded; do
+for variant in lexical qualifiers support guarded refined; do
   python3 -B "$C/evaluate.py" evaluate --corpus "$Q" --replay "$W/scoring/$variant.jsonl" \
     --out "$W/$variant.json" --markdown "$W/$variant.md"
 done

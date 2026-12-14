@@ -72,6 +72,9 @@ def verify(directory, corpus, scope, output=None):
     require(len(cases) == manifest["cases"] > 0, "wrong number of queries")
     require(len({c["id"] for c in cases}) == len(cases), "duplicate case id")
     variants = ["lexical", "qualifiers", "support", "guarded"]
+    # Keep the original four-way captures usable as frozen evidence.
+    if "REFINED" in manifest["variants"]:
+        variants.append("refined")
     require(manifest["variants"] == [v.upper() for v in variants], "unexpected variants")
     reference = {}
     ready = {}

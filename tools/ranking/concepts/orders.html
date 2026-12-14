@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>CEDAR · Concept ranking inspection</title>
+<style>
+body {font:16px/1.5 system-ui,sans-serif;color:#17383c;max-width:1280px;margin:auto;padding:1rem}
+h1,h2,p {margin:.5rem 0}
+header {position:sticky;top:0;background:white;border-bottom:2px solid #007681;padding:.6rem 0}
+input,select,button {font:inherit;color:inherit;background:white;border:1px solid #749395;border-radius:5px;padding:.35rem}
+article {padding:1rem 0;border-bottom:1px solid #91b5b5;scroll-margin-top:6rem}
+section {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+ol {margin:0;padding-inline-start:2rem}
+li {padding:.25rem;overflow-wrap:anywhere}
+.changed {background:#dbf3ef}
+small,output {color:#466269}
+aside {color:#924400}
+@media(max-width:760px){section{grid-template-columns:1fr}header{position:static}}
+</style>
+<h1>CEDAR concept ranking</h1>
+<p>Offline Terms results from one local capture. Shading marks a different label at the same position
+compared with the baseline. Flags suggest cases to inspect. They do not establish relevance.</p>
+<header>
+<input id="query" type="search" placeholder="Filter by query" aria-label="Query">
+<select id="kind" aria-label="Sample"><option value="">All samples</option></select>
+<select id="filter" aria-label="Order change">
+<option value="">All orders</option>
+<option value="revision@5">Refined vs original qualifier · top 5</option>
+<option value="refined@5">Refined vs baseline · top 5</option>
+<option value="refined@10">Refined vs baseline · top 10</option>
+<option value="refined@1">Refined vs baseline · first</option>
+<option value="flag">Refined review flags</option>
+</select>
+<button id="prev">Previous</button> <button id="next">Next</button>
+<output id="count"></output>
+</header>
+<main></main>
+<script>
+const data = /*DATA*/;
+const get = id => document.getElementById(id);
+function append(parent, tag, text) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  parent.append(el);
+  return el;
+}
+for (const category of new Set(data.map(x => x.category)))
+  append(get('kind'), 'option', category.replaceAll('_',' ')).value = category;
+let start = 0;
+const size = 12;
+function render(offset) {
+  const q = get('query').value.toLowerCase().trim(), kind = get('kind').value, filter = get('filter').value;
+  const matches = data.filter(x => x.query.toLowerCase().includes(q) && (!kind || kind === x.category)
+    && (!filter || (filter === 'flag' ? x.flags[2].length : x.changes.includes(filter))));
+  start = offset;
+  const main = document.querySelector('main');
+  main.replaceChildren();
+  for (const row of matches.slice(start, start + size)) {
+    const a = append(main, 'article', '');
+    append(a, 'h2', row.query);
+    append(a, 'small', row.category.replaceAll('_',' ') + ' · ' + (row.total ?? 'unknown') + (row.capped ? '+' : '') + ' labels');
+    const section = append(a, 'section', '');
+    row.labels.forEach((order, i) => {
+      const col = append(section, 'div', '');
+      append(col,'strong',['Search baseline','Original qualifier','Refined qualifier'][i]);
+      const list = append(col, 'ol', '');
+      order.forEach((label, j) => {
+        const item = append(list, 'li', label);
+        if (label !== row.labels[0][j]) item.className = 'changed';
+      });
+      if (row.flags[i].length) append(col, 'aside', row.flags[i].join(' · '));
+    });
+  }
+  get('count').textContent = matches.length ? (start+1)+'–'+Math.min(start+size,matches.length)+' of '+matches.length : 'No matches';
+  get('prev').disabled = !start;
+  get('next').disabled = start+size >= matches.length;
+  window.scrollTo(0,0);
+}
+for (const field of ['query','kind','filter']) get(field).oninput = () => render(0);
+get('prev').onclick = () => render(start-size);
+get('next').onclick = () => render(start+size);
+render(0);
+</script>
+</html>

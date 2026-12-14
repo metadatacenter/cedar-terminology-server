@@ -12,8 +12,8 @@ import java.util.regex.Pattern;
 public final class ConceptRanker {
   private ConceptRanker() {}
 
-  /** Three cumulative variants and one conservative alternative. */
-  public enum Variant { LEXICAL, QUALIFIERS, SUPPORT, GUARDED }
+  /** Three cumulative variants, one conservative alternative, and one refined qualifier variant. */
+  public enum Variant { LEXICAL, QUALIFIERS, SUPPORT, GUARDED, REFINED }
 
   public record Group(String label, boolean identifier, boolean obsolete, boolean exactAlias,
                       int owners, int members) {}
@@ -26,14 +26,64 @@ public final class ConceptRanker {
       "pathway", "pathways", "terminology", "ontology", "classification", "questionnaire",
       "measurement", "assay", "screening", "staging", "score", "scale", "panel", "model",
       "protocol", "registry", "guideline", "dataset", "database", "history");
+  private static final Set<String> LEADING_NEGATIONS = Set.of("no", "without", "absent", "non");
+  private static final List<String> SERVICE_TYPE = List.of("service", "type");
 
   private static List<String> words(String text) {
     return WORD.matcher(Normalizer.normalize(text, Normalizer.Form.NFC).toLowerCase(Locale.ROOT))
         .results().map(m -> m.group()).toList();
   }
 
+  private static boolean hasLetter(String text) {
+    return text.codePoints().anyMatch(Character::isLetter);
+  }
+
   private static boolean hasQualifier(List<String> label, List<String> needle) {
     return label.stream().anyMatch(w -> QUALIFIERS.contains(w) && !needle.contains(w));
+  }
+
+  private static boolean hasRefinedQualifier(List<String> label, List<String> needle) {
+    // Method names often end in "assay". Respect a request for a category in either number.
+    if (label.size() >= 2 && label.subList(label.size() - 2, label.size()).equals(SERVICE_TYPE)
+        && !needle.contains("service") && !needle.contains("type")) return true;
+    for (String word : label) {
+      String singular = word.endsWith("s") ? word.substring(0, word.length() - 1) : word;
+      if (!singular.equals("assay") && QUALIFIERS.contains(singular)
+          && !needle.contains(singular) && !needle.contains(singular + "s")) return true;
+    }
+    return false;
+  }
+
+  private static boolean isNegated(List<String> label, List<String> needle) {
+    if (label.isEmpty()) return false;
+    String first = label.get(0);
+    if (LEADING_NEGATIONS.contains(first) && !needle.contains(first)) return true;
+    if (label.size() > 1 && first.equals("absence") && label.get(1).equals("of")
+        && !needle.contains(first)) return true;
+    return "negative".equals(label.get(label.size() - 1)) && !needle.contains("negative");
+  }
+
+  // Corroboration can separate competing senses of a common word. Only promote a
+  // short, literal alias across a contiguous run of weak aliases or penalized labels.
+  private static int broadSupport(List<Score> earlier, Group group, List<String> label,
+                                  List<String> needle, int at) {
+    if (!group.exactAlias() || group.owners() < 3 || label.isEmpty()) return 0;
+    boolean plural = label.size() == 1 && label.get(0).equals(needle.get(0) + "s");
+    // A strongly supported suffix may still be a much narrower subtype.
+    if (!plural && !(label.size() == 2 && at == 0)) return 0;
+    int adjustment = 0;
+    for (int i = earlier.size() - 1; i >= Math.max(0, earlier.size() - 6); i--) {
+      Score prev = earlier.get(i);
+      if (prev.tier() != 2) break;
+      if (prev.qualifier() == 0 && prev.group().owners() >= 2) {
+        // Preserve the order among corroborated labels, but let a simple plural
+        // precede a compound. Never leapfrog a well-supported plain synonym.
+        List<String> tokens = words(prev.group().label());
+        if (!plural || tokens.size() != 2 || !tokens.contains(needle.get(0))) break;
+      }
+      adjustment = -4 * (earlier.size() - i) - (plural ? 2 : 1);
+    }
+    return adjustment;
   }
 
   /**
@@ -43,6 +93,13 @@ public final class ConceptRanker {
   public static List<Score> rank(String query, List<Group> groups, Variant variant) {
     if (query.isBlank()) throw new IllegalArgumentException("Blank query");
     var needle = words(query);
+    boolean refined = variant == Variant.REFINED;
+    boolean queryHasLetter = refined && hasLetter(query);
+    boolean hasExact = refined && groups.stream().anyMatch(g ->
+        !g.obsolete() && g.label().equalsIgnoreCase(query));
+    boolean broad = hasExact && needle.size() == 1 && query.length() >= 4
+        && !groups.isEmpty() && groups.get(0).label().equalsIgnoreCase(query)
+        && !groups.get(0).obsolete() && groups.get(0).owners() >= 5;
     List<Score> result = new ArrayList<>();
     int position = 0;
     for (Group g : groups) {
@@ -62,6 +119,26 @@ public final class ConceptRanker {
               if (previous.tier() != 2 || !hasQualifier(words(previous.group().label()), needle)) break;
               qualifier = -4 * (position - previous.position()) - 1;
             }
+          }
+        } else if (refined) {
+          // Do not reward a subtype merely for ending in the query. Retain
+          // punctuation variants only when the exact label is unavailable.
+          if (!hasExact && label.equals(needle) &&
+              (needle.size() > 1 || g.label().equalsIgnoreCase("'" + query + "'"))) {
+            lexical = -5;
+          }
+          if (queryHasLetter && !hasLetter(g.label()) && g.label().codePoints().anyMatch(Character::isDigit)) {
+            qualifier = 28;
+          } else if (at >= 0 && (isNegated(label, needle)
+              || ((hasExact || g.exactAlias()) && hasRefinedQualifier(label, needle)))) {
+            // Unanchored matches can be partial input. A different category
+            // alone is too weak a reason to displace them in that case.
+            qualifier = 20;
+          } else if (broad && !label.isEmpty() && label.get(0).equals("has") && !needle.contains("has")
+              && g.owners() == 0) {
+            qualifier = 20;
+          } else if (broad && lexical == 0 && position <= 10) {
+            support = broadSupport(result, g, label, needle, at);
           }
         } else if (at >= 0) {
           int extra = label.size() - needle.size();

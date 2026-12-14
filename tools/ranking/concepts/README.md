@@ -175,3 +175,28 @@ topics can overlap with the development corpus, and sampling preferred labels
 makes exact hits likely. Retain the input file and its hash because releases
 change. There are no relevance grades in this file. Inspect broad queries,
 explicit intent and partial input separately before drawing conclusions.
+
+### Inspect returned labels
+
+A verified four-variant capture can be rescored without visiting the store.
+Use a new destination and confirm that each legacy comparison and trace is
+identical to the original before interpreting the new variant.
+
+```bash
+tools/ranking/experiments/run.sh concepts --rescore "$WORK/capture" "$WORK/broad.jsonl" "$WORK/rescored"
+for file in "$WORK"/capture/*.jsonl; do
+  cmp "$file" "$WORK/rescored/$(basename "$file")"
+done
+python3 -B "$C/inspect_orders.py" "$WORK/rescored" "$WORK/broad.jsonl" "$SCOPE" \
+  "$WORK/Orders.html" > "$WORK/orders.json"
+```
+
+Open the self-contained HTML locally. Filter by query, sample or changed
+position range. The ten labels in each column are the raw display groups.
+The report checks every case before rendering. It flags empty lists,
+numeric labels, possible negation, retired results and promotions without
+a literal substring or known exact alias in the first five. Treat these
+as inspection prompts. For example, a retired result can legitimately
+follow all available active groups. Movement and review counts describe
+queries, not individual terms or users. Keep this unblinded report away
+from anyone making independent judgments.

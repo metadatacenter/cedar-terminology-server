@@ -130,3 +130,37 @@ the derived directory again and compare unchanged variants with the originals.
 Keep both directories private. A hash recorded on reuse does not authenticate
 the original evidence. Recapture after any retrieval, evidence, scope or index
 change or when evaluating a different server build.
+
+### Refined qualifier candidate
+
+**refined** is an offline alternative to **qualifiers**. The same input groups,
+tier protection, position cost and tie breaker apply. None of the variants changes
+the running server, picker, grouping, or source order within a label.
+
+* A suffix alone earns no bonus. The original suffix reward could promote a
+  narrower subtype or a negated finding over the more general alias. When the
+  exact live label is missing, a matching sequence of multiple tokens or a
+  single word wrapped in single quotes earns five cost units of credit.
+* Add 28 for letterless labels containing digits on queries with letters.
+  Identifier hits remain protected. Add 20 for a matching phrase with an
+  unrequested negation. These costs are bounded, so short lists can still
+  contain a code. A label without letters can also be a useful scientific value.
+* Add 20 for an unrequested category on a literal phrase match when the query has
+  a live exact label or the group has an exact alias. This protects partial
+  searches. Include trailing *service type* and simple plural category names.
+  Exempt *assay*, which can be part of the name of a method. An explicit
+  request for a category is respected.
+* For a single word of at least four characters with a live exact first label
+  backed by five defining sources, add 20 to an unsupported *has* relation
+  unless requested. In the first ten groups, a simple plural or two-word
+  phrase starting with the query can move over at most six adjacent weaker
+  groups if it is an exact alias backed by three defining sources. Stop at
+  unpenalized groups with two defining sources, except that the plural may
+  cross a two-word compound containing the query. Original order resolves
+  ties among similarly supported labels. Multiple imports of a single
+  definition do not count as independent corroboration.
+
+These thresholds are exploratory. Alias collisions, unrelated senses,
+negation scope and language-specific inflections require separate review.
+The test topics used to investigate regressions have become development
+evidence. Reserve fresh topics and independent judgments for confirmation.
