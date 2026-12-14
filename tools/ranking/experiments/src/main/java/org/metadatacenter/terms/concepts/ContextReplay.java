@@ -24,10 +24,10 @@ public final class ContextReplay {
   record Comparison(Order field, Order template, Order both, List<List<Integer>> controls) {}
   record Output(String id, List<Comparison> results) {}
 
-  private final List<Score> base;
-  private final Map<Integer, List<Evidence>> evidence;
+  final List<Score> base;
+  final Map<Integer, List<Evidence>> evidence;
   private final Map<String, Integer> ranks = new HashMap<>();
-  private final String query;
+  final String query;
 
   ContextReplay(String query, List<Score> base, Map<Integer, List<Evidence>> evidence) {
     this.query = query;
@@ -44,7 +44,11 @@ public final class ContextReplay {
   }
 
   Order score(String field, String template) {
-    var changes = new TreeMap<>(ContextRanker.decide(query, base, evidence, field, template));
+    return apply(ContextRanker.decide(query, base, evidence, field, template));
+  }
+
+  Order apply(Map<Integer, SemanticRanker.Decision> decisions) {
+    var changes = new TreeMap<>(decisions);
     var labels = SemanticReplay.apply(base, changes);
     return new Order(labels.stream().map(ranks::get).toList(), changes);
   }
@@ -64,7 +68,10 @@ public final class ContextReplay {
 
   public static void main(String[] args) throws Exception {
     if (args.length != 3 && args.length != 4) throw new IllegalArgumentException("CAPTURE CASES NEW_OUTPUT [MODE]");
-    var mode = args.length == 4 ? SemanticReplay.Mode.valueOf(args[3]) : SemanticReplay.Mode.FULL;
+    var policy = args.length == 4 ? Arrays.stream(NeighborReplay.Policy.values())
+        .filter(p -> p.name().equals(args[3])).findFirst().orElse(null) : null;
+    boolean neighbors = policy != null;
+    var mode = args.length == 4 && !neighbors ? SemanticReplay.Mode.valueOf(args[3]) : SemanticReplay.Mode.FULL;
     if (!Set.of(SemanticReplay.Mode.FULL, SemanticReplay.Mode.EMPTY, SemanticReplay.Mode.HIERARCHY,
         SemanticReplay.Mode.DEFINITIONS).contains(mode)) throw new IllegalArgumentException("Unknown evidence mode");
     Path dir = Path.of(args[0]), cases = Path.of(args[1]), out = Path.of(args[2]);
@@ -86,16 +93,20 @@ public final class ContextReplay {
          var output = Files.newBufferedWriter(results)) {
       String line;
       while ((line = batches.readLine()) != null) {
-        var batch = JSON.readValue(line, Batch.class);
+        var context = neighbors ? null : JSON.readValue(line, Batch.class);
+        var nearby = neighbors ? JSON.readValue(line, NeighborReplay.Batch.class) : null;
+        var id = neighbors ? nearby.id() : context.id();
+        var query = neighbors ? nearby.query() : context.query();
         var trace = JSON.readValue(traces.readLine(), ConceptReplay.Trace.class);
         var row = JSON.readValue(facts.readLine(), EvidenceCapture.Row.class);
-        if (!seen.add(batch.id()) || !batch.id().equals(trace.id()) || !batch.id().equals(row.id()) ||
-            !batch.query().equals(trace.query()) || !batch.query().equals(row.query()))
+        if (!seen.add(id) || !id.equals(trace.id()) || !id.equals(row.id()) ||
+            !query.equals(trace.query()) || !query.equals(row.query()))
           throw new IOException("Misaligned context");
         var evidence = SemanticReplay.inputs(mode, row, 0, 0);
-        var replay = new ContextReplay(batch.query(), trace.candidate(), evidence);
-        var comparisons = batch.items().stream().map(replay::compare).toList();
-        output.write(JSON.writeValueAsString(new Output(batch.id(), comparisons)));
+        var replay = new ContextReplay(query, trace.candidate(), evidence);
+        Object result = neighbors ? NeighborReplay.compare(replay, nearby, policy)
+            : new Output(id, context.items().stream().map(replay::compare).toList());
+        output.write(JSON.writeValueAsString(result));
         output.newLine();
       }
       if (traces.readLine() != null || facts.readLine() != null || manifest.path("queries").asInt() != seen.size())
@@ -105,6 +116,7 @@ public final class ContextReplay {
       if (!digest(file.getValue()).equals(manifest.path(file.getKey()).textValue()))
         throw new IOException("Inputs changed during replay");
     }
-    JSON.writeValue(out.resolve("manifest.json").toFile(), Map.of("mode", mode, "cases", hash, "results", digest(results)));
+    JSON.writeValue(out.resolve("manifest.json").toFile(), Map.of(
+        "mode", neighbors ? policy.name() : mode.name(), "cases", hash, "results", digest(results)));
   }
 }

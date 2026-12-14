@@ -53,7 +53,7 @@ public final class ContextRanker {
       "values", "very", "vocabularies", "vocabulary", "were", "what", "when", "where", "which",
       "while", "will", "with", "within", "without", "would");
 
-  private record CandidateText(Set<String> labelTokens, Set<String> parent0Tokens,
+  record CandidateText(Set<String> labelTokens, Set<String> parent0Tokens,
                                Set<String> parent1Tokens, Set<String> defTokens) {
     Set<String> allTokens() {
       Set<String> all = new HashSet<>(labelTokens);
@@ -218,7 +218,7 @@ public final class ContextRanker {
     return "context-template";
   }
 
-  private static CandidateText extractCandidateText(
+  static CandidateText extractCandidateText(
       String label,
       List<SemanticRanker.Evidence> entries,
       List<String> queryWords) {
@@ -253,7 +253,7 @@ public final class ContextRanker {
     return new CandidateText(labelTokens, parent0, parent1, defTokens);
   }
 
-  private static boolean supportsTemplate(CandidateText candidate, Set<String> tokens) {
+  static boolean supportsTemplate(CandidateText candidate, Set<String> tokens) {
     int matches = 0;
     for (String token : tokens) {
       if (matchesAny(token, candidate.labelTokens())) return true;
@@ -270,6 +270,11 @@ public final class ContextRanker {
       Set<String> contextTokens,
       Map<String, Integer> docFreq,
       int eligibleCount) {
+    return scoreAgainst(text, contextTokens, docFreq, eligibleCount, Map.of());
+  }
+
+  static double scoreAgainst(CandidateText text, Set<String> contextTokens,
+                             Map<String, Integer> docFreq, int eligibleCount, Map<String, Integer> repetitions) {
     if (contextTokens.isEmpty()) return 0.0;
     double score = 0.0;
     for (String ctx : contextTokens) {
@@ -292,7 +297,8 @@ public final class ContextRanker {
       if (eligibleCount < 4 && df >= eligibleCount) continue;
 
       double idf = Math.log(1.0 + (double) Math.max(eligibleCount, 4) / df);
-      score += locWeight * idf;
+      double weight = Math.min(1.5, 1.0 + 0.25 * (repetitions.getOrDefault(ctx, 1) - 1));
+      score += locWeight * idf * weight;
     }
     return score;
   }
@@ -307,7 +313,7 @@ public final class ContextRanker {
     return maxDf;
   }
 
-  private static boolean matchesAny(String tok, Set<String> set) {
+  static boolean matchesAny(String tok, Set<String> set) {
     for (String other : set) {
       if (tokensMatch(tok, other)) return true;
     }
@@ -335,7 +341,7 @@ public final class ContextRanker {
     return extractInformativeTokens(text, queryWords);
   }
 
-  private static Set<String> extractInformativeTokens(String text, List<String> queryWords) {
+  static Set<String> extractInformativeTokens(String text, List<String> queryWords) {
     Set<String> out = new HashSet<>();
     if (text == null || text.isBlank()) return out;
     String normalized = Normalizer.normalize(text, Normalizer.Form.NFC);
@@ -366,7 +372,7 @@ public final class ContextRanker {
     return false;
   }
 
-  private static List<String> words(String text) {
+  static List<String> words(String text) {
     return WORD.matcher(Normalizer.normalize(text, Normalizer.Form.NFC).toLowerCase(Locale.ROOT))
         .results().map(m -> m.group()).toList();
   }
@@ -375,13 +381,13 @@ public final class ContextRanker {
     return text.codePoints().anyMatch(Character::isLetter);
   }
 
-  private static boolean isValidDefining(SemanticRanker.Evidence e) {
+  static boolean isValidDefining(SemanticRanker.Evidence e) {
     return e != null && e.defining()
         && e.iri() != null && !e.iri().isBlank()
         && e.source() != null && !e.source().isBlank();
   }
 
-  private static List<SemanticRanker.Evidence> safeList(List<SemanticRanker.Evidence> list) {
+  static List<SemanticRanker.Evidence> safeList(List<SemanticRanker.Evidence> list) {
     return list == null ? List.of() : list;
   }
 }

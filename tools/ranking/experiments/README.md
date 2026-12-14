@@ -283,3 +283,61 @@ queries within each cohort. Compare observed results to both the original
 ranking and the shuffle distribution. Inspect individual moves in
 `changes.jsonl`. Its zero-based index points to the context within the
 matching inputs row. Rank numbers in results are one-based REFINED ranks.
+
+### Do nearby fields help beyond field and template context?
+
+Use the same frozen capture, snapshot, context cases and saved FULL replay
+as above. From this directory run the following with private output paths.
+
+```sh
+umask 077
+python3 -B ../concepts/neighbor_cases.py SNAPSHOT.tar.zst CASES SIBLINGS --match-counts
+./run.sh context CAPTURE SIBLINGS NEW_REPLAY REPEATED
+python3 -B ../concepts/neighbor_evaluation.py SIBLINGS REPLAY NEW_REPLAY NEW_SCORES
+python3 -B ../concepts/neighbor_coverage.py SNAPSHOT.tar.zst CAPTURE SIBLINGS REPLAY --replay NEW_REPLAY
+```
+
+The extractor reads schema metadata for fields under the same parent.
+It excludes the target and recognizable copies by name or lineage.
+Each distinct sibling name votes once per source across its classes,
+branches and ontologies. A repeated source has at least two such votes.
+For cases with identical target field text and template text the extractor
+keeps shared names and minimum source counts across matching copies.
+It does not infer what had already been populated or selected at search time.
+Neither sibling answer text nor the target's own ontology selections enter
+the ranker. The optional coverage audit separately reads historical IRIs.
+Use its replay option only with REPEATED.
+
+Run separate replays and scoring directories for each policy.
+
+| Policy | Candidate order |
+|---|---|
+| NEIGHBORS | Bounded adjustments for sibling text and defining source affinity after the existing context boosts |
+| REPEATED | Move the first four eligible groups defined by a repeated source into the earliest eligible slots |
+| REPEATED_WITH_NAMES | Apply sibling text adjustments before REPEATED |
+| REPEATED_ONE, REPEATED_TWO, REPEATED_THREE | Move at most one, two or three such groups |
+| REPEATED_NEAR | Restrict the search for such groups to the first 20 |
+| ANY_SOURCE | Allow a single sibling to nominate a source |
+
+Deep policies inspect the returned groups, up to 100. They preserve the
+winner, identifier, exact, obsolete and qualifier-penalized slots, and
+relative order within the promoted and remaining eligible groups.
+A direct context boost can be displaced. Cost decisions describe the order
+before the source partition. The order array records final REFINED ranks.
+This experiment neither filters candidate membership nor chooses a member
+within a grouped label.
+
+In the summary, names and sources isolate each signal. Selected is the
+requested policy. All scores are incremental to the saved FULL replay.
+The evaluator checks the baseline in every case and requires a permutation
+preserving first place. The two hypothetical stress settings have repeated
+sources and contribute only movement counts. The earlier opposite-intent
+scenarios lack siblings and test fallback. For historical cases, controls
+shuffle entire sibling profiles within query and provenance while retaining
+the original field and template. With --match-counts they also preserve
+the number of distinct repeated sources. The different_repeated_sources
+slice has another source set to compare at that count. If none exists,
+that shuffle cannot test whether the particular repeated source helped.
+Omit --match-counts for the broader control. Inspect entries, exits, deep
+promotions, full-label echoes and source concentration before interpreting
+a change in hit rate. No result here is a live search acceptance test.

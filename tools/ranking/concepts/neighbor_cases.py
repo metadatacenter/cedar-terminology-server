@@ -14,8 +14,8 @@ from usage_evidence import acronym_of
 
 # Hypothetical contexts have no historical targets. Keep them separate from scored cohorts.
 STRESS = {
-    "specimen": (["organ of origin", "cell lineage", "tissue compartment"], ["CL", "UBERON"]),
-    "equipment": (["device manufacturer", "instrument model", "equipment serial number"], ["OBI", "NCIT"]),
+    "specimen": (["organ of origin", "cell lineage", "tissue compartment"], ["CL", "CL", "UBERON"]),
+    "equipment": (["device manufacturer", "instrument model", "equipment serial number"], ["OBI", "OBI", "NCIT"]),
 }
 
 
@@ -85,7 +85,7 @@ def harvest(snapshot, wanted):
     return {k: (sorted(names), sorted(votes.elements())) for k, (names, votes) in profiles.items()}
 
 
-def prepare(snapshot, cases, output, repeats):
+def prepare(snapshot, cases, output, repeats, match_counts=False):
     meta = json.loads((cases/"manifest.json").read_text())
     require(digest(snapshot) == meta["snapshot"], "Wrong snapshot")
     for key in ("inputs", "targets"):
@@ -109,7 +109,8 @@ def prepare(snapshot, cases, output, repeats):
                 kind = key["kind"]
                 if kind in ("authored", "recorded"):
                     names, sources = profiles[item["field"], item["template"]]
-                    blocks[kind].append(i)
+                    repeated = sum(n >= 2 for n in Counter(sources).values())
+                    blocks[kind, repeated if match_counts else None].append(i)
                     counts[kind] += 1
                     counts[kind+"_text"] += bool(names)
                     counts[kind+"_sources"] += bool(sources)
@@ -130,7 +131,7 @@ def prepare(snapshot, cases, output, repeats):
             print(json.dumps(truth), file=targets)
     require(len(batches) == meta["queries"], "Incomplete cases")
     meta.update(inputs=digest(output/"inputs.jsonl"), targets=digest(output/"targets.jsonl"),
-                parent=digest(cases/"manifest.json"), repeats=repeats, within_query=True, coverage=counts)
+                parent=digest(cases/"manifest.json"), repeats=repeats, within_query=True, match_counts=match_counts, coverage=counts)
     (output/"manifest.json").write_text(json.dumps(meta, indent=2))
     print(dict(counts))
 
@@ -139,5 +140,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("snapshot", "cases", "output"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--match-counts", action="store_true")
     parser.add_argument("--repeats", type=int, choices=range(1, 101), default=25)
     prepare(**vars(parser.parse_args()))

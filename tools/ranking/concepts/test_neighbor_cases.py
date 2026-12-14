@@ -58,3 +58,20 @@ class NeighborTest(unittest.TestCase):
         verify_controls([{"swaps": [0]}, {"swaps": [1]}], keys, 1)
         with self.assertRaises(ValueError):
             verify_controls([{"swaps": [1]}, {"swaps": [0]}], keys, 1)
+
+    def test_matched_permutation_preserves_number_of_repeated_sources(self):
+        keys = [{"kind": "recorded"}]*2
+        items = [{"sources": ["A", "A"], "swaps": [1]}, {"sources": ["B", "C"], "swaps": [0]}]
+        with self.assertRaises(ValueError):
+            verify_controls(items, keys, 1, match_counts=True)
+        items[1]["sources"] = ["B", "B"]
+        verify_controls(items, keys, 1, match_counts=True)
+
+    def test_label_group_is_not_an_exact_iri_match(self):
+        from neighbor_coverage import defining_hits
+        member = {"iri": "target", "source": "A", "defining": True}
+        alternative = dict(member, iri="different", source="B")
+        imported = dict(member, source="B", defining=False)
+        groups = {2: [member, alternative, imported], 5: [alternative], 7: [imported]}
+        self.assertEqual(defining_hits({"target"}, {"B"}, groups), (set(), {2}))
+        self.assertEqual(defining_hits({"target"}, {"A"}, groups), ({2}, {2}))
