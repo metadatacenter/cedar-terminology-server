@@ -110,6 +110,25 @@ class Completion(unittest.TestCase):
         with self.assertRaises(ValueError):
             paths.check_experiment(pairs, rows)
 
+    def test_identifier_gate_checks_both_paths_and_the_reason_for_the_first_hit(self):
+        case = dict(CASE, scope="source", query="CL:0000066")
+        pair = (case, dict(case, scope="pinned", version=VERSION))
+        source = dict(sourceAcronym="CL", sourceSystem="bioportal", served="local", version=dict(id=VERSION))
+        hit = dict(sourceAcronym="CL", sourceSystem="bioportal", type="class",
+                   termIri=completion.OBO+case["term"], matchType="identifier")
+        def rows():
+            return [dict(request=completion.request(c, paths.LIMIT), response=dict(
+                query=c["query"], sources=[source], results={"class": dict(
+                    currentOffset=0, totalCount=2, collection=[hit])})) for c in pair]
+        self.assertEqual(1, paths.compare([pair], rows(), require_first=True)["indexHits"])
+        for path in (0, 1):
+            for wrong in ([], [hit, hit], [dict(hit, termIri="urn:other"), hit], [dict(hit, matchType="termLabel")],
+                          [dict(hit, sourceSystem="elsewhere")], [dict(hit, matchedLabels=[{"label": "wrong"}])]):
+                bad = rows()
+                bad[path]["response"]["results"]["class"]["collection"] = wrong
+                with self.assertRaises(ValueError):
+                    paths.compare([pair], bad, require_first=True)
+
 
 if __name__ == "__main__":
     unittest.main()

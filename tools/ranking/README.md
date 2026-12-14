@@ -566,12 +566,20 @@ miss. The final commands test an offline Java point lookup separately.
 python3 -B "$T/identifier_paths.py" "$STORE" |
   java -Xmx1500m -cp "$W/server.jar" "$T/SearchReplay.java" "$STORE" > "$W/identifiers.jsonl"
 python3 -B "$T/identifier_paths.py" "$STORE" "$W/identifiers.jsonl"
+python3 -B "$T/identifier_paths.py" "$STORE" "$W/identifiers.jsonl" --require-first
 python3 -B "$T/identifier_paths.py" "$STORE" --experiment |
   java -cp "$W/server.jar" "$T/ExactIdentifierProbe.java" "$STORE" 100 > "$W/probe.jsonl"
 python3 -B "$T/identifier_paths.py" "$STORE" "$W/probe.jsonl" --experiment
 ```
 
-The probe uses the existing exact term index for one named unpinned source with matching
+The report alone measures misses on older builds. Use `--require-first` to gate a candidate.
+Both paths must put the requested term first, report it once with `matchType: identifier`,
+and agree with the local source block. The control uses a single named source per request.
+An unscoped identifier can legitimately return many copies from different vocabularies.
+The service tests cover merging those copies with name results, label pages, branch eligibility,
+ontology counts, alternative systems and releases that cannot be served.
+
+The separate probe uses the existing exact term index for one named unpinned source with matching
 catalog and indexed versions. A numeric OBO identifier also requires the recorded raw
 namespace to agree. HTTP IRIs are looked up literally. This experiment excludes unrelated
 scopes, pins, branch leaves, obsolete hits and ordinary text. Timings cover the in-process

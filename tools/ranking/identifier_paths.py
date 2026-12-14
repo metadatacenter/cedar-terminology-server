@@ -34,7 +34,7 @@ def controls(store, cases):
             yield scoped, dict(scoped, scope="pinned", version=version)
 
 
-def position(case, version, row):
+def position(case, version, row, require_first=False):
     query = verify_request(case, row, LIMIT)
     expected = query["sources"][0]["sourceAcronym"]
     response = row["response"]
@@ -47,17 +47,25 @@ def position(case, version, row):
     if (page["currentOffset"] != 0 or len(hits) > LIMIT
             or any(h["sourceAcronym"] != expected or h["type"] != kind for h in hits)):
         raise ValueError("Unexpected control page")
-    return next((i for i, h in enumerate(hits, 1) if h["termIri"] == OBO + case["term"]), 0)
+    matches = [i for i, hit in enumerate(hits, 1) if hit["termIri"] == OBO + case["term"]]
+    if require_first:
+        block, = response["sources"]
+        if (matches != [1] or hits[0].get("matchType") != "identifier" or hits[0].get("matchedLabels")
+                or block.get("served") != "local" or not block.get("sourceSystem")
+                or any(hit.get("sourceSystem") != block["sourceSystem"] for hit in hits)
+                or page["totalCount"] < len(hits)):
+            raise ValueError(f"Expected one exact identifier in first place for {case['query']} ({case['scope']})")
+    return matches[0] if matches else 0
 
 
-def compare(pairs, records):
+def compare(pairs, records, require_first=False):
     rows = []
     records = iter(records)
     for current, pinned in pairs:
         version = pinned["version"]
         try:
-            indexed = position(current, version, next(records))
-            snapshot = position(pinned, version, next(records))
+            indexed = position(current, version, next(records), require_first)
+            snapshot = position(pinned, version, next(records), require_first)
         except StopIteration:
             raise ValueError("Missing control response") from None
         rows.append(dict(query=current["query"], term=current["term"], version=version,
@@ -107,7 +115,11 @@ if __name__ == "__main__":
     cli.add_argument("store", type=Path)
     cli.add_argument("responses", type=Path, nargs="?")
     cli.add_argument("--experiment", action="store_true")
+    cli.add_argument("--require-first", action="store_true",
+                     help="Fail unless indexed and pinned paths both rank the unique identifier first")
     args = cli.parse_args()
+    if args.require_first and (args.experiment or args.responses is None):
+        cli.error("--require-first needs paired search responses")
     pairs = list(controls(args.store, json.loads(CASES.read_bytes())))
     if args.responses is None:
         cases = ((case for case, _, _ in experiment(pairs)) if args.experiment
@@ -115,5 +127,6 @@ if __name__ == "__main__":
         for case in cases:
             print(json.dumps(request(case, LIMIT)))
     else:
-        check = check_experiment if args.experiment else compare
-        print(json.dumps(check(pairs, read(args.responses)), sort_keys=True))
+        records = read(args.responses)
+        result = check_experiment(pairs, records) if args.experiment else compare(pairs, records, args.require_first)
+        print(json.dumps(result, sort_keys=True))
