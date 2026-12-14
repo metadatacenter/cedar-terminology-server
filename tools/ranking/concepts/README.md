@@ -1,0 +1,92 @@
+# Evaluating the order of concept labels
+
+When an author searches for *melanoma*, should *Malignant melanoma* precede
+*Melanoma Pathway*? What changes when the author explicitly types *melanoma pathway*?
+This experiment evaluates those label choices before the author opens a group to
+choose an ontology. A shared label does not establish semantic equivalence among its IRIs.
+
+Start with the [replay commands](../README.md#compare-concept-ordering-between-labels).
+The [Java experiment](../experiments/README.md#ordering-concepts-across-the-terms-tab)
+uses the terminology server's first 100 Terms groups and explains every rank change.
+The Python 3.11+ evaluator uses only the standard library and can run independently.
+
+## What the corpus represents
+
+The 289 public biomedical queries and 667 pair preferences are **provisional, machine-authored
+hypotheses**. Candidate labels were sampled from targeted local terminology lookups. A
+second pass removed unsupported positive grades, including cell processes offered as
+cell types. Some queries have no agreed target and remain for coverage and future review.
+A category is an intent hypothesis, not a fact about a user. A result can be useful for
+discovery without being a valid substitute for another term.
+
+The 16 categories include explicit pathway, measurement and terminology queries as
+counterexamples to blanket demotion. Other cases cover synonyms, ambiguous strings,
+punctuation and identifiers. Label-level identifier tests cannot establish that a hit
+has the right IRI. Retain the server's identifier regressions as a separate gate.
+
+The 205 development cases cover 14 topic families. The 84 test cases cover six others.
+Families touching earlier development probes stay in development. The partitions have
+no overlapping normalized query or judgment strings. The split is intentionally uneven.
+For example, organism queries are development-only. The corpus was selected with access
+to the local index and cannot estimate real traffic, clinical relevance or generalization
+to other projects. Once a test case informs tuning, reserve a fresh family for confirmation.
+
+Each JSONL record has a unique string `id`, `query`, `category` and `split` (dev or test).
+The corpus also supplies `topic_family`, `intent_summary`, `judgment_status` and
+`judgment_provenance`. Optional judgments include an `exact_first_label`, lists of
+`preferred_labels`, `acceptable_labels`, `undesirable_labels` and a `preferences`
+array. Each directed comparison names `preferred`, `dispreferred`, `reason` and
+`pair_type`. Missing judgments should stay missing until reviewed.
+
+## Inspect a comparison
+
+Replay JSONL has exactly four keys per row. Both arrays must contain the same unique
+labels after trimming edge whitespace and lowercasing. Internal spacing, punctuation and
+diacritics are significant. Use the scorer inputs from `check_replay.py`, which verifies
+the raw Java output before merging equivalent spellings. No missing query is allowed by
+default. An empty pool and a missing query are distinct.
+
+From this directory, try the small synthetic examples.
+
+```bash
+python3 -B -m unittest discover
+python3 -B evaluate.py validate-corpus --corpus corpus.jsonl --strict-hygiene
+python3 -B evaluate.py evaluate --corpus fixtures/synthetic_corpus.jsonl \
+  --replay fixtures/synthetic_replay.jsonl --bootstrap 2000
+```
+
+Read coverage first. A comparison is evaluable only when both labels occur in the
+retrieved pool. The report separates one-sided and wholly absent pairs. Micro accuracy
+weights each observed pair equally. Macro accuracy averages per-query accuracy. Compare
+these with the number of pairs whose relative order actually changed. A tie on every
+judged pair can coexist with a substantially different top five.
+
+Reciprocal rank rewards the first target. Hit rates report whether it appears by a given
+position. Unconditional scores count a missing target as a miss. Conditional scores show
+ordering given retrieval. Graded nDCG uses preferred and acceptable labels with higher
+gain for preferred labels. Sparse judgments give unjudged results zero gain, so inspect
+changes manually. Intrusions track explicitly discouraged results. The improvement and
+regression lists are diagnostic triage, not a release criterion. Confidence intervals
+resample paired queries and do not account for correlation within topic families or
+errors in the judgments.
+
+## Independent review
+
+Use a new private output directory per export. Keep `*_key.jsonl` away from reviewers.
+Share only the review packet. Author intent summaries can contain the proposed answer,
+so packets omit that text. Give reviewers the query and category, randomize the
+alternatives, and allow ties, uncertainty and rejection of both. Record the rationale
+for disagreements before adjudication. Sampling changed lists is useful for diagnosing
+differences and does not measure the overall frequency of improvement.
+
+```bash
+python3 -B evaluate.py export-review --mode pairs --corpus corpus.jsonl \
+  --out-dir "$W/pairs"
+python3 -B evaluate.py export-review --mode side-by-side --corpus corpus.jsonl \
+  --split test --replay "$W/scoring/support.jsonl" --top-k 5 --seed 14122026 \
+  --out-dir "$W/held-out"
+```
+
+The JSONL packet preserves exact display text. Use the key matching that export and
+seed. Distinct exports may reuse review IDs. Keep expert judgments separate from
+the original provisional expectations. See the [independent review protocol](../VALIDATION.md).
