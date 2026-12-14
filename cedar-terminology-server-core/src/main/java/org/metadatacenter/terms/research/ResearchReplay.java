@@ -8,7 +8,9 @@ import org.metadatacenter.terms.store.CatalogStore;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -90,13 +92,17 @@ public final class ResearchReplay {
       System.exit(CompanionIndexExporter.runCli(Arrays.copyOfRange(args, 1, args.length)));
       return;
     }
+    int result = runWorker(args, System.in, System.out, System.err);
+    if (result != 0) System.exit(result);
+  }
+
+  static int runWorker(String[] args, InputStream input, PrintStream out, PrintStream errors) throws Exception {
     WorkerCliArgs cli;
     try {
       cli = parseWorkerArgs(args);
     } catch (ImpactLimits.ImpactException e) {
-      System.err.println("error: " + e.getMessage());
-      System.exit(e.exitCode());
-      return;
+      errors.println("error: " + e.getMessage());
+      return e.exitCode();
     }
     var mapper = ResearchJson.mapper();
     Set<String> allowed = cli.allowedAcronyms();
@@ -114,7 +120,7 @@ public final class ResearchReplay {
 
     try (var catalog = CatalogStore.openForRead(cli.catalogPath());
          var provider = new CatalogSnapshotProvider(catalog, allowed);
-         var lines = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+         var lines = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
       var engine = new ConstraintEvaluator(provider, 25000);
       var largeEngine = new LargeBranchImpactEngine(provider, allowed);
       for (String line; (line = lines.readLine()) != null;) {
@@ -164,8 +170,8 @@ public final class ResearchReplay {
           response.put("peakTempBytes", outcome.peakTempBytes());
           response.put("cacheHits", sessionCache[0].hits());
           response.put("cacheMisses", sessionCache[0].misses());
-          System.out.println(ResearchJson.toCompactJson(response));
-          if (System.out.checkError()) throw new IOException("Result stream closed");
+          out.println(ResearchJson.toCompactJson(response));
+          if (out.checkError()) throw new IOException("Result stream closed");
           continue;
         }
         if (request.membershipOnly != null) {
@@ -174,8 +180,8 @@ public final class ResearchReplay {
           Map<String,Object> page = new TreeMap<>();
           page.put("before", engine.project(request.constraints, request.before, request.policy, request.membershipOnly));
           page.put("after", engine.project(request.constraints, request.after, request.policy, request.membershipOnly));
-          System.out.println(mapper.writeValueAsString(page));
-          if (System.out.checkError()) throw new IOException("Result stream closed");
+          out.println(mapper.writeValueAsString(page));
+          if (out.checkError()) throw new IOException("Result stream closed");
           continue;
         }
         var probes = request.probes == null ? List.<String>of() : request.probes;
@@ -194,20 +200,18 @@ public final class ResearchReplay {
           result.put("after", after);
           result.put("difference", ConstraintEvaluator.compare(before, after));
         }
-        System.out.println(mapper.writeValueAsString(result));
-        if (System.out.checkError()) throw new IOException("Result stream closed");
+        out.println(mapper.writeValueAsString(result));
+        if (out.checkError()) throw new IOException("Result stream closed");
       }
     } catch (ImpactLimits.ImpactException e) {
-      System.err.println("error: " + e.getMessage());
+      errors.println("error: " + e.getMessage());
       exitCode = e.exitCode();
     } finally {
       try { Runtime.getRuntime().removeShutdownHook(shutdownHook); } catch (IllegalStateException ignored) {}
       if (sessionCache[0] != null) sessionCache[0].close();
       LargeBranchImpactEngine.deleteRecursively(sessionCacheDir[0]);
     }
-    if (exitCode != 0) {
-      System.exit(exitCode);
-    }
+    return exitCode;
   }
 
   static ImpactLimits resolveLimits(LargeBranchOptions opts, boolean workerLargeOntologies) {

@@ -762,4 +762,206 @@ class LargeBranchImpactEngineTest {
     }
     return out;
   }
+
+  @Test
+  void workerReplaysMultipleModesAndSupportsPagedEvidenceInspection(@TempDir Path tmp) throws Exception {
+    var fixture = buildDifferentialFixture(tmp);
+    var evidence = tmp.resolve("evidence");
+    var input = new LinkedHashMap<String, Object>();
+    input.put("constraints", Map.of("branches", List.of(Map.of("acronym", "EX", "uri", "root"))));
+    input.put("before", Map.of("EX", requireNonNull(fixture.versions().get("EX_OLD"))));
+    input.put("policy", "DESCENDANTS");
+    var requests = new java.util.ArrayList<String>();
+    requests.add(ResearchJson.toCompactJson(input));
+    input.put("after", Map.of("EX", requireNonNull(fixture.versions().get("EX_NEXT"))));
+    input.put("membershipOnly", List.of("a", "absent"));
+    requests.add(ResearchJson.toCompactJson(input));
+    input.remove("membershipOnly");
+    input.put("upgradePinsFor", "EX");
+    input.put("probes", List.of("a", "absent"));
+    requests.add(ResearchJson.toCompactJson(input));
+    var options = new LinkedHashMap<String, Object>();
+    options.put("scope", "synthetic");
+    options.put("corpus", "synthetic");
+    options.put("evidenceDir", evidence.toString());
+    options.put("exportPath", tmp.resolve("inline.jsonl").toString());
+    options.put("maxMembers", 25000);
+    options.put("maxPathDepth", 128);
+    options.put("maxTempBytes", 134217728);
+    options.put("timeoutMillis", 60000);
+    options.put("sqliteCacheKib", 4096);
+    options.put("inlineMemberLimit", 5000);
+    options.put("largeOntologies", false);
+    input.put("largeBranch", options);
+    requests.add(ResearchJson.toCompactJson(input));
+    input.remove("probes");
+    options.remove("evidenceDir");
+    options.remove("exportPath");
+    options.put("publishCompanion", false);
+    requests.add(ResearchJson.toCompactJson(input));
+
+    var output = new java.io.ByteArrayOutputStream();
+    var errors = new java.io.ByteArrayOutputStream();
+    try (var out = new java.io.PrintStream(output, true, StandardCharsets.UTF_8);
+         var err = new java.io.PrintStream(errors, true, StandardCharsets.UTF_8)) {
+      String[] args = {"--large-branches", "--", fixture.catalogPath().toString(), "EX"};
+      var payload = String.join("\n", requests).getBytes(StandardCharsets.UTF_8);
+      assertEquals(0, ResearchReplay.runWorker(args, new java.io.ByteArrayInputStream(payload), out, err),
+          errors.toString(StandardCharsets.UTF_8));
+      var lines = output.toString(StandardCharsets.UTF_8).lines().map(ResearchJson::readTreeStrict).toList();
+      assertEquals(5, lines.size());
+      assertTrue(lines.get(0).has("before"));
+      assertFalse(lines.get(0).has("after"));
+      assertTrue(lines.get(1).has("after"));
+      assertFalse(lines.get(1).has("difference"));
+      assertTrue(lines.get(2).has("difference"));
+      assertTrue(lines.get(3).has("manifestOutputs"));
+      assertEquals(lines.get(3).get("status"), lines.get(4).get("status"));
+      assertFalse(lines.get(4).has("manifestOutputs"));
+      assertEquals(2, ResearchReplay.runWorker(new String[]{"--unknown"}, java.io.InputStream.nullInputStream(), out, err));
+      options.put("largeOntologies", true);
+      assertEquals(2, ResearchReplay.runWorker(args, new java.io.ByteArrayInputStream(
+          ResearchJson.toCompactJson(input).getBytes(StandardCharsets.UTF_8)), out, err));
+    }
+
+    try (var reader = ImpactEvidenceReader.openVerified(evidence, fixture.catalogPath())) {
+      for (String category : List.of("all", "shared", "added", "removed", "labelsChanged", "pathsChanged", "metadataChanged")) {
+        var page = reader.pageChanges(category, null, 0, 1);
+        var all = reader.pageChanges(category, null, 0, 100);
+        assertEquals(((Number) requireNonNull(all.get("total"))).longValue(), ((List<?>) requireNonNull(all.get("items"))).size(), category);
+        if (Boolean.TRUE.equals(page.get("hasMore"))) {
+          String cursor = (String) page.get("nextAfterIri");
+          assertNotNull(cursor);
+          assertEquals(reader.pageChanges(category, null, 1, 1).get("items"),
+              reader.pageChanges(category, cursor, 0, 1).get("items"), category);
+        }
+        assertEquals(List.of(), reader.pageChanges(category, "zzzz", 0, 10).get("items"));
+      }
+      for (int invalid : new int[]{0, -1, 1001}) {
+        assertThrows(ImpactLimits.InvalidInputException.class, () -> reader.pageChanges("all", null, 0, invalid));
+        assertThrows(ImpactLimits.InvalidInputException.class, () -> reader.pageObservations(null, null, 0, invalid));
+      }
+      assertThrows(ImpactLimits.InvalidInputException.class, () -> reader.pageChanges("all", "c", 1, 2));
+      assertThrows(ImpactLimits.InvalidInputException.class, () -> reader.pageChanges("all", null, -1, 2));
+      assertThrows(ImpactLimits.InvalidInputException.class, () -> reader.pageObservations(null, null, -1, 2));
+      assertThrows(ImpactLimits.InvalidInputException.class, () -> reader.pageChanges("unknown", null, 0, 2));
+    }
+    assertEquals(0, ResearchReplay.runEvidenceQuery(new String[]{"changes", "--evidence", evidence.toString(),
+        "--category", "shared", "--after-iri", "a", "--offset", "0", "--limit", "1"}));
+    assertEquals(0, ResearchReplay.runEvidenceQuery(new String[]{"observations", "--evidence", evidence.toString(),
+        "--field", "test", "--state", "lost"}));
+    for (String[] bad : List.of(new String[]{}, new String[]{"batch-observations"}, new String[]{"changes", "--offset", "a"},
+        new String[]{"unknown", "--evidence", evidence.toString()}, new String[]{"summary", "--catalog"},
+        new String[]{"changes", "--unsupported"}, new String[]{"explain", "--evidence", evidence.toString()})) {
+      assertEquals(2, ResearchReplay.runEvidenceQuery(bad));
+    }
+    var obs = tmp.resolve("batch.jsonl");
+    var fields = Map.of("test", evidence, "second", evidence);
+    for (String malformed : List.of("[]", "{}", "{\"extra\":true}", "{\"recordKey\":5}", "{\"recordKey\":\" \"}",
+        "{\"recordKey\":\"r\"}", "{\"recordKey\":\"r\",\"fieldKey\":4}", "{\"recordKey\":\"r\",\"fieldKey\":\" \"}")) {
+      Files.writeString(obs, malformed);
+      assertThrows(ImpactLimits.InvalidInputException.class,
+          () -> ImpactEvidenceReader.evaluateBatchObservations(fields, obs, fixture.catalogPath()), malformed);
+    }
+    String prefix = "{\"recordKey\":\"r\",\"fieldKey\":\"test\",";
+    for (String invalid : List.of("\"parentContext\":4", "\"ordinal\":1.5", "\"ordinal\":-1",
+        "\"ordinal\":2147483648", "\"status\":false", "\"status\":\"unknown\"")) {
+      Files.writeString(obs, prefix + invalid + "}");
+      assertThrows(ImpactLimits.InvalidInputException.class,
+          () -> ImpactEvidenceReader.evaluateBatchObservations(fields, obs, null), invalid);
+    }
+    Files.writeString(obs, """
+        {"recordKey":"one","fieldKey":"test","ordinal":null,"code":null}
+        {"recordKey":"two","fieldKey":"test","status":null,"code":3}
+        {"recordKey":"three","fieldKey":"test","parentContext":[0],"code":"a"}
+        {"recordKey":"three","fieldKey":"test","parentContext":[1],"code":"a"}
+        {"recordKey":"four","fieldKey":"test","status":"coded","code":" "}
+        {"recordKey":"five","fieldKey":"test","status":"coded"}
+        {"recordKey":"six","fieldKey":"test","status":"coded","code":false}
+        {"recordKey":"seven","fieldKey":"test","code":" "}
+        {"recordKey":"eight","fieldKey":"other","status":"missing"}
+        """);
+    var counts = (Map<?, ?>) requireNonNull(ImpactEvidenceReader.evaluateBatchObservations(fields, obs,
+        fixture.catalogPath()).get("occurrenceCounts"));
+    assertEquals(4L, counts.get("malformed"));
+    assertEquals(2L, counts.get("missing"));
+  }
+
+  @Test
+  void checksProvenanceCountsAndDeltaOrderIndependentlyOfFileDigests(@TempDir Path tmp) throws Exception {
+    var fixture = buildDifferentialFixture(tmp);
+    Path evidence = tmp.resolve("comparison");
+    try (var catalog = CatalogStore.openForRead(fixture.catalogPath().toString());
+         var provider = new CatalogSnapshotProvider(catalog, Set.of("EX"))) {
+      var engine = new LargeBranchImpactEngine(provider, Set.of("EX"));
+      var definition = ResearchJson.readTreeStrict("""
+          {"branches":[{"acronym":"EX","uri":"root"}]}""");
+      engine.evaluate(new LargeBranchImpactEngine.Request(definition,
+          Map.of("EX", requireNonNull(fixture.versions().get("EX_OLD"))),
+          Map.of("EX", requireNonNull(fixture.versions().get("EX_NEXT"))), DESCENDANTS,
+          List.of(), null, null, "a".repeat(64), "scope", "corpus", null, null, evidence, null, true),
+          ImpactLimits.defaults(), new ImpactLimits.CancellationToken());
+    }
+    Path manifest = evidence.resolve("manifest.json");
+    Path summary = evidence.resolve("summary.json");
+    Path added = evidence.resolve("added.jsonl");
+    String original = Files.readString(manifest);
+    String totals = Files.readString(summary);
+    String additions = Files.readString(added);
+    assertTrue(ImpactEvidenceReader.verify(evidence, fixture.catalogPath(), true).valid());
+    for (String path : List.of("schemaVersion", "engineVersion", "status", "fingerprint", "mode",
+        "request.largeOntologies", "limits.allowLargeOntologies", "limits.effectiveWholeOntologyConceptLimit",
+        "worker", "worker.schemaVersion", "worker.mainClass", "worker.engineVersion", "inputs.orderedInputsSha256",
+        "inputs.orderedSources", "outputs")) {
+      var doc = (com.fasterxml.jackson.databind.node.ObjectNode) ResearchJson.readTreeStrict(original);
+      int i = path.indexOf('.');
+      var parent = i < 0 ? doc : (com.fasterxml.jackson.databind.node.ObjectNode) doc.path(path.substring(0, i));
+      assertNotNull(parent.remove(path.substring(i + 1)), path);
+      Files.writeString(manifest, ResearchJson.toCompactJson(doc));
+      assertFalse(ImpactEvidenceReader.verify(evidence).valid(), path);
+    }
+    for (String key : List.of("status", "mode", "fingerprint", "largeOntologies", "before", "after",
+        "added", "removed", "shared")) {
+      var counts = (com.fasterxml.jackson.databind.node.ObjectNode) ResearchJson.readTreeStrict(totals);
+      if (counts.path(key).isNumber()) counts.put(key, counts.path(key).longValue() + 1);
+      else counts.remove(key);
+      Files.writeString(summary, ResearchJson.toCompactJson(counts));
+      var doc = (com.fasterxml.jackson.databind.node.ObjectNode) ResearchJson.readTreeStrict(original);
+      ((com.fasterxml.jackson.databind.node.ObjectNode) doc.path("outputs")).put("summary.json", ResearchJson.sha256File(summary));
+      Files.writeString(manifest, ResearchJson.toCompactJson(doc));
+      assertFalse(ImpactEvidenceReader.verify(evidence).valid(), key);
+    }
+    Files.writeString(summary, totals);
+    for (String broken : List.of("\"x\"\n\"x\"\n", "\"z\"\n\"a\"\n", "null\n", "{", additions + "\"zzzz\"\n")) {
+      Files.writeString(added, broken);
+      var doc = (com.fasterxml.jackson.databind.node.ObjectNode) ResearchJson.readTreeStrict(original);
+      ((com.fasterxml.jackson.databind.node.ObjectNode) doc.path("outputs")).put("added.jsonl", ResearchJson.sha256File(added));
+      Files.writeString(manifest, ResearchJson.toCompactJson(doc));
+      var report = ImpactEvidenceReader.verify(evidence, null, true);
+      assertFalse(report.valid(), broken);
+      assertTrue(report.errors().stream().anyMatch(s -> s.contains("added.jsonl") && !s.contains("Digest mismatch")));
+    }
+    Files.writeString(added, additions);
+    Files.writeString(manifest, original);
+    Path hidden = tmp.resolve("removed");
+    for (Path file : List.of(summary, added, evidence.resolve("evidence.sqlite"))) {
+      Files.move(file, hidden);
+      assertFalse(ImpactEvidenceReader.verify(evidence, null, true).valid());
+      Files.createSymbolicLink(file, hidden);
+      assertFalse(ImpactEvidenceReader.verify(evidence, null, true).valid());
+      Files.delete(file);
+      Files.move(hidden, file);
+    }
+    Files.move(manifest, hidden);
+    assertThrows(ImpactLimits.OperationalFailureException.class, () -> ImpactEvidenceReader.verify(evidence));
+    Files.createSymbolicLink(manifest, hidden);
+    assertThrows(ImpactLimits.OperationalFailureException.class, () -> ImpactEvidenceReader.verify(evidence));
+    Files.delete(manifest);
+    Files.writeString(manifest, "[]");
+    assertThrows(ImpactLimits.OperationalFailureException.class, () -> ImpactEvidenceReader.verify(evidence));
+    Files.move(hidden, manifest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    Path alias = Files.createSymbolicLink(tmp.resolve("alias"), evidence);
+    assertThrows(ImpactLimits.OperationalFailureException.class, () -> ImpactEvidenceReader.verify(alias));
+    assertTrue(ImpactEvidenceReader.verify(evidence, fixture.catalogPath(), true).valid());
+  }
 }

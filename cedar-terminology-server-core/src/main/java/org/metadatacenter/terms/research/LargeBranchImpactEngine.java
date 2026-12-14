@@ -2227,10 +2227,10 @@ public final class LargeBranchImpactEngine {
     }
   }
 
-  private record ParsedSlot(String recordKey, String fieldKey, String parentContext, int ordinal,
+  record ParsedSlot(String recordKey, String fieldKey, String parentContext, int ordinal,
                             String status, @Nullable String code) {}
 
-  private static ParsedSlot parseStreamLine(String line, long lineNum) {
+  static ParsedSlot parseStreamLine(String line, long lineNum) {
     JsonNode node = ResearchJson.readTreeStrict(line);
     if (!(node instanceof ObjectNode obj)) {
       throw new ImpactLimits.InvalidInputException("Observation line " + lineNum + " must be a JSON object");

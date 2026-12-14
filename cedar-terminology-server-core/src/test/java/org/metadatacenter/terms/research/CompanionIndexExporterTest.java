@@ -494,51 +494,43 @@ class CompanionIndexExporterTest {
     Path dbReject = initTargetStagingDb(tmp.resolve("reject.sqlite"));
     try (CompanionIndexExporter exporter = CompanionIndexExporter.open(
         dbReject, 64L * 1024L * 1024L, 2048, 60_000L, new ImpactLimits.CancellationToken())) {
-      assertThrows(ImpactLimits.ImpactException.class, () -> exporter.exportDefinition(
-          new CompanionIndexExporter.ExportRequest(
-              validReq.evidenceDir(), "b".repeat(64),
-              validReq.expectedManifestSha256(), validReq.expectedSummarySha256(), validReq.expectedEvidenceSha256(),
-              validReq.expectedAddedSha256(), validReq.expectedRemovedSha256(),
-              validReq.expectedCorpus(), validReq.expectedScope(), validReq.expectedPolicy(),
-              validReq.expectedMode(), validReq.expectedLargeOntologies(),
-              validReq.expectedBefore(), validReq.expectedAfter(), null, catalogSha, snaps, true, 60_000L
-          )));
-      assertThrows(ImpactLimits.ImpactException.class, () -> exporter.exportDefinition(
-          new CompanionIndexExporter.ExportRequest(
-              validReq.evidenceDir(), fp,
-              "0".repeat(64), validReq.expectedSummarySha256(), validReq.expectedEvidenceSha256(),
-              validReq.expectedAddedSha256(), validReq.expectedRemovedSha256(),
-              validReq.expectedCorpus(), validReq.expectedScope(), validReq.expectedPolicy(),
-              validReq.expectedMode(), validReq.expectedLargeOntologies(),
-              validReq.expectedBefore(), validReq.expectedAfter(), null, catalogSha, snaps, true, 60_000L
-          )));
-      assertThrows(ImpactLimits.ImpactException.class, () -> exporter.exportDefinition(
-          new CompanionIndexExporter.ExportRequest(
-              validReq.evidenceDir(), fp,
-              validReq.expectedManifestSha256(), validReq.expectedSummarySha256(), validReq.expectedEvidenceSha256(),
-              validReq.expectedAddedSha256(), validReq.expectedRemovedSha256(),
-              "other-corpus", validReq.expectedScope(), validReq.expectedPolicy(),
-              validReq.expectedMode(), validReq.expectedLargeOntologies(),
-              validReq.expectedBefore(), validReq.expectedAfter(), null, catalogSha, snaps, true, 60_000L
-          )));
-      assertThrows(ImpactLimits.ImpactException.class, () -> exporter.exportDefinition(
-          new CompanionIndexExporter.ExportRequest(
-              validReq.evidenceDir(), fp,
-              validReq.expectedManifestSha256(), validReq.expectedSummarySha256(), validReq.expectedEvidenceSha256(),
-              validReq.expectedAddedSha256(), validReq.expectedRemovedSha256(),
-              validReq.expectedCorpus(), validReq.expectedScope(), "INCLUSIVE",
-              validReq.expectedMode(), validReq.expectedLargeOntologies(),
-              validReq.expectedBefore(), validReq.expectedAfter(), null, catalogSha, snaps, true, 60_000L
-          )));
-      assertThrows(ImpactLimits.ImpactException.class, () -> exporter.exportDefinition(
-          new CompanionIndexExporter.ExportRequest(
-              validReq.evidenceDir(), fp,
-              validReq.expectedManifestSha256(), validReq.expectedSummarySha256(), validReq.expectedEvidenceSha256(),
-              validReq.expectedAddedSha256(), validReq.expectedRemovedSha256(),
-              validReq.expectedCorpus(), validReq.expectedScope(), validReq.expectedPolicy(),
-              "large-branches", false,
-              validReq.expectedBefore(), validReq.expectedAfter(), null, catalogSha, snaps, true, 60_000L
-          )));
+      var mapper = ResearchJson.mapper();
+      for (String field : List.of("fingerprint", "expectedManifestSha256", "expectedSummarySha256",
+          "expectedEvidenceSha256", "expectedAddedSha256", "expectedRemovedSha256", "expectedCatalogSha256",
+          "expectedCorpus", "expectedScope", "expectedPolicy", "expectedMode", "expectedLargeOntologies",
+          "expectedBefore", "expectedAfter", "expectedUpgradePinsFor", "expectedSnapshots", "timeoutMillis",
+          "evidenceDir")) {
+        ObjectNode changed = mapper.valueToTree(validReq);
+        assertTrue(changed.has(field) || field.equals("expectedUpgradePinsFor"), field);
+        switch (field) {
+          case "expectedBefore", "expectedAfter" -> changed.putObject(field).put("EX", "stale");
+          case "expectedLargeOntologies" -> changed.put(field, false);
+          case "expectedSnapshots" -> changed.putArray(field);
+          case "expectedPolicy" -> changed.put(field, "INCLUSIVE");
+          case "expectedMode" -> changed.put(field, "large-branches");
+          case "expectedUpgradePinsFor" -> changed.put(field, "EX");
+          case "timeoutMillis" -> changed.put(field, 0);
+          case "evidenceDir" -> changed.put(field, " ");
+          default -> changed.put(field, "b".repeat(64));
+        }
+        var request = mapper.treeToValue(changed, CompanionIndexExporter.ExportRequest.class);
+        assertThrows(ImpactLimits.ImpactException.class, () -> exporter.exportDefinition(request), field);
+      }
+      for (String field : List.of("fingerprint", "expectedManifestSha256", "expectedSummarySha256",
+          "expectedEvidenceSha256", "expectedAddedSha256", "expectedRemovedSha256")) {
+        for (String bad : List.of("0", "/".repeat(64), "A".repeat(64), "z".repeat(64))) {
+          ObjectNode changed = mapper.valueToTree(validReq);
+          changed.put(field, bad);
+          var request = mapper.treeToValue(changed, CompanionIndexExporter.ExportRequest.class);
+          assertThrows(ImpactLimits.InvalidInputException.class, () -> exporter.exportDefinition(request), field);
+        }
+      }
+      for (String field : List.of("sqlite", "source")) {
+        ObjectNode changed = mapper.valueToTree(validReq);
+        ((ObjectNode) changed.path("expectedSnapshots").path(0)).put(field, "f".repeat(64));
+        var request = mapper.treeToValue(changed, CompanionIndexExporter.ExportRequest.class);
+        assertThrows(ImpactLimits.OperationalFailureException.class, () -> exporter.exportDefinition(request), field);
+      }
 
       // Symlinked evidence directory rejected
       Path linkedEv = tmp.resolve("ev-symlink");

@@ -1,7 +1,6 @@
 package org.metadatacenter.terms.research;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -13,6 +12,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -24,7 +24,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,10 +48,6 @@ public final class ImpactEvidenceReader implements AutoCloseable {
   private static final Set<String> VALID_CATEGORIES = Set.of(
       "added", "removed", "shared", "labelsChanged", "pathsChanged", "metadataChanged", "all"
   );
-  private static final Set<String> STREAM_RECORD_FIELDS = Set.of(
-      "recordKey", "fieldKey", "parentContext", "ordinal", "status", "code"
-  );
-
   public record VerificationReport(
       boolean valid,
       String status,
@@ -90,11 +85,11 @@ public final class ImpactEvidenceReader implements AutoCloseable {
     List<String> errors = new ArrayList<>();
     Map<String, String> verifiedOutputs = new LinkedHashMap<>();
 
-    if (!Files.isDirectory(dir)) {
+    if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
       throw new ImpactLimits.OperationalFailureException("Evidence directory does not exist");
     }
     Path manifestPath = dir.resolve("manifest.json");
-    if (!Files.isRegularFile(manifestPath)) {
+    if (!Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)) {
       throw new ImpactLimits.OperationalFailureException("Evidence directory is missing manifest.json");
     }
 
@@ -180,7 +175,7 @@ public final class ImpactEvidenceReader implements AutoCloseable {
         String fileName = e.getKey();
         String expectedSha = e.getValue().asText("");
         Path file = dir.resolve(fileName);
-        if (fileName.contains("/") || fileName.contains("..") || Files.isSymbolicLink(file) || !Files.isRegularFile(file)) {
+        if (fileName.contains("/") || fileName.contains("..") || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
           errors.add("Missing output artifact: " + fileName);
           continue;
         }
@@ -195,7 +190,7 @@ public final class ImpactEvidenceReader implements AutoCloseable {
     }
 
     Path summaryPath = dir.resolve("summary.json");
-    if (Files.isRegularFile(summaryPath)) {
+    if (Files.isRegularFile(summaryPath, LinkOption.NOFOLLOW_LINKS)) {
       try {
         JsonNode summary = ResearchJson.readTreeStrict(summaryPath);
         if (!fingerprint.equals(summary.path("fingerprint").asText(""))) {
@@ -248,7 +243,7 @@ public final class ImpactEvidenceReader implements AutoCloseable {
     }
 
     Path dbPath = dir.resolve("evidence.sqlite");
-    if (Files.isRegularFile(dbPath)) {
+    if (Files.isRegularFile(dbPath, LinkOption.NOFOLLOW_LINKS)) {
       verifySqliteReadOnly(
           dbPath, manifest, fingerprint, status, schemaVersion, engineVersion,
           legacyV100, mode, allowLargeOntologies, maxWholeConcepts, errors
@@ -560,7 +555,7 @@ public final class ImpactEvidenceReader implements AutoCloseable {
       Path observationsFile,
       @Nullable Path catalogPath
   ) throws IOException, SQLException {
-    if (!Files.isRegularFile(observationsFile)) {
+    if (!Files.isRegularFile(observationsFile, LinkOption.NOFOLLOW_LINKS)) {
       throw new ImpactLimits.InvalidInputException("Observations file does not exist");
     }
 
@@ -649,32 +644,11 @@ public final class ImpactEvidenceReader implements AutoCloseable {
           for (String line; (line = br.readLine()) != null; ) {
             lineNum++;
             if (line.isBlank()) continue;
-            JsonNode node = ResearchJson.readTreeStrict(line);
-            if (!(node instanceof ObjectNode obj)) {
-              throw new ImpactLimits.InvalidInputException("Observation line " + lineNum + " must be a JSON object");
-            }
-            for (Iterator<String> it = obj.fieldNames(); it.hasNext(); ) {
-              String k = it.next();
-              if (!STREAM_RECORD_FIELDS.contains(k)) {
-                throw new ImpactLimits.InvalidInputException("Unknown observation field at line " + lineNum + ": " + k);
-              }
-            }
-            String rk = obj.path("recordKey").textValue();
-            String fk = obj.path("fieldKey").textValue();
-            if (rk == null || rk.isBlank() || fk == null || fk.isBlank()) {
-              throw new ImpactLimits.InvalidInputException("Missing recordKey or fieldKey at line " + lineNum);
-            }
-            String parentCtx = obj.has("parentContext") && !obj.get("parentContext").isNull()
-                ? (obj.get("parentContext").isTextual() ? obj.get("parentContext").asText() : ResearchJson.toCompactJson(obj.get("parentContext")))
-                : "[]";
-            if (obj.has("ordinal") && (!obj.path("ordinal").isIntegralNumber() || !obj.path("ordinal").canConvertToInt())) {
-              throw new ImpactLimits.InvalidInputException("Invalid ordinal at line " + lineNum);
-            }
-            int ordinal = obj.path("ordinal").asInt(0);
-            if (ordinal < 0) {
-              throw new ImpactLimits.InvalidInputException("Negative ordinal at line " + lineNum);
-            }
-
+            var slot = LargeBranchImpactEngine.parseStreamLine(line, lineNum);
+            String rk = slot.recordKey();
+            String fk = slot.fieldKey();
+            String parentCtx = slot.parentContext();
+            int ordinal = slot.ordinal();
             Path dir = fieldKeyToEvidenceDir.get(fk);
             if (dir == null) {
               unknownFieldSlots++;
@@ -688,19 +662,9 @@ public final class ImpactEvidenceReader implements AutoCloseable {
               throw new ImpactLimits.InvalidInputException("Duplicate observation slot at line " + lineNum, dup);
             }
 
-            String status = obj.path("status").isTextual() ? obj.path("status").asText() : "";
-            String code = obj.path("code").isTextual() ? obj.path("code").asText() : null;
-            if (status.isBlank()) status = (code == null || code.isBlank()) ? "missing" : "coded";
-            if (!Set.of("coded", "missing", "uncoded", "malformed").contains(status)) {
-              throw new ImpactLimits.InvalidInputException("Unsupported observation status at line " + lineNum + ": " + status);
-            }
-
-            String classified;
-            if (!"coded".equals(status)) {
-              classified = status;
-            } else if (code == null || code.isBlank()) {
-              classified = "malformed";
-            } else {
+            String classified = slot.status();
+            String code = slot.code();
+            if ("coded".equals(classified) && code != null) {
               ImpactEvidenceReader reader = readersByDir.computeIfAbsent(dir, ImpactEvidenceReader::openVerified);
               if (!"complete".equals(reader.summary().path("status").asText())
                   || "limit_exceeded".equals(reader.summary().path("inlineMode").asText(""))) {
@@ -1069,7 +1033,7 @@ public final class ImpactEvidenceReader implements AutoCloseable {
   }
 
   private static void verifyDeltaJsonl(Path file, long expectedCount, String name, List<String> errors) {
-    if (!Files.isRegularFile(file)) { errors.add("Missing " + name); return; }
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) { errors.add("Missing " + name); return; }
     long count = 0L;
     String prev = null;
     try (BufferedReader br = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
