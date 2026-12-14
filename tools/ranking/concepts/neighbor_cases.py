@@ -40,6 +40,12 @@ def source_names(vc):
 
 def siblings(doc):
     """Direct siblings only. Exclude same-key, same-name and known lineage copies."""
+    for field, names, votes, _, _ in neighborhoods(doc):
+        yield field, names, votes
+
+
+def neighborhoods(doc):
+    """Also expose target constraints and peer class IDs to the offline leakage audit."""
     labels = (doc.get("_ui") or {}).get("propertyLabels") or {}
     fields = []
     for key, raw in (doc.get("properties") or {}).items():
@@ -49,7 +55,7 @@ def siblings(doc):
         if not isinstance(child, dict):
             continue
         if "properties" in child and not child.get("_valueConstraints"):
-            yield from siblings(child)
+            yield from neighborhoods(child)
         elif "_valueConstraints" in child or (child.get("_ui") or {}).get("inputType"):
             name = text(labels.get(key), child.get("schema:name"))
             field = text(labels.get(key), child.get("schema:name"), child.get("schema:description"))
@@ -58,12 +64,13 @@ def siblings(doc):
     for key, field, _, aliases, lineage, vc in fields:
         if not vc:
             continue
-        peers = {}
+        peers, iris = {}, set()
         for other, _, label, names, family, constraints in fields:
             if key == other or not label or aliases & names or lineage & family:
                 continue
             peers.setdefault(label, set()).update(source_names(constraints))
-        yield field, set(peers), Counter(s for group in peers.values() for s in group)
+            iris.update(c.get("uri") for c in constraints.get("classes") or [] if isinstance(c, dict))
+        yield field, set(peers), Counter(s for group in peers.values() for s in group), vc, iris
 
 
 def harvest(snapshot, wanted):

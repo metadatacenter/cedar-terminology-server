@@ -402,3 +402,54 @@ allows different queries and retains the original profile if no donor is
 available. Both controls keep the target field, template and candidate
 list fixed. Neither establishes real author intent or guards against
 shared conventions across related templates.
+
+### Test source choices on independent template families
+
+Freeze FOCUSED_NEAR before opening a new evaluation cohort. Use the same snapshot,
+allowlist and serving context as the earlier study. CAPTURE, HISTORY, SOURCE_CASES
+and SOURCE_REPLAY are the existing directories above. Keep all inputs and generated
+files in a private directory. They may contain schema text, saved choices and identifiers.
+
+```bash
+set -e
+umask 077
+python3 -B ../concepts/family_cases.py harvest SNAPSHOT.tar.zst HISTORY PLAN
+./run.sh concepts STORE ALLOWLIST PLAN/queries.jsonl EXACT --members
+python3 -B ../concepts/family_cases.py prepare PLAN EXACT CAPTURE TRIALS
+./run.sh sources EXACT TRIALS RANKED FOCUSED_NEAR
+python3 -B ../concepts/family_evaluation.py PLAN EXACT TRIALS RANKED held-out.json
+python3 -B ../concepts/family_evaluation.py PLAN CAPTURE SOURCE_CASES SOURCE_REPLAY previous.json --historical
+```
+
+The plan connects templates transitively by lineage, embedded field and element
+lineage, normalized template name or identical normalized field paths. It excludes
+every family containing a template in the earlier harvest, including recorded
+matches. The creator check additionally excludes families with missing creator
+metadata or a creator in the excluded families. These are proxies for independence.
+Similar projects can still cross families, and shared fields can join unrelated projects.
+
+Replay saved class preferred labels of 2–150 characters containing a letter.
+Each family, label, source, IRI and pin combination contributes once. Across
+copies only common sibling votes survive. Eligibility requires an exact label
+after case and whitespace normalization and an active source and IRI pair in
+a group with competing sources. Inspect TRIALS/manifest.json for exclusions.
+The two counts of IRIs found under another label are subsets of the exclusions.
+
+Compare server order with the frozen rule, then compare the rule with sibling
+votes from other families on the identical search and label. The rule uses only
+votes and the fixed group, so each donor prediction on that group is reusable.
+Each eligible donor family contributes one deterministic profile. Unsupported
+rows stay outside the donor comparison. The same-count subset matches total
+votes and number of repeated sources. The expanded comparison adds eligible
+development donors. The broader control pools held-out donors across queries
+with matching counts. A benefit there may reflect shared subject matter.
+
+Inspect disagreements where different families actually saved different sources
+for the same label. The popularity comparison counts each other family once,
+splitting its vote among its saved sources. It falls back to server order on ties
+or missing evidence. This is a retrospective benchmark. The switched subset is
+defined by popularity missing the target, so also compare against server order.
+Intervals resample recipient families with predictions and donor pools held fixed.
+They do not estimate uncertainty from the choice of donors or shared projects.
+Treat the largest-gain-source exclusion as exploratory. Saved templates cannot
+establish the words typed or which neighbors existed at selection time.
