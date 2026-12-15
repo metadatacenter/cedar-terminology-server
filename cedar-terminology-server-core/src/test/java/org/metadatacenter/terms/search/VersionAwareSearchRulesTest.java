@@ -332,6 +332,30 @@ public class VersionAwareSearchRulesTest {
   /* Hit detail */
 
   @Test
+  public void scopedIdentifiersReturnAllDirectParentsFromTheSelectedRelease() throws Exception {
+    ontology("EX", "Example", "old", store -> {
+      for (String name : List.of("animal", "mammal", "pet", "cat")) {
+        store.addConcept("http://ex/" + name, name);
+      }
+      store.addEdge("http://ex/cat", "http://ex/mammal", "rdfs:subClassOf");
+      store.addEdge("http://ex/cat", "http://ex/pet", "rdfs:subClassOf");
+      store.addEdge("http://ex/mammal", "http://ex/animal", "rdfs:subClassOf");
+    });
+    ontology("EX", "Example", "hash-e", store -> store.addConcept("http://ex/cat", "Cat"));
+    try (SearchIndexStore index = mammalIndex(0)) {
+      VersionAwareSearchService service = service(index);
+      ClassHit pinned = this.<ClassHit>hits(service.search(request("http://ex/cat", SearchRequest.TYPE_CLASS,
+          List.of(source("EX", "old")))), SearchRequest.TYPE_CLASS).get(0);
+      assertEquals(List.of(new TermRef("http://ex/mammal", "mammal"), new TermRef("http://ex/pet", "pet")),
+          pinned.parents());
+      assertEquals(List.of("animal", "mammal"), requireNonNull(pinned.path()).stream().map(TermRef::termLabel).toList());
+      ClassHit latest = this.<ClassHit>hits(service.search(request("http://ex/cat", SearchRequest.TYPE_CLASS,
+          List.of(source("EX")))), SearchRequest.TYPE_CLASS).get(0);
+      assertEquals(List.of(), latest.parents());
+    }
+  }
+
+  @Test
   public void aPathEndsAtThirtyTwoStepsAndWhereAHierarchyCyclesBackOnItself() throws Exception {
     ontology("DEEP", "Deep", "hash-deep", store -> {
       for (int i = 0; i <= 40; i++) {

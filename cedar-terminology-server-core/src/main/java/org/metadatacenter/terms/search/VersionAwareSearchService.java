@@ -342,10 +342,11 @@ public class VersionAwareSearchService {
           : paged(all, offset, limit,
               !SearchRequest.TYPE_ONTOLOGY.equals(type) && all.size() >= COUNT_CAP));
     }
-    return describeResponse(new SearchResponse(query, List.copyOf(blocks.values()), results), descriptions);
+    return describeResponse(new SearchResponse(query, List.copyOf(blocks.values()), results), descriptions, searchable);
   }
 
-  private SearchResponse describeResponse(SearchResponse response, ResourceDescriptionService descriptions)
+  private SearchResponse describeResponse(SearchResponse response, ResourceDescriptionService descriptions,
+                                          List<Resolved> searchable)
       throws SQLException {
     Map<String, SourceBlock> sources = new LinkedHashMap<>();
     for (var source : response.sources()) {
@@ -365,7 +366,15 @@ public class VersionAwareSearchService {
       for (var hit : page.collection()) {
         var source = sources.get(hit.sourceAcronym());
         if (source == null || !SourceBlock.SERVED_LOCAL.equals(source.served())) { hits.add(hit); continue; }
-        if (hit instanceof ClassHit h) hits.add(h.withLinks(descriptions.linksFor(reference(source, "class", h.termIri()))));
+        if (hit instanceof ClassHit h) {
+          // Expanded constraints look up one IRI in one resolved release. Keep the navigation
+          // path separate and avoid snapshot reads for ordinary label and corpus searches.
+          if (searchable.size() == 1 && searchable.get(0).acronym().equals(h.sourceAcronym())
+              && SearchResponse.MATCH_IDENTIFIER.equals(h.matchType())) {
+            h = h.withParents(directParents(searchable.get(0).servedStore(), h.termIri()));
+          }
+          hits.add(h.withLinks(descriptions.linksFor(reference(source, "class", h.termIri()))));
+        }
         else if (hit instanceof BranchHit h) hits.add(h.withLinks(descriptions.linksFor(reference(source, "branch", h.termBaseIri()))));
         else if (hit instanceof ValueSetHit h) hits.add(h.withLinks(descriptions.linksFor(reference(source, "valueSet", h.termBaseIri()))));
         else if (hit instanceof OntologyHit h) hits.add(h.withLinks(source.links()));
@@ -1150,6 +1159,14 @@ public class VersionAwareSearchService {
     }
     String iri = meta.get().replacedBy();
     return new TermRef(iri, store.prefLabel(iri).orElse(null));
+  }
+
+  private static List<TermRef> directParents(SnapshotStore store, String iri) throws SQLException {
+    List<TermRef> result = new ArrayList<>();
+    for (String parent : new java.util.LinkedHashSet<>(store.parents(iri))) {
+      if (!parent.equals(iri)) result.add(new TermRef(parent, store.prefLabel(parent).orElse(null)));
+    }
+    return List.copyOf(result);
   }
 
   /** The chain from a root down to the term, which is what separates one "disease" from another. */

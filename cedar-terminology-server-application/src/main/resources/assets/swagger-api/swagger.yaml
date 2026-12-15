@@ -4001,6 +4001,10 @@ components:
             $ref: "#/components/schemas/MatchedLabel"
         obsolete:
           type: boolean
+        parents:
+          type: array
+          items:
+            $ref: "#/components/schemas/TermRef"
         path:
           type: array
           items:
