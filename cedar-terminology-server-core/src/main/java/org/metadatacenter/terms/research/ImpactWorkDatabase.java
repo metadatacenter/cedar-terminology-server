@@ -119,8 +119,8 @@ final class ImpactWorkDatabase implements AutoCloseable {
       sc = openWritable(scratchPath, limits.sqliteCacheKib());
       return new ImpactWorkDatabase(stageDir, scratchDir, evidencePath, limits, cancellation, ev, sc);
     } catch (SQLException | RuntimeException e) {
-      if (sc != null) try { sc.close(); } catch (SQLException ignored) {}
-      try { ev.close(); } catch (SQLException ignored) {}
+      if (sc != null) try { sc.close(); } catch (SQLException ignored) { /* Best-effort close; the original failure is rethrown below. */ }
+      try { ev.close(); } catch (SQLException ignored) { /* Best-effort close; the original failure is rethrown below. */ }
       throw e;
     }
   }
@@ -604,15 +604,15 @@ final class ImpactWorkDatabase implements AutoCloseable {
 
   @Override
   public void close() {
-    try { detachSnapshotPair(); } catch (SQLException ignored) {}
-    try { detachSnapshot(); } catch (SQLException ignored) {}
-    try { detachEvidenceSnapshot(); } catch (SQLException ignored) {}
-    try { insertTermStmt.close(); } catch (SQLException ignored) {}
-    try { selectTermIdStmt.close(); } catch (SQLException ignored) {}
-    try { selectTermIriStmt.close(); } catch (SQLException ignored) {}
-    try { insertWitnessStmt.close(); } catch (SQLException ignored) {}
-    try { scratchConn.close(); } catch (SQLException ignored) {}
-    try { evidenceConn.close(); } catch (SQLException ignored) {}
+    try { detachSnapshotPair(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
+    try { detachSnapshot(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
+    try { detachEvidenceSnapshot(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
+    try { insertTermStmt.close(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
+    try { selectTermIdStmt.close(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
+    try { selectTermIriStmt.close(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
+    try { insertWitnessStmt.close(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
+    try { scratchConn.close(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
+    try { evidenceConn.close(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
   }
 
   /**
@@ -778,7 +778,7 @@ final class ImpactWorkDatabase implements AutoCloseable {
         conn.commit();
         return true;
       } catch (SQLException | RuntimeException e) {
-        try { conn.rollback(); } catch (SQLException ignored) {}
+        try { conn.rollback(); } catch (SQLException ignored) { /* Best-effort rollback; the original failure is rethrown below. */ }
         throw e;
       } finally {
         work.detachSnapshotPair();
@@ -1034,8 +1034,8 @@ final class ImpactWorkDatabase implements AutoCloseable {
 
     @Override
     public void close() {
-      try { conn.close(); } catch (SQLException ignored) {}
-      try { Files.deleteIfExists(dbPath); } catch (IOException ignored) {}
+      try { conn.close(); } catch (SQLException ignored) { /* Best-effort cleanup. */ }
+      try { Files.deleteIfExists(dbPath); } catch (IOException ignored) { /* Best-effort cleanup. */ }
     }
   }
 }

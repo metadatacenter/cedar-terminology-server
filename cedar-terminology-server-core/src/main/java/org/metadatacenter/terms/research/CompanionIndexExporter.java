@@ -1623,24 +1623,29 @@ public final class CompanionIndexExporter implements AutoCloseable {
     try {
       insertEvalStmt.close();
     } catch (SQLException ignored) {
+      // Best-effort close; closing the connection below releases it.
     }
     try {
       insertSideStmt.close();
     } catch (SQLException ignored) {
+      // Best-effort close; closing the connection below releases it.
     }
     try {
       updateSideCountStmt.close();
     } catch (SQLException ignored) {
+      // Best-effort close; closing the connection below releases it.
     }
     try {
       insertMemberStmt.close();
     } catch (SQLException ignored) {
+      // Best-effort close; closing the connection below releases it.
     }
     try {
       if (!targetConn.getAutoCommit()) {
         try {
           targetConn.rollback();
         } catch (SQLException ignored) {
+          // Best-effort rollback before autocommit is restored.
         }
         targetConn.setAutoCommit(true);
       }
@@ -1648,6 +1653,7 @@ public final class CompanionIndexExporter implements AutoCloseable {
         st.execute("PRAGMA locking_mode = NORMAL");
       }
     } catch (SQLException ignored) {
+      // Best-effort restore of normal locking before the connection closes.
     }
     closeQuietly(targetConn);
   }

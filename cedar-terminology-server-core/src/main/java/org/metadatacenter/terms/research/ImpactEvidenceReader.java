@@ -723,7 +723,7 @@ public final class ImpactEvidenceReader implements AutoCloseable {
     } finally {
       for (ImpactEvidenceReader r : readersByDir.values()) r.close();
       if (provider != null) provider.close();
-      else if (catalog != null) try { catalog.close(); } catch (SQLException ignored) {}
+      else if (catalog != null) try { catalog.close(); } catch (SQLException ignored) { /* Best-effort close; the original outcome takes precedence. */ }
       Files.deleteIfExists(tempDb);
     }
   }
@@ -1191,6 +1191,6 @@ public final class ImpactEvidenceReader implements AutoCloseable {
 
   @Override
   public void close() {
-    try { connection.close(); } catch (SQLException ignored) {}
+    try { connection.close(); } catch (SQLException ignored) { /* Best-effort close. */ }
   }
 }

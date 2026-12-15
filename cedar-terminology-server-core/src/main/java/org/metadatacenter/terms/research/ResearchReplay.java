@@ -207,7 +207,7 @@ public final class ResearchReplay {
       errors.println("error: " + e.getMessage());
       exitCode = e.exitCode();
     } finally {
-      try { Runtime.getRuntime().removeShutdownHook(shutdownHook); } catch (IllegalStateException ignored) {}
+      try { Runtime.getRuntime().removeShutdownHook(shutdownHook); } catch (IllegalStateException ignored) { /* The JVM is already shutting down, so the hook runs anyway. */ }
       if (sessionCache[0] != null) sessionCache[0].close();
       LargeBranchImpactEngine.deleteRecursively(sessionCacheDir[0]);
     }

@@ -759,12 +759,14 @@ public final class SnapshotLabelIndexMaintenance {
         try {
           fileLock.release();
         } catch (IOException ignored) {
+          // Closing the channel below also releases the lock.
         }
       }
       if (lockChannel != null) {
         try {
           lockChannel.close();
         } catch (IOException ignored) {
+          // Best-effort cleanup; the maintenance outcome is already decided.
         }
       }
       ACTIVE_IN_JVM_LOCKS.remove(canonicalLockKey, runId);
@@ -2052,6 +2054,7 @@ public final class SnapshotLabelIndexMaintenance {
           }
         }
       } catch (IOException ignored) {
+        // A directory that cannot be listed contributes no stray artifacts.
       }
     }
     return null;
@@ -2158,6 +2161,7 @@ public final class SnapshotLabelIndexMaintenance {
           }
         }
       } catch (IOException ignored) {
+        // A directory that cannot be listed contributes no orphan artifacts.
       }
     }
     out.sort(Comparator.comparing(OrphanArtifact::path));
@@ -2401,6 +2405,7 @@ public final class SnapshotLabelIndexMaintenance {
         try {
           return parent.toRealPath().resolve(path.getFileName());
         } catch (IOException ignored) {
+          // Fall back to the normalized absolute path below.
         }
       }
       return path.toAbsolutePath().normalize();
@@ -2416,6 +2421,7 @@ public final class SnapshotLabelIndexMaintenance {
         return realRoot.relativize(normalized).toString().replace('\\', '/');
       }
     } catch (IllegalArgumentException ignored) {
+      // A path outside the root falls back to its file name below.
     }
     return path.getFileName() != null ? path.getFileName().toString() : "";
   }
@@ -2449,9 +2455,11 @@ public final class SnapshotLabelIndexMaintenance {
         try {
           Files.deleteIfExists(p);
         } catch (IOException ignored) {
+          // Best-effort cleanup; a file left behind does not fail the caller.
         }
       }
     } catch (IOException ignored) {
+      // Best-effort cleanup; an unreadable tree is left in place.
     }
   }
 }

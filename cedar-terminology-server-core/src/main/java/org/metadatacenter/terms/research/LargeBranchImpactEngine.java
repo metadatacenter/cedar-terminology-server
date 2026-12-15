@@ -3092,9 +3092,9 @@ public final class LargeBranchImpactEngine {
     if (root == null || !Files.exists(root)) return;
     try (var walk = Files.walk(root)) {
       walk.sorted(Comparator.reverseOrder()).forEach(p -> {
-        try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+        try { Files.deleteIfExists(p); } catch (IOException ignored) { /* Best-effort cleanup. */ }
       });
-    } catch (IOException ignored) {}
+    } catch (IOException ignored) { /* Best-effort cleanup. */ }
   }
 
   private static void incrementWitnessCount(long[] counter, ImpactWorkDatabase work) {
