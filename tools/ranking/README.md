@@ -719,12 +719,7 @@ Fetch and decode time includes local transport and browser processing. Neither i
 the server's internal request timer. Use many repetitions for tail estimates and
 keep smoke, rebuilds and other benchmarks off the stack while measuring.
 
-### Offline search and typing experiments
-
-The [Java experiments](experiments/README.md) compare short queries in a pinned
-snapshot against its verified trigram companion and test bounded precomputation
-of literal corpus-wide queries. Both run against the local shaded server JAR.
-They do not participate in the server build or change its lookup behavior.
+### Interactive typing harness
 
 The [typing harness](typing/README.md) builds controlled picker variants, measures
 request amplification with simulated delays and runs three-browser race checks.
@@ -742,41 +737,3 @@ done
 Confirm the same prompts, targets, releases and bundle digests. These direct
 comparisons use Chromium. They include the current server and page counts.
 Keep their timings separate from the synthetic multi-browser trial.
-
-## Compare concept ordering between labels
-
-Use the [offline Java replay](experiments/README.md#ordering-concepts-across-the-terms-tab)
-to test the order of label groups. The existing ontology query set tests source ordering
-inside groups. These questions have different denominators.
-
-Run the commands below from the server checkout with a current Java 17 shaded JAR, a
-quiescent store, a fresh private working directory and a file containing one allowed
-acronym per line. Set `STORE`, `W` and `SCOPE` accordingly. This does not require a running
-stack. Keep all real replay data, traces and review materials outside Git.
-
-```bash
-set -eo pipefail
-umask 077
-C=tools/ranking/concepts
-Q="$C/corpus.jsonl"
-python3 -B "$C/evaluate.py" validate-corpus --corpus "$Q" --strict-hygiene
-tools/ranking/experiments/run.sh concepts "$STORE" "$SCOPE" "$Q" "$W/replay"
-python3 -B "$C/check_replay.py" "$W/replay" "$Q" "$SCOPE" --output "$W/scoring" > "$W/movement.json"
-for variant in lexical qualifiers support guarded refined; do
-  python3 -B "$C/evaluate.py" evaluate --corpus "$Q" --replay "$W/scoring/$variant.jsonl" \
-    --out "$W/$variant.json" --markdown "$W/$variant.md"
-done
-```
-
-The verifier checks input hashes, coverage, identical groups and evidence across variants,
-tier order, exact match protection, score arithmetic and the permutation of original
-positions. Movement counts refer to raw groups. SQLite groups labels using ASCII lowercase.
-The scorer trims edges and lowercases Unicode. In its separate files only, the verifier
-retains the first occurrence of each scoring key per list. The count of merged labels
-is reported. A nonbreaking space at the end of a label can otherwise produce a duplicate.
-
-Read the [corpus protocol](concepts/README.md) before interpreting results. Freeze the
-formulas before opening test judgments. Report coverage alongside preference accuracy.
-Missing alternatives do not establish a ranking win. For human review, export blinded
-packets and keep the answer keys separate. A corpus of provisional expectations alone
-cannot demonstrate a benefit to authors or justify changing live pagination.

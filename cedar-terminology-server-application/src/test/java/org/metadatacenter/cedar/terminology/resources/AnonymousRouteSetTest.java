@@ -109,7 +109,6 @@ public class AnonymousRouteSetTest {
 
   @Test
   public void exactlyTheseRoutesAnswerAnAnonymousCaller() throws Exception {
-    Map<String, Method> registered = registeredHandlers();
     TreeSet<String> anonymous = new TreeSet<>();
     TreeMap<String, Integer> statuses = new TreeMap<>();
     JsonNode paths = readSpec().path("paths");
@@ -121,10 +120,6 @@ public class AnonymousRouteSetTest {
         String route = method + " " + path.getKey();
         int status = send(method, path.getKey(), operation.getValue()).statusCode();
         statuses.put(route, status);
-        if (!registered.containsKey(route)) {
-          assertEquals(404, status, "Unregistered opt-in route must return 404 when disabled: " + route);
-          continue;
-        }
         if (status != 401) {
           anonymous.add(route);
         }

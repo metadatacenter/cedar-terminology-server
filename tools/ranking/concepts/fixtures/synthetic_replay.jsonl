@@ -1,6 +1,0 @@
-{"id": "dev-disease-melanoma", "query": "melanoma", "baseline": ["Melanoma", "Melanoma Pathway", "NCI CTEP SDC Melanoma Sub-Category Terminology", "Malignant melanoma", "Cutaneous melanoma"], "candidate": ["  melanoma ", "Malignant melanoma", "Cutaneous melanoma", "Melanoma Pathway", "NCI CTEP SDC Melanoma Sub-Category Terminology"]}
-{"id": "dev-pathway-glycolysis", "query": "glycolysis pathway", "baseline": ["Glycolysis Pathway", "Glycolysis", "Unrelated Metabolism"], "candidate": ["Glycolysis", "Glycolysis Pathway", "Unrelated Metabolism"]}
-{"id": "dev-synonym-heart-attack", "query": "heart attack", "baseline": ["myocardial infarction", "Acute myocardial infarction"], "candidate": ["myocardial infarction", "Acute myocardial infarction"]}
-{"id": "test-disease-lung-cancer", "query": "lung cancer", "baseline": ["lung cancer", "lung cancer cell line", "lung carcinoma"], "candidate": ["lung carcinoma", "lung cancer", "lung cancer cell line"]}
-{"id": "test-iri-kidney", "query": "UBERON:0002113", "baseline": ["UBERON_0002113", "kidney"], "candidate": ["kidney", "UBERON_0002113"]}
-{"id": "test-empty-pool", "query": "obscure biomedical term", "baseline": [], "candidate": []}

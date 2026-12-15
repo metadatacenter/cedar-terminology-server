@@ -24,9 +24,7 @@ public final class LocalStoreTestProperties {
       TerminologyServerApplication.PROP_RANKING_BRANCH_DEF_BONUS,
       TerminologyServerApplication.PROP_RANKING_BRANCH_BREADTH_BONUS,
       TerminologyServerApplication.PROP_TELEMETRY_ENABLED,
-      TerminologyServerApplication.PROP_TELEMETRY_PATH,
-      TerminologyServerApplication.PROP_SUGGESTIONS_ENABLED,
-      TerminologyServerApplication.PROP_SUGGESTIONS_DIR);
+      TerminologyServerApplication.PROP_TELEMETRY_PATH);
 
   private LocalStoreTestProperties() {
   }
