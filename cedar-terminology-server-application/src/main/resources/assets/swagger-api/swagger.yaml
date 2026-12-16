@@ -3717,6 +3717,11 @@ components:
           - templateInstanceNotDeleted
           - templateInstanceNotUpdated
           - templateInstancesNotListed
+          - valueConstraintNotCreated
+          - valueConstraintNotFound
+          - valueConstraintNotDeleted
+          - valueConstraintNotUpdated
+          - valueConstraintsNotListed
           - noReadAccessToResource
           - noWriteAccessToResource
           - noReadAccessToFolder
@@ -3729,6 +3734,8 @@ components:
           - noWriteAccessToTemplateField
           - noReadAccessToTemplateInstance
           - noWriteAccessToTemplateInstance
+          - noReadAccessToValueConstraint
+          - noWriteAccessToValueConstraint
           - noReadAccessToArtifact
           - noWriteAccessToArtifact
           - noReadAccessToCategory
