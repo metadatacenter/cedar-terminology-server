@@ -121,7 +121,7 @@ public class TerminologyService implements ITerminologyService {
 
     // A single source searched by name, or a list of enumerated classes, keeps the order its source
     // gives it, so the source's own paging is exact.
-    if (!multipleSources && !hasActions && (q.isPresent() || classesOnly)) {
+    if (!multipleSources && !hasActions && !RetrievalSources.restricted(valueConstraints) && (q.isPresent() || classesOnly)) {
       return integratedSearchSingleSource(q, valueConstraints, page, pageSize, apiKey);
     }
 
@@ -156,12 +156,14 @@ public class TerminologyService implements ITerminologyService {
       sources.add((page, size) -> integratedSearchEnumeratedClasses(q, valueConstraints.getClasses(), page, size));
     }
     if (!valueConstraints.getOntologies().isEmpty()) {
-      if (q.isPresent()) {
-        sources.add((page, size) -> integratedSearchOntologies(q, valueConstraints.getOntologies(), page, size, apiKey));
+      var ontologies = valueConstraints.getOntologies();
+      if (q.isPresent() && ontologies.stream().allMatch(c -> c.getExclusions().isEmpty())) {
+        sources.add((page, size) -> integratedSearchOntologies(q, ontologies, page, size, apiKey));
       } else {
-        for (OntologyValueConstraint ontology : valueConstraints.getOntologies()) {
-          sources.add((page, size) -> ObjectConverter.classResultsToSearchResults(
-              findAllClassesInOntology(ontology.getAcronym(), page, size, apiKey)));
+        for (OntologyValueConstraint ontology : ontologies) {
+          sources.add(IntegratedSearchWindow.excluding(ontology.getExclusions(), (page, size) ->
+              q.isPresent() ? integratedSearchOntologies(q, List.of(ontology), page, size, apiKey)
+                  : integratedRetrieveOntologies(ontology, page, size, apiKey)));
         }
       }
     }
@@ -174,13 +176,9 @@ public class TerminologyService implements ITerminologyService {
       }
     }
     for (ValueSetValueConstraint valueSet : valueConstraints.getValueSets()) {
-      if (q.isPresent()) {
-        sources.add((page, size) -> searchValuesByValueSet(q.get(), valueSet.getUri(), valueSet.getVsCollection(),
-            page, size, apiKey));
-      } else {
-        sources.add((page, size) -> ObjectConverter.valueResultsToSearchResults(
-            findValuesByValueSet(valueSet.getUri(), valueSet.getVsCollection(), page, size, apiKey)));
-      }
+      sources.add(IntegratedSearchWindow.excluding(valueSet.getExclusions(), (page, size) ->
+          q.isPresent() ? searchValuesByValueSet(q.get(), valueSet.getUri(), valueSet.getVsCollection(), page, size, apiKey)
+              : integratedRetrieveValueSets(valueSet, page, size, apiKey)));
     }
     return sources;
   }
@@ -193,13 +191,24 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<SearchResult> integratedRetrieve(ValueConstraints valueConstraints,
     int page, int pageSize, String apiKey) throws IOException
   {
-    PagedResults<SearchResult> pagedResults = integratedRetrieveMultipleSources(valueConstraints, page, pageSize,
-      apiKey);
-
-    if (valueConstraints.getActions() != null && valueConstraints.getActions().size() > 0)
+    if (valueConstraints.getActions() != null && !valueConstraints.getActions().isEmpty())
       throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
+    if (!RetrievalSources.restricted(valueConstraints))
+      return integratedRetrieveMultipleSources(valueConstraints, page, pageSize, apiKey);
 
-    return pagedResults;
+    List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
+    for (var part : RetrievalSources.parts(valueConstraints)) {
+      if (!RetrievalSources.restricted(part)) {
+        sources.add((p, size) -> integratedRetrieveMultipleSources(part, p, size, apiKey));
+        continue;
+      }
+      var filtered = IntegratedSearchWindow.collect(windowSources(Optional.empty(), part, apiKey));
+      // Retrieval promises an exact total. Never report a truncated remote search as a full population.
+      if (filtered.truncated())
+        throw Util.badRequest("This source needs a local snapshot for retrieval with exclusions.");
+      sources.add((p, size) -> Util.generatePaginatedResults(filtered.results(), p, size, Optional.empty()));
+    }
+    return RetrievalSources.page(sources, page, pageSize);
   }
 
   /** The results with a field's actions applied, a moved term missing from them fetched from BioPortal. */

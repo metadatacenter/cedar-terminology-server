@@ -4723,6 +4723,11 @@ components:
           type: string
           maxLength: 2147483647
           minLength: 1
+        exclusions:
+          type: array
+          items:
+            type: string
+          uniqueItems: true
         iri:
           type: string
         links:
@@ -5684,6 +5689,11 @@ components:
     ValueSetValueConstraint:
       type: object
       properties:
+        exclusions:
+          type: array
+          items:
+            type: string
+          uniqueItems: true
         iri:
           type: string
         links:

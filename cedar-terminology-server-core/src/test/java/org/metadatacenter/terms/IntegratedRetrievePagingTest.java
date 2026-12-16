@@ -84,4 +84,18 @@ class IntegratedRetrievePagingTest {
         .put("acronym", acronym).put("name", acronym);
     return mapper.treeToValue(root, ValueConstraints.class);
   }
+
+  @Test void remoteExclusionsKeepCountsAndFillPagesAcrossSources() throws Exception {
+    var service = service(Map.of("A", terms("A", 4), "B", terms("B", 3)));
+    var vc = new ObjectMapper().readValue("""
+        {"ontologies":[{"acronym":"A","exclusions":["http://fixture/A0","http://fixture/A2"]},
+                        {"acronym":"B"}],"branches":[],"classes":[],"valueSets":[]}
+        """, ValueConstraints.class);
+    var first = service.integratedRetrieve(vc, 1, 3, "fixture");
+    assertEquals(5, first.requireTotalCount());
+    assertEquals(List.of("A1", "A3", "B0"), first.getCollection().stream().map(SearchResult::getPrefLabel).toList());
+    var last = service.integratedSearch(java.util.Optional.empty(), vc, 2, 3, "fixture", null);
+    assertEquals(5, last.requireTotalCount());
+    assertEquals(List.of("B1", "B2"), last.getCollection().stream().map(SearchResult::getPrefLabel).toList());
+  }
 }

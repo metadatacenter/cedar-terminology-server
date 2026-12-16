@@ -1,11 +1,26 @@
 package org.metadatacenter.cedar.terminology.validation.integratedsearch;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import java.util.Set;
 import org.metadatacenter.artifacts.model.core.fields.constraints.VersionSpec;
 import org.hibernate.validator.constraints.NotEmpty;
 import org.jspecify.annotations.Nullable;
 
 public class OntologyValueConstraint extends RejectUnknownFields {
+
+  private Set<String> exclusions = Set.of();
+
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  public Set<String> getExclusions() { return exclusions; }
+
+  @JsonSetter(value = "exclusions", nulls = Nulls.FAIL)
+  private void readExclusions(JsonNode entries) {
+    exclusions = SourceExclusions.parse(entries);
+  }
 
   @JsonDeserialize(using = ConstraintLinksDeserializer.class)
   private org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links;

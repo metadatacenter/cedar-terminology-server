@@ -26,6 +26,11 @@ final class RetrievalSources {
     return parts;
   }
 
+  static boolean restricted(ValueConstraints constraints) {
+    return list(constraints.getOntologies()).stream().anyMatch(c -> !c.getExclusions().isEmpty())
+        || list(constraints.getValueSets()).stream().anyMatch(c -> !c.getExclusions().isEmpty());
+  }
+
   static boolean pinned(ValueConstraints constraints) {
     return list(constraints.getClasses()).stream().anyMatch(c -> pinned(c.getVersion()))
         || list(constraints.getOntologies()).stream().anyMatch(c -> pinned(c.getVersion()))

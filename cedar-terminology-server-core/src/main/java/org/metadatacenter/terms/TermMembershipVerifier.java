@@ -49,7 +49,7 @@ public final class TermMembershipVerifier {
     for (OntologyValueConstraint c : list(constraints.getOntologies())) {
       Scope scope = new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
       scopes.add(scope);
-      checks.add(() -> contains(scope, iri, apiKey, budget));
+      checks.add(() -> !c.getExclusions().contains(iri) && contains(scope, iri, apiKey, budget));
     }
     for (BranchValueConstraint c : list(constraints.getBranches())) {
       Scope scope = new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
@@ -60,7 +60,8 @@ public final class TermMembershipVerifier {
       Scope scope = new Scope(acronym(c.getVsCollection()), c.getVersion(), c.getIri(), c.getSourceSystem());
       scopes.add(scope);
       // Value-set values are the direct children, not every descendant of the value-set node.
-      checks.add(() -> !c.getUri().equals(iri) && inBranch(scope, c.getUri(), iri, 1, apiKey, budget));
+      checks.add(() -> !c.getExclusions().contains(iri) && !c.getUri().equals(iri)
+          && inBranch(scope, c.getUri(), iri, 1, apiKey, budget));
     }
     for (ClassValueConstraint c : list(constraints.getClasses())) {
       Scope scope = new Scope(acronym(c.getSource()), c.getVersion(), c.getIri(), c.getSourceSystem());
@@ -94,7 +95,7 @@ public final class TermMembershipVerifier {
         unavailable.add("The terminology service could not verify membership (HTTP " + e.getStatusCode() + ").");
       }
     }
-    if (moved && !admitted) {
+    if (moved && !admitted && !ResultActions.excludedFromLookup(constraints, iri)) {
       // Existing result actions can insert a named term. Inherit the field's version for that
       // source; do not silently resolve an action against latest when the field is pinned.
       Action action = matchingActions.stream().filter(a -> "move".equals(a.getAction())).findFirst().orElseThrow();

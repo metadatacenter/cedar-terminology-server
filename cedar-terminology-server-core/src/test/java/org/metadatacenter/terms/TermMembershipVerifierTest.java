@@ -236,4 +236,16 @@ class TermMembershipVerifierTest {
     return new org.metadatacenter.terms.domainObjects.OntologyClass("id", iri, "Label ignored", null, "EX",
         null, null, null, null, false, null, false);
   }
+
+  @Test void eachSourceCanExcludeAnIriIndependently() throws Exception {
+    String ontology = "\"ontologies\":[{\"acronym\":\"EX\",\"exclusions\":[\"https://example.org/child\"]}]";
+    String set = "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"https://example.org/root\","
+        + "\"exclusions\":[\"https://example.org/child\"]}]";
+    assertEquals("failed", check("child", "{" + ontology + "," + set + "}").status());
+    String move = "\"actions\":[{\"action\":\"move\",\"to\":0,\"type\":\"OntologyClass\","
+        + "\"source\":\"EX\",\"termUri\":\"https://example.org/child\"}]";
+    assertEquals("failed", check("child", "{" + ontology + "," + move + "}").status());
+    assertEquals("passed", check("child", "{" + ontology + "," + set.replace("child", "grandchild") + "}").status());
+    assertEquals("passed", check("root", "{" + ontology + "}").status());
+  }
 }

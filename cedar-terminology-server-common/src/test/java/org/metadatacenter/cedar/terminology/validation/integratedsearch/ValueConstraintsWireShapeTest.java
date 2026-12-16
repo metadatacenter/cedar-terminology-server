@@ -144,4 +144,19 @@ class ValueConstraintsWireShapeTest {
         .map(field -> field.getName())
         .collect(Collectors.toSet());
   }
+
+  @Test
+  void exclusionsAreDistinctAbsoluteIrisAndPreserveOrder() throws Exception {
+    String body = "{\"acronym\":\"EX\",\"exclusions\":[\"urn:term:b\",\"urn:term:a\"]}";
+    var source = mapper.readValue(body, OntologyValueConstraint.class);
+    assertEquals(java.util.List.of("urn:term:b", "urn:term:a"), java.util.List.copyOf(source.getExclusions()));
+    assertEquals(mapper.readTree(body).get("exclusions"), mapper.valueToTree(source).get("exclusions"));
+    assertNull(mapper.valueToTree(new ValueSetValueConstraint()).get("exclusions"));
+    for (String invalid : java.util.List.of("null", "{}", "\"urn:term:b\"", "[null]", "[2]",
+        "[\"relative\"]", "[\"urn:term:b\",\"urn:term:b\"]")) {
+      String json = "{\"exclusions\":" + invalid + "}";
+      assertThrows(JsonMappingException.class, () -> mapper.readValue(json, ValueSetValueConstraint.class));
+      assertThrows(JsonMappingException.class, () -> mapper.readValue(json, OntologyValueConstraint.class));
+    }
+  }
 }

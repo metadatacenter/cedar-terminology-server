@@ -811,4 +811,23 @@ public class SqliteTerminologyServiceTest {
       assertFalse(none.hasNextPage());
     }
   }
+
+  @Test
+  void entryExclusionsAreAppliedBeforePaginationAndBeforeMergingSources() throws Exception {
+    String set = "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\","
+        + "\"exclusions\":[\"http://ex/cat\"]}]";
+    String ontology = "\"ontologies\":[{\"acronym\":\"EX\",\"exclusions\":[\"http://ex/dog\"]}]";
+    var query = VC_MAPPER.readValue("{" + set + "}", ValueConstraints.class);
+    var first = service.integratedRetrieve(query, 1, 1, UNUSED_API_KEY);
+    assertEquals(1, first.requireTotalCount());
+    assertEquals(List.of(iri("dog")), ldIds(first.getCollection()));
+    assertFalse(first.hasNextPage());
+    assertEquals(0, integrated(Optional.of("cat"), "{" + set + "}").requireTotalCount());
+    assertEquals(0, integrated(Optional.of("dog"), "{" + ontology + "}").requireTotalCount());
+    assertEquals(5, service.integratedRetrieve(VC_MAPPER.readValue("{" + ontology + "}", ValueConstraints.class),
+        1, 1, UNUSED_API_KEY).requireTotalCount());
+    var both = integrated(Optional.empty(), "{" + set + "," + ontology + "}");
+    assertEquals(6, both.requireTotalCount());
+    assertTrue(ldIds(both.getCollection()).containsAll(List.of(iri("cat"), iri("dog"))));
+  }
 }

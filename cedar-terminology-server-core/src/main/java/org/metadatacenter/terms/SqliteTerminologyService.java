@@ -710,6 +710,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         List<SnapshotStore.Concept> values = new ArrayList<>(query.isEmpty()
             ? st.childrenDetailed(decodeIri(vs.getUri()))
             : st.searchByLabelUnderRoot(decodeIri(vs.getUri()), query, false, 0, 1));
+        values.removeIf(c -> vs.getExclusions().contains(c.iri()));
         var iris = TermIdentifiers.exactIris(query);
         values.sort(Comparator.comparing((SnapshotStore.Concept c) -> !iris.contains(c.iri()))
             .thenComparing(SnapshotStore.Concept::obsolete)
@@ -730,7 +731,9 @@ public class SqliteTerminologyService implements ITerminologyService {
       OntologyValueConstraint ont = ontologies.get(0);
       String query = normalizeSearchText(q.orElse(""));
       try {
-        PagedResults<SearchResult> fromIndex = indexAnswer(ont, query, page, pageSize, lang);
+        // Index answers have already been paged. Apply source restrictions to the complete snapshot first.
+        PagedResults<SearchResult> fromIndex = ont.getExclusions().isEmpty()
+            ? indexAnswer(ont, query, page, pageSize, lang) : null;
         if (fromIndex != null) {
           return fromIndex;
         }
@@ -742,7 +745,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         } else {
           rows = st.searchByLabel(query, false, 0);
         }
-        return pagedSearchResults(rows, ont.getAcronym(), page, pageSize, st, lang, query);
+        return pagedSearchResults(included(rows, ont.getExclusions()), ont.getAcronym(), page, pageSize, st, lang, query);
       } catch (SQLException e) {
         throw new IOException(e);
       }
@@ -895,6 +898,10 @@ public class SqliteTerminologyService implements ITerminologyService {
     return RetrievalSources.page(sources, page, pageSize);
   }
 
+  private static List<SnapshotStore.Concept> included(List<SnapshotStore.Concept> rows, java.util.Set<String> excluded) {
+    return excluded.isEmpty() ? rows : rows.stream().filter(c -> !excluded.contains(c.iri())).toList();
+  }
+
   private SnapshotStore retrievalStore(@Nullable String acronym, @Nullable String version) {
     if (RetrievalSources.pinned(version) && !provider.supportsVersionPins())
       throw new PinnedVersionUnavailableException("The snapshot provider cannot honor a version pin.");
@@ -921,7 +928,8 @@ public class SqliteTerminologyService implements ITerminologyService {
       List<SnapshotStore.Concept> rows;
       if (!listOf(part.getOntologies()).isEmpty()) {
         var c = part.getOntologies().get(0); acronym = c.getAcronym();
-        st = retrievalStore(acronym, c.getVersion()); rows = st.allConceptsDetailed();
+        st = retrievalStore(acronym, c.getVersion());
+        rows = included(st.allConceptsDetailed(), c.getExclusions());
       } else if (!listOf(part.getBranches()).isEmpty()) {
         var c = part.getBranches().get(0); acronym = c.getAcronym();
         st = retrievalStore(acronym, c.getVersion());
@@ -934,7 +942,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         var c = part.getValueSets().get(0); acronym = vsCollectionAcronym(c.getVsCollection());
         st = retrievalStore(acronym, c.getVersion());
         requireRoot(st, acronym, decodeIri(c.getUri()));
-        rows = st.childrenDetailed(decodeIri(c.getUri()));
+        rows = included(st.childrenDetailed(decodeIri(c.getUri())), c.getExclusions());
       }
       return pagedSearchResults(rows, acronym, page, pageSize, st, null, "");
     } catch (SQLException e) { throw new IOException(e); }

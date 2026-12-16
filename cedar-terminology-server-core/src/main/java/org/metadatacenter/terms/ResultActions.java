@@ -35,7 +35,12 @@ final class ResultActions {
     @Nullable SearchResult resolve(Action action) throws IOException;
   }
 
-  private ResultActions() {
+  private ResultActions() {}
+
+  /** A move may reorder an admitted match, but cannot restore an excluded IRI via a bare lookup. */
+  static boolean excludedFromLookup(ValueConstraints vc, String iri) {
+    return (vc.getOntologies() != null && vc.getOntologies().stream().anyMatch(c -> c.getExclusions().contains(iri)))
+        || (vc.getValueSets() != null && vc.getValueSets().stream().anyMatch(c -> c.getExclusions().contains(iri)));
   }
 
   /** A 'move' action with the position it moves its term to. */
@@ -81,7 +86,7 @@ final class ResultActions {
     // list: every action's term was removed above, so skipping an out-of-range one would drop the
     // term rather than move it.
     for (Move move : moveActions) {
-      SearchResult moved = resolve(move.action(), results, valueConstraints.getClasses(), resolver);
+      SearchResult moved = resolve(move.action(), results, valueConstraints, resolver);
       // A term the source no longer serves costs its own action's effect and nothing more.
       // It was not among the results, so the removal above took nothing out of the list.
       if (moved == null) {
@@ -98,13 +103,14 @@ final class ResultActions {
    * enumerated classes when it is one, and otherwise from the resolver.
    */
   private static @Nullable SearchResult resolve(Action action, List<SearchResult> results,
-                                      @Nullable List<ClassValueConstraint> enumeratedClasses,
+                                      ValueConstraints constraints,
                                       TermResolver resolver) throws IOException {
     for (SearchResult result : results) {
       if (action.getTermUri().equals(result.getLdId())) {
         return result;
       }
     }
+    var enumeratedClasses = constraints.getClasses();
     if (enumeratedClasses != null) {
       for (ClassValueConstraint c : enumeratedClasses) {
         if (c.getUri().equals(action.getTermUri())) {
@@ -112,6 +118,6 @@ final class ResultActions {
         }
       }
     }
-    return resolver.resolve(action);
+    return excludedFromLookup(constraints, action.getTermUri()) ? null : resolver.resolve(action);
   }
 }

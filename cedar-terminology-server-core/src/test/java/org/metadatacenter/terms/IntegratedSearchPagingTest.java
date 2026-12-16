@@ -53,6 +53,18 @@ class IntegratedSearchPagingTest {
   private int classLookupStatus = 404;
   private int provisionalLookupStatus = 404;
 
+  @Test
+  void aMoveCannotRestoreAnExcludedTermWithABareLookup() throws Exception {
+    ontologies.put("ONTA", terms("ONTA", "alpha", 3));
+    ValueConstraints vc = constraints("""
+        {"ontologies":[{"acronym":"ONTA","exclusions":["http://example.org/ONTA/0"]}],
+         "actions":[{"to":0,"action":"move","termUri":"http://example.org/ONTA/0",
+                     "type":"OntologyClass","source":"ONTA"}]}
+        """);
+    assertEquals(2, walk(service(), Optional.empty(), vc, 1).size());
+    assertTrue(upstreamCalls.stream().noneMatch(call -> call.startsWith("findBpClassById:")));
+  }
+
   private TerminologyService service() {
     IBioPortalService bioPortal = (IBioPortalService) Proxy.newProxyInstance(getClass().getClassLoader(),
         new Class<?>[]{IBioPortalService.class}, (proxy, method, args) -> switch (method.getName()) {
