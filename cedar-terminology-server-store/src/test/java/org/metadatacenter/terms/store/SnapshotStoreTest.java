@@ -1133,12 +1133,14 @@ public class SnapshotStoreTest {
   }
 
   @Test
-  public void searchByLabel_demotesObsoleteTermsOnlyWithinTheirMatchTier() throws Exception {
+  public void searchByLabel_putsAllLiveTextMatchesBeforeObsoleteTerms() throws Exception {
     try (SnapshotStore s = SnapshotStore.openInMemory()) {
       s.initSchema();
       s.addConcept("root", "Root");
       s.addConcept("a-obsolete", "Diabetes", true, null);
       s.addConcept("z-live", "Diabetes");
+      s.addConcept("http://example.org/GO_0000001", "Retired", true, null);
+      s.addConcept("text", "GO:0000001");
       s.addConcept("short-obsolete", "Old diabetes", true, null);
       s.addConcept("long-live", "Gestational diabetes mellitus");
       s.addConcept("prefix", "Diabeteslike");
@@ -1147,12 +1149,13 @@ public class SnapshotStoreTest {
       }
       s.materialize();
 
-      var expected = List.of("z-live", "a-obsolete", "long-live", "short-obsolete", "prefix");
+      assertEquals(List.of("http://example.org/GO_0000001"), iris(s.searchByLabel("GO:0000001", false, 1)));
+      var expected = List.of("z-live", "long-live", "prefix", "a-obsolete", "short-obsolete");
       assertEquals(expected, iris(s.searchByLabel("diabetes", false, 0)));
       assertEquals(expected, iris(s.searchByLabelUnderRoot("root", "diabetes", false, 0)));
       assertEquals(List.of("z-live"), iris(s.searchByLabel("diabetes", false, 1)));
-      assertEquals(List.of("z-live", "a-obsolete", "prefix"), iris(s.searchByLabel("diabetes", true, 0)));
-      assertTrue(s.searchByLabel("diabetes", false, 0).get(1).obsolete());
+      assertEquals(List.of("z-live", "prefix", "a-obsolete"), iris(s.searchByLabel("diabetes", true, 0)));
+      assertTrue(s.searchByLabel("diabetes", false, 0).get(3).obsolete());
     }
   }
 

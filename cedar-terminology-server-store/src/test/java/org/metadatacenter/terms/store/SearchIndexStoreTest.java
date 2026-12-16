@@ -54,6 +54,104 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void identifierHitsJoinNamesBeforeFoldingCountingAndPaging() throws Exception {
+    String iri = "http://purl.obolibrary.org/obo/CL_0000066";
+    index.replaceOntology("CL", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("CL", iri, "Epithelial cell", false, null, true, 31),
+        new SearchIndexStore.IndexedTerm("CL", "urn:decoy", "CL:0000066", false, null, true, 80),
+        new SearchIndexStore.IndexedTerm("CL", "urn:other", "Epithelial cell", false, null, true, 87)),
+        Map.of(iri, List.of(new SearchIndexStore.IndexedName("synonym", "en", "CL:0000066")),
+            "urn:other", List.of(new SearchIndexStore.IndexedName("synonym", "en", "CL:0000066"))));
+    index.replaceOntology("IMPORT", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("IMPORT", iri, "epithelial cell", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("IMPORT", "https://other.org/CL_0000066", "Foreign", false, null, true, 9)),
+        Map.of());
+    var scope = List.of("CL", "IMPORT");
+    for (boolean folded : List.of(false, true)) {
+      if (folded) index.rebuildLabelOrder();
+      for (String query : List.of("CL:0000066", "CL_0000066")) {
+        var first = index.searchLabelPages(query, scope, 0, 1, 99, null, null, true);
+        assertEquals(4, first.classes().terms());
+        assertEquals(2, first.classes().labels());
+        assertEquals(3, first.branches().terms());
+        assertEquals(2, first.branches().labels());
+        assertEquals(List.of(iri, iri, "urn:other"), orderedIris(first.classes().hits()));
+        assertEquals(List.of(iri, "urn:other"), orderedIris(first.branches().hits()));
+        assertTrue(first.classes().hits().get(1).matched().isEmpty(), "IRI lookup must not invent a synonym");
+        assertEquals(List.of(new SearchIndexStore.VocabularyMatch("CL", 3),
+            new SearchIndexStore.VocabularyMatch("IMPORT", 1)), first.vocabulary());
+        assertEquals(first.vocabulary(), index.vocabularyFacet(query));
+        for (boolean branch : List.of(false, true)) {
+          var page = branch ? first.branches() : first.classes();
+          assertEquals(page, index.searchLabelPage(query, scope, branch, 0, 1, 99, null));
+          assertEquals(page.terms(), index.matchCount(query, scope, false, branch, 99));
+          assertEquals(page.labels(), index.matchCount(query, scope, true, branch, 99));
+          assertEquals(List.of("urn:decoy"), orderedIris(index.searchByLabelRange(query, scope, branch, 1, 1)));
+          var past = index.searchLabelPage(query, scope, branch, 2, 1, 1, null);
+          assertTrue(past.hits().isEmpty());
+          assertEquals(1, past.terms());
+          assertEquals(1, past.labels());
+        }
+      }
+    }
+  }
+
+  @Test
+  public void exactIdentifiersAreLiteralScopedAndRetainLifecycleAndEligibility() throws Exception {
+    String raw = "https://example.org/T%2F1#A_B";
+    String compact = "http://purl.obolibrary.org/obo/GO_0005634";
+    index.replaceOntology("IMPORT", "one", "now", List.of(
+        new SearchIndexStore.IndexedTerm("IMPORT", raw, "Historical", true, "urn:new", false, 0),
+        new SearchIndexStore.IndexedTerm("IMPORT", compact, "Nucleus", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("IMPORT", "urn:example:7", "Something", false, null, false, 0)),
+        Map.of());
+    var scope = List.of("IMPORT");
+    for (String query : List.of(raw, "urn:example:7", compact, "GO:0005634", "GO_0005634")) {
+      var page = index.searchLabelPages(query, scope, 0, 10, 99, null, null);
+      assertEquals(1, page.classes().terms(), query);
+      assertEquals(query.equals(raw) || query.startsWith("urn:") ? 0 : 1, page.branches().terms());
+      assertTrue(index.searchByLabelRange(query, List.of("EX"), false, 0, 10).isEmpty());
+      assertEquals(page.classes().hits(), index.search(query, scope, 10));
+    }
+    var obsolete = index.searchByLabelRange(raw, scope, false, 0, 10).get(0).term();
+    assertTrue(obsolete.obsolete());
+    assertEquals("urn:new", obsolete.replacedBy());
+    for (String query : List.of(raw.toLowerCase(java.util.Locale.ROOT), raw.replace("%2F", "/"),
+        raw.replace("_", "X"), "GO:000563", "GO:0005634x", "GO:5634", "IMPORT:0005634")) {
+      assertTrue(index.searchByLabelRange(query, scope, false, 0, 10).isEmpty(), query);
+    }
+    index.replaceOntology("IMPORT", "two", "now", List.of(), Map.of());
+    assertEquals(0, index.searchLabelPage(raw, scope, false, 0, 1, 99, null).terms());
+  }
+
+  @Test
+  public void obsoleteExactSynonymFollowsLiveTextEvenAcrossPagesButExactIdentifierLeads() throws Exception {
+    String retired = "http://purl.obolibrary.org/obo/GO_0000001";
+    var scope = List.of("TEST");
+    index.replaceOntology("TEST", "one", "now", List.of(
+        new SearchIndexStore.IndexedTerm("TEST", retired, "obsolete_melanoma", true, null, true, 500),
+        new SearchIndexStore.IndexedTerm("TEST", "urn:live", "Malignant melanoma", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("TEST", "urn:text", "GO:0000001", false, null, true, 1)),
+        Map.of(retired, List.of(new SearchIndexStore.IndexedName("oboInOwl:hasExactSynonym", "en", "melanoma"))));
+    for (boolean branch : List.of(false, true)) {
+      assertEquals("urn:live", index.search("melanoma", scope, branch, 1).get(0).term().iri());
+      for (int offset : List.of(0, 1)) {
+        var single = index.searchLabelPage("melanoma", scope, branch, offset, 1, 99, null);
+        assertEquals(2, single.terms());
+        assertEquals(offset == 0 ? "urn:live" : retired, single.hits().get(0).term().iri());
+        for (boolean facets : List.of(false, true)) {
+          var pair = index.searchLabelPages("melanoma", scope, offset, 1, 99, null, null, facets);
+          assertEquals(single, branch ? pair.branches() : pair.classes());
+        }
+      }
+      var exact = index.searchLabelPage("GO:0000001", scope, branch, 0, 1, 99, null);
+      assertEquals(2, exact.terms());
+      assertEquals(retired, exact.hits().get(0).term().iri());
+      assertTrue(exact.hits().get(0).identifier());
+    }
+  }
+
+  @Test
   public void aLabelPageReusesMatchingNamesWithoutScanningCandidatesAgain() throws Exception {
     try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
          var store = new SearchIndexStore(connection)) {
@@ -737,7 +835,7 @@ public class SearchIndexStoreTest {
     index.rebuildFullText();
 
     var scope = List.of("MESH");
-    var expected = List.of("asthma", "occupational", "cough", "retired", "synonym", "drug", "hidden");
+    var expected = List.of("asthma", "occupational", "cough", "synonym", "drug", "hidden", "retired");
     for (boolean branchesOnly : List.of(false, true)) {
       assertEquals(expected, orderedIris(index.search("ASTHMA", scope, branchesOnly, 20)));
       assertEquals(expected, orderedIris(index.searchByLabelRange("asthma", scope, branchesOnly, 0, 20)));

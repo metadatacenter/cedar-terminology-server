@@ -3,13 +3,14 @@ package org.metadatacenter.terms.store;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
-import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
@@ -48,7 +49,7 @@ public final class SnapshotLabelIndex {
   /** Use the same cutoff for offline indexing and new ingests. */
   public static final int MIN_CLASSES = 100_000;
 
-  private record Stamp(@Nullable Object key, long size, FileTime modified) {
+  record Stamp(@Nullable Object key, long size, FileTime modified) {
     static Stamp of(Path path) throws IOException {
       BasicFileAttributes a = Files.readAttributes(path, BasicFileAttributes.class);
       if (!a.isRegularFile() || a.size() == 0 || Files.exists(Path.of(path + "-wal"))
@@ -58,6 +59,10 @@ public final class SnapshotLabelIndex {
       return new Stamp(a.fileKey(), a.size(), a.lastModifiedTime());
     }
   }
+
+  record HashedFile(String sha256, long bytes, long elapsedMillis) {}
+
+  record ManifestDigests(String sourceSha256, String indexSha256) {}
 
   private final Path source;
   private final Path index;
@@ -87,7 +92,7 @@ public final class SnapshotLabelIndex {
     return source.resolveSibling(".label-index").resolve(source.getFileName() + ".fts5");
   }
 
-  private static Path manifest(Path file) {
+  static Path manifestFor(Path file) {
     return Path.of(file + ".sha256");
   }
 
@@ -101,23 +106,114 @@ public final class SnapshotLabelIndex {
     }
   }
 
-  private static String hash(Path path) throws IOException {
+  static @Nullable SnapshotLabelIndex forCandidate(Path source, Path candidateIndex) {
+    if (!Files.isRegularFile(candidateIndex)) return null;
+    try {
+      return new SnapshotLabelIndex(source, candidateIndex);
+    } catch (IOException unavailable) {
+      return null;
+    }
+  }
+
+  static String hash(Path path) throws IOException {
+    return hashWithStats(path).sha256();
+  }
+
+  static HashedFile hashWithStats(Path path) throws IOException {
+    long started = System.nanoTime();
     try {
       MessageDigest digest = MessageDigest.getInstance("SHA-256");
-      try (var input = new DigestInputStream(Files.newInputStream(path), digest)) {
-        input.transferTo(OutputStream.nullOutputStream());
+      long total = 0;
+      byte[] buffer = new byte[64 * 1024];
+      try (var input = Files.newInputStream(path)) {
+        int read;
+        while ((read = input.read(buffer)) >= 0) {
+          if (read > 0) {
+            digest.update(buffer, 0, read);
+            total += read;
+          }
+        }
       }
-      return HexFormat.of().formatHex(digest.digest());
+      long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+      return new HashedFile(HexFormat.of().formatHex(digest.digest()), total, elapsedMs);
     } catch (NoSuchAlgorithmException impossible) {
       throw new IllegalStateException(impossible);
     }
   }
 
-  private static void attach(Connection db, Path file, String schema) throws SQLException {
+  static String formatManifest(String sourceSha256, String indexSha256) {
+    return sourceSha256 + "\n" + indexSha256 + "\n";
+  }
+
+  static @Nullable ManifestDigests parseManifest(Path sums) throws IOException {
+    if (!Files.isRegularFile(sums) || Files.size(sums) != 130) {
+      return null;
+    }
+    String content;
+    try {
+      content = Files.readString(sums, StandardCharsets.US_ASCII);
+    } catch (java.nio.charset.MalformedInputException badEncoding) {
+      return null;
+    }
+    if (content.length() != 130 || content.charAt(64) != '\n' || content.charAt(129) != '\n') {
+      return null;
+    }
+    String sourceDigest = content.substring(0, 64);
+    String indexDigest = content.substring(65, 129);
+    if (!isLowerHex64(sourceDigest) || !isLowerHex64(indexDigest)) {
+      return null;
+    }
+    return new ManifestDigests(sourceDigest, indexDigest);
+  }
+
+  static boolean isLowerHex64(@Nullable String value) {
+    if (value == null || value.length() != 64) {
+      return false;
+    }
+    for (int i = 0; i < 64; i++) {
+      char c = value.charAt(i);
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static void attachReadOnly(Connection db, Path file, String schema) throws SQLException {
     try (var ps = db.prepareStatement("ATTACH DATABASE ? AS " + schema)) {
       ps.setString(1, file.toUri().toASCIIString() + "?mode=ro&immutable=1");
       ps.execute();
     }
+  }
+
+  static void fsyncFile(Path file) throws IOException {
+    try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+      channel.force(true);
+    }
+  }
+
+  static HashedFile buildCandidate(
+      Path source, Path staging, Path sums, Stamp expectedBefore, String expectedSourceDigest)
+      throws IOException, SQLException {
+    try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + staging);
+         var s = db.createStatement()) {
+      attachReadOnly(db, source, "snapshot");
+      SnapshotStore.createLabelPostings(s);
+      s.executeUpdate("INSERT INTO label_trigram(label_trigram) VALUES('integrity-check')");
+      try (var rs = s.executeQuery("PRAGMA integrity_check")) {
+        if (!rs.next() || !"ok".equalsIgnoreCase(rs.getString(1))) {
+          throw new SQLException("Candidate label index failed SQLite integrity_check");
+        }
+      }
+    }
+    if (!expectedBefore.equals(Stamp.of(source)) || !expectedSourceDigest.equals(hash(source))) {
+      throw new IOException("Snapshot changed while indexing " + source);
+    }
+    fsyncFile(staging);
+    HashedFile stagedHash = hashWithStats(staging);
+    Files.writeString(sums, formatManifest(expectedSourceDigest, stagedHash.sha256()), StandardCharsets.US_ASCII);
+    fsyncFile(sums);
+    return stagedHash;
   }
 
   private static int dataVersion(Connection db) throws SQLException {
@@ -129,7 +225,7 @@ public final class SnapshotLabelIndex {
 
   private static boolean matches(Path source, Path index) {
     try {
-      Path sums = manifest(index);
+      Path sums = manifestFor(index);
       return Files.size(sums) == 130 && Files.readString(sums).equals(hash(source) + "\n" + hash(index) + "\n");
     } catch (IOException unavailable) {
       return false;
@@ -151,7 +247,7 @@ public final class SnapshotLabelIndex {
       int version = dataVersion(db);
       Integer original = readers.get(db);
       if (original == null) {
-        attach(db, index, "postings");
+        attachReadOnly(db, index, "postings");
         readers.put(db, version);
       } else if (original != version) {
         return disable();
@@ -174,21 +270,12 @@ public final class SnapshotLabelIndex {
     Path target = fileFor(source);
     Files.createDirectories(target.getParent());
     Path staging = Files.createTempFile(target.getParent(), "labels-", ".tmp");
-    Path sums = manifest(staging);
+    Path sums = manifestFor(staging);
     try {
       String digest = hash(source);
-      try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + staging);
-           var s = db.createStatement()) {
-        attach(db, source, "snapshot");
-        SnapshotStore.createLabelPostings(s);
-        s.executeUpdate("INSERT INTO label_trigram(label_trigram) VALUES('integrity-check')");
-      }
-      if (!before.equals(Stamp.of(source)) || !digest.equals(hash(source))) {
-        throw new IOException("Snapshot changed while indexing " + source);
-      }
-      Files.writeString(sums, digest + "\n" + hash(staging) + "\n");
+      buildCandidate(source, staging, sums, before, digest);
       Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      Files.move(sums, manifest(target), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      Files.move(sums, manifestFor(target), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
       return target;
     } finally {
       Files.deleteIfExists(sums);
@@ -233,7 +320,7 @@ public final class SnapshotLabelIndex {
           continue;
         }
       }
-      if (Files.exists(target) || Files.exists(manifest(target))) {
+      if (Files.exists(target) || Files.exists(manifestFor(target))) {
         out.println("check existing files " + id);
       } else if (apply) {
         out.println("built " + id + " " + Files.size(build(source)) + " bytes");
@@ -245,6 +332,14 @@ public final class SnapshotLabelIndex {
 
   public static void main(String[] args) throws IOException, SQLException {
     if (args.length == 0) throw new IllegalArgumentException("Supply one or more snapshot paths");
+    if ("inspect".equals(args[0]) || "repair".equals(args[0])
+        || "help".equals(args[0]) || "--help".equals(args[0]) || "-h".equals(args[0])) {
+      int code = SnapshotLabelIndexCli.run(args, System.out, System.err);
+      if (code != 0) {
+        System.exit(code);
+      }
+      return;
+    }
     if ("--history".equals(args[0])) {
       if (args.length < 3) throw new IllegalArgumentException("Usage: --history CATALOG [--apply] ACRONYM ...");
       boolean apply = "--apply".equals(args[2]);

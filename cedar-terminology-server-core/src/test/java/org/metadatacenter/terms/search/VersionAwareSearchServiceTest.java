@@ -63,6 +63,12 @@ public class VersionAwareSearchServiceTest {
     assertEquals("agroportal", response.sources().get(0).sourceSystem());
     assertEquals(null, response.sources().get(0).links());
     assertEquals(1, requireNonNull(response.results().get("class")).totalCount());
+    var scoped = withIndex().search(request(BASE + "mammal", List.of("class", "branch"),
+        List.of(new SourceSelector("agroportal", "EX", null))));
+    assertEquals("agroportal", scoped.sources().get(0).sourceSystem());
+    for (var page : scoped.results().values()) {
+      assertEquals("agroportal", page.collection().get(0).sourceSystem());
+    }
   }
 
   @Test
@@ -524,6 +530,92 @@ public class VersionAwareSearchServiceTest {
         java.util.Map.of());
     index.rebuildFullText();
     return new VersionAwareSearchService(provider, index);
+  }
+
+  @Test
+  public void indexedAndPinnedIrisExplainTheMatchAndPreserveTheRequestedRelease() throws Exception {
+    var indexed = withIndex();
+    for (String version : java.util.Arrays.asList(null, "hash-v1", "hash-v2")) {
+      var response = indexed.search(request("  " + BASE + "mammal  ", List.of("class", "branch"), List.of(ex(version))));
+      assertEquals(version == null ? "hash-v2" : version, requireNonNull(response.sources().get(0).version()).id());
+      List<ClassHit> classes = hits(response, "class");
+      List<BranchHit> branches = hits(response, "branch");
+      assertEquals(List.of(BASE + "mammal"), classes.stream().map(ClassHit::termIri).toList());
+      assertEquals(List.of(BASE + "mammal"), branches.stream().map(BranchHit::termBaseIri).toList());
+      assertEquals("identifier", classes.get(0).matchType());
+      assertEquals("identifier", branches.get(0).matchType());
+      assertNull(classes.get(0).matchedLabels());
+      assertNull(branches.get(0).matchedLabels());
+    }
+    var wide = indexed.search(request(BASE + "cat", List.of("class", "branch", "ontology"), List.of()));
+    assertEquals(1, requireNonNull(wide.results().get("class")).distinctLabelCount());
+    assertTrue(hits(wide, "branch").isEmpty());
+    List<OntologyHit> sources = hits(wide, "ontology");
+    assertEquals(List.of("EX"), sources.stream().map(OntologyHit::sourceAcronym).toList());
+    assertEquals(1, sources.get(0).matchCount());
+    assertEquals(sources, hits(indexed.search(request(BASE + "cat", List.of("ontology"), List.of())), "ontology"));
+    var unheld = indexed.search(request(BASE + "cat", List.of("class"), List.of(ex("hash-unknown"))));
+    assertTrue(hits(unheld, "class").isEmpty());
+    assertEquals(SourceBlock.SERVED_UNAVAILABLE, unheld.sources().get(0).served());
+    var pinned = indexed.search(request(BASE + "hound", List.of("class"), List.of(ex("hash-v1"))));
+    assertTrue(assertInstanceOf(ClassHit.class, hits(pinned, "class").get(0)).obsolete());
+    assertTrue(hits(indexed.search(request(BASE + "hound", List.of("class"), List.of(ex(null)))), "class").isEmpty());
+  }
+
+  @Test
+  public void aPinnedExactIdentifierPrecedesEvenAnExactLabelAcrossPages() throws Exception {
+    String iri = "http://purl.obolibrary.org/obo/CL_0000066";
+    try (var store = SnapshotStore.openFile(tempDir.resolve("EX_v1.sqlite").toString())) {
+      store.addConcept(iri, "Epithelial cell");
+      store.addConcept("urn:decoy", "CL:0000066");
+      store.materialize();
+    }
+    for (boolean ranked : List.of(false, true)) {
+      var pinned = new VersionAwareSearchService(provider, null, ranked, false);
+      for (int offset : List.of(0, 1)) {
+        var response = pinned.search(SearchRequest.paged("CL:0000066", List.of("class"),
+            List.of(ex("hash-v1")), null, 1, offset));
+        assertEquals(2, requireNonNull(response.results().get("class")).totalCount());
+        ClassHit hit = assertInstanceOf(ClassHit.class, hits(response, "class").get(0));
+        assertEquals(offset == 0 ? iri : "urn:decoy", hit.termIri());
+        assertEquals(offset == 0 ? "identifier" : "termLabel", hit.matchType());
+      }
+    }
+  }
+
+  @Test
+  public void anIdentifierKeepsSourceCopiesAndCannotRevealUnservedOntologies() throws Exception {
+    String iri = "http://purl.obolibrary.org/obo/CL_0000066";
+    try (var index = SearchIndexStore.openInMemory()) {
+      index.initSchema();
+      for (String source : List.of("EX", "OTHER", "NOTSERVED")) {
+        index.replaceOntology(source, source.equals("EX") ? "hash-v2" : "hash-o1", "now",
+            List.of(new SearchIndexStore.IndexedTerm(source, iri, "Epithelial cell", false, null,
+                source.equals("EX"), source.equals("EX") ? 12 : 0)), java.util.Map.of());
+      }
+      for (boolean ranked : List.of(false, true)) {
+        var indexed = new VersionAwareSearchService(provider, index, ranked, false);
+        var types = List.of("class", "branch", "ontology");
+        var response = indexed.search(SearchRequest.paged("CL:0000066", types, List.of(), null, 1, 0));
+        List<ClassHit> classes = hits(response, "class");
+        List<BranchHit> branches = hits(response, "branch");
+        assertEquals(List.of("EX", "OTHER"), classes.stream().map(ClassHit::sourceAcronym).toList());
+        assertEquals(List.of("EX"), branches.stream().map(BranchHit::sourceAcronym).toList());
+        assertEquals(2, requireNonNull(response.results().get("ontology")).totalCount());
+        assertEquals(1, requireNonNull(response.results().get("class")).distinctLabelCount());
+        assertEquals(2, response.results().get("class").totalCount());
+        assertEquals(Set.of("hash-v2", "hash-o1"), response.sources().stream().map(s -> requireNonNull(s.version()).id())
+            .collect(java.util.stream.Collectors.toSet()));
+        var second = indexed.search(SearchRequest.paged("CL:0000066", types, List.of(), null, 1, 1));
+        assertTrue(hits(second, "class").isEmpty());
+        assertEquals(2, requireNonNull(second.results().get("class")).totalCount());
+        assertEquals(1, hits(second, "ontology").size());
+        var scoped = indexed.search(request("CL_0000066", types, List.of(ex(null))));
+        assertEquals(1, hits(scoped, "class").size());
+        assertEquals(1, hits(scoped, "branch").size());
+        assertEquals("EX", assertInstanceOf(ClassHit.class, hits(scoped, "class").get(0)).sourceAcronym());
+      }
+    }
   }
 
   @Test

@@ -522,3 +522,218 @@ switch triggers the optional terminal question. The pooled report groups the
 answer by that switch's own exposure, independent of removed or cancelled picks.
 A skipped response stays separate from the category for other reasons. An absent
 source in a search group says nothing definitive about the ontology's coverage.
+
+## First suggestions and exact identifier controls
+
+Use the local Java 17 bridge and the bundled picker folding script from the setup above.
+Set `STORE` to the directory containing a stable catalog, snapshots and search index. Run
+in a private directory for outputs. The public case file fixes 30 search tasks, including
+four historical CL requests. That exact release must be available. These are engineering
+expectations for the Terms and Branches tabs. They carry no judgment about what a scientist
+should enter in a field.
+
+```bash
+set -eo pipefail
+umask 077
+T=tools/ranking
+for size in 10 25; do
+  python3 -B "$T/completion.py" requests --limit "$size" |
+    java -Xmx1500m -cp "$W/server.jar" "$T/SearchReplay.java" "$STORE" |
+    node "$W/fold.mjs" > "$W/terms-$size.jsonl"
+done
+python3 -B "$T/completion.py" score "$W/terms-10.jsonl" "$W/terms-25.jsonl" \
+  --require-parity > "$W/score.json"
+```
+
+The initial control uses the same full search at two page sizes. A future candidate can
+supply the short file in the same format. Freeze both files and the store selection before
+comparing. The scorer verifies the requests and hit scope, checks ordered label groups and
+all their source, IRI and release tuples, and reports rank in the group list separately from
+row within the group. Zero rank denotes a miss in the requested window. A matching IRI from
+another source is counted separately. Preferred ordering is observed only when both terms
+appear in the reference window. Inspect `preferredOrder` for unobserved pairs. Prefix parity
+alone cannot detect a term lost from both files. For a repeat, supply `--baseline` pointing
+to a frozen score report and redirect to a new path. This fails on per-case rank losses or
+ordering inversions. Check that the catalog, index, allowlist and pinned releases match when
+isolating code effects. The scorer does not certify a whole-store identity.
+
+To separate identifier handling from release coverage, pair an unpinned named source with
+the exact same release explicitly pinned. The control first checks for the expected concept
+in both SQLite stores. It then checks the source version in each raw response, even for a
+miss. The final commands test an offline Java point lookup separately.
+
+```bash
+python3 -B "$T/identifier_paths.py" "$STORE" |
+  java -Xmx1500m -cp "$W/server.jar" "$T/SearchReplay.java" "$STORE" > "$W/identifiers.jsonl"
+python3 -B "$T/identifier_paths.py" "$STORE" "$W/identifiers.jsonl"
+python3 -B "$T/identifier_paths.py" "$STORE" "$W/identifiers.jsonl" --require-first
+python3 -B "$T/identifier_paths.py" "$STORE" --experiment |
+  java -cp "$W/server.jar" "$T/ExactIdentifierProbe.java" "$STORE" 100 > "$W/probe.jsonl"
+python3 -B "$T/identifier_paths.py" "$STORE" "$W/probe.jsonl" --experiment
+```
+
+The report alone measures misses on older builds. Use `--require-first` to gate a candidate.
+Both paths must put the requested term first, report it once with `matchType: identifier`,
+and agree with the local source block. The control uses a single named source per request.
+An unscoped identifier can legitimately return many copies from different vocabularies.
+The service tests cover merging those copies with name results, label pages, branch eligibility,
+ontology counts, alternative systems and releases that cannot be served.
+
+The separate probe uses the existing exact term index for one named unpinned source with matching
+catalog and indexed versions. A numeric OBO identifier also requires the recorded raw
+namespace to agree. HTTP IRIs are looked up literally. This experiment excludes unrelated
+scopes, pins, branch leaves, obsolete hits and ordinary text. Timings cover the in-process
+lookup after one warmup. The prototype does not merge label matches, compute full counts,
+replace the picker or change a production request handler.
+
+### Exact identifiers across the catalog
+
+Use a stable store and the same local Java bridge to check one live, labelled, absolute
+IRI per indexed source. Keep generated requests and responses in the private workspace.
+
+```bash
+set -eo pipefail
+umask 077
+python3 -B "$T/identifier_coverage.py" "$STORE" > "$W/absolute.in"
+java -Xmx1500m -cp "$W/server.jar" "$T/SearchReplay.java" "$STORE" \
+  < "$W/absolute.in" > "$W/absolute.jsonl"
+python3 -B "$T/identifier_coverage.py" "$STORE" "$W/absolute.jsonl"
+```
+
+The sampler takes the first eligible term in index row order. It reports unaligned
+releases, sources without an eligible term and blank nodes or relative keys passed
+over while finding that sample. The checker requires the target in first place with
+its exact source, indexed release, label and match reason. It checks the branch tab
+independently and rejects a leaf returned as a branch. A missing grouped count would
+indicate snapshot fallback and fails the check. This is deterministic coverage across
+sources. It cannot estimate the proportion of all identifiers that will succeed.
+
+## Concurrent page costs
+
+Use the same offline setup as the first-suggestion check. The Java driver accepts one
+SearchRequest per line. Use public or synthetic prompts in a private output directory.
+The example covers a broad class query, a scoped class query, an explicit historical
+pin and a scoped branch query. Supply a stable catalog and matching index. The driver
+uses all catalogued sources with the same ranking setup as SearchReplay.
+
+```bash
+set -eo pipefail
+umask 077
+T=tools/ranking
+cat > "$W/batch-input.jsonl" <<'QUERIES'
+{"query":"melanoma","types":["class"],"limit":10}
+{"query":"cell","types":["class"],"sources":[{"sourceAcronym":"CL"}],"limit":10}
+{"query":"cell","types":["class"],"sources":[{"sourceAcronym":"CL","version":{"id":"b7f8737b79453d6e5736901ff74362e6b0918e27ad285a2fb1d07669dec9979b"}}],"limit":10}
+{"query":"epithelial","types":["branch"],"sources":[{"sourceAcronym":"CL"}],"limit":10}
+QUERIES
+for trial in 1 2; do
+  java -Xmx1500m -cp "$W/server.jar" "$T/SearchBatchReplay.java" "$STORE" 3 10 \
+    < "$W/batch-input.jsonl" > "$W/batch-$trial.jsonl"
+done
+python3 -B "$T/page_costs.py" "$W/batch-1.jsonl" "$W/batch-2.jsonl"
+```
+
+The last two Java arguments select the width (2–8 workers) and measured cycles (1–100).
+Use a single class or branch result type, an explicit limit from 1 through 100 and
+initial offset zero. Every requested page must be nonempty. The driver records serial
+answers, warms up one cycle and rotates the order of the three batch shapes. Each cycle
+takes every page as the starting offset once per shape. A single call, simultaneous
+calls for that page and simultaneous calls for distinct pages therefore cover the same
+distribution of offsets. Every result is compared to the entire serial response,
+including counts, source versions and ordered hits. The checker recomputes statistics
+from the batches and rejects repeats with differing requests or serial page digests.
+
+Process CPU covers all JVM threads, including compilation and garbage collection.
+Batch wall time starts at barrier release. Call times measure the Java service method.
+Response serialization and verification happen afterwards. Overlap means every call
+in the batch was in progress at the same moment. It cannot establish that the database
+shared a query. Inspect the overlap counts before comparing costs. These synthetic
+batches cannot establish production request frequency, browser latency or throughput
+under ordinary traffic. Measure the actual workload separately before changing caching.
+
+### Local HTTP page measurements
+
+On an idle native workstation with the same public requests and stable service, reuse the
+driver with the native terminology PID file. Verify the service is healthy and current with
+`cedarcli native status` first. Use Java 17 on the same host as the service.
+
+```bash
+set -eo pipefail
+umask 077
+for trial in 1 2; do
+  java -cp "$W/server.jar" "$T/SearchBatchReplay.java" --local-http \
+    "$CEDAR_HOME/log/run/terminology.pid" 3 10 \
+    < "$W/batch-input.jsonl" > "$W/http-$trial.jsonl"
+done
+python3 -B "$T/page_costs.py" "$W/http-1.jsonl" "$W/http-2.jsonl"
+```
+
+The HTTP client posts only to `127.0.0.1:9004/search`, with no proxy, redirects or
+authentication. Each timed call includes request serialization, HTTP and reading the
+response bytes. JSON parsing and comparison follow the timers. The CPU measurement comes
+from the native server process, including its other work. On macOS, when the Java
+process API has no CPU duration, the driver reads cumulative CPU time using
+`/bin/ps` outside the wall timer. This counter has 10 ms resolution. Compare many
+balanced batches and inspect the recorded counter before interpreting small differences.
+A PID or start-time change,
+a different transport or different serial pages invalidates paired trials. Discard any
+partial output if the driver fails. Compare ratios within each mode. Different JSON
+serialization or server configuration can change the digests between modes.
+
+### Interactive picker timing
+
+Check the built picker against its working-tree source, then use its own Playwright
+installation, Chromium and label folding code. The local service must have the historical
+CL release used by the completion cases. Use the repository's pinned Node version.
+
+```bash
+set -eo pipefail
+umask 077
+P="$CEDAR_HOME/cedar-embeddable-term-picker"
+npm --prefix "$P" run check:fresh
+"$P/node_modules/.bin/esbuild" "$T/picker-latency.mjs" \
+  --bundle --platform=node --format=esm --outfile="$W/picker-latency.mjs"
+for clients in 1 2; do
+  node "$W/picker-latency.mjs" "$P" 5 "$clients" > "$W/picker-$clients.json"
+done
+```
+
+The final two arguments are measured cycles (1–30) and concurrent browser contexts
+(1–4). Each case uses a fresh page and its own context. The driver supplies just the
+built static assets, permits local POST requests to `/search` and blocks other network
+destinations. It makes no selection. Each run checks a deliberately delayed older
+answer, warms each case once, then rotates case order across measured cycles.
+
+The five identifier cases simulate pasting. Additional inputs exercise the unscoped,
+source-scoped and pinned picker with pauses on both sides of its debounce interval.
+The intended source, IRI and pin must be in the response and the target label must
+be visible. The first milestone is the animation frame showing that label after
+the final response is decoded. The second requires the idle state and accurate
+tab badges. The ordered groups on screen are compared with the first page using
+the picker's own folding function. Simultaneous fetch intervals are counted separately.
+
+Both milestones run from the last input event. Frame sampling estimates display
+readiness in headless Chromium. It cannot measure actual display scanout, the
+suitability of an answer, or internet latency. Dispatch time includes debounce.
+Fetch and decode time includes local transport and browser processing. Neither is
+the server's internal request timer. Use many repetitions for tail estimates and
+keep smoke, rebuilds and other benchmarks off the stack while measuring.
+
+### Interactive typing harness
+
+The [typing harness](typing/README.md) builds controlled picker variants, measures
+request amplification with simulated delays and runs three-browser race checks.
+After a passing gate, compare the same assets on a quiet local stack using the
+bundled interactive timing driver above. Its optional fourth argument names
+one variant directory. The driver verifies its assets against the adjacent
+manifest and refuses the deliberately broken control.
+
+```bash
+for variant in baseline-250ms adaptive debounce-150ms; do
+  node "$W/picker-latency.mjs" "$P" 3 1 "$T/typing/variants/$variant" > "$W/native-$variant.json"
+done
+```
+
+Confirm the same prompts, targets, releases and bundle digests. These direct
+comparisons use Chromium. They include the current server and page counts.
+Keep their timings separate from the synthetic multi-browser trial.

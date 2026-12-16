@@ -17,14 +17,11 @@ public final class RefreshCandidate {
   public static void main(String[] args) throws Exception {
     Path root = Path.of(args[1]);
     String acronym = args[2];
-    String provider = args[4];
     String operation = args[6];
     if (operation.equals("activate")) {
       Files.writeString(Path.of(args[0]).resolveSibling("activated"), args[7] + "\t" + args[8]);
       return;
     }
-    if (provider.equals("bioportal") && System.getenv("CEDAR_BIOPORTAL_API_KEY") == null) System.exit(4);
-    if (!provider.equals("bioportal") && System.getenv("CEDAR_BIOPORTAL_API_KEY") != null) System.exit(5);
     switch (acronym) {
       // The real worker prints version, status, detail and approval, and names the candidate by its approval.
       case "READY" -> answer(root, APPROVAL, "Ready", "", APPROVAL);

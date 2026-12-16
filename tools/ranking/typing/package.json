@@ -1,0 +1,19 @@
+{
+  "name": "cedar-typing-lab",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline synthetic cross-browser typing latency and correctness experiment harness for cedar-embeddable-term-picker (CETP)",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "scripts": {
+    "setup:links": "node src/setup-links.ts",
+    "typecheck": "node src/setup-links.ts && ./node_modules/.bin/tsc --noEmit",
+    "build:variants": "node src/build-variants.ts",
+    "test:unit": "node --test tests/unit/*.test.ts",
+    "test:gate": "node src/run-gate.ts",
+    "bench": "node src/benchmark-runner.ts",
+    "verify": "bash ./run.sh --mode all"
+  }
+}

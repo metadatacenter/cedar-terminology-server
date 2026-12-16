@@ -165,6 +165,8 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record MatchedLabel(String label, @Nullable String language) {}
 
+  /** An exact stored IRI or its numeric OBO spelling. */
+  public static final String MATCH_IDENTIFIER = "identifier";
   /** Matched on the served preferred label. */
   public static final String MATCH_TERM_LABEL = "termLabel";
   /** Matched on a synonym or on a label in another language; {@code matchedLabels} says which. */
@@ -210,21 +212,29 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
        * {@code true} when this term IRI is known to belong to another ontology (imported/reused),
        * absent when defined natively by {@code sourceAcronym} or when provenance is unknown.
        */
-      @Nullable Boolean imported) implements Hit {
+      @Nullable Boolean imported,
+      /** All direct parents on a source-scoped identifier hit, independent of the navigation path. */
+      @Nullable List<TermRef> parents) implements Hit {
     public ClassHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termIri, String termType, String termLabel, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable TermRef replacedBy, boolean hasChildren, int descendantCount, @Nullable List<TermRef> path, @Nullable List<MatchedLabel> names, @Nullable String definition) {
-      this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, null, null);
+      this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, null, null, null);
     }
 
     public ClassHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termIri, String termType, String termLabel, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable TermRef replacedBy, boolean hasChildren, int descendantCount, @Nullable List<TermRef> path, @Nullable List<MatchedLabel> names, @Nullable String definition, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
-      this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, null);
+      this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, null, null);
     }
 
     public ClassHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
-      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported);
+      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported, parents);
+    }
+
+    public ClassHit withParents(List<TermRef> parents) {
+      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType,
+          matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition,
+          links, imported, parents);
     }
 
     public ClassHit withImported(@Nullable Boolean imported) {
-      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported);
+      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported, parents);
     }
 }
 

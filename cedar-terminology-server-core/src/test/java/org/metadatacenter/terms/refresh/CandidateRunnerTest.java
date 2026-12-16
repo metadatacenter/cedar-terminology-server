@@ -1,8 +1,10 @@
 package org.metadatacenter.terms.refresh;
 
+import org.jspecify.annotations.Nullable;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.config.TerminologyPolicy.Ingestion;
@@ -19,6 +21,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Runs CandidateRunner against the stand-in worker on the test classpath, in a real child JVM. */
+@Tag("integration")
 class CandidateRunnerTest {
   private static final String HASH = "c".repeat(64);
   private static final String APPROVAL = "d".repeat(64);
@@ -43,7 +46,7 @@ class CandidateRunnerTest {
 
   @AfterEach void tearDown() { portal.stop(0); }
 
-  private CandidateRunner runner(Path index) throws IOException {
+  private CandidateRunner runner(@Nullable Path index) throws IOException {
     var settings = new Ingestion(true, classpath.toString(), 64, 1, Set.of("READY"), 64, 1, 7, Map.of());
     String origin = "http://127.0.0.1:" + portal.getAddress().getPort();
     return new CandidateRunner(catalog, index, settings, origin, "portal-key", "epa-key",
@@ -55,6 +58,26 @@ class CandidateRunnerTest {
   }
 
   private Path candidates() { return root.resolve("catalog.sqlite.refresh").resolve("candidates"); }
+
+  @Test void isolatesStagingCredentialsAndClearsTheActivationEnvironment() throws Exception {
+    var runner = runner(null);
+    for (String provider : Set.of("bioportal", "epa", "obofoundry")) {
+      var builder = new ProcessBuilder("java", "Worker");
+      builder.environment().clear();
+      builder.environment().put("UNRELATED", "must not reach worker");
+      runner.configureWorker(builder, provider, root);
+      var expected = switch (provider) {
+        case "bioportal" -> Map.of("CEDAR_BIOPORTAL_API_KEY", "portal-key");
+        case "epa" -> Map.of("CEDAR_COMP_TOX_API_KEY", "epa-key");
+        default -> Map.<String,String>of();
+      };
+      assertEquals(expected, builder.environment());
+      assertFalse(builder.command().contains("portal-key"));
+      assertFalse(builder.command().contains("epa-key"));
+      runner.configureWorker(builder, provider, null);
+      assertTrue(builder.environment().isEmpty());
+    }
+  }
 
   @Test void retainsAReadyCandidateStagedWithThePortalKey() throws Exception {
     var result = runner(null).stage(source("READY", "bioportal"), Result.of("Changed", "5"), null);

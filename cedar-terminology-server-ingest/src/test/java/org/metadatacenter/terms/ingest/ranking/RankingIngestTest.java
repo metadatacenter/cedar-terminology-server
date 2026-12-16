@@ -133,7 +133,7 @@ public class RankingIngestTest {
       assertEquals(stored, catalog.loadSignals("bioportal", RankingSignalKinds.PORTAL_VISITS_MONTHLY));
       var ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
           () -> RefreshRankingSignalsJob.checkFetch(catalog, "bioportal", loss.status()));
-      assertTrue(ex.getMessage().contains(stored.get(0).fetchedAt()));
+      assertTrue(java.util.Objects.requireNonNull(ex.getMessage()).contains(stored.get(0).fetchedAt()));
 
       // HTTP error retains prior rows and records error code only.
       var errCollector = new OntoPortalAnalyticsCollector((uri, h) -> new RankingHttpFetcher.Response(401, "nope"));

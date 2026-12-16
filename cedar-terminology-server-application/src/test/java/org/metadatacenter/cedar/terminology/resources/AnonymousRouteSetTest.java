@@ -85,11 +85,13 @@ public class AnonymousRouteSetTest {
       "GET /properties/roots",
       "GET /properties/versions",
       "GET /resources/icons/bioportal.png",
+      "GET /resources/revision",
       "GET /search/hierarchy",
       "POST /bioportal/integrated-retrieve",
       "POST /bioportal/integrated-search",
       "POST /bioportal/validate-term",
       "POST /properties/search",
+      "POST /resources/describe",
       "POST /resources/description",
       "POST /search",
       "POST /search/selections"));
@@ -128,6 +130,16 @@ public class AnonymousRouteSetTest {
 
   @Test
   public void everyAnonymousRouteDeclaresIt() {
+    Map<String, Method> handlers = registeredHandlers();
+    for (String route : ANONYMOUS_ROUTES) {
+      Method handler = handlers.get(route);
+      assertNotNull(handler, "no handler found for " + route + " among " + handlers.keySet());
+      assertTrue(handler.isAnnotationPresent(AnonymousAccess.class),
+          route + " answers an anonymous caller, so " + handler + " must declare @AnonymousAccess");
+    }
+  }
+
+  private static Map<String, Method> registeredHandlers() {
     Map<String, Method> handlers = new TreeMap<>();
     List<Class<?>> resources = new java.util.ArrayList<>(SERVER.getEnvironment().jersey().getResourceConfig().getClasses());
     for (Object instance : SERVER.getEnvironment().jersey().getResourceConfig().getInstances()) {
@@ -146,12 +158,7 @@ public class AnonymousRouteSetTest {
         }
       }
     }
-    for (String route : ANONYMOUS_ROUTES) {
-      Method handler = handlers.get(route);
-      assertNotNull(handler, "no handler found for " + route + " among " + handlers.keySet());
-      assertTrue(handler.isAnnotationPresent(AnonymousAccess.class),
-          route + " answers an anonymous caller, so " + handler + " must declare @AnonymousAccess");
-    }
+    return handlers;
   }
 
   private static @Nullable String httpMethod(Method method) {

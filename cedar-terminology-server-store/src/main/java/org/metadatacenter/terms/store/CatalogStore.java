@@ -252,6 +252,34 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
+  record SnapshotBinding(String acronym, String versionId, @Nullable String storedFilePath) {}
+
+  boolean hasRequiredCatalogSchema() throws SQLException {
+    return tableExists("snapshot") && tableExists("ontology_source") && tableExists("version_tag");
+  }
+
+  boolean hasOntologySource(String acronym) throws SQLException {
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT 1 FROM ontology_source WHERE acronym = ?")) {
+      ps.setString(1, acronym);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
+  List<SnapshotBinding> allSnapshotBindings() throws SQLException {
+    List<SnapshotBinding> out = new ArrayList<>();
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery(
+             "SELECT acronym, version_id, file_path FROM snapshot ORDER BY acronym, version_id")) {
+      while (rs.next()) {
+        out.add(new SnapshotBinding(rs.getString(1), rs.getString(2), rs.getString(3)));
+      }
+    }
+    return out;
+  }
+
   /** Include even untagged snapshots or rows whose source metadata is missing. */
   List<Path> snapshotFiles() throws SQLException {
     return snapshotFiles(connection());

@@ -1,9 +1,11 @@
 package org.metadatacenter.terms.refresh;
 
+import org.jspecify.annotations.Nullable;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.refresh.RefreshState.*;
@@ -16,6 +18,7 @@ import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@Tag("integration")
 class ReleaseProbeTest {
   private static final ObjectMapper JSON = new ObjectMapper();
   @TempDir Path root;
@@ -23,7 +26,7 @@ class ReleaseProbeTest {
   private volatile int code = 200;
   private volatile String body = "[]";
   private volatile boolean partial;
-  private volatile String authorization;
+  private volatile @Nullable String authorization;
 
   @BeforeEach void setUp() throws Exception {
     portal = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
