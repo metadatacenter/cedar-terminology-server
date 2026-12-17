@@ -291,7 +291,7 @@ public class VersionAwareSearchService {
     SearchIndexStore.LabelPages pages = useIndex && !scope.isEmpty() && bothLabels
         ? index().searchLabelPages(query, scope, offset, limit, FACET_CAP,
             foldOrder(query, false, ranking), foldOrder(query, true, ranking),
-            corpusWide && types.contains(SearchRequest.TYPE_ONTOLOGY)) : null;
+            types.contains(SearchRequest.TYPE_ONTOLOGY)) : null;
     // A named source already resolved its addressing namespace. Falling back to the
     // catalog default here could give an indexed hit a different system from its block.
     Map<String, String> systems = new LinkedHashMap<>();
@@ -318,8 +318,8 @@ public class VersionAwareSearchService {
         }
       }
       List<? extends Hit> all = switch (type) {
-        case SearchRequest.TYPE_ONTOLOGY -> ontologyHits(query, resolved, request.ordersOntologiesByMatches(), scope, systems,
-            pages == null ? null : pages.vocabulary());
+        case SearchRequest.TYPE_ONTOLOGY -> ontologyHits(query, resolved, useIndex, request.ordersOntologiesByMatches(),
+            scope, systems, pages == null ? null : pages.vocabulary());
         case SearchRequest.TYPE_CLASS, SearchRequest.TYPE_BRANCH ->
             corpusHits(query, branch, scope, ranking, Objects.requireNonNull(page).hits(), systems);
         case SearchRequest.TYPE_VALUE_SET -> valueSetHits(query, corpusWide ? collections : searchable);
@@ -512,11 +512,11 @@ public class VersionAwareSearchService {
 
   /**
    * Ontologies whose acronym or name matches in the catalog, merged with vocabularies whose terms
-   * match in the cross-snapshot index when the index is present and the search is corpus-wide.
-   * Without an index (or when narrowed to named sources), only catalog name/acronym matches are
-   * returned.
+   * match in the cross-snapshot index when the search uses the index (corpus-wide or narrowed to
+   * indexed sources). Without an index (or when pinned to a snapshot release), only catalog
+   * name/acronym matches are returned and {@code matchCount} is omitted.
    */
-  private List<OntologyHit> ontologyHits(String query, List<Resolved> resolved, boolean byMatches,
+  private List<OntologyHit> ontologyHits(String query, List<Resolved> resolved, boolean useIndex, boolean byMatches,
                                           List<String> indexScope, Map<String, String> systems,
                                           @Nullable List<SearchIndexStore.VocabularyMatch> shared)
       throws SQLException {
@@ -529,7 +529,8 @@ public class VersionAwareSearchService {
     java.util.Set<String> startsWithName = new java.util.LinkedHashSet<>();
     Map<String, String> nameByAcronym = new LinkedHashMap<>();
     java.util.Set<String> eligible = java.util.Set.copyOf(indexScope);
-    Map<String, Integer> matches = index == null || !resolved.isEmpty() || eligible.isEmpty()
+    boolean countMatches = useIndex && index != null && !eligible.isEmpty();
+    Map<String, Integer> matches = !countMatches
         ? Map.of()
         : (shared == null ? index.vocabularyFacet(query) : shared).stream()
             .filter(match -> eligible.contains(match.acronym()))
@@ -573,8 +574,9 @@ public class VersionAwareSearchService {
     java.util.Set<String> named = new java.util.LinkedHashSet<>();
     for (OntologyHit hit : hits) {
       named.add(hit.sourceAcronym());
+      Integer matchCount = countMatches ? matches.getOrDefault(hit.sourceAcronym(), 0) : null;
       withCounts.add(new OntologyHit(hit.type(), hit.sourceSystem(), hit.sourceAcronym(),
-          hit.termCount(), hit.matchType(), matches.get(hit.sourceAcronym())));
+          hit.termCount(), hit.matchType(), matchCount));
     }
     for (Map.Entry<String, Integer> found : matches.entrySet()) {
       if (!named.contains(found.getKey())) {

@@ -787,6 +787,15 @@ public class VersionAwareSearchServiceTest {
       assertEquals(List.of("EX"), requireNonNull(discovery.results().get("ontology")).collection().stream()
           .map(SearchResponse.Hit::sourceAcronym).toList());
       assertEquals(2, ((OntologyHit) discovery.results().get("ontology").collection().get(0)).matchCount());
+      var narrowedIndexed = indexed.search(request("ca", List.of("class", "branch", "ontology"), List.of(ex(null))));
+      assertEquals(2, ((OntologyHit) requireNonNull(narrowedIndexed.results().get("ontology")).collection().get(0))
+          .matchCount());
+      var narrowedZero = indexed.search(request("example", List.of("class", "branch", "ontology"), List.of(ex(null))));
+      assertEquals(0, ((OntologyHit) requireNonNull(narrowedZero.results().get("ontology")).collection().get(0))
+          .matchCount());
+      var narrowedPinned = indexed.search(request("example", List.of("ontology"), List.of(ex("hash-v1"))));
+      assertNull(((OntologyHit) requireNonNull(narrowedPinned.results().get("ontology")).collection().get(0))
+          .matchCount());
       for (String acronym : List.of("NOTSERVED", "UNKNOWN")) {
         var response = indexed.search(request("cat", List.of("class", "branch", "ontology"),
             List.of(new SourceSelector(null, acronym, null))));
