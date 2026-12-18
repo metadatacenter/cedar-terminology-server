@@ -87,6 +87,21 @@ public class TerminologyServerApplicationSmokeTest {
   }
 
   @Test
+  public void forwardedHttpsOriginIsPreservedOnIndexLinks() throws Exception {
+    HttpRequest forwarded = HttpRequest.newBuilder()
+        .uri(URI.create("http://localhost:" + SERVER.getLocalPort() + "/"))
+        .header("X-Forwarded-Proto", "https")
+        .header("X-Forwarded-Host", "terminology.example.org")
+        .header("X-Forwarded-Port", "443")
+        .GET()
+        .build();
+    HttpResponse<String> response = CLIENT.send(forwarded, HttpResponse.BodyHandlers.ofString());
+    Assertions.assertEquals(200, response.statusCode(), response.body());
+    Assertions.assertTrue(response.body().contains("https://terminology.example.org/"), response.body());
+    Assertions.assertFalse(response.body().contains("http://terminology.example.org/"), response.body());
+  }
+
+  @Test
   public void adapterIconsUseThePublicHostFromTheBootedApplication(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
       throws Exception {
     var file = dir.resolve("snapshot.sqlite");
