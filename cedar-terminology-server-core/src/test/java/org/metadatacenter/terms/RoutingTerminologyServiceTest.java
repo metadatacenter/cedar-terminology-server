@@ -332,11 +332,29 @@ public class RoutingTerminologyServiceTest {
 
   @Test
   public void integratedSearchNonBioPortalSourceServedLocally_servedByLocal() throws Exception {
-    // A non-BioPortal source that IS served locally is answered from the local store — identity is
-    // source-independent, so sourceSystem does not change the result.
-    PagedResults<SearchResult> r = router.integratedSearch(Optional.empty(),
+    // A non-BioPortal source is routed to local only when explicitly served under that sourceSystem
+    // (a BioPortal-only local snapshot must NOT answer an agroportal request).
+    PagedResults<SearchResult> wrongSystem = router.integratedSearch(Optional.empty(),
+        vc("{\"ontologies\":[{\"acronym\":\"" + EX + "\",\"sourceSystem\":\"agroportal\"}]}"), 1, 50, UNUSED_API_KEY);
+    assertEquals(Integer.valueOf(0), wrongSystem.getTotalCount());
+
+    SqliteTerminologyService agroLocal = new SqliteTerminologyService(new SqliteTerminologyService.SnapshotProvider() {
+      @Override public Optional<SnapshotStore> forOntology(@Nullable String ontology) { return Optional.empty(); }
+      @Override public Optional<SnapshotStore> forOntology(@Nullable String sourceSystem, @Nullable String ontology, @Nullable String version) {
+        return "agroportal".equals(sourceSystem) && EX.equals(ontology) ? Optional.of(store) : Optional.empty();
+      }
+    });
+    RoutingTerminologyService agroRouter = new RoutingTerminologyService(sentinelRemote(), agroLocal,
+        new RoutingTerminologyService.LocalAvailability() {
+          @Override public boolean isLocal(String ontology) { return false; }
+          @Override public boolean isLocal(@Nullable String sourceSystem, String ontology) {
+            return agroLocal.isAvailable(sourceSystem, ontology);
+          }
+        });
+    PagedResults<SearchResult> r = agroRouter.integratedSearch(Optional.empty(),
         vc("{\"ontologies\":[{\"acronym\":\"" + EX + "\",\"sourceSystem\":\"agroportal\"}]}"), 1, 50, UNUSED_API_KEY);
     assertEquals(Integer.valueOf(3), r.getTotalCount());
+    assertEquals("agroportal", r.getCollection().get(0).getSourceSystem());
   }
 
   /* localOnly — the strict mode the equivalence harness runs under */

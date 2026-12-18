@@ -57,17 +57,37 @@ public class VersionAwareSearchServiceTest {
 
   @Test
   public void existingAlternativeAuthoritySelectorsKeepTheirResolutionBehavior() throws Exception {
-    var response = service.search(request("cat", List.of("class"),
+    // A BioPortal-only EX must NOT silently answer an agroportal request.
+    var wrongAuthority = service.search(request("cat", List.of("class"),
         List.of(new SourceSelector("agroportal", "EX", new VersionSelector("hash-v1")))));
-    assertEquals(SourceBlock.SERVED_LOCAL, response.sources().get(0).served());
-    assertEquals("agroportal", response.sources().get(0).sourceSystem());
-    assertEquals(null, response.sources().get(0).links());
-    assertEquals(1, requireNonNull(response.results().get("class")).totalCount());
-    var scoped = withIndex().search(request(BASE + "mammal", List.of("class", "branch"),
-        List.of(new SourceSelector("agroportal", "EX", null))));
-    assertEquals("agroportal", scoped.sources().get(0).sourceSystem());
-    for (var page : scoped.results().values()) {
-      assertEquals("agroportal", page.collection().get(0).sourceSystem());
+    assertEquals(SourceBlock.SERVED_UNAVAILABLE, wrongAuthority.sources().get(0).served());
+
+    // Registering agroportal:EX alongside bioportal:EX serves each authority independently.
+    var v1Path = catalog.resolveVersion("EX", "hash-v1").orElseThrow().filePath();
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("agroportal", "EX", "Agro Example Ontology", null, "OWL"));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo("hash-v1", "EX", "1.0", "2025-01-01",
+        "2025-01-02T00:00:00Z", "OWL", "subsumption", 6, 4, v1Path, "f1", "open", "agroportal"));
+    catalog.setTag("agroportal", "EX", CatalogStore.TAG_LATEST, "hash-v1");
+    catalog.setOntologyIri("agroportal", "EX", "http://agro.ex", BASE);
+    try (var agroProvider = new CatalogSnapshotProvider(catalog, Set.of("EX", "agroportal:EX", "VSC"));
+         var agroIndex = SearchIndexStore.openInMemory()) {
+      agroIndex.initSchema();
+      agroIndex.replaceOntology(org.metadatacenter.terms.store.SourceKey.of("agroportal", "EX"), "hash-v1", "now",
+          List.of(new SearchIndexStore.IndexedTerm("EX", BASE + "mammal", "Mammal", false, null, true, 2,
+              null, null, null, null, "agroportal")), java.util.Map.of());
+      var agroService = new VersionAwareSearchService(agroProvider, agroIndex);
+      var response = agroService.search(request("cat", List.of("class"),
+          List.of(new SourceSelector("agroportal", "EX", new VersionSelector("hash-v1")))));
+      assertEquals(SourceBlock.SERVED_LOCAL, response.sources().get(0).served());
+      assertEquals("agroportal", response.sources().get(0).sourceSystem());
+      assertEquals(null, response.sources().get(0).links());
+      assertEquals(1, requireNonNull(response.results().get("class")).totalCount());
+      var scoped = agroService.search(request(BASE + "mammal", List.of("class", "branch"),
+          List.of(new SourceSelector("agroportal", "EX", null))));
+      assertEquals("agroportal", scoped.sources().get(0).sourceSystem());
+      for (var page : scoped.results().values()) {
+        assertEquals("agroportal", page.collection().get(0).sourceSystem());
+      }
     }
   }
 
@@ -620,13 +640,20 @@ public class VersionAwareSearchServiceTest {
 
   @Test
   public void scopedDiscoverySkipsUnrelatedSnapshotsAndKeepsAPinnedSource() throws Exception {
+    var v1Path = catalog.resolveVersion("EX", "hash-v1").orElseThrow().filePath();
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("agroportal", "EX", "Example Mammal Ontology", null, "OWL"));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo("hash-v1", "EX", "1.0", "2025-01-01",
+        "2025-01-02T00:00:00Z", "OWL", "subsumption", 6, 4, v1Path, "f1", "open", "agroportal"));
+    catalog.setTag("agroportal", "EX", CatalogStore.TAG_LATEST, "hash-v1");
+    catalog.setOntologyIri("agroportal", "EX", "http://agro.ex", BASE);
     var reads = new java.util.ArrayList<String>();
-    try (var observed = new CatalogSnapshotProvider(catalog, Set.of("EX", "OTHER", "VSC")) {
+    try (var observed = new CatalogSnapshotProvider(catalog, Set.of("agroportal:EX", "EX", "OTHER", "VSC")) {
       @Override
-      public java.util.Optional<CatalogStore.SnapshotInfo> snapshotInfo(String acronym, @Nullable String version)
+      public java.util.Optional<CatalogStore.SnapshotInfo> snapshotInfo(@Nullable String sourceSystem, String acronym,
+                                                                        @Nullable String version)
           throws java.sql.SQLException {
         reads.add(acronym);
-        return super.snapshotInfo(acronym, version);
+        return super.snapshotInfo(sourceSystem, acronym, version);
       }
     }) {
       var scoped = new VersionAwareSearchService(observed);

@@ -36,25 +36,94 @@ public class BioPortalDownloader implements SubmissionSource {
 
   private final String apiKey;
   private final String baseUrl;
+  private final String backendId;
   private final HttpClient http;
 
   public BioPortalDownloader(String apiKey) {
-    this(apiKey, DEFAULT_BASE_URL);
+    this(apiKey, DEFAULT_BASE_URL, null);
   }
 
   public BioPortalDownloader(String apiKey, String baseUrl) {
+    this(apiKey, baseUrl, null);
+  }
+
+  public BioPortalDownloader(String apiKey, String baseUrl, @Nullable String backendId) {
     this.apiKey = apiKey;
     this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+    this.backendId = (backendId != null && !backendId.isBlank())
+        ? org.metadatacenter.terms.store.SourceKey.normalizeSystem(backendId)
+        : deriveBackendId(this.baseUrl);
     this.http = HttpClient.newBuilder()
         .followRedirects(HttpClient.Redirect.NORMAL)
         .connectTimeout(Duration.ofSeconds(30))
         .build();
   }
 
+  /**
+   * Derives the OntoPortal authority identifier from its API base URL so AgroPortal, EcoPortal,
+   * EarthPortal, IndustryPortal, MatPortal, and other OntoPortal instances record their actual
+   * authority rather than defaulting to {@code "bioportal"}.
+   */
+  public static String deriveBackendId(String baseUrl) {
+    if (baseUrl == null || baseUrl.isBlank()) {
+      return "bioportal";
+    }
+    try {
+      String host = URI.create(baseUrl.trim()).getHost();
+      if (host == null || host.isBlank()) {
+        return "bioportal";
+      }
+      String lower = host.toLowerCase(java.util.Locale.ROOT);
+      if (lower.equals("data.bioontology.org") || lower.equals("bioportal.bioontology.org")) return "bioportal";
+      if (lower.contains("agroportal")) return "agroportal";
+      if (lower.contains("ecoportal")) return "ecoportal";
+      if (lower.contains("earthportal")) return "earthportal";
+      if (lower.contains("industryportal")) return "industryportal";
+      if (lower.contains("matportal")) return "matportal";
+      if (lower.contains("biodivportal")) return "biodivportal";
+      if (lower.contains("medportal")) return "medportal";
+      if (lower.equals("localhost") || lower.equals("127.0.0.1") || lower.equals("::1")) return "bioportal";
+      String stripped = lower;
+      if (stripped.startsWith("data.")) stripped = stripped.substring("data.".length());
+      else if (stripped.startsWith("api.")) stripped = stripped.substring("api.".length());
+      int dot = stripped.indexOf('.');
+      String slug = dot > 0 ? stripped.substring(0, dot) : stripped;
+      slug = slug.replaceAll("[^a-z0-9_-]", "");
+      return slug.isEmpty() ? "ontoportal" : slug;
+    } catch (IllegalArgumentException badUri) {
+      return "ontoportal";
+    }
+  }
+
+  @Override
+  public String backendId() {
+    return backendId;
+  }
+
+  @Override
+  public String sourceSystem() {
+    return backendId;
+  }
+
   @Override public SourcePresentation presentation(String acronym) {
-    return DEFAULT_BASE_URL.equals(baseUrl)
-        ? publicLinks()
-        : SubmissionSource.super.presentation(acronym);
+    if (DEFAULT_BASE_URL.equals(baseUrl)) {
+      return publicLinks();
+    }
+    if ("agroportal".equals(backendId)) {
+      return ontoPortalLinks("agroportal", "AgroPortal", "https://agroportal.lirmm.fr");
+    }
+    if ("ecoportal".equals(backendId)) {
+      return ontoPortalLinks("ecoportal", "EcoPortal", "https://ecoportal.lifewatch.eu");
+    }
+    return SubmissionSource.super.presentation(acronym);
+  }
+
+  private static SourcePresentation ontoPortalLinks(String system, String label, String webBase) {
+    String base = webBase + "/ontologies/{sourceAcronym}";
+    var overview = new LinkPattern(base, null);
+    var concept = new LinkPattern(base + "?p=classes&conceptid={termIri}", null);
+    return new SourcePresentation(system, label,
+        Map.of("ontology", overview, "valueSet", overview, "class", concept, "branch", concept), Map.of());
   }
 
   /** Shared by new ingestion and the explicit offline backfill of BioPortal snapshots. */

@@ -23,6 +23,7 @@ import org.metadatacenter.util.http.CedarResponse;
 import org.metadatacenter.util.json.JsonMapper;
 import java.io.IOException;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_ACRONYM;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_SYSTEM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TERM_IRI;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_COLLECTION;
 import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
@@ -55,6 +56,7 @@ public class CurrentVersionResource extends AbstractTerminologyServerResource {
           content = @Content(schema = @Schema(implementation = CedarError.class)))
   })
   public Response resolve(
+      @Parameter(description = "Source authority (defaults to bioportal)") @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
       @Parameter(description = "Ontology acronym") @QueryParam(QP_SOURCE_ACRONYM) @Nullable String source,
       @Parameter(description = "IRI of a term whose ontology should be resolved") @QueryParam(QP_TERM_IRI) @Nullable String term,
       @Parameter(description = "Value-set collection acronym") @QueryParam(QP_COLLECTION) @Nullable String collection)
@@ -67,9 +69,9 @@ public class CurrentVersionResource extends AbstractTerminologyServerResource {
           .build();
     }
     try {
-      VersionTriple triple = source != null ? terminologyService().resolveCurrentVersion(source)
+      VersionTriple triple = source != null ? terminologyService().resolveCurrentVersion(sourceSystem, source)
           : term != null ? terminologyService().resolveCurrentVersionForClass(term)
-          : collection != null ? terminologyService().resolveCurrentVersionForValueSetCollection(collection) : null;
+          : collection != null ? terminologyService().resolveCurrentVersionForValueSetCollection(sourceSystem, collection) : null;
       return triple == null ? CedarResponse.notFound().build()
           : Response.ok(JsonMapper.STRICT_MAPPER.valueToTree(triple)).build();
     } catch (IOException error) {

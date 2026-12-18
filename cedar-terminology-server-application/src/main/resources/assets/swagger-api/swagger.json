@@ -1874,6 +1874,13 @@
           "schema" : {
             "type" : "string"
           }
+        }, {
+          "description" : "Source authority (defaults to bioportal).",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
         } ],
         "responses" : {
           "200" : {
@@ -1926,6 +1933,13 @@
           "in" : "path",
           "name" : "acronym",
           "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Source authority (defaults to bioportal).",
+          "in" : "query",
+          "name" : "source_system",
           "schema" : {
             "type" : "string"
           }
@@ -3636,6 +3650,13 @@
       "get" : {
         "operationId" : "find",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -3730,6 +3751,13 @@
         "description" : "Paged by limit and offset. Nothing counts the properties, so countCapped is always true and totalCount is a lower bound: everything up to this page, and one more when the page came back full. The answer carries request, currentOffset and paging, whose links lead to the first, previous and next pages and leave out the last.",
         "operationId" : "hierarchy",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -3845,6 +3873,13 @@
         "description" : "Paged by limit and offset. Nothing counts the properties, so countCapped is always true and totalCount is a lower bound: everything up to this page, and one more when the page came back full. The answer carries request, currentOffset and paging, whose links lead to the first, previous and next pages and leave out the last.",
         "operationId" : "roots",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -4041,6 +4076,13 @@
       "get" : {
         "operationId" : "versions",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -4434,6 +4476,13 @@
         "description" : "The chain of ancestors above a term, root first, and what hangs directly below it. A search result names a term; whether it is the right term is a question about its neighbourhood, and two concepts with one label are told apart by nothing else. Always answered from one release's snapshot, because a hierarchy belongs to a release and a term's parent can move between two of them. With version_id, the release is that one. Without it, the release is the one an unpinned search of the source reads. Children are alphabetical and paged by limit and offset; the answer carries totalCount, request, currentOffset and paging, which holds links to the first, previous, next and last pages of children. With kind=valueSet, the term is a value set and the children are its values. The source must be a value-set collection, and a release holds the value set only where values hang below it.",
         "operationId" : "versionAwareSearchHierarchy",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal).",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -4736,6 +4785,13 @@
         "description" : "Supply exactly one of source_acronym (ontology), term_iri (its owning ontology), or collection (value-set collection). Returns the latest local content-hash version triple. An unavailable or ambiguous source returns 404; no remote version is substituted.",
         "operationId" : "resolve",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "description" : "Ontology acronym",
           "in" : "query",
           "name" : "source_acronym",
@@ -5394,6 +5450,9 @@
           "sourceAcronym" : {
             "type" : "string"
           },
+          "sourceSystem" : {
+            "type" : "string"
+          },
           "versionId" : {
             "type" : "string"
           }
@@ -5508,6 +5567,9 @@
             "$ref" : "#/components/schemas/Summary"
           },
           "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
             "type" : "string"
           },
           "versionId" : {
@@ -6618,6 +6680,9 @@
           "sourceAcronym" : {
             "type" : "string"
           },
+          "sourceSystem" : {
+            "type" : "string"
+          },
           "totalCount" : {
             "type" : "integer",
             "format" : "int64"
@@ -6729,6 +6794,10 @@
           "source" : {
             "type" : "string"
           },
+          "sourceSystem" : {
+            "type" : "string",
+            "nullable" : true
+          },
           "type" : {
             "type" : "string"
           }
@@ -6817,6 +6886,9 @@
         "type" : "object",
         "properties" : {
           "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
             "type" : "string"
           },
           "versionId" : {

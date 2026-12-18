@@ -44,6 +44,7 @@ import static org.metadatacenter.constant.CedarQueryParameters.QP_KIND;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_ACRONYM;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_SYSTEM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TERM_IRI;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_VERSION_ID;
 import org.jspecify.annotations.Nullable;
@@ -244,7 +245,9 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No such release, a release without that term, a term the current release does not hold, or a value set asked of a source that is not a value-set collection"),
       @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No local terminology store is configured")
   })
-  public Response hierarchy(@QueryParam(QP_SOURCE_ACRONYM) String sourceAcronym,
+  public Response hierarchy(@Parameter(description = "Source authority (defaults to bioportal).")
+                            @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
+                            @QueryParam(QP_SOURCE_ACRONYM) String sourceAcronym,
                             @QueryParam(QP_TERM_IRI) String termIri,
                             @QueryParam(QP_VERSION_ID) String versionId,
                             @Parameter(description = "How many children to skip. Defaults to 0.",
@@ -289,8 +292,8 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
             .parameter(QP_KIND, kind)
             .build();
       }
-      HierarchyLookup lookup = searchService.hierarchy(sourceAcronym, termIri, versionId, offset, childLimit,
-          valueSet);
+      HierarchyLookup lookup = searchService.hierarchy(sourceSystem, sourceAcronym, termIri, versionId, offset,
+          childLimit, valueSet);
       if (lookup instanceof HierarchyLookup.Found found) {
         return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(
             found.hierarchy().paged(childLimit, uriInfo.getRequestUri().toString()))).build();

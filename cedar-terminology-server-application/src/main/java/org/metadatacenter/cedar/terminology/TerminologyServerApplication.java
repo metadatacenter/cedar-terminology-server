@@ -28,6 +28,7 @@ import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.PickerTelemetryStore;
 import org.metadatacenter.terms.store.SearchIndexStore;
+import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.util.HttpUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -191,11 +192,10 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));
       VersionedPropertyResource.injectService(new org.metadatacenter.terms.search.VersionedPropertyService(provider, index));
       boolean localOnly = Boolean.parseBoolean(System.getProperty(PROP_LOCAL_ONLY, "false"));
-      RoutingTerminologyService.LocalAvailability search =
-          ontology -> localOntologies.contains(ontology) && local.isAvailable(ontology);
+      RoutingTerminologyService.LocalAvailability search = localAvailability(localOntologies, local);
       RoutingTerminologyService.LocalAvailability browse = rootsOntologies.isEmpty()
           ? search
-          : ontology -> rootsOntologies.contains(ontology) && local.isAvailable(ontology);
+          : localAvailability(rootsOntologies, local);
       log.info("Local terminology store enabled from {} for {} search / {} browse ontologies (localOnly={})",
           catalogPath, localOntologies.size(), rootsOntologies.isEmpty() ? localOntologies.size() : rootsOntologies.size(),
           localOnly);
@@ -271,6 +271,37 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       return a;
     }
     return b;
+  }
+
+  private static RoutingTerminologyService.LocalAvailability localAvailability(
+      Set<String> allowlist, SqliteTerminologyService local) {
+    Set<SourceKey> allowedKeys = new LinkedHashSet<>();
+    Set<String> allowedSystems = new LinkedHashSet<>();
+    for (String token : allowlist) {
+      if (token == null || token.isBlank()) continue;
+      String trimmed = token.trim();
+      if (trimmed.endsWith(":*") && trimmed.length() > 2) {
+        allowedSystems.add(SourceKey.normalizeSystem(trimmed.substring(0, trimmed.length() - 2)));
+      } else {
+        allowedKeys.add(SourceKey.parse(trimmed));
+      }
+    }
+    return new RoutingTerminologyService.LocalAvailability() {
+      @Override
+      public boolean isLocal(String ontology) {
+        return isLocal(SourceKey.DEFAULT_SYSTEM, ontology);
+      }
+
+      @Override
+      public boolean isLocal(@Nullable String sourceSystem, String ontology) {
+        if (ontology == null || ontology.isBlank()) {
+          return false;
+        }
+        SourceKey key = SourceKey.of(sourceSystem, ontology);
+        boolean permitted = allowedKeys.contains(key) || allowedSystems.contains(key.sourceSystem());
+        return permitted && local.isAvailable(key.sourceSystem(), key.acronym());
+      }
+    };
   }
 
   private static Set<String> parseAllowlist(@Nullable String csv) {

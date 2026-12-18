@@ -24,6 +24,7 @@ import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_OFFSET;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_PROPERTY_IRI;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_ACRONYM;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_SYSTEM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_VERSION_ID;
 import org.jspecify.annotations.Nullable;
 
@@ -122,8 +123,10 @@ public class VersionedPropertyResource {
       @ApiResponse(responseCode = "503", description = NOT_CONFIGURED,
           content = @Content(schema = @Schema(implementation = CedarError.class)))
   })
-  public Response versions(@QueryParam(QP_SOURCE_ACRONYM) String acronym) {
-    return read(service -> service.versions(acronym));
+  public Response versions(
+      @Parameter(description = "Source authority (defaults to bioportal)") @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
+      @QueryParam(QP_SOURCE_ACRONYM) String acronym) {
+    return read(service -> service.versions(sourceSystem, acronym));
   }
 
   @AnonymousAccess
@@ -145,11 +148,12 @@ public class VersionedPropertyResource {
           content = @Content(schema = @Schema(implementation = CedarError.class)))
   })
   public Response find(
+      @Parameter(description = "Source authority (defaults to bioportal)") @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
       @QueryParam(QP_SOURCE_ACRONYM) String acronym,
       @QueryParam(QP_VERSION_ID) String version,
       @QueryParam(QP_PROPERTY_IRI) String iri,
       @QueryParam(QP_KIND) String kind) {
-    return read(service -> service.find(acronym, version, iri, kind));
+    return read(service -> service.find(sourceSystem, acronym, version, iri, kind));
   }
 
   @AnonymousAccess
@@ -173,14 +177,15 @@ public class VersionedPropertyResource {
           content = @Content(schema = @Schema(implementation = CedarError.class)))
   })
   public Response hierarchy(
+      @Parameter(description = "Source authority (defaults to bioportal)") @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
       @QueryParam(QP_SOURCE_ACRONYM) String acronym,
       @QueryParam(QP_VERSION_ID) String version,
       @QueryParam(QP_PROPERTY_IRI) String iri,
       @QueryParam(QP_KIND) String kind,
       @Parameter(description = CHILD_OFFSET, schema = @Schema(minimum = "0", defaultValue = "0")) @QueryParam(QP_OFFSET) @DefaultValue("0") int offset,
       @Parameter(description = CHILD_LIMIT, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100")) @QueryParam(QP_LIMIT) Integer limit) {
-    return read(service -> service.hierarchy(acronym, version, iri, kind, offset, childLimit(limit, offset, uriInfo))
-        .paged(uriInfo.getRequestUri().toString()));
+    return read(service -> service.hierarchy(sourceSystem, acronym, version, iri, kind, offset,
+        childLimit(limit, offset, uriInfo)).paged(uriInfo.getRequestUri().toString()));
   }
 
   @AnonymousAccess
@@ -204,13 +209,14 @@ public class VersionedPropertyResource {
           content = @Content(schema = @Schema(implementation = CedarError.class)))
   })
   public Response roots(
+      @Parameter(description = "Source authority (defaults to bioportal)") @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
       @QueryParam(QP_SOURCE_ACRONYM) String acronym,
       @QueryParam(QP_VERSION_ID) String version,
       @QueryParam(QP_KIND) String kind,
       @Parameter(description = ROOT_OFFSET, schema = @Schema(minimum = "0", defaultValue = "0")) @QueryParam(QP_OFFSET) @DefaultValue("0") int offset,
       @Parameter(description = ROOT_LIMIT, schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100")) @QueryParam(QP_LIMIT) Integer limit) {
-    return read(service -> service.roots(acronym, version, kind, offset, childLimit(limit, offset, uriInfo))
-        .paged(uriInfo.getRequestUri().toString()));
+    return read(service -> service.roots(sourceSystem, acronym, version, kind, offset,
+        childLimit(limit, offset, uriInfo)).paged(uriInfo.getRequestUri().toString()));
   }
 
   private static final String NOT_ACCEPTABLE = "The request does not accept a JSON response";

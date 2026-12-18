@@ -7,6 +7,7 @@ import org.metadatacenter.terms.store.OntologyIri;
 import org.metadatacenter.terms.store.SnapshotLabelIndex;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SnapshotReferences;
+import org.metadatacenter.terms.store.SourceKey;
 import org.semanticweb.owlapi.model.IRI;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,6 +49,7 @@ public class IngestJob {
   public record IngestResult(int submissionId, String versionId, Path snapshotFile, int classCount, int edgeCount) {}
 
   private final @Nullable SubmissionSource source;
+  private @Nullable String sourceSystemOverride;
   private org.metadatacenter.terms.store.@Nullable SourcePresentation presentationOverride;
   private final List<Path> protectedCatalogs = new ArrayList<>();
   private final OwlHierarchyExtractor owlExtractor = new OwlHierarchyExtractor();
@@ -55,6 +57,27 @@ public class IngestJob {
 
   public IngestJob(@Nullable SubmissionSource source) {
     this.source = source;
+  }
+
+  /** Overrides the addressing {@code source_system} under which ingested snapshots are registered. */
+  public IngestJob withSourceSystem(@Nullable String sourceSystem) {
+    this.sourceSystemOverride = sourceSystem == null || sourceSystem.isBlank()
+        ? null : SourceKey.normalizeSystem(sourceSystem);
+    return this;
+  }
+
+  String effectiveSourceSystem() {
+    if (sourceSystemOverride != null) {
+      return sourceSystemOverride;
+    }
+    return source == null ? SourceKey.DEFAULT_SYSTEM : SourceKey.normalizeSystem(source.sourceSystem());
+  }
+
+  static Path ontologyDirectory(Path snapshotDir, String sourceSystem, String acronym) {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    return SourceKey.DEFAULT_SYSTEM.equals(sys)
+        ? snapshotDir.resolve(acronym)
+        : snapshotDir.resolve(sys).resolve(acronym);
   }
 
   /** The source to download from. A job built without one serves only the modes that read local files. */
@@ -103,7 +126,7 @@ public class IngestJob {
   public IngestResult ingestValueSetCollectionLatest(CatalogStore catalog, String acronym, Path snapshotDir)
       throws IOException, InterruptedException, SQLException {
     IngestResult r = ingestLatest(catalog, acronym, snapshotDir);
-    catalog.setOntologyKind(acronym, CatalogStore.KIND_VALUE_SET_COLLECTION);
+    catalog.setOntologyKind(effectiveSourceSystem(), acronym, CatalogStore.KIND_VALUE_SET_COLLECTION);
     return r;
   }
 
@@ -116,7 +139,7 @@ public class IngestJob {
       throws IOException, InterruptedException, SQLException {
     List<IngestResult> results = ingestAll(catalog, acronym, snapshotDir);
     if (!results.isEmpty()) {
-      catalog.setOntologyKind(acronym, CatalogStore.KIND_VALUE_SET_COLLECTION);
+      catalog.setOntologyKind(effectiveSourceSystem(), acronym, CatalogStore.KIND_VALUE_SET_COLLECTION);
     }
     return results;
   }
@@ -145,7 +168,7 @@ public class IngestJob {
       results.stream()
           .filter(r -> r.submissionId() == newest.submissionId())
           .findFirst()
-          .ifPresent(r -> setLatestQuietly(catalog, acronym, r.versionId()));
+          .ifPresent(r -> setLatestQuietly(catalog, effectiveSourceSystem(), acronym, r.versionId()));
     }
     return results;
   }
@@ -164,8 +187,8 @@ public class IngestJob {
     } catch (IOException | InterruptedException | SQLException | RuntimeException | Error failure) {
       if (!attempt.recorded) {
         try {
-          catalog.recordIngestEvent(attempt.event(catalog, acronym, sub, source().backendId(), null,
-              "failed", failure.getClass().getSimpleName()));
+          catalog.recordIngestEvent(attempt.event(catalog, effectiveSourceSystem(), acronym, sub,
+              source().backendId(), null, "failed", failure.getClass().getSimpleName()));
         } catch (SQLException auditFailure) {
           failure.addSuppressed(auditFailure);
         }
@@ -177,10 +200,12 @@ public class IngestJob {
   private IngestResult ingestSubmission(CatalogStore catalog, String acronym, Submission sub,
       Path snapshotDir, boolean setAsLatest, Attempt attempt)
       throws IOException, InterruptedException, SQLException {
+    String sourceSystem = effectiveSourceSystem();
     log.info("Ingesting {} submission {} (version {}, format {})",
-        acronym, sub.submissionId(), sub.version(), sub.format());
+        SourceKey.of(sourceSystem, acronym), sub.submissionId(), sub.version(), sub.format());
 
-    Path ontoDir = snapshotDir.resolve(acronym);
+    Path ontoDir = ontologyDirectory(snapshotDir, sourceSystem, acronym);
+    Files.createDirectories(ontoDir);
     Prepared prep = prepareSubmission(acronym, sub, ontoDir, attempt);
     OntologyAccess access = prep.access();
     String rawHash = prep.rawHash();     // hash of the archival download, kept as file_hash provenance
@@ -190,16 +215,6 @@ public class IngestJob {
     String headerIri = EpaPfasSource.FORMAT.equals(sub.format()) ? EpaPfasSource.COLLECTION_IRI
         : OntologyHeaderIri.fromFile(prep.loadable()).orElse(null);
 
-    // Extract into a temp file and only replace the live snapshot once extraction succeeds with a
-    // non-empty result. Extracting in place (delete-then-write) would lose a good snapshot whenever
-    // extraction fails or yields nothing -- as happened when a classpath gap made OWLAPI's import
-    // resolution throw NoClassDefFoundError (an Error, missed by catch(Exception)), leaving an empty
-    // file with the previous good data already deleted. Catch Throwable so such an Error becomes a
-    // skippable failure rather than clobbering data or aborting a batch.
-    //
-    // The version id is the normalized content hash (VERSIONING-ROADMAP "The Model" §4.3), so it can only be
-    // computed after extraction. The temp file is therefore named by the raw hash (name-independent
-    // of identity); the final file is named by the content-hash version id.
     Path tempFile = Files.createTempFile(ontoDir, rawHash + "-", ".sqlite.tmp");
     HierarchyExtractor.Result extracted;
     String versionId;
@@ -207,8 +222,13 @@ public class IngestJob {
     try (SnapshotStore store = SnapshotStore.openFile(tempFile.toString())) {
       store.initSchema();
       Extraction ex = extractInto(store, acronym, sub, prep.loadable());
+      var presentation = presentationOverride != null ? presentationOverride : source().presentation(acronym);
+      if (sourceSystemOverride != null && !sourceSystemOverride.equals(presentation.sourceSystem())) {
+        presentation = new org.metadatacenter.terms.store.SourcePresentation(
+            sourceSystemOverride, presentation.authorityLabel(), presentation.links(), presentation.resourceLinks());
+      }
       store.setMeta(org.metadatacenter.terms.store.SourcePresentation.META_KEY,
-          new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(presentationOverride == null ? source().presentation(acronym) : presentationOverride));
+          new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(presentation));
       if (headerIri != null) {
         store.setMeta("ontology_iri", headerIri); // record the declared IRI in the snapshot
       }
@@ -217,18 +237,20 @@ public class IngestJob {
       // Index only large new releases. Published files, including an existing pin seen
       // again during a re-ingest, retain their original bytes.
       if (extracted.classCount() >= SnapshotLabelIndex.MIN_CLASSES
-          && catalog.resolveVersion(acronym, versionId).isEmpty()) {
+          && catalog.resolveVersion(sourceSystem, acronym, versionId).isEmpty()) {
         store.buildLabelIndex();
       }
       ownNamespace = ex.ownNamespace();
     } catch (Throwable e) {
       Files.deleteIfExists(tempFile);
-      throw new IOException("Extraction failed for " + acronym + " submission " + sub.submissionId(), e);
+      throw new IOException("Extraction failed for " + SourceKey.of(sourceSystem, acronym)
+          + " submission " + sub.submissionId(), e);
     }
     if (extracted.classCount() == 0 && exPropertyCount(tempFile) == 0) {
       Files.deleteIfExists(tempFile);
-      throw new IOException("Extraction produced 0 classes and 0 properties for " + acronym + " submission "
-          + sub.submissionId() + "; refusing to overwrite the existing snapshot with an empty one");
+      throw new IOException("Extraction produced 0 classes and 0 properties for "
+          + SourceKey.of(sourceSystem, acronym) + " submission " + sub.submissionId()
+          + "; refusing to overwrite the existing snapshot with an empty one");
     }
     Path snapshotFile = ontoDir.resolve(versionId + ".sqlite");
 
@@ -237,32 +259,29 @@ public class IngestJob {
     // excludes orphan cleanup and competing ingests during the existence check and publication.
     Path[] publishedFile = {snapshotFile};
     String ownNamespaceFinal = ownNamespace; // effectively-final copy for the transaction lambda
-    // The source's human-readable title becomes the catalog display name (shown in the ontology
-    // picker). BioPortal supplies one in its submission metadata; a direct-URL/OBO source does not, so
-    // fall back to the title the ontology declares in its own owl:Ontology header, and only then to the
-    // acronym. This keeps a URL-sourced ontology's real name across re-ingests instead of resetting it.
     String displayName = access.name() != null && !access.name().isBlank() ? access.name()
         : OntologyHeaderTitle.fromFile(prep.loadable()).filter(t -> !t.isBlank()).orElse(acronym);
     try {
       catalog.inSnapshotTransaction(() -> {
-        var current = catalog.resolveLatest(acronym);
+        var current = catalog.resolveLatest(sourceSystem, acronym);
         String incomingIri = ownNamespaceFinal != null ? OntologyIri.canonical(ownNamespaceFinal)
             : headerIri == null ? null : requireNonNull(OntologyIri.canonical(headerIri));
         if (setAsLatest && current.isPresent() && !current.get().versionId().equals(versionId)) {
-          var previousIdentity = catalog.snapshotIdentity(acronym, current.get().versionId());
-          var previousSource = catalog.snapshotProvenance(current.get().versionId(), acronym);
+          var previousIdentity = catalog.snapshotIdentity(sourceSystem, acronym, current.get().versionId());
+          var previousSource = catalog.snapshotProvenance(current.get().versionId(), sourceSystem, acronym);
           if (previousSource.isPresent() && !source().backendId().equals(previousSource.get().backend())
               && previousIdentity.isPresent() && previousIdentity.get().iri() != null && incomingIri != null
               && !previousIdentity.get().iri().equals(incomingIri)) {
-            throw new IOException("Cross-provider ontology identity collision for " + acronym
+            throw new IOException("Cross-provider ontology identity collision for " + SourceKey.of(sourceSystem, acronym)
                 + "; ingest an explicit submission for review and preserve historical identities before promotion");
           }
         }
-        var existing = catalog.resolveVersion(acronym, versionId);
+        var existing = catalog.resolveVersion(sourceSystem, acronym, versionId);
         if (existing.isPresent()) {
           publishedFile[0] = Path.of(existing.get().filePath());
           if (!Files.isRegularFile(publishedFile[0]))
-            throw new IOException("Existing snapshot file is missing; restore it before ingesting " + acronym);
+            throw new IOException("Existing snapshot file is missing; restore it before ingesting "
+                + SourceKey.of(sourceSystem, acronym));
         } else {
           // A different catalog (or a case alias on a case-insensitive volume) can own the
           // default path. The content hash does not cover every annotation or source metadata.
@@ -275,46 +294,33 @@ public class IngestJob {
             publishedFile[0] = isolated;
           }
         }
-        if (setAsLatest || catalog.ontologyName(acronym) == null) {
-          catalog.upsertOntology(new CatalogStore.OntologyInfo(acronym, displayName, null, sub.format()));
+        if (setAsLatest || catalog.ontologyName(sourceSystem, acronym) == null) {
+          catalog.upsertOntology(new CatalogStore.OntologyInfo(sourceSystem, acronym, displayName, null, sub.format()));
         }
         catalog.addSnapshot(new CatalogStore.SnapshotInfo(
             versionId, acronym, sub.version(), sub.released(), Instant.now().toString(),
             sub.format(), "subsumption", extracted.classCount(), extracted.edgeCount(),
             catalogRelativePath(catalog, publishedFile[0]), rawHash,
-            access.viewingRestriction() == null ? "public" : access.viewingRestriction()),
+            access.viewingRestriction() == null ? "public" : access.viewingRestriction(),
+            sourceSystem),
             new CatalogStore.SnapshotProvenance(source().backendId(), sub.submissionId(),
                 CatalogStore.SnapshotProvenance.sourceDateFromDeclaredVersion(sub.version())));
         if (setAsLatest) {
-          catalog.setTag(acronym, CatalogStore.TAG_LATEST, versionId);
+          catalog.setTag(sourceSystem, acronym, CatalogStore.TAG_LATEST, versionId);
         }
-        // Derive and store the ontology's canonical iri (VERSIONING-ROADMAP "The Model" §6.4) at ingest — its
-        // content-derived, source-independent cross-source identity — rather than leaving it to the
-        // derivation backfill, so a fresh ingest is iri-identified immediately and two sources of one
-        // ontology can be joined by iri. Set on the first ingest and whenever this is the latest; the own
-        // namespace is stable across versions, so re-setting is idempotent. Runs after the latest tag so
-        // the de-confliction below sees this ontology's own content.
-        if (ownNamespaceFinal != null && (setAsLatest || catalog.ontologyIri(acronym).isEmpty())) {
+        if (ownNamespaceFinal != null && (setAsLatest || catalog.ontologyIri(sourceSystem, acronym).isEmpty())) {
           String canonicalIri = requireNonNull(OntologyIri.canonical(ownNamespaceFinal));
-          catalog.setOntologyIri(acronym, canonicalIri, ownNamespaceFinal);
-          // Enforce the identity invariant: a placeholder/host base or a merely-imported namespace is
-          // shared with a content-distinct ontology. Decline it here (and any importer this ingest
-          // displaces), keeping the iri only for its true OBO owner; then reap any orphaned identity row.
+          catalog.setOntologyIri(sourceSystem, acronym, canonicalIri, ownNamespaceFinal);
           IriDeconfliction.reconcile(catalog, canonicalIri);
           catalog.pruneOrphanIdentities();
         }
-        // Header-IRI fallback (item 6): if the class namespace produced no identity, or de-confliction
-        // just declined it (a file/host base, or a namespace this ontology only imports), fall back to the
-        // ontology's own owl:Ontology IRI. Guarded on the acronym still being identity-less, so a clean
-        // class-derived, source-independent iri always wins. De-conflict it too — a header IRI shared by
-        // two content-distinct ontologies is still not a merge.
-        if (headerIri != null && catalog.ontologyIri(acronym).isEmpty()) {
+        if (headerIri != null && catalog.ontologyIri(sourceSystem, acronym).isEmpty()) {
           String headerCanonical = requireNonNull(OntologyIri.canonical(headerIri));
-          catalog.setOntologyIri(acronym, headerCanonical, headerIri);
+          catalog.setOntologyIri(sourceSystem, acronym, headerCanonical, headerIri);
           IriDeconfliction.reconcile(catalog, headerCanonical);
           catalog.pruneOrphanIdentities();
         }
-        catalog.recordIngestEvent(attempt.event(catalog, acronym, sub, source().backendId(), versionId,
+        catalog.recordIngestEvent(attempt.event(catalog, sourceSystem, acronym, sub, source().backendId(), versionId,
             "succeeded", null));
       });
       attempt.recorded = true;
@@ -323,7 +329,7 @@ public class IngestJob {
     }
 
     log.info("Ingested {} submission {} -> {} ({} classes, {} edges)",
-        acronym, sub.submissionId(), versionId, extracted.classCount(), extracted.edgeCount());
+        SourceKey.of(sourceSystem, acronym), sub.submissionId(), versionId, extracted.classCount(), extracted.edgeCount());
     return new IngestResult(sub.submissionId(), versionId, publishedFile[0], extracted.classCount(), extracted.edgeCount());
   }
 
@@ -336,13 +342,13 @@ public class IngestJob {
     @Nullable String rawHash;
     boolean recorded;
 
-    CatalogStore.IngestEvent event(CatalogStore catalog, String acronym, Submission sub, String backend,
-        @Nullable String version, String status, @Nullable String errorType) {
+    CatalogStore.IngestEvent event(CatalogStore catalog, String sourceSystem, String acronym, Submission sub,
+        String backend, @Nullable String version, String status, @Nullable String errorType) {
       return new CatalogStore.IngestEvent(id, acronym, version, "ingest", status, backend,
           sub.submissionId(), sub.version(), sub.released(),
           CatalogStore.SnapshotProvenance.sourceDateFromDeclaredVersion(sub.version()), startedAt,
           retrievedAt, Instant.now().toString(), raw == null ? null : catalogRelativePath(catalog, raw),
-          rawHash, errorType);
+          rawHash, errorType, sourceSystem);
     }
   }
 
@@ -1119,46 +1125,46 @@ public class IngestJob {
         unresolvableLatest = 0;
     java.util.Optional<Path> base = catalog.baseDir();
     for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
-      for (CatalogStore.SnapshotInfo snap : catalog.listSnapshots(o.acronym())) {
+      for (CatalogStore.SnapshotInfo snap : catalog.listSnapshots(o.sourceSystem(), o.acronym())) {
         total++;
         Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));
         if (!Files.isRegularFile(file)) {
           missingFile++;
-          log.error("MISSING FILE   {} {} -> {}", o.acronym(), snap.versionId(), snap.filePath());
+          log.error("MISSING FILE   {} {} -> {}", o.key(), snap.versionId(), snap.filePath());
           continue;
         }
         try (SnapshotStore s = SnapshotStore.openFile(file.toString())) {
           if (s.conceptCount() == 0) { // throws below if the concept table is absent (malformed store)
             emptyConcepts++;
-            log.warn("EMPTY          {} {} (0 concepts)", o.acronym(), snap.versionId());
+            log.warn("EMPTY          {} {} (0 concepts)", o.key(), snap.versionId());
             continue;
           }
           if (deep) {
             String recomputed = s.normalizedContentHash(true);
             if (!recomputed.equals(snap.versionId())) {
               hashMismatch++;
-              log.error("HASH MISMATCH  {} recomputed {} != stored {}", o.acronym(), recomputed,
+              log.error("HASH MISMATCH  {} recomputed {} != stored {}", o.key(), recomputed,
                   snap.versionId());
               continue;
             }
           }
         } catch (Exception e) {
           unreadable++;
-          log.error("UNREADABLE     {} {} ({}): {}", o.acronym(), snap.versionId(), file, e.toString());
+          log.error("UNREADABLE     {} {} ({}): {}", o.key(), snap.versionId(), file, e.toString());
           continue;
         }
         ok++;
       }
       // Every served ontology should have a latest that resolves to a present snapshot file.
-      java.util.Optional<CatalogStore.SnapshotInfo> latest = catalog.resolveLatest(o.acronym());
+      java.util.Optional<CatalogStore.SnapshotInfo> latest = catalog.resolveLatest(o.sourceSystem(), o.acronym());
       if (latest.isEmpty()) {
         unresolvableLatest++;
-        log.error("NO LATEST      {} (latest tag missing or dangling)", o.acronym());
+        log.error("NO LATEST      {} (latest tag missing or dangling)", o.key());
       } else {
         Path lf = base.map(b -> b.resolve(latest.get().filePath())).orElse(Path.of(latest.get().filePath()));
         if (!Files.isRegularFile(lf)) {
           unresolvableLatest++;
-          log.error("LATEST MISSING {} -> {} (file absent)", o.acronym(), latest.get().filePath());
+          log.error("LATEST MISSING {} -> {} (file absent)", o.key(), latest.get().filePath());
         }
       }
     }
@@ -1316,11 +1322,11 @@ public class IngestJob {
         .orElse(abs.toString());
   }
 
-  private static void setLatestQuietly(CatalogStore catalog, String acronym, String versionId) {
+  private static void setLatestQuietly(CatalogStore catalog, String sourceSystem, String acronym, String versionId) {
     try {
-      catalog.setTag(acronym, CatalogStore.TAG_LATEST, versionId);
+      catalog.setTag(sourceSystem, acronym, CatalogStore.TAG_LATEST, versionId);
     } catch (SQLException e) {
-      throw new RuntimeException("Failed to set latest tag for " + acronym, e);
+      throw new RuntimeException("Failed to set latest tag for " + SourceKey.of(sourceSystem, acronym), e);
     }
   }
 
@@ -1452,13 +1458,14 @@ public class IngestJob {
       }
       return new DirectUrlSubmissionSource(url, format, backend);
     }
-    if ("bioportal".equals(sourceName) && baseUrl != null && !baseUrl.isBlank()) {
+    if ("bioportal".equals(sourceName) && ((baseUrl != null && !baseUrl.isBlank()) || (backend != null && !backend.isBlank()))) {
       String apiKey = System.getenv("BIOPORTAL_API_KEY");
       if (apiKey == null || apiKey.isBlank()) {
         System.err.println("BIOPORTAL_API_KEY environment variable is not set (the OntoPortal instance's key)");
         System.exit(2);
       }
-      return new BioPortalDownloader(apiKey, baseUrl);
+      String resolvedBase = baseUrl != null && !baseUrl.isBlank() ? baseUrl : "https://data.bioontology.org";
+      return new BioPortalDownloader(apiKey, resolvedBase, backend);
     }
     return selectSource(sourceName, release);
   }
@@ -1466,11 +1473,11 @@ public class IngestJob {
   /** Every option {@link #main} reads, so a refused one can be checked against the whole list. */
   static final String USAGE = String.join("\n",
       "Usage: IngestJob <catalogPath> <snapshotDir> [options] <acronym> [acronym...]",
-      "  Ingest:      [--source bioportal|obofoundry|url|epa-pfas] [--url <URL>] [--format OWL|SKOS] [--backend <name>]",
-      "               [--base-url <ontoportal-api>] [--release <date>] [--all] [--valuesets] [--submission <id>]",
-      "               [--presentation <public-resource-profile.json>]",
+      "  Ingest:      [--source bioportal|obofoundry|url|epa-pfas] [--source-system <name>] [--url <URL>]",
+      "               [--format OWL|SKOS] [--backend <name>] [--base-url <ontoportal-api>] [--release <date>]",
+      "               [--all] [--valuesets] [--submission <id>] [--presentation <public-resource-profile.json>]",
       "  Maintenance: --backfill-labels | --backfill-labels-from-raw | --backfill-definitions-from-raw [--current-only]",
-      "               | --backfill-notations-from-raw [--current-only]",
+      "               | --backfill-notations-from-raw [--current-only] | --backfill-source-systems [--apply]",
       "               | --refetch-definitions [--current-only] | --retain-raw-by-hash | --backfill-header-iri",
       "               | --verify [--deep] | --prune-orphans [--apply] [--protect-catalog <file> ...]");
 
@@ -1505,11 +1512,13 @@ public class IngestJob {
     boolean refetchDefinitions = false;
     boolean currentOnly = false;
     boolean backfillHeaderIri = false;
+    boolean backfillSourceSystems = false;
     boolean verify = false;
     boolean deep = false;
     boolean pruneOrphans = false;
     boolean apply = false;
     String sourceName = "bioportal";
+    String sourceSystem = null;
     String oboRelease = null;
     String url = null;
     String format = null;
@@ -1550,8 +1559,12 @@ public class IngestJob {
           apply = true;
         } else if ("--backfill-header-iri".equals(args[i])) {
           backfillHeaderIri = true;
+        } else if ("--backfill-source-systems".equals(args[i])) {
+          backfillSourceSystems = true;
         } else if ("--source".equals(args[i]) && i + 1 < args.length) {
           sourceName = args[++i];
+        } else if ("--source-system".equals(args[i]) && i + 1 < args.length) {
+          sourceSystem = args[++i];
         } else if ("--release".equals(args[i]) && i + 1 < args.length) {
           oboRelease = args[++i];
         } else if ("--url".equals(args[i]) && i + 1 < args.length) {
@@ -1580,10 +1593,10 @@ public class IngestJob {
     // A raw-file backfill, the integrity check, and the orphan prune read only local files, so they need
     // no source or credentials.
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
-        || verify || pruneOrphans)
+        || backfillSourceSystems || verify || pruneOrphans)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     if (source instanceof EpaPfasSource) valuesets = true;
-    IngestJob job = new IngestJob(source);
+    IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem);
     if (!protectedCatalogs.isEmpty() && !pruneOrphans && !verify) {
       throw new IllegalArgumentException("--protect-catalog requires --prune-orphans or --verify");
     }
@@ -1698,6 +1711,45 @@ public class IngestJob {
             sum.nowIdentified(), sum.stillAcronymOnly());
         return;
       }
+      if (backfillSourceSystems) {
+        int candidates = 0;
+        int reassigned = 0;
+        for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
+          if (!SourceKey.DEFAULT_SYSTEM.equals(o.sourceSystem())) continue;
+          if (!acronyms.isEmpty() && !acronyms.contains(o.acronym())) continue;
+          var latest = catalog.resolveLatest(o.sourceSystem(), o.acronym());
+          if (latest.isEmpty()) continue;
+          Path snapFile = catalog.baseDir().map(b -> b.resolve(latest.get().filePath()))
+              .orElse(Path.of(latest.get().filePath()));
+          String targetSystem = null;
+          if (Files.isRegularFile(snapFile)) {
+            try (SnapshotStore s = SnapshotStore.openForRead(snapFile.toString())) {
+              var presJson = s.getMeta(org.metadatacenter.terms.store.SourcePresentation.META_KEY);
+              if (presJson.isPresent()) {
+                var pres = new com.fasterxml.jackson.databind.ObjectMapper()
+                    .readValue(presJson.get(), org.metadatacenter.terms.store.SourcePresentation.class);
+                String sys = SourceKey.normalizeSystem(pres.sourceSystem());
+                if (!SourceKey.DEFAULT_SYSTEM.equals(sys)) {
+                  targetSystem = sys;
+                }
+              }
+            }
+          }
+          if (targetSystem == null && sourceSystem != null && !sourceSystem.isBlank()) {
+            targetSystem = SourceKey.normalizeSystem(sourceSystem);
+          }
+          if (targetSystem == null || SourceKey.DEFAULT_SYSTEM.equals(targetSystem)) continue;
+          candidates++;
+          System.out.printf("%s %s -> %s%n", apply ? "REASSIGN" : "DRY-RUN ", o.key(),
+              SourceKey.of(targetSystem, o.acronym()));
+          if (apply && catalog.reassignSourceSystem(o.sourceSystem(), o.acronym(), targetSystem)) {
+            reassigned++;
+          }
+        }
+        System.out.printf("backfill-source-systems %s: %d candidates, %d reassigned%n",
+            apply ? "APPLIED" : "dry-run", candidates, reassigned);
+        return;
+      }
       for (String acronym : acronyms) {
         if (!submissionIds.isEmpty()) {
           // Ingest specific historical submissions without moving the latest tag.
@@ -1710,7 +1762,7 @@ public class IngestJob {
                 acronym, id, sub.format(), r.versionId(), r.classCount(), r.edgeCount());
           }
           if (valuesets) {
-            catalog.setOntologyKind(acronym, CatalogStore.KIND_VALUE_SET_COLLECTION);
+            catalog.setOntologyKind(job.effectiveSourceSystem(), acronym, CatalogStore.KIND_VALUE_SET_COLLECTION);
           }
         } else if (all) {
           List<IngestResult> rs = valuesets

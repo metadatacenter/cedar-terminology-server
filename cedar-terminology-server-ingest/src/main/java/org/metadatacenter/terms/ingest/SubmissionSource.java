@@ -14,8 +14,20 @@ public interface SubmissionSource {
   /** Public link configuration, captured alongside each ingested snapshot. */
   default org.metadatacenter.terms.store.SourcePresentation presentation(String acronym) {
     // An unfamiliar download authority does not acquire BioPortal landing pages by inheritance.
-    return new org.metadatacenter.terms.store.SourcePresentation("bioportal", backendId(),
+    return new org.metadatacenter.terms.store.SourcePresentation(sourceSystem(), backendId(),
         java.util.Map.of(), java.util.Map.of());
+  }
+
+  /**
+   * The addressing namespace ({@code source_system}) under which this source registers acronyms in
+   * the catalog. Defaults to {@link org.metadatacenter.terms.store.SourceKey#DEFAULT_SYSTEM} so
+   * secondary mirrors (OBO Foundry PURLs, direct URLs refreshing BioPortal ontologies) stay
+   * targeting the ontology's addressing namespace unless overridden via {@code --source-system} or
+   * by an authority-specific adapter such as {@link BioPortalDownloader} (for AgroPortal/EcoPortal)
+   * or {@link EpaPfasSource}.
+   */
+  default String sourceSystem() {
+    return org.metadatacenter.terms.store.SourceKey.DEFAULT_SYSTEM;
   }
 
   /**

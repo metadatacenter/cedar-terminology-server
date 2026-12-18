@@ -1207,6 +1207,60 @@ public class SearchIndexStoreTest {
     }
   }
 
+  @Test
+  public void compositeSourceKeyIsolatesCollidingAcronymsAcrossTermsAndProperties() throws Exception {
+    SourceKey bpCao = SourceKey.bioPortal("CAO");
+    SourceKey apCao = SourceKey.of("agroportal", "CAO");
+    index.replaceOntology(bpCao, "v-bp", "2026-01-01T00:00:00Z",
+        List.of(new SearchIndexStore.IndexedTerm("CAO", "http://bp/cao/1", "Cell growth", false, null,
+            true, 3, null, null, "BioPortal cell growth", "BP-1", "bioportal")),
+        Map.of(),
+        List.of(new SnapshotProperties.Property("http://bp/prop/p1", "object", "part of",
+            false, List.of(), List.of())));
+    index.replaceOntology(apCao, "v-ap", "2026-01-02T00:00:00Z",
+        List.of(new SearchIndexStore.IndexedTerm("CAO", "http://ap/cao/1", "Cell growth", false, null,
+            false, 0, null, null, "AgroPortal crop cell growth", "AP-1", "agroportal")),
+        Map.of(),
+        List.of(new SnapshotProperties.Property("http://ap/prop/p1", "object", "part of",
+            false, List.of(), List.of())));
+
+    assertEquals(java.util.Optional.of("v-bp"), index.indexedVersion("bioportal", "CAO"));
+    assertEquals(java.util.Optional.of("v-ap"), index.indexedVersion("agroportal", "CAO"));
+    assertTrue(index.indexedVersionsByKey().keySet().containsAll(List.of(bpCao, apCao)));
+
+    // Scoped searches isolate bioportal:CAO from agroportal:CAO
+    var bpHits = index.searchByKey("cell growth", List.of(bpCao), false, 10);
+    assertEquals(1, bpHits.size());
+    assertEquals("bioportal", bpHits.get(0).term().sourceSystem());
+    assertEquals("http://bp/cao/1", bpHits.get(0).term().iri());
+
+    var apHits = index.searchByKey("cell growth", List.of(apCao), false, 10);
+    assertEquals(1, apHits.size());
+    assertEquals("agroportal", apHits.get(0).term().sourceSystem());
+    assertEquals("http://ap/cao/1", apHits.get(0).term().iri());
+
+    // Unscoped paired search and vocabulary facet distinguish both authorities
+    var paired = index.searchLabelPagesByKey("cell growth", List.of(), 0, 10, 100, null, null, true);
+    assertEquals(2, paired.classes().hits().size());
+    assertEquals(1, paired.branches().hits().size());
+    assertEquals("bioportal", paired.branches().hits().get(0).term().sourceSystem());
+    assertEquals(2, paired.vocabulary().size());
+    assertEquals(List.of(apCao, bpCao),
+        paired.vocabulary().stream().map(SearchIndexStore.VocabularyMatch::sourceKey).toList());
+
+    // Label order rebuild preserves source_system isolation
+    index.rebuildLabelOrder();
+    var afterFold = index.searchLabelPageByKey("cell growth", List.of(apCao), false, 0, 10, 100, null);
+    assertEquals(1, afterFold.hits().size());
+    assertEquals("agroportal", afterFold.hits().get(0).term().sourceSystem());
+
+    // Property search isolates colliding acronyms by sourceSystem
+    var apProps = index.properties().searchByKey("part of", List.of(apCao), List.of(), 0, 10);
+    assertEquals(1, apProps.total());
+    assertEquals("agroportal", apProps.items().get(0).sourceSystem());
+    assertEquals("http://ap/prop/p1", apProps.items().get(0).property().iri());
+  }
+
   private static void writeIndex(Path file) throws Exception {
     try (SearchIndexStore writer = SearchIndexStore.openFile(file.toString())) {
       writer.initSchema();

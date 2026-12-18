@@ -70,18 +70,39 @@ public class SearchIndexStore implements AutoCloseable {
       @Nullable String parentIri,
       @Nullable String parentLabel,
       @Nullable String definition,
-      @Nullable String notation) {
+      @Nullable String notation,
+      String sourceSystem) {
+
+    public IndexedTerm {
+      sourceSystem = SourceKey.normalizeSystem(sourceSystem);
+    }
 
     public IndexedTerm(String acronym, String iri, @Nullable String prefLabel, boolean obsolete, @Nullable String replacedBy,
                        boolean hasChildren, int descendantCount) {
-      this(acronym, iri, prefLabel, obsolete, replacedBy, hasChildren, descendantCount, null, null, null, null);
+      this(acronym, iri, prefLabel, obsolete, replacedBy, hasChildren, descendantCount, null, null, null, null,
+          SourceKey.DEFAULT_SYSTEM);
     }
 
     public IndexedTerm(String acronym, String iri, @Nullable String prefLabel, boolean obsolete, @Nullable String replacedBy,
                        boolean hasChildren, int descendantCount, @Nullable String parentIri, @Nullable String parentLabel,
                        @Nullable String definition) {
       this(acronym, iri, prefLabel, obsolete, replacedBy, hasChildren, descendantCount, parentIri, parentLabel,
-          definition, null);
+          definition, null, SourceKey.DEFAULT_SYSTEM);
+    }
+
+    public IndexedTerm(String acronym, String iri, @Nullable String prefLabel, boolean obsolete, @Nullable String replacedBy,
+                       boolean hasChildren, int descendantCount, @Nullable String parentIri, @Nullable String parentLabel,
+                       @Nullable String definition, @Nullable String notation) {
+      this(acronym, iri, prefLabel, obsolete, replacedBy, hasChildren, descendantCount, parentIri, parentLabel,
+          definition, notation, SourceKey.DEFAULT_SYSTEM);
+    }
+
+    public SourceKey sourceKey() {
+      return SourceKey.of(sourceSystem, acronym);
+    }
+
+    public SourceKey key() {
+      return sourceKey();
     }
   }
 
@@ -96,20 +117,21 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /**
-   * Every name a page of terms carries, keyed by acronym and IRI.
+   * Every name a page of terms carries, keyed by {@link #nameKey(String, String, String)}.
    *
    * One query for the page rather than one per row: a term's synonyms are what say whether it is
    * the concept an author meant, and they are worth nothing if fetching them costs a round trip a
    * row. An IRI can belong to more than one ontology — OBO terms are imported widely — so the key
-   * is the pair that addresses a term and not the IRI alone.
+   * is the source+IRI tuple that addresses a term and not the IRI alone.
    */
   public Map<String, List<IndexedName>> namesOf(Collection<String> iris) throws SQLException {
     Map<String, List<IndexedName>> out = new HashMap<>();
     if (iris.isEmpty()) {
       return out;
     }
+    boolean scoped = hasSourceSystemSchema();
     List<String> distinct = List.copyOf(new LinkedHashSet<>(iris));
-    String sql = "SELECT t.acronym, t.iri, n.property, n.lang, n.value FROM term t"
+    String sql = "SELECT " + (scoped ? "t.source_system" : "'bioportal'") + ", t.acronym, t.iri, n.property, n.lang, n.value FROM term t"
         + " JOIN name n ON n.term_id = t.term_id WHERE t.iri IN ("
         + String.join(",", Collections.nCopies(distinct.size(), "?")) + ")";
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
@@ -118,8 +140,8 @@ public class SearchIndexStore implements AutoCloseable {
       }
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
-          out.computeIfAbsent(nameKey(rs.getString(1), rs.getString(2)), key -> new ArrayList<>())
-              .add(new IndexedName(rs.getString(3), rs.getString(4), rs.getString(5)));
+          out.computeIfAbsent(nameKey(rs.getString(1), rs.getString(2), rs.getString(3)), key -> new ArrayList<>())
+              .add(new IndexedName(rs.getString(4), rs.getString(5), rs.getString(6)));
         }
       }
     }
@@ -127,16 +149,41 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /**
-   * The chain above a term, root first.
+   * The chain above a BioPortal term, root first.
+   */
+  public List<IndexedTerm> ancestors(String acronym, String iri, int maxDepth) throws SQLException {
+    return ancestors(SourceKey.DEFAULT_SYSTEM, acronym, iri, maxDepth);
+  }
+
+  /**
+   * The chain above a term in {@code (sourceSystem, acronym)}, root first.
    *
    * Walked in SQLite rather than a query a step, since a deep vocabulary is thirty steps and each
    * would be a round trip. Bounded by depth rather than trusted to terminate: a broader/narrower
    * cycle, which some SKOS vocabularies carry, would otherwise recurse until the process died.
    */
-  public List<IndexedTerm> ancestors(String acronym, String iri, int maxDepth) throws SQLException {
+  public List<IndexedTerm> ancestors(String sourceSystem, String acronym, String iri, int maxDepth)
+      throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    boolean scoped = hasSourceSystemSchema();
+    if (!scoped && !SourceKey.DEFAULT_SYSTEM.equals(sys)) {
+      return List.of();
+    }
     // SQLite keeps the left side of a CROSS JOIN outermost. Look up the handful of ancestor
     // IRIs rather than scanning every term in the ontology once for each hit on the page.
-    String sql = """
+    String sql = scoped ? """
+        WITH RECURSIVE up(iri, depth) AS (
+          SELECT parent_iri, 1 FROM term WHERE source_system = ? AND acronym = ? AND iri = ? AND parent_iri IS NOT NULL
+          UNION ALL
+          SELECT t.parent_iri, up.depth + 1 FROM term t JOIN up ON t.iri = up.iri
+            WHERE t.source_system = ? AND t.acronym = ? AND t.parent_iri IS NOT NULL AND up.depth < ?
+        )
+        SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
+               t.descendant_count, t.parent_iri, t.parent_label, t.definition, t.notation,
+               t.source_system AS source_system, up.depth
+        FROM up CROSS JOIN term t ON t.iri = up.iri AND t.source_system = ? AND t.acronym = ?
+        ORDER BY up.depth DESC"""
+        : """
         WITH RECURSIVE up(iri, depth) AS (
           SELECT parent_iri, 1 FROM term WHERE acronym = ? AND iri = ? AND parent_iri IS NOT NULL
           UNION ALL
@@ -144,16 +191,28 @@ public class SearchIndexStore implements AutoCloseable {
             WHERE t.acronym = ? AND t.parent_iri IS NOT NULL AND up.depth < ?
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
-               t.descendant_count, t.parent_iri, t.parent_label, t.definition, t.notation, up.depth
+               t.descendant_count, t.parent_iri, t.parent_label, t.definition, t.notation,
+               'bioportal' AS source_system, up.depth
         FROM up CROSS JOIN term t ON t.iri = up.iri AND t.acronym = ?
         ORDER BY up.depth DESC""";
     List<IndexedTerm> chain = new ArrayList<>();
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      ps.setString(1, acronym);
-      ps.setString(2, iri);
-      ps.setString(3, acronym);
-      ps.setInt(4, maxDepth);
-      ps.setString(5, acronym);
+      if (scoped) {
+        ps.setString(1, sys);
+        ps.setString(2, acronym);
+        ps.setString(3, iri);
+        ps.setString(4, sys);
+        ps.setString(5, acronym);
+        ps.setInt(6, maxDepth);
+        ps.setString(7, sys);
+        ps.setString(8, acronym);
+      } else {
+        ps.setString(1, acronym);
+        ps.setString(2, iri);
+        ps.setString(3, acronym);
+        ps.setInt(4, maxDepth);
+        ps.setString(5, acronym);
+      }
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           chain.add(readTerm(rs));
@@ -164,11 +223,31 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   public Optional<IndexedTerm> term(String acronym, String iri) throws SQLException {
-    try (PreparedStatement ps = connection().prepareStatement(
-        "SELECT acronym, iri, pref_label, obsolete, replaced_by, has_children, descendant_count,"
-            + " parent_iri, parent_label, definition, notation FROM term WHERE acronym = ? AND iri = ?")) {
-      ps.setString(1, acronym);
-      ps.setString(2, iri);
+    return term(SourceKey.DEFAULT_SYSTEM, acronym, iri);
+  }
+
+  public Optional<IndexedTerm> term(String sourceSystem, String acronym, String iri) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    boolean scoped = hasSourceSystemSchema();
+    if (!scoped && !SourceKey.DEFAULT_SYSTEM.equals(sys)) {
+      return Optional.empty();
+    }
+    String sql = scoped
+        ? "SELECT acronym, iri, pref_label, obsolete, replaced_by, has_children, descendant_count,"
+            + " parent_iri, parent_label, definition, notation, source_system AS source_system"
+            + " FROM term WHERE source_system = ? AND acronym = ? AND iri = ?"
+        : "SELECT acronym, iri, pref_label, obsolete, replaced_by, has_children, descendant_count,"
+            + " parent_iri, parent_label, definition, notation, 'bioportal' AS source_system"
+            + " FROM term WHERE acronym = ? AND iri = ?";
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      if (scoped) {
+        ps.setString(1, sys);
+        ps.setString(2, acronym);
+        ps.setString(3, iri);
+      } else {
+        ps.setString(1, acronym);
+        ps.setString(2, iri);
+      }
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? Optional.of(readTerm(rs)) : Optional.empty();
       }
@@ -178,7 +257,7 @@ public class SearchIndexStore implements AutoCloseable {
   private static IndexedTerm readTerm(ResultSet rs) throws SQLException {
     return new IndexedTerm(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4) != 0,
         rs.getString(5), rs.getInt(6) != 0, rs.getInt(7), rs.getString(8), rs.getString(9),
-        rs.getString(10), rs.getString(11));
+        rs.getString(10), rs.getString(11), rs.getString("source_system"));
   }
 
   /** Whether a table already has a column, so a migration runs once rather than failing twice. */
@@ -193,9 +272,42 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
-  /** The pair that addresses a term, as one string, for keying a lookup. */
+  private volatile @Nullable Boolean sourceSystemScoped;
+
+  /**
+   * Whether this index carries {@code source_system} columns on {@code indexed_snapshot} and {@code term}.
+   * Older read-only indexes without the columns still serve BioPortal queries cleanly.
+   */
+  public boolean hasSourceSystemSchema() throws SQLException {
+    Boolean cached = sourceSystemScoped;
+    if (Boolean.TRUE.equals(cached)) {
+      return true;
+    }
+    boolean present;
+    try (Statement st = connection().createStatement()) {
+      present = hasColumn(st, "indexed_snapshot", "source_system")
+          && hasColumn(st, "term", "source_system");
+    }
+    if (present || reads != null) {
+      sourceSystemScoped = present;
+    }
+    return present;
+  }
+
+  /** The pair that addresses a BioPortal term, as one string, for keying a lookup. */
   public static String nameKey(String acronym, String iri) {
     return acronym + '\u0000' + iri;
+  }
+
+  /**
+   * The tuple that addresses a term in {@code (sourceSystem, acronym)}, as one string.
+   * For BioPortal this matches {@link #nameKey(String, String)} so legacy callers stay compatible.
+   */
+  public static String nameKey(String sourceSystem, String acronym, String iri) {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    return SourceKey.DEFAULT_SYSTEM.equals(sys)
+        ? acronym + '\u0000' + iri
+        : sys + '\u0000' + acronym + '\u0000' + iri;
   }
 
   private final Connection connection;
@@ -341,14 +453,33 @@ public class SearchIndexStore implements AutoCloseable {
     try (Statement st = connection().createStatement()) {
       st.executeUpdate("""
           CREATE TABLE IF NOT EXISTS indexed_snapshot (
-            acronym     TEXT PRIMARY KEY,
-            version_id  TEXT NOT NULL,
-            term_count  INTEGER NOT NULL,
-            indexed_at  TEXT NOT NULL
+            source_system TEXT NOT NULL DEFAULT 'bioportal',
+            acronym       TEXT NOT NULL,
+            version_id    TEXT NOT NULL,
+            term_count    INTEGER NOT NULL,
+            indexed_at    TEXT NOT NULL,
+            PRIMARY KEY (source_system, acronym)
           )""");
+      if (!hasColumn(st, "indexed_snapshot", "source_system")) {
+        st.executeUpdate("""
+            CREATE TABLE indexed_snapshot_scoped (
+              source_system TEXT NOT NULL DEFAULT 'bioportal',
+              acronym       TEXT NOT NULL,
+              version_id    TEXT NOT NULL,
+              term_count    INTEGER NOT NULL,
+              indexed_at    TEXT NOT NULL,
+              PRIMARY KEY (source_system, acronym)
+            )""");
+        st.executeUpdate("""
+            INSERT INTO indexed_snapshot_scoped (source_system, acronym, version_id, term_count, indexed_at)
+            SELECT 'bioportal', acronym, version_id, term_count, indexed_at FROM indexed_snapshot""");
+        st.executeUpdate("DROP TABLE indexed_snapshot");
+        st.executeUpdate("ALTER TABLE indexed_snapshot_scoped RENAME TO indexed_snapshot");
+      }
       st.executeUpdate("""
           CREATE TABLE IF NOT EXISTS term (
             term_id          INTEGER PRIMARY KEY,
+            source_system    TEXT NOT NULL DEFAULT 'bioportal',
             acronym          TEXT NOT NULL,
             iri              TEXT NOT NULL,
             pref_label       TEXT,
@@ -361,7 +492,11 @@ public class SearchIndexStore implements AutoCloseable {
             definition       TEXT,
             notation         TEXT
           )""");
+      if (!hasColumn(st, "term", "source_system")) {
+        st.executeUpdate("ALTER TABLE term ADD COLUMN source_system TEXT NOT NULL DEFAULT 'bioportal'");
+      }
       st.executeUpdate("CREATE INDEX IF NOT EXISTS term_by_acronym ON term(acronym)");
+      st.executeUpdate("CREATE INDEX IF NOT EXISTS term_by_source ON term(source_system, acronym)");
       // Terms are also reached by IRI alone, which is how a page of corpus-wide hits fetches its
       // names: the hits come from the whole corpus, so there is no acronym to narrow by. Without
       // this the lookup scans every term in the index -- fifteen million rows for a page of
@@ -411,11 +546,11 @@ public class SearchIndexStore implements AutoCloseable {
       // already walked them: "acid" in DOID took 284 ms that way and 21 ms this way, and in RH-MESH
       // 1,526 ms became 27 ms.
       //
-      // The value is the acronym hex-encoded rather than the acronym. An acronym is not one token to
-      // this tokenizer — 191 of the 1,266 carry a hyphen or an underscore — so `RH-MESH` indexed as
-      // text answers a search scoped to `MESH`. Stripping the punctuation instead collides 16 pairs,
-      // among them COVID-19 with COVID19, which are different ontologies holding different terms.
-      // Hex is one token, and one token an acronym.
+      // The value is the acronym (or source_system + NUL + acronym for non-BioPortal sources)
+      // hex-encoded. An acronym is not one token to this tokenizer — 191 of the 1,266 carry a
+      // hyphen or an underscore — so `RH-MESH` indexed as text answers a search scoped to `MESH`.
+      // Stripping the punctuation instead collides 16 pairs, among them COVID-19 with COVID19.
+      // Hex is one token, and one token per source.
       st.executeUpdate("""
           CREATE VIRTUAL TABLE IF NOT EXISTS name_fts USING fts5(
             value,
@@ -429,6 +564,18 @@ public class SearchIndexStore implements AutoCloseable {
       st.executeUpdate("DROP TRIGGER IF EXISTS name_fts_insert");
       st.executeUpdate("DROP TRIGGER IF EXISTS name_fts_delete");
       st.executeUpdate("DROP TRIGGER IF EXISTS name_fts_update");
+      if (hasColumn(st, "term_fold_live", "label_order")
+          && !hasColumn(st, "term_fold_live", "source_system")) {
+        st.executeUpdate("ALTER TABLE term_fold_live ADD COLUMN source_system TEXT NOT NULL DEFAULT 'bioportal'");
+        for (String event : List.of("INSERT", "DELETE", "UPDATE")) {
+          st.executeUpdate("DROP TRIGGER IF EXISTS maintain_fold_" + event);
+        }
+        installFoldTriggers(st);
+      }
+      sourceSystemScoped = true;
+    }
+    if (reads == null && properties().available()) {
+      properties().initSchema();
     }
   }
 
@@ -444,39 +591,85 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /**
-   * How many terms the index holds for an ontology, or zero where it holds none.
-   *
-   * Recorded when the ontology was indexed rather than counted on demand, so a caller deciding
-   * whether an ontology is large enough to answer from the index pays nothing to ask.
+   * How many terms the index holds for a BioPortal ontology, or zero where it holds none.
    */
   public long indexedTermCount(String acronym) throws SQLException {
-    try (PreparedStatement ps = connection().prepareStatement(
-        "SELECT term_count FROM indexed_snapshot WHERE acronym = ?")) {
-      ps.setString(1, acronym);
+    return indexedTermCount(SourceKey.DEFAULT_SYSTEM, acronym);
+  }
+
+  /**
+   * How many terms the index holds for {@code (sourceSystem, acronym)}, or zero where it holds none.
+   */
+  public long indexedTermCount(String sourceSystem, String acronym) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    boolean scoped = hasSourceSystemSchema();
+    if (!scoped && !SourceKey.DEFAULT_SYSTEM.equals(sys)) {
+      return 0L;
+    }
+    String sql = scoped
+        ? "SELECT term_count FROM indexed_snapshot WHERE source_system = ? AND acronym = ?"
+        : "SELECT term_count FROM indexed_snapshot WHERE acronym = ?";
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      if (scoped) {
+        ps.setString(1, sys);
+        ps.setString(2, acronym);
+      } else {
+        ps.setString(1, acronym);
+      }
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? rs.getLong(1) : 0L;
       }
     }
   }
 
-  /** The version of an ontology the index currently holds, if any. */
+  /** The version of a BioPortal ontology the index currently holds, if any. */
   public Optional<String> indexedVersion(String acronym) throws SQLException {
-    try (PreparedStatement ps =
-             connection().prepareStatement("SELECT version_id FROM indexed_snapshot WHERE acronym = ?")) {
-      ps.setString(1, acronym);
+    return indexedVersion(SourceKey.DEFAULT_SYSTEM, acronym);
+  }
+
+  /** The version of {@code (sourceSystem, acronym)} the index currently holds, if any. */
+  public Optional<String> indexedVersion(String sourceSystem, String acronym) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    boolean scoped = hasSourceSystemSchema();
+    if (!scoped && !SourceKey.DEFAULT_SYSTEM.equals(sys)) {
+      return Optional.empty();
+    }
+    String sql = scoped
+        ? "SELECT version_id FROM indexed_snapshot WHERE source_system = ? AND acronym = ?"
+        : "SELECT version_id FROM indexed_snapshot WHERE acronym = ?";
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      if (scoped) {
+        ps.setString(1, sys);
+        ps.setString(2, acronym);
+      } else {
+        ps.setString(1, acronym);
+      }
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
       }
     }
   }
 
-  /** Every ontology in the index, with the version held for each. */
+  /** Every BioPortal ontology in the index (or formatted key for non-BioPortal), with the version held. */
   public Map<String, String> indexedVersions() throws SQLException {
     Map<String, String> out = new LinkedHashMap<>();
+    for (var entry : indexedVersionsByKey().entrySet()) {
+      out.put(entry.getKey().format(), entry.getValue());
+    }
+    return out;
+  }
+
+  /** Every {@link SourceKey} in the index, with the version held for each. */
+  public Map<SourceKey, String> indexedVersionsByKey() throws SQLException {
+    Map<SourceKey, String> out = new LinkedHashMap<>();
+    boolean scoped = hasSourceSystemSchema();
+    String sql = scoped
+        ? "SELECT source_system, acronym, version_id FROM indexed_snapshot ORDER BY source_system, acronym"
+        : "SELECT 'bioportal', acronym, version_id FROM indexed_snapshot ORDER BY acronym";
     try (Statement st = connection().createStatement();
-         ResultSet rs = st.executeQuery("SELECT acronym, version_id FROM indexed_snapshot ORDER BY acronym")) {
+         ResultSet rs = st.executeQuery(sql)) {
       while (rs.next()) {
-        out.put(rs.getString(1), rs.getString(2));
+        out.put(SourceKey.of(rs.getString(1), rs.getString(2)), rs.getString(3));
       }
     }
     return out;
@@ -487,10 +680,24 @@ public class SearchIndexStore implements AutoCloseable {
   /** Read metadata only, including entries that have no matching catalog tag. */
   public Map<String, IndexEntry> indexInventory() throws SQLException {
     Map<String, IndexEntry> entries = new LinkedHashMap<>();
+    for (var entry : indexInventoryByKey().entrySet()) {
+      entries.put(entry.getKey().format(), entry.getValue());
+    }
+    return entries;
+  }
+
+  /** Source-explicit counterpart of {@link #indexInventory()}. */
+  public Map<SourceKey, IndexEntry> indexInventoryByKey() throws SQLException {
+    Map<SourceKey, IndexEntry> entries = new LinkedHashMap<>();
+    boolean scoped = hasSourceSystemSchema();
+    String sql = scoped
+        ? "SELECT source_system, acronym, version_id, term_count, indexed_at FROM indexed_snapshot ORDER BY source_system, acronym"
+        : "SELECT 'bioportal', acronym, version_id, term_count, indexed_at FROM indexed_snapshot ORDER BY acronym";
     try (Statement st = connection().createStatement();
-         ResultSet rs = st.executeQuery("SELECT acronym, version_id, term_count, indexed_at FROM indexed_snapshot ORDER BY acronym")) {
+         ResultSet rs = st.executeQuery(sql)) {
       while (rs.next()) {
-        entries.put(rs.getString(1), new IndexEntry(rs.getString(2), rs.getLong(3), rs.getString(4)));
+        entries.put(SourceKey.of(rs.getString(1), rs.getString(2)),
+            new IndexEntry(rs.getString(3), rs.getLong(4), rs.getString(5)));
       }
     }
     return entries;
@@ -511,40 +718,52 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /**
-   * Replaces everything the index holds for one ontology, in a single transaction.
+   * Replaces everything the index holds for one BioPortal ontology, in a single transaction.
+   */
+  public void replaceOntology(String acronym, String versionId, String indexedAt,
+                              Collection<IndexedTerm> terms,
+                              Map<String, List<IndexedName>> namesByIri) throws SQLException {
+    replaceOntology(SourceKey.bioPortal(acronym), versionId, indexedAt, terms, namesByIri);
+  }
+
+  /**
+   * Replaces everything the index holds for one {@link SourceKey}, in a single transaction.
    *
    * Replace rather than merge: an ontology's terms are whatever its current snapshot says, and a
    * re-ingest can retire a term as easily as add one. Merging would leave the retired term
    * searchable and pointing at a version that no longer contains it.
    */
-  public void replaceOntology(String acronym, String versionId, String indexedAt,
+  public void replaceOntology(SourceKey key, String versionId, String indexedAt,
                               Collection<IndexedTerm> terms,
                               Map<String, List<IndexedName>> namesByIri) throws SQLException {
+    String sys = key.sourceSystem();
+    String acronym = key.acronym();
     boolean autoCommit = connection().getAutoCommit();
     connection().setAutoCommit(false);
     try {
-      replaceFullTextRows(acronym, true);
-      deleteOntologyRows(acronym);
+      replaceFullTextRows(sys, acronym, true);
+      deleteOntologyRows(sys, acronym);
       try (PreparedStatement insertTerm = connection().prepareStatement(
-               "INSERT INTO term(acronym, iri, pref_label, obsolete, replaced_by, has_children, "
+               "INSERT INTO term(source_system, acronym, iri, pref_label, obsolete, replaced_by, has_children, "
                    + "descendant_count, parent_iri, parent_label, definition, notation) "
-                   + "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                   + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                Statement.RETURN_GENERATED_KEYS);
            PreparedStatement insertName = connection().prepareStatement(
                "INSERT INTO name(term_id, property, lang, value, ont, pref_copy) VALUES (?,?,?,?,?,?)")) {
-        String ont = ontToken(acronym);
+        String ont = ontToken(sys, acronym);
         for (IndexedTerm t : terms) {
-          insertTerm.setString(1, acronym);
-          insertTerm.setString(2, t.iri());
-          insertTerm.setString(3, t.prefLabel());
-          insertTerm.setInt(4, t.obsolete() ? 1 : 0);
-          insertTerm.setString(5, t.replacedBy());
-          insertTerm.setInt(6, t.hasChildren() ? 1 : 0);
-          insertTerm.setInt(7, t.descendantCount());
-          insertTerm.setString(8, t.parentIri());
-          insertTerm.setString(9, t.parentLabel());
-          insertTerm.setString(10, t.definition());
-          insertTerm.setString(11, t.notation());
+          insertTerm.setString(1, sys);
+          insertTerm.setString(2, acronym);
+          insertTerm.setString(3, t.iri());
+          insertTerm.setString(4, t.prefLabel());
+          insertTerm.setInt(5, t.obsolete() ? 1 : 0);
+          insertTerm.setString(6, t.replacedBy());
+          insertTerm.setInt(7, t.hasChildren() ? 1 : 0);
+          insertTerm.setInt(8, t.descendantCount());
+          insertTerm.setString(9, t.parentIri());
+          insertTerm.setString(10, t.parentLabel());
+          insertTerm.setString(11, t.definition());
+          insertTerm.setString(12, t.notation());
           insertTerm.executeUpdate();
           long termId;
           try (ResultSet keys = insertTerm.getGeneratedKeys()) {
@@ -563,13 +782,15 @@ public class SearchIndexStore implements AutoCloseable {
         }
         insertName.executeBatch();
       }
-      replaceFullTextRows(acronym, false);
+      replaceFullTextRows(sys, acronym, false);
       try (PreparedStatement ps = connection().prepareStatement(
-          "INSERT OR REPLACE INTO indexed_snapshot(acronym, version_id, term_count, indexed_at) VALUES (?,?,?,?)")) {
-        ps.setString(1, acronym);
-        ps.setString(2, versionId);
-        ps.setInt(3, terms.size());
-        ps.setString(4, indexedAt);
+          "INSERT OR REPLACE INTO indexed_snapshot(source_system, acronym, version_id, term_count, indexed_at) "
+              + "VALUES (?,?,?,?,?)")) {
+        ps.setString(1, sys);
+        ps.setString(2, acronym);
+        ps.setString(3, versionId);
+        ps.setInt(4, terms.size());
+        ps.setString(5, indexedAt);
         ps.executeUpdate();
       }
       if (autoCommit) connection().commit();
@@ -585,7 +806,14 @@ public class SearchIndexStore implements AutoCloseable {
   public void replaceOntology(String acronym, String versionId, String indexedAt,
                               Collection<IndexedTerm> terms, Map<String, List<IndexedName>> namesByIri,
                               @Nullable List<SnapshotProperties.Property> properties) throws SQLException {
-    replaceOntology(acronym, versionId, indexedAt, terms, namesByIri, properties, null);
+    replaceOntology(SourceKey.bioPortal(acronym), versionId, indexedAt, terms, namesByIri, properties, null);
+  }
+
+  /** Source-explicit counterpart of {@link #replaceOntology(String, String, String, Collection, Map, List)}. */
+  public void replaceOntology(SourceKey key, String versionId, String indexedAt,
+                              Collection<IndexedTerm> terms, Map<String, List<IndexedName>> namesByIri,
+                              @Nullable List<SnapshotProperties.Property> properties) throws SQLException {
+    replaceOntology(key, versionId, indexedAt, terms, namesByIri, properties, null);
   }
 
   /** Runs with the index write lock held. Throwing rolls back both attached catalog and index. */
@@ -598,12 +826,19 @@ public class SearchIndexStore implements AutoCloseable {
                               Collection<IndexedTerm> terms, Map<String, List<IndexedName>> namesByIri,
                               @Nullable List<SnapshotProperties.Property> properties,
                               @Nullable Publication publication) throws SQLException {
+    replaceOntology(SourceKey.bioPortal(acronym), versionId, indexedAt, terms, namesByIri, properties, publication);
+  }
+
+  public void replaceOntology(SourceKey key, String versionId, String indexedAt,
+                              Collection<IndexedTerm> terms, Map<String, List<IndexedName>> namesByIri,
+                              @Nullable List<SnapshotProperties.Property> properties,
+                              @Nullable Publication publication) throws SQLException {
     if (!connection().getAutoCommit()) throw new SQLException("Nested ontology publication is not supported");
     connection().setAutoCommit(false);
     try {
-      replaceOntology(acronym, versionId, indexedAt, terms, namesByIri);
-      if (properties == null) properties().clear(acronym);
-      else properties().replace(acronym, versionId, properties);
+      replaceOntology(key, versionId, indexedAt, terms, namesByIri);
+      if (properties == null) properties().clear(key.sourceSystem(), key.acronym());
+      else properties().replace(key.sourceSystem(), key.acronym(), versionId, properties);
       if (publication != null) publication.publish(connection());
       connection().commit();
     } catch (SQLException | RuntimeException | Error e) {
@@ -630,26 +865,30 @@ public class SearchIndexStore implements AutoCloseable {
    * One INSERT ... SELECT lets FTS process an ontology as a batch instead of one trigger per name.
    * Both calls belong to the enclosing ontology transaction, including its rollback on failure.
    */
-  private void replaceFullTextRows(String acronym, boolean delete) throws SQLException {
+  private void replaceFullTextRows(String sourceSystem, String acronym, boolean delete) throws SQLException {
     boolean scoped = scopesInIndex();
     String sql = "INSERT INTO name_fts(" + (delete ? "name_fts, " : "")
         + "rowid, value" + (scoped ? ", ont" : "") + ") SELECT "
         + (delete ? "'delete', " : "") + "n.name_id, n.value" + (scoped ? ", n.ont" : "")
-        + " FROM name n JOIN term t ON t.term_id = n.term_id WHERE t.acronym = ?";
+        + " FROM name n JOIN term t ON t.term_id = n.term_id WHERE t.source_system = ? AND t.acronym = ?";
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      ps.setString(1, acronym);
+      ps.setString(1, sourceSystem);
+      ps.setString(2, acronym);
       ps.executeUpdate();
     }
   }
 
-  private void deleteOntologyRows(String acronym) throws SQLException {
+  private void deleteOntologyRows(String sourceSystem, String acronym) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
-        "DELETE FROM name WHERE term_id IN (SELECT term_id FROM term WHERE acronym = ?)")) {
-      ps.setString(1, acronym);
+        "DELETE FROM name WHERE term_id IN (SELECT term_id FROM term WHERE source_system = ? AND acronym = ?)")) {
+      ps.setString(1, sourceSystem);
+      ps.setString(2, acronym);
       ps.executeUpdate();
     }
-    try (PreparedStatement ps = connection().prepareStatement("DELETE FROM term WHERE acronym = ?")) {
-      ps.setString(1, acronym);
+    try (PreparedStatement ps = connection().prepareStatement(
+        "DELETE FROM term WHERE source_system = ? AND acronym = ?")) {
+      ps.setString(1, sourceSystem);
+      ps.setString(2, acronym);
       ps.executeUpdate();
     }
   }
@@ -708,13 +947,18 @@ public class SearchIndexStore implements AutoCloseable {
           """);
       st.executeUpdate("""
           CREATE TABLE term_fold_live (
-            term_id INTEGER PRIMARY KEY, acronym TEXT NOT NULL, label_order INTEGER,
-            has_children INTEGER NOT NULL, obsolete INTEGER NOT NULL, descendant_count INTEGER NOT NULL
+            term_id INTEGER PRIMARY KEY,
+            source_system TEXT NOT NULL DEFAULT 'bioportal',
+            acronym TEXT NOT NULL,
+            label_order INTEGER,
+            has_children INTEGER NOT NULL,
+            obsolete INTEGER NOT NULL,
+            descendant_count INTEGER NOT NULL
           )""");
       // Generate the same positions in a sequential pass, avoiding a random seek per term.
       int rows = st.executeUpdate("""
-          INSERT INTO term_fold_live
-          SELECT term_id, acronym, CASE WHEN pref_label IS NOT NULL THEN
+          INSERT INTO term_fold_live(term_id, source_system, acronym, label_order, has_children, obsolete, descendant_count)
+          SELECT term_id, source_system, acronym, CASE WHEN pref_label IS NOT NULL THEN
                  DENSE_RANK() OVER (ORDER BY pref_label IS NULL, LOWER(pref_label)) END,
                  has_children, obsolete, descendant_count FROM term ORDER BY term_id
           """);
@@ -734,15 +978,17 @@ public class SearchIndexStore implements AutoCloseable {
   private static void installFoldTriggers(Statement st) throws SQLException {
     // Use built-in SQLite operations so a writer outside this process maintains the same keys.
     String insert = """
-        INSERT INTO term_fold_live VALUES (NEW.term_id, NEW.acronym,
+        INSERT INTO term_fold_live(term_id, source_system, acronym, label_order, has_children, obsolete, descendant_count)
+        VALUES (NEW.term_id, NEW.source_system, NEW.acronym,
           CASE WHEN NEW.pref_label IS NOT NULL THEN COALESCE(
             (SELECT CASE WHEN label = LOWER(NEW.pref_label) THEN position
                          ELSE position || ':' || LOWER(NEW.pref_label) END
              FROM fold_anchor WHERE label <= LOWER(NEW.pref_label) ORDER BY label DESC LIMIT 1),
             '0:' || LOWER(NEW.pref_label)) END,
           NEW.has_children, NEW.obsolete, NEW.descendant_count)
-        ON CONFLICT(term_id) DO UPDATE SET acronym=excluded.acronym, label_order=excluded.label_order,
-          has_children=excluded.has_children, obsolete=excluded.obsolete, descendant_count=excluded.descendant_count;
+        ON CONFLICT(term_id) DO UPDATE SET source_system=excluded.source_system, acronym=excluded.acronym,
+          label_order=excluded.label_order, has_children=excluded.has_children,
+          obsolete=excluded.obsolete, descendant_count=excluded.descendant_count;
         """;
     String delete = "DELETE FROM term_fold_live WHERE term_id=OLD.term_id;";
     st.executeUpdate("CREATE TRIGGER maintain_fold_INSERT AFTER INSERT ON term BEGIN " + insert + " END");
@@ -805,21 +1051,29 @@ public class SearchIndexStore implements AutoCloseable {
    */
   public List<IndexHit> search(String query, Collection<String> acronyms, boolean branchesOnly, int limit)
       throws SQLException {
-    if (isIdentifierQuery(query, acronyms)) {
-      return searchLabelPage(query, acronyms, branchesOnly, 0, limit, Integer.MAX_VALUE, null)
+    return searchByKey(query, toBioPortalKeys(acronyms), branchesOnly, limit);
+  }
+
+  /** Source-explicit counterpart of {@link #search(String, Collection, boolean, int)}. */
+  public List<IndexHit> searchByKey(String query, Collection<SourceKey> keys, boolean branchesOnly, int limit)
+      throws SQLException {
+    if (isIdentifierQueryByKey(query, keys)) {
+      return searchLabelPageByKey(query, keys, branchesOnly, 0, limit, Integer.MAX_VALUE, null)
           .hits().stream().limit(Math.max(0, limit)).toList();
     }
-    MatchPlan plan = planFor(query, acronyms);
+    MatchPlan plan = planForByKey(query, keys);
     String match = plan.match();
     if (match.isEmpty()) {
       return List.of();
     }
-    match = scopedMatch(match, acronyms);
+    match = scopedMatchByKey(match, keys);
     MatchRank ranking = matchRank(query);
+    boolean scoped = hasSourceSystemSchema();
     StringBuilder sql = new StringBuilder("""
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition, t.notation AS notation
+               t.definition, t.notation AS notation, """ + (scoped ? "t.source_system" : "'bioportal'") + """
+         AS source_system
         FROM name_fts f
         JOIN name n ON n.name_id = f.rowid
         JOIN term t ON t.term_id = n.term_id
@@ -830,11 +1084,7 @@ public class SearchIndexStore implements AutoCloseable {
     if (branchesOnly) {
       sql.append(" AND t.has_children = 1");
     }
-    if (acronyms != null && !acronyms.isEmpty()) {
-      sql.append(" AND t.acronym IN (")
-          .append(String.join(",", java.util.Collections.nCopies(acronyms.size(), "?")))
-          .append(')');
-    }
+    sql.append(scopeFilter(keys, scoped));
     // Ranked here rather than by the caller: the limit truncates before a caller can reorder, so
     // ordering by label length alone fills the cap with the shortest labels in the corpus — the
     // numeric codes of coded vocabularies — and drops the terms actually named after the query.
@@ -849,11 +1099,7 @@ public class SearchIndexStore implements AutoCloseable {
       if (!plan.residual().isEmpty()) {
         ps.setString(p++, String.join(" ", plan.residual()));
       }
-      if (acronyms != null) {
-        for (String acronym : acronyms) {
-          ps.setString(p++, acronym);
-        }
-      }
+      p = bindScope(ps, p, keys, scoped);
       for (String parameter : ranking.parameters()) {
         ps.setString(p++, parameter);
       }
@@ -870,7 +1116,8 @@ public class SearchIndexStore implements AutoCloseable {
             }
             hit = new IndexHit(new IndexedTerm(rs.getString(1), rs.getString(2), rs.getString(3),
                 rs.getInt(4) != 0, rs.getString(5), rs.getInt(6) != 0, rs.getInt(7),
-                rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15)), new ArrayList<>());
+                rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15),
+                rs.getString("source_system")), new ArrayList<>());
             byTerm.put(termId, hit);
           }
           hit.matched().add(new IndexedName(rs.getString(8), rs.getString(9), rs.getString(10)));
@@ -918,7 +1165,7 @@ public class SearchIndexStore implements AutoCloseable {
 
   // All the inputs to the SQL. The ranking snapshot and cap only affect how a caller
   // consumes the rows. The single-type and paired queries have separate in-flight maps.
-  private record PageKey(String query, List<String> scope, MatchPlan plan, int offset, int limit,
+  private record PageKey(String query, List<SourceKey> scope, MatchPlan plan, int offset, int limit,
                          boolean branchesOnly, boolean classVotes, boolean branchVotes, boolean vocabulary) {}
 
   private final ConcurrentPages<PageKey, PageRows> singlePages = new ConcurrentPages<>();
@@ -979,9 +1226,18 @@ public class SearchIndexStore implements AutoCloseable {
     return pages.read(key, db, () -> withFoldSource(load));
   }
 
-  private record FoldSource(String table, String key, boolean mixed) {
-    static final FoldSource TERMS = new FoldSource("term", "LOWER(t.pref_label)", false);
-    static final FoldSource LEGACY = new FoldSource("term_fold", "t.label_order", false);
+  private record FoldSource(String table, String key, boolean mixed, boolean hasSourceSystem) {
+    static FoldSource terms(boolean hasSourceSystem) {
+      return new FoldSource("term", "LOWER(t.pref_label)", false, hasSourceSystem);
+    }
+
+    static FoldSource legacy(boolean hasSourceSystem) {
+      return new FoldSource("term_fold", "t.label_order", false, hasSourceSystem);
+    }
+
+    String sourceSystemExpr() {
+      return hasSourceSystem ? "t.source_system" : "'bioportal'";
+    }
 
     // For a shared position SQLite sorts the integer anchor before every text key.
     // Those text keys have identical decimal prefixes, so only the folded label breaks ties.
@@ -1000,15 +1256,18 @@ public class SearchIndexStore implements AutoCloseable {
       // Keep the cursor open so the mode and the page see the same SQLite snapshot,
       // even across a concurrent WAL commit. The partial index covers only new labels.
       if (hasColumn(st, "term_fold_live", "label_order")) {
+        boolean foldScoped = hasColumn(st, "term_fold_live", "source_system");
         try (ResultSet rs = st.executeQuery(
             "SELECT EXISTS(SELECT 1 FROM term_fold_live INDEXED BY fold_additions WHERE typeof(label_order)='text')")) {
           if (!rs.next()) throw new SQLException("Missing label order mode");
-          return query.read(new FoldSource("term_fold_live", "t.label_order", rs.getBoolean(1)));
+          return query.read(new FoldSource("term_fold_live", "t.label_order", rs.getBoolean(1), foldScoped));
         }
       }
-      if (!hasColumn(st, "term_fold_ready", "ready")) return query.read(FoldSource.TERMS);
+      boolean termScoped = hasSourceSystemSchema();
+      if (!hasColumn(st, "term_fold_ready", "ready")) return query.read(FoldSource.terms(termScoped));
+      boolean legacyScoped = hasColumn(st, "term_fold", "source_system");
       try (ResultSet ready = st.executeQuery("SELECT ready FROM term_fold_ready")) {
-        return query.read(ready.next() ? FoldSource.LEGACY : FoldSource.TERMS);
+        return query.read(ready.next() ? FoldSource.legacy(legacyScoped) : FoldSource.terms(termScoped));
       }
     }
   }
@@ -1041,17 +1300,24 @@ public class SearchIndexStore implements AutoCloseable {
   public LabelPage searchLabelPage(String query, Collection<String> acronyms, boolean branchesOnly, int offset,
                                    int limit, int cap, @Nullable Comparator<IndexHit> intraFoldOrder)
       throws SQLException {
+    return searchLabelPageByKey(query, toBioPortalKeys(acronyms), branchesOnly, offset, limit, cap, intraFoldOrder);
+  }
+
+  /** Source-explicit counterpart of {@link #searchLabelPage(String, Collection, boolean, int, int, int, Comparator)}. */
+  public LabelPage searchLabelPageByKey(String query, Collection<SourceKey> keys, boolean branchesOnly, int offset,
+                                        int limit, int cap, @Nullable Comparator<IndexHit> intraFoldOrder)
+      throws SQLException {
     // Use one term-level union for identifier searches, including branch-only requests.
     // The ordinary single-type fast paths below can still prune leaves before scoring.
-    if (isIdentifierQuery(query, acronyms)) {
-      var both = searchLabelPages(query, acronyms, offset, limit, cap,
-          branchesOnly ? null : intraFoldOrder, branchesOnly ? intraFoldOrder : null);
+    if (isIdentifierQueryByKey(query, keys)) {
+      var both = searchLabelPagesByKey(query, keys, offset, limit, cap,
+          branchesOnly ? null : intraFoldOrder, branchesOnly ? intraFoldOrder : null, false);
       return branchesOnly ? both.branches() : both.classes();
     }
-    MatchPlan plan = planFor(query, acronyms);
+    MatchPlan plan = planForByKey(query, keys);
     if (plan.match().isEmpty()) return new LabelPage(List.of(), 0, 0);
-    boolean votes = countVotes(acronyms, intraFoldOrder);
-    var key = new PageKey(query, acronyms == null ? List.of() : List.copyOf(acronyms), plan, offset, limit,
+    boolean votes = countVotesByKey(keys, intraFoldOrder);
+    var key = new PageKey(query, keys == null ? List.of() : List.copyOf(keys), plan, offset, limit,
         branchesOnly, !branchesOnly && votes, branchesOnly && votes, false);
     return groupedRead(singlePages, key, source -> labelPage(key, source)).page(cap, intraFoldOrder);
   }
@@ -1060,25 +1326,27 @@ public class SearchIndexStore implements AutoCloseable {
     boolean branchesOnly = key.branchesOnly();
     boolean votes = branchesOnly ? key.branchVotes() : key.classVotes();
     MatchPlan plan = key.plan();
-    List<String> acronyms = key.scope();
-    String match = scopedMatch(plan.match(), acronyms);
+    List<SourceKey> keys = key.scope();
+    String match = scopedMatchByKey(plan.match(), keys);
     MatchRank ranking = matchRank(key.query());
-    String scope = acronymFilter(acronyms);
+    String scope = scopeFilter(keys, source.hasSourceSystem());
     PageNames names = pageNames();
     String residual = names.filter() + residualFilter(plan);
+    boolean termScoped = hasSourceSystemSchema();
     String order = (branchesOnly ? "outdated, score, breadth DESC, votes DESC, "
         : "outdated, score, shortest, votes DESC, ") + source.order("label");
     // Branch searches benefit from rejecting leaves before scoring. Class searches keep all
     // matches, so combine synonyms by term before joining the same metadata for every name.
     String candidates = branchesOnly ? """
         WITH candidates AS (
-          SELECT n.name_id id, t.term_id tid, t.acronym, %s label, t.obsolete,
+          SELECT n.name_id id, t.term_id tid, %s source_system, t.acronym, %s label, t.obsolete,
                  t.descendant_count, %s score
           FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN %s t ON t.term_id = n.term_id
           WHERE name_fts MATCH ? AND t.has_children = 1%s%s LIMIT -1 OFFSET 0
         )
-        """.formatted(source.key(), ranking.sql(), source.table(), residual, scope)
+        """.formatted(source.sourceSystemExpr(), source.key(), ranking.sql(), source.table(), residual, scope)
         : groupedCandidates(ranking.sql(), scope, residual, false, source, List.of());
+    String voteExpr = votes ? "COUNT(DISTINCT source_system || char(0) || acronym)" : "0";
     // Expand names in their original order only for selected labels. A null label occupies a
     // position but cannot supply a hit.
     String sql = candidates + """
@@ -1093,19 +1361,21 @@ public class SearchIndexStore implements AutoCloseable {
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition, LOWER(t.pref_label), totals.*, t.notation AS notation
+               t.definition, LOWER(t.pref_label), totals.*, t.notation AS notation, %s AS source_system
         FROM totals LEFT JOIN page ON page.label IS NOT NULL
         LEFT JOIN json_each(page.member_ids) m ON true
         %s
         LEFT JOIN term t ON t.term_id = n.term_id
         ORDER BY %s, n.name_id
         """.formatted(branchesOnly ? "MAX(descendant_count) breadth" : "MIN(len) shortest",
-            votes ? "COUNT(DISTINCT acronym)" : "0",
+            voteExpr,
             branchesOnly ? "json_group_array(id)" : "'[' || group_concat(ids) || ']'",
-            branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, names.expansion(), order);
+            branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order,
+            termScoped ? "t.source_system" : "'bioportal'",
+            names.expansion(), order);
     LabelRows rows = new LabelRows(List.of(), null);
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      int p = bindLabelMatch(ps, ranking, match, acronyms, plan, List.of(), null);
+      int p = bindLabelMatch(ps, ranking, match, keys, source.hasSourceSystem(), plan, List.of(), null);
       ps.setInt(p++, Math.max(key.limit(), 1));
       ps.setInt(p, Math.max(key.offset(), 0));
       try (ResultSet rs = ps.executeQuery()) {
@@ -1120,37 +1390,97 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
+  private static List<SourceKey> toBioPortalKeys(@Nullable Collection<String> acronyms) {
+    if (acronyms == null || acronyms.isEmpty()) {
+      return List.of();
+    }
+    List<SourceKey> out = new ArrayList<>(acronyms.size());
+    for (String acronym : acronyms) {
+      out.add(SourceKey.bioPortal(acronym));
+    }
+    return out;
+  }
+
   // A group has exactly one vote when scoped to one ontology, including a branch
   // group after leaves are removed. A constant gives the same ties without DISTINCT.
-  private static boolean countVotes(Collection<String> acronyms, @Nullable Comparator<IndexHit> order) {
-    return order != null && (acronyms == null || acronyms.size() != 1);
+  private static boolean countVotesByKey(@Nullable Collection<SourceKey> keys, @Nullable Comparator<IndexHit> order) {
+    return order != null && (keys == null || keys.size() != 1);
   }
 
-  private static String acronymFilter(Collection<String> acronyms) {
-    return acronyms == null || acronyms.isEmpty() ? ""
-        : " AND t.acronym IN (" + String.join(",", java.util.Collections.nCopies(acronyms.size(), "?")) + ")";
+  private static Map<String, List<String>> groupBySystem(Collection<SourceKey> keys, boolean tableHasSourceSystem) {
+    Map<String, List<String>> bySystem = new LinkedHashMap<>();
+    for (SourceKey key : keys) {
+      if (!tableHasSourceSystem && !key.isBioPortal()) continue;
+      bySystem.computeIfAbsent(key.sourceSystem(), ignored -> new ArrayList<>()).add(key.acronym());
+    }
+    return bySystem;
   }
 
-  private boolean isIdentifierQuery(@Nullable String query, @Nullable Collection<String> acronyms)
+  private static String scopeFilter(@Nullable Collection<SourceKey> keys, boolean tableHasSourceSystem) {
+    if (keys == null || keys.isEmpty()) {
+      return "";
+    }
+    Map<String, List<String>> bySystem = groupBySystem(keys, tableHasSourceSystem);
+    if (bySystem.isEmpty()) {
+      return " AND 0";
+    }
+    if (!tableHasSourceSystem) {
+      List<String> acronyms = bySystem.get(SourceKey.DEFAULT_SYSTEM);
+      return " AND t.acronym IN (" + String.join(",", Collections.nCopies(acronyms.size(), "?")) + ")";
+    }
+    StringBuilder sb = new StringBuilder(" AND (");
+    int idx = 0;
+    for (var entry : bySystem.entrySet()) {
+      if (idx++ > 0) sb.append(" OR ");
+      sb.append("(t.source_system = ? AND t.acronym IN (")
+          .append(String.join(",", Collections.nCopies(entry.getValue().size(), "?")))
+          .append("))");
+    }
+    sb.append(')');
+    return sb.toString();
+  }
+
+  private static int bindScope(PreparedStatement ps, int p, @Nullable Collection<SourceKey> keys,
+                               boolean tableHasSourceSystem) throws SQLException {
+    if (keys == null || keys.isEmpty()) {
+      return p;
+    }
+    Map<String, List<String>> bySystem = groupBySystem(keys, tableHasSourceSystem);
+    if (bySystem.isEmpty()) {
+      return p;
+    }
+    if (!tableHasSourceSystem) {
+      for (String acronym : bySystem.get(SourceKey.DEFAULT_SYSTEM)) {
+        ps.setString(p++, acronym);
+      }
+      return p;
+    }
+    for (var entry : bySystem.entrySet()) {
+      ps.setString(p++, entry.getKey());
+      for (String acronym : entry.getValue()) {
+        ps.setString(p++, acronym);
+      }
+    }
+    return p;
+  }
+
+  private boolean isIdentifierQueryByKey(@Nullable String query, @Nullable Collection<SourceKey> keys)
       throws SQLException {
-    return !TermIdentifiers.exactIris(query).isEmpty() || hasNotationMatch(query, acronyms);
+    return !TermIdentifiers.exactIris(query).isEmpty() || hasNotationMatchByKey(query, keys);
   }
 
-  private boolean hasNotationMatch(@Nullable String query, @Nullable Collection<String> acronyms)
+  private boolean hasNotationMatchByKey(@Nullable String query, @Nullable Collection<SourceKey> keys)
       throws SQLException {
     if (query == null || query.isBlank()) {
       return false;
     }
+    boolean scoped = hasSourceSystemSchema();
     String sql = "SELECT 1 FROM term t WHERE t.notation IS NOT NULL AND t.notation = ? COLLATE NOCASE"
-        + acronymFilter(acronyms) + " LIMIT 1";
+        + scopeFilter(keys, scoped) + " LIMIT 1";
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
       int p = 1;
       ps.setString(p++, query);
-      if (acronyms != null) {
-        for (String acronym : acronyms) {
-          ps.setString(p++, acronym);
-        }
-      }
+      bindScope(ps, p, keys, scoped);
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next();
       }
@@ -1158,7 +1488,8 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   private static int bindLabelMatch(PreparedStatement ps, MatchRank ranking, String match,
-                                    Collection<String> acronyms, MatchPlan plan, List<String> iris,
+                                    Collection<SourceKey> keys, boolean tableHasSourceSystem,
+                                    MatchPlan plan, List<String> iris,
                                     @Nullable String notationQuery) throws SQLException {
     int p = 1;
     if (!match.isEmpty()) {
@@ -1168,9 +1499,7 @@ public class SearchIndexStore implements AutoCloseable {
     }
     for (String iri : iris) ps.setString(p++, iri);
     if (notationQuery != null) ps.setString(p++, notationQuery);
-    if (acronyms != null) {
-      for (String acronym : acronyms) ps.setString(p++, acronym);
-    }
+    p = bindScope(ps, p, keys, tableHasSourceSystem);
     return p;
   }
 
@@ -1192,11 +1521,13 @@ public class SearchIndexStore implements AutoCloseable {
       if (hit == null) {
         String iri = rs.getString(2);
         String notation = rs.getString("notation");
+        String sourceSystem = rs.getString("source_system");
         boolean identifier = iris.contains(iri)
             || (notationQuery != null && notation != null && notationQuery.equalsIgnoreCase(notation));
         hit = new IndexHit(new IndexedTerm(rs.getString(1), iri, rs.getString(3),
             rs.getInt(4) != 0, rs.getString(5), rs.getInt(6) != 0, rs.getInt(7),
-            rs.getString(12), rs.getString(13), rs.getString(14), notation), new ArrayList<>(), identifier);
+            rs.getString(12), rs.getString(13), rs.getString(14), notation, sourceSystem),
+            new ArrayList<>(), identifier);
         byTerm.put(termId, hit);
       }
       if (!hit.identifier()) hit.matched().add(new IndexedName(rs.getString(8), rs.getString(9), rs.getString(10)));
@@ -1214,6 +1545,7 @@ public class SearchIndexStore implements AutoCloseable {
       Comparator<IndexHit> withinLabel = intraFoldOrder != null
           ? intraFoldOrder
           : Comparator.comparing((IndexHit h) -> h.term().obsolete())
+              .thenComparing(h -> h.term().sourceSystem())
               .thenComparing(h -> h.term().acronym())
               .thenComparing(h -> h.term().iri());
       if (!iris.isEmpty() || notationQuery != null) {
@@ -1253,14 +1585,23 @@ public class SearchIndexStore implements AutoCloseable {
                                      int cap, @Nullable Comparator<IndexHit> classOrder,
                                      @Nullable Comparator<IndexHit> branchOrder, boolean includeVocabulary)
       throws SQLException {
-    MatchPlan plan = planFor(query, acronyms);
-    boolean share = includeVocabulary && plan.equals(planFor(query, List.of()));
-    if (plan.match().isEmpty() && !isIdentifierQuery(query, acronyms)) {
+    return searchLabelPagesByKey(query, toBioPortalKeys(acronyms), offset, limit, cap, classOrder, branchOrder,
+        includeVocabulary);
+  }
+
+  /** Source-explicit counterpart of {@link #searchLabelPages(String, Collection, int, int, int, Comparator, Comparator, boolean)}. */
+  public LabelPages searchLabelPagesByKey(String query, Collection<SourceKey> keys, int offset, int limit,
+                                          int cap, @Nullable Comparator<IndexHit> classOrder,
+                                          @Nullable Comparator<IndexHit> branchOrder, boolean includeVocabulary)
+      throws SQLException {
+    MatchPlan plan = planForByKey(query, keys);
+    boolean share = includeVocabulary && plan.equals(planForByKey(query, List.of()));
+    if (plan.match().isEmpty() && !isIdentifierQueryByKey(query, keys)) {
       LabelPage empty = new LabelPage(List.of(), 0, 0);
       return new LabelPages(empty, empty, share ? List.of() : null);
     }
-    var key = new PageKey(query, acronyms == null ? List.of() : List.copyOf(acronyms), plan, offset, limit,
-        false, countVotes(acronyms, classOrder), countVotes(acronyms, branchOrder), share);
+    var key = new PageKey(query, keys == null ? List.of() : List.copyOf(keys), plan, offset, limit,
+        false, countVotesByKey(keys, classOrder), countVotesByKey(keys, branchOrder), share);
     PairedRows rows = groupedRead(pairedPages, key, source -> labelPages(key, source));
     return new LabelPages(rows.classes().page(cap, classOrder), rows.branches().page(cap, branchOrder),
         rows.vocabulary());
@@ -1268,17 +1609,19 @@ public class SearchIndexStore implements AutoCloseable {
 
   private PairedRows labelPages(PageKey key, FoldSource source) throws SQLException {
     MatchPlan plan = key.plan();
-    List<String> acronyms = key.scope();
-    String match = plan.match().isEmpty() ? "" : scopedMatch(plan.match(), acronyms);
+    List<SourceKey> keys = key.scope();
+    String match = plan.match().isEmpty() ? "" : scopedMatchByKey(plan.match(), keys);
     MatchRank ranking = matchRank(key.query());
     List<String> iris = TermIdentifiers.exactIris(key.query());
-    String notationQuery = hasNotationMatch(key.query(), acronyms) ? key.query() : null;
-    String sql = labelPagesSql(ranking.sql(), acronymFilter(acronyms), residualFilter(plan), pageNames(), source,
-        key.vocabulary(), key.classVotes(), key.branchVotes(), iris, notationQuery, !match.isEmpty());
+    String notationQuery = hasNotationMatchByKey(key.query(), keys) ? key.query() : null;
+    boolean termScoped = hasSourceSystemSchema();
+    String sql = labelPagesSql(ranking.sql(), scopeFilter(keys, source.hasSourceSystem()), residualFilter(plan),
+        pageNames(), source, key.vocabulary(), key.classVotes(), key.branchVotes(), iris, notationQuery,
+        !match.isEmpty(), termScoped);
     LabelRows classes = new LabelRows(iris, notationQuery);
     LabelRows branches = new LabelRows(iris, notationQuery);
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      int p = bindLabelMatch(ps, ranking, match, acronyms, plan, iris, notationQuery);
+      int p = bindLabelMatch(ps, ranking, match, keys, source.hasSourceSystem(), plan, iris, notationQuery);
       for (int i = 0; i < 2; i++) {
         ps.setInt(p++, Math.max(key.limit(), 1));
         ps.setInt(p++, Math.max(key.offset(), 0));
@@ -1293,7 +1636,8 @@ public class SearchIndexStore implements AutoCloseable {
         List<VocabularyMatch> vocabulary = new ArrayList<>();
         do {
           if (rs.getInt(16) == 2) {
-            vocabulary.add(new VocabularyMatch(rs.getString("vocabulary"), rs.getInt("matches")));
+            vocabulary.add(new VocabularyMatch(rs.getString("vocab_source_system"),
+                rs.getString("vocabulary"), rs.getInt("matches")));
           } else if (rs.getString(15) != null) {
             (rs.getInt(16) == 0 ? classes : branches).add(rs);
           }
@@ -1351,17 +1695,18 @@ public class SearchIndexStore implements AutoCloseable {
           FROM (%s)
           GROUP BY term_id
         ), candidates AS %s (
-          SELECT m.score, m.len, m.ids, t.acronym, %s label,
+          SELECT m.score, m.len, m.ids, %s source_system, t.acronym, %s label,
                  t.has_children, t.obsolete, t.descendant_count
           FROM namesByTerm m JOIN %s t ON t.term_id = m.term_id WHERE 1%s
         )
         """.formatted(hasIdentifiers ? "DISTINCT " : "", unionBody,
-            shareVocabulary ? "MATERIALIZED" : "", source.key(), source.table(), scope);
+            shareVocabulary ? "MATERIALIZED" : "", source.sourceSystemExpr(), source.key(), source.table(), scope);
   }
 
   private static String labelPagesSql(String rank, String scope, String residual, PageNames names, FoldSource source,
                                       boolean shareVocabulary, boolean classVotes, boolean branchVotes,
-                                      List<String> iris, @Nullable String notationQuery, boolean hasTextMatch) {
+                                      List<String> iris, @Nullable String notationQuery, boolean hasTextMatch,
+                                      boolean termScoped) {
     String candidates = groupedCandidates(rank, scope, names.filter() + residual, shareVocabulary, source, iris,
         notationQuery, hasTextMatch);
     // Vocabulary counts already materialize candidates. In that case keep name ID
@@ -1378,8 +1723,8 @@ public class SearchIndexStore implements AutoCloseable {
     // nor the vocabulary tie-break depends on the order SQLite happens to emit UNION ALL inputs.
     String vocabulary = shareVocabulary ? """
           UNION ALL
-          SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, acronym, COUNT(*)
-          FROM candidates GROUP BY acronym
+          SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, source_system, acronym, COUNT(*)
+          FROM candidates GROUP BY source_system, acronym
         """ : "";
     // Only a term contributed by the exact IRI union scores -1. Keep that group ahead
     // of live text matches even when the identifier also matches other labels via FTS.
@@ -1402,8 +1747,8 @@ public class SearchIndexStore implements AutoCloseable {
           FROM folds WHERE branches > 0
           ORDER BY priority, score, beneath DESC, votes DESC, %s LIMIT ? OFFSET ?
         ), page AS (
-          SELECT *, NULL vocabulary, NULL matches FROM classes
-          UNION ALL SELECT *, NULL, NULL FROM roots
+          SELECT *, NULL vocab_source_system, NULL vocabulary, NULL matches FROM classes
+          UNION ALL SELECT *, NULL, NULL, NULL FROM roots
           %s
         ) %s, totals AS (
           SELECT SUM(terms) class_terms, COUNT(*) class_labels,
@@ -1412,7 +1757,7 @@ public class SearchIndexStore implements AutoCloseable {
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
                t.definition, LOWER(t.pref_label), page.kind, totals.*, page.vocabulary, page.matches,
-               t.notation AS notation
+               t.notation AS notation, %s AS source_system, page.vocab_source_system
         FROM totals LEFT JOIN page ON page.label IS NOT NULL OR page.kind = 2
         %s
         LEFT JOIN json_each('[' || %s || ']') m ON true
@@ -1420,11 +1765,12 @@ public class SearchIndexStore implements AutoCloseable {
         LEFT JOIN term t ON t.term_id = n.term_id
         WHERE page.kind IS NOT 1 OR t.has_children = 1
         ORDER BY page.kind, page.priority, page.score, page.beneath DESC, page.len,
-                 page.votes DESC, %s, n.name_id, page.matches DESC, page.vocabulary
-        """.formatted(classVotes ? "COUNT(DISTINCT acronym)" : "0",
+                 page.votes DESC, %s, n.name_id, page.matches DESC, page.vocab_source_system, page.vocabulary
+        """.formatted(classVotes ? "COUNT(DISTINCT source_system || char(0) || acronym)" : "0",
             shareVocabulary ? "NULL" : "group_concat(ids)",
-            branchVotes ? "COUNT(DISTINCT acronym) FILTER (WHERE has_children = 1)" : "0",
+            branchVotes ? "COUNT(DISTINCT source_system || char(0) || acronym) FILTER (WHERE has_children = 1)" : "0",
             source.order("label"), source.order("label"), vocabulary, selected,
+            termScoped ? "t.source_system" : "'bioportal'",
             shareVocabulary ? "LEFT JOIN selected ON selected.label = page.label" : "",
             members, names.expansion(), source.order("page.label"));
   }
@@ -1499,7 +1845,23 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /** How many terms of one vocabulary a query matched. */
-  public record VocabularyMatch(String acronym, int matchCount) {}
+  public record VocabularyMatch(String sourceSystem, String acronym, int matchCount) {
+    public VocabularyMatch {
+      sourceSystem = SourceKey.normalizeSystem(sourceSystem);
+    }
+
+    public VocabularyMatch(String acronym, int matchCount) {
+      this(SourceKey.DEFAULT_SYSTEM, acronym, matchCount);
+    }
+
+    public SourceKey sourceKey() {
+      return SourceKey.of(sourceSystem, acronym);
+    }
+
+    public SourceKey key() {
+      return sourceKey();
+    }
+  }
 
   /**
    * How many matches a query has, counted rather than inferred from a page.
@@ -1525,16 +1887,23 @@ public class SearchIndexStore implements AutoCloseable {
    */
   public int matchCount(String query, Collection<String> acronyms, boolean distinctLabels,
                         boolean branchesOnly, int cap) throws SQLException {
-    if (isIdentifierQuery(query, acronyms)) {
-      var page = searchLabelPage(query, acronyms, branchesOnly, 0, 1, cap, null);
+    return matchCountByKey(query, toBioPortalKeys(acronyms), distinctLabels, branchesOnly, cap);
+  }
+
+  /** Source-explicit counterpart of {@link #matchCount(String, Collection, boolean, boolean, int)}. */
+  public int matchCountByKey(String query, Collection<SourceKey> keys, boolean distinctLabels,
+                             boolean branchesOnly, int cap) throws SQLException {
+    if (isIdentifierQueryByKey(query, keys)) {
+      var page = searchLabelPageByKey(query, keys, branchesOnly, 0, 1, cap, null);
       return distinctLabels ? page.labels() : page.terms();
     }
-    MatchPlan plan = planFor(query, acronyms);
+    MatchPlan plan = planForByKey(query, keys);
     String match = plan.match();
     if (match.isEmpty()) {
       return 0;
     }
-    match = scopedMatch(match, acronyms);
+    match = scopedMatchByKey(match, keys);
+    boolean scoped = hasSourceSystemSchema();
     String selected = distinctLabels ? "DISTINCT LOWER(t.pref_label)" : "DISTINCT t.term_id";
     // The space matters: a text block drops the newline after its opening delimiter, so without it
     // the column list runs straight into FROM.
@@ -1546,27 +1915,18 @@ public class SearchIndexStore implements AutoCloseable {
     if (branchesOnly) {
       inner.append(" AND t.has_children = 1");
     }
-    if (acronyms != null && !acronyms.isEmpty()) {
-      inner.append(" AND t.acronym IN (")
-          .append(String.join(",", java.util.Collections.nCopies(acronyms.size(), "?")))
-          .append(')');
-    }
+    inner.append(scopeFilter(keys, scoped));
     inner.append(residualFilter(plan));
     inner.append(" LIMIT ?");
     try (PreparedStatement ps = connection().prepareStatement("SELECT COUNT(*) FROM (" + inner + ")")) {
       int p = 1;
       ps.setString(p++, match);
-      if (acronyms != null) {
-        for (String acronym : acronyms) {
-          ps.setString(p++, acronym);
-        }
-      }
+      p = bindScope(ps, p, keys, scoped);
       if (!plan.residual().isEmpty()) {
         ps.setString(p++, String.join(" ", plan.residual()));
       }
       ps.setInt(p, cap);
       try (ResultSet rs = ps.executeQuery()) {
-
         return rs.next() ? rs.getInt(1) : 0;
       }
     }
@@ -1574,52 +1934,51 @@ public class SearchIndexStore implements AutoCloseable {
 
   /**
    * Which vocabularies a query landed in, and how many terms each matched, most first.
-   *
-   * This is the answer to "which vocabulary should this field draw from", and the query already has
-   * it: a group-by over the same match. Note it is not derivable from a page of results — a page is
-   * truncated and its sources are whichever happened to rank highest, which undercounts. Measured
-   * 2026-08-13, "melanoma" is in 113 vocabularies where the first thousand hits come from 88.
-   *
-   * Unlike a result-count badge, ontology discovery cannot stop after a fixed number of terms:
-   * doing so drops entire vocabularies later in index order. Both membership and counts here are
-   * exact. Deduplicate the narrow term identifiers before joining their ontology records, so a
-   * term found through several names needs only one record lookup. The caller pages the complete
-   * ranked list; neither term nor ontology limits belong before that pagination.
    */
   public List<VocabularyMatch> vocabularyFacet(String query) throws SQLException {
-    if (isIdentifierQuery(query, List.of())) {
+    return vocabularyFacetByKey(query, List.of());
+  }
+
+  /** Source-scoped counterpart of {@link #vocabularyFacet(String)} (empty scope means full index). */
+  public List<VocabularyMatch> vocabularyFacetByKey(String query, Collection<SourceKey> keys) throws SQLException {
+    if (isIdentifierQueryByKey(query, keys)) {
       return java.util.Objects.requireNonNull(
-          searchLabelPages(query, List.of(), 0, 1, 1, null, null, true).vocabulary());
+          searchLabelPagesByKey(query, keys, 0, 1, 1, null, null, true).vocabulary());
     }
-    MatchPlan plan = planFor(query, List.of());
+    MatchPlan plan = planForByKey(query, keys);
     String match = plan.match();
     if (match.isEmpty()) {
       return List.of();
     }
-    return withFoldSource(source -> vocabularyFacet(plan, source));
+    return withFoldSource(source -> vocabularyFacet(plan, keys, source));
   }
 
-  private List<VocabularyMatch> vocabularyFacet(MatchPlan plan, FoldSource source) throws SQLException {
+  private List<VocabularyMatch> vocabularyFacet(MatchPlan plan, Collection<SourceKey> keys, FoldSource source)
+      throws SQLException {
     List<VocabularyMatch> out = new ArrayList<>();
-    try (PreparedStatement ps = connection().prepareStatement("""
-        SELECT t.acronym, COUNT(*) c FROM (
+    String scope = scopeFilter(keys, source.hasSourceSystem());
+    String sql = """
+        SELECT %s source_system, t.acronym, COUNT(*) c FROM (
           SELECT DISTINCT n.term_id
           FROM name_fts f
           JOIN name n ON n.name_id = f.rowid
-          WHERE name_fts MATCH ?"""
-        + residualFilter(plan) + """
-          ) matches
+          WHERE name_fts MATCH ?%s
+        ) matches
         JOIN %s t ON t.term_id = matches.term_id
-        GROUP BY t.acronym
-        ORDER BY c DESC, t.acronym""".formatted(source.table()))) {
+        WHERE 1%s
+        GROUP BY source_system, t.acronym
+        ORDER BY c DESC, source_system, t.acronym"""
+        .formatted(source.sourceSystemExpr(), residualFilter(plan), source.table(), scope);
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
       int p = 1;
-      ps.setString(p++, scopedMatch(plan.match(), List.of()));
+      ps.setString(p++, scopedMatchByKey(plan.match(), keys));
       if (!plan.residual().isEmpty()) {
         ps.setString(p++, String.join(" ", plan.residual()));
       }
+      bindScope(ps, p, keys, source.hasSourceSystem());
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
-          out.add(new VocabularyMatch(rs.getString(1), rs.getInt(2)));
+          out.add(new VocabularyMatch(rs.getString(1), rs.getString(2), rs.getInt(3)));
         }
       }
     }
@@ -1632,18 +1991,36 @@ public class SearchIndexStore implements AutoCloseable {
     void accept(String acronym, String iri, boolean obsolete, boolean hasDefinition);
   }
 
+  /** Source-explicit streaming visitor over every indexed term. */
+  @FunctionalInterface
+  public interface SourceTermRowConsumer {
+    void accept(String sourceSystem, String acronym, String iri, boolean obsolete, boolean hasDefinition);
+  }
+
   /**
    * Streams every row in {@code term} once without buffering the full corpus in memory.
    */
   public long scanTerms(TermRowConsumer consumer) throws SQLException {
+    return scanTermsByKey((sys, acronym, iri, obsolete, hasDef) -> consumer.accept(acronym, iri, obsolete, hasDef));
+  }
+
+  /** Source-explicit counterpart of {@link #scanTerms(TermRowConsumer)}. */
+  public long scanTermsByKey(SourceTermRowConsumer consumer) throws SQLException {
     long count = 0;
+    boolean scoped = hasSourceSystemSchema();
+    String sql = scoped
+        ? """
+          SELECT source_system, acronym, iri, obsolete,
+                 CASE WHEN definition IS NOT NULL AND TRIM(definition) != '' THEN 1 ELSE 0 END
+          FROM term"""
+        : """
+          SELECT 'bioportal', acronym, iri, obsolete,
+                 CASE WHEN definition IS NOT NULL AND TRIM(definition) != '' THEN 1 ELSE 0 END
+          FROM term""";
     try (Statement st = connection().createStatement();
-         ResultSet rs = st.executeQuery("""
-             SELECT acronym, iri, obsolete,
-                    CASE WHEN definition IS NOT NULL AND TRIM(definition) != '' THEN 1 ELSE 0 END
-             FROM term""")) {
+         ResultSet rs = st.executeQuery(sql)) {
       while (rs.next()) {
-        consumer.accept(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, rs.getInt(4) != 0);
+        consumer.accept(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4) != 0, rs.getInt(5) != 0);
         count++;
       }
     }
@@ -1651,15 +2028,30 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /**
-   * The single token standing for an ontology in the index, which is its acronym hex-encoded.
+   * The single token standing for a BioPortal ontology in the index, which is its acronym hex-encoded.
    *
    * Encoded rather than written out because the tokenizer splits on punctuation and 191 acronyms
    * carry some, so `RH-MESH` written plainly would answer a search scoped to `MESH`. Stripping the
    * punctuation collides COVID-19 with COVID19, and those hold different terms.
    */
   static String ontToken(String acronym) {
+    return hexToken(acronym);
+  }
+
+  /**
+   * The single FTS5 scope token standing for {@code (sourceSystem, acronym)}.
+   * BioPortal retains its legacy {@link #ontToken(String)} encoding so existing FTS5 postings remain
+   * 100% compatible; non-BioPortal systems include {@code sourceSystem + '\0' + acronym} so they
+   * can never collide with any BioPortal acronym.
+   */
+  static String ontToken(String sourceSystem, String acronym) {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    return SourceKey.DEFAULT_SYSTEM.equals(sys) ? hexToken(acronym) : hexToken(sys + '\u0000' + acronym);
+  }
+
+  private static String hexToken(String raw) {
     StringBuilder out = new StringBuilder("o");
-    for (byte b : acronym.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+    for (byte b : raw.getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
       out.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
     }
     return out.toString();
@@ -1668,35 +2060,36 @@ public class SearchIndexStore implements AutoCloseable {
   /**
    * The match expression, narrowed to the ontologies asked for where the index can carry the scope.
    *
-   * Kept beside the SQL acronym filter rather than replacing it. The filter is then reached with the
+   * Kept beside the SQL scope filter rather than replacing it. The filter is then reached with the
    * rows already narrowed, so it costs nothing, and an index without the column still answers the
    * scope correctly through it alone.
    */
-  private String scopedMatch(String match, Collection<String> acronyms) throws SQLException {
+  private String scopedMatchByKey(String match, @Nullable Collection<SourceKey> keys) throws SQLException {
     if (match.isEmpty()) {
       return match;
     }
-    if (acronyms == null || acronyms.isEmpty() || !scopesInIndex()) {
+    if (keys == null || keys.isEmpty() || !scopesInIndex()) {
       return "value: (" + match + ")";
     }
     // A serving allowlist commonly includes almost the entire corpus. OR-ing a thousand ontology
     // postings makes a broad text query walk nearly every name. Subtract the smaller complement
-    // instead; the SQL acronym filter remains authoritative in either plan.
-    boolean exclude = acronyms.size() > indexedOntologyCount() / 2;
+    // instead; the SQL scope filter remains authoritative in either plan.
+    boolean exclude = keys.size() > indexedOntologyCount() / 2;
+    Collection<SourceKey> target = keys;
     if (exclude) {
-      var omitted = new java.util.LinkedHashSet<>(indexedVersions().keySet());
-      omitted.removeAll(acronyms);
+      var omitted = new java.util.LinkedHashSet<>(indexedVersionsByKey().keySet());
+      omitted.removeAll(keys);
       if (omitted.isEmpty()) {
         return "value: (" + match + ")";
       }
-      acronyms = omitted;
+      target = omitted;
     }
     StringBuilder scope = new StringBuilder();
-    for (String acronym : acronyms) {
+    for (SourceKey key : target) {
       if (!scope.isEmpty()) {
         scope.append(" OR ");
       }
-      scope.append(ontToken(acronym));
+      scope.append(ontToken(key.sourceSystem(), key.acronym()));
     }
     return exclude ? "value: (" + match + ") NOT ont: (" + scope + ")"
         : "ont: (" + scope + ") AND value: (" + match + ")";
@@ -1819,30 +2212,6 @@ public class SearchIndexStore implements AutoCloseable {
 
   /**
    * How a query is put to the index: an FTS expression, and the tokens held back from it.
-   *
-   * A token of one or two characters prefix-matched against the whole index is not a search, it is
-   * most of the index: {@code "d"*} reaches seven million names where {@code "mannitol"*} reaches
-   * 2,398. Punctuation makes those tokens without anyone typing them, since the index splits on it,
-   * so "D-mannitol" asks for {@code "d"* "mannitol"*} and pays for the first. Chemical and strain
-   * names are built out of exactly these fragments, which is why adding a term to such a query used
-   * to make it slower rather than faster.
-   *
-   * Holding those tokens back and applying them to the matched names afterwards costs nothing when
-   * something else can carry the match, and everything when nothing can: dropping "ca" from
-   * "cell ca" leaves {@code "cell"*} to walk a million names alone. So the exchange is made only
-   * when a token is long enough to be selective on its own, which leaves every query that has no
-   * such token exactly as it was. Measured over 300 labels drawn from six ontologies, the plans
-   * agree with the unconditional form on all 300 and take a third of the time.
-   *
-   * A single letter can be held back more often than that rule allows. A possessive leaves one,
-   * since the index splits on the apostrophe, and "Crohn's disease" put whole to the index walks
-   * every name with a token beginning with s: 1.5 s within one ontology, and 23 ms with "s" held
-   * back. The exchange still fails when the word that remains is common. "t cell" put to the whole
-   * corpus takes 1.7 s, and about 7 s with "t" held back, because "cell" alone reaches more than a
-   * million names and each is read to be checked. So {@link #planFor} holds a single letter back
-   * only while the rest of the query matches few names in the scope asked for, which one count
-   * against the index decides. Measured over 453 queries drawn from six ontologies, every plan
-   * returned the page, the counts and the vocabulary list of the unconditional form.
    */
   record MatchPlan(String match, List<String> residual) {}
 
@@ -1854,10 +2223,6 @@ public class SearchIndexStore implements AutoCloseable {
 
   /**
    * The most names a held-back single letter is checked against.
-   *
-   * A token held back is checked against every name the rest of the query matches, and each check
-   * reads the name's row. Up to this many rows that costs less than the index pays to intersect a
-   * single letter. Past it the index is faster, so the query is put to it whole.
    */
   static final int RESIDUAL_ROW_LIMIT = 50_000;
 
@@ -1905,20 +2270,22 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   /**
-   * The plan for a query in a scope.
-   *
-   * A query with a long token is planned by its tokens alone. One without is also planned with its
-   * single letters held back, and that plan is used while the names left for them to be checked
-   * against stay within {@link #RESIDUAL_ROW_LIMIT}. The count is of the scope asked for, so the
-   * same query can be held back within one ontology and put whole to the corpus.
+   * The plan for a query in a BioPortal scope.
    */
   MatchPlan planFor(String query, Collection<String> acronyms) throws SQLException {
+    return planForByKey(query, toBioPortalKeys(acronyms));
+  }
+
+  /**
+   * The plan for a query in a {@link SourceKey} scope.
+   */
+  MatchPlan planForByKey(String query, Collection<SourceKey> keys) throws SQLException {
     MatchPlan settled = toMatchPlan(query, false);
     MatchPlan selective = toMatchPlan(query, true);
     if (selective.equals(settled)) {
       return settled;
     }
-    String scoped = scopedMatch(selective.match(), acronyms);
+    String scoped = scopedMatchByKey(selective.match(), keys);
     Boolean few = matchesFew.get(scoped);
     if (few == null) {
       few = matchesAtMost(scoped, residualRowLimit);

@@ -126,16 +126,18 @@ class EpaPfasSourceTest {
       catalog.initSchema();
       IngestJob job = new IngestJob(source);
       var first = job.ingestValueSetCollectionLatest(catalog, EpaPfasSource.ACRONYM, directory.resolve("snapshots"));
-      var firstSnapshot = catalog.resolveLatest(EpaPfasSource.ACRONYM).orElseThrow();
+      assertTrue(catalog.resolveLatest("bioportal", EpaPfasSource.ACRONYM).isEmpty());
+      var firstSnapshot = catalog.resolveLatest("epa", EpaPfasSource.ACRONYM).orElseThrow();
+      assertEquals("epa", firstSnapshot.sourceSystem());
       assertEquals(null, firstSnapshot.releasedAt(), "EPA capture time is not a source release date");
       var unchanged = job.ingestValueSetCollectionLatest(catalog, EpaPfasSource.ACRONYM, directory.resolve("snapshots"));
       assertEquals(first.versionId(), unchanged.versionId());
-      assertEquals(firstSnapshot, catalog.resolveLatest(EpaPfasSource.ACRONYM).orElseThrow());
+      assertEquals(firstSnapshot, catalog.resolveLatest("epa", EpaPfasSource.ACRONYM).orElseThrow());
       alias = "replacement abbreviation";
       var second = job.ingestValueSetCollectionLatest(catalog, EpaPfasSource.ACRONYM, directory.resolve("snapshots"));
       assertNotEquals(first.versionId(), second.versionId());
-      assertEquals(2, catalog.listSnapshots(EpaPfasSource.ACRONYM).size());
-      var history = catalog.ingestHistory(EpaPfasSource.ACRONYM);
+      assertEquals(2, catalog.listSnapshots("epa", EpaPfasSource.ACRONYM).size());
+      var history = catalog.ingestHistory("epa", EpaPfasSource.ACRONYM);
       assertEquals(3, history.size());
       assertEquals(List.of(first.versionId(), first.versionId(), second.versionId()),
           history.stream().map(CatalogStore.IngestEvent::versionId).toList());
@@ -144,8 +146,9 @@ class EpaPfasSourceTest {
         assertTrue(Files.exists(Path.of(event.rawFilePath())));
         assertEquals(event.rawFileHash(), PropertyBackfillJob.sha256(Path.of(event.rawFilePath())));
       }
-      assertEquals(List.of(EpaPfasSource.ACRONYM), catalog.listValueSetCollections());
-      assertEquals("epa", catalog.snapshotProvenance(second.versionId(), EpaPfasSource.ACRONYM).orElseThrow().backend());
+      assertEquals(List.of(org.metadatacenter.terms.store.SourceKey.of("epa", EpaPfasSource.ACRONYM)),
+          catalog.listValueSetCollectionKeys());
+      assertEquals("epa", catalog.snapshotProvenance(second.versionId(), "epa", EpaPfasSource.ACRONYM).orElseThrow().backend());
       try (SnapshotStore old = SnapshotStore.openFile(first.snapshotFile().toString())) {
         assertEquals(1, old.searchByLabelUnderRoot(EpaPfasSource.COMBINED_IRI, "PFOA", false, 0, 1).size());
         assertTrue(old.searchByLabelUnderRoot(EpaPfasSource.COMBINED_IRI, alias, false, 0, 1).isEmpty());

@@ -890,4 +890,111 @@ public class CatalogStoreTest {
       assertEquals("http://purl.obolibrary.org/obo/doid", migrated.ontologyIri("DOID").orElseThrow());
     }
   }
+
+  @Test
+  public void compositeSourceKeySeparatesCollidingAcronymsAcrossAuthorities() throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      catalog.upsertOntology(new OntologyInfo("bioportal", "CAO", "BioPortal CAO", "http://bp/CAO", "OWL"));
+      catalog.upsertOntology(new OntologyInfo("agroportal", "CAO", "AgroPortal CAO", "http://ap/CAO", "OWL"));
+      catalog.setOntologyIri("bioportal", "CAO", "http://example.org/bp-cao", "http://example.org/bp-cao#");
+      catalog.setOntologyIri("agroportal", "CAO", "http://example.org/ap-cao", "http://example.org/ap-cao#");
+
+      SnapshotInfo bpSnap = new SnapshotInfo("v-bp", "CAO", "1.0", "2026-01-01", "2026-01-02",
+          "OWL", "subsumption", 10, 5, "CAO/v-bp.sqlite", "h-bp", "public", "bioportal");
+      SnapshotInfo apSnap = new SnapshotInfo("v-ap", "CAO", "2.0", "2026-02-01", "2026-02-02",
+          "OWL", "subsumption", 20, 10, "agroportal/CAO/v-ap.sqlite", "h-ap", "public", "agroportal");
+      catalog.addSnapshot(bpSnap, new CatalogStore.SnapshotProvenance("bioportal", 1, null));
+      catalog.addSnapshot(apSnap, new CatalogStore.SnapshotProvenance("agroportal", 2, null));
+      catalog.setTag("bioportal", "CAO", CatalogStore.TAG_LATEST, "v-bp");
+      catalog.setTag("agroportal", "CAO", CatalogStore.TAG_LATEST, "v-ap");
+
+      assertEquals("BioPortal CAO", catalog.ontologyName("bioportal", "CAO"));
+      assertEquals("AgroPortal CAO", catalog.ontologyName("agroportal", "CAO"));
+      assertEquals("v-bp", catalog.resolveLatest("bioportal", "CAO").orElseThrow().versionId());
+      assertEquals("v-ap", catalog.resolveLatest("agroportal", "CAO").orElseThrow().versionId());
+      assertEquals("v-bp", catalog.resolveLatest("CAO").orElseThrow().versionId());
+      assertEquals("agroportal", catalog.resolveLatest("agroportal", "CAO").orElseThrow().sourceSystem());
+      assertEquals("agroportal", catalog.snapshotProvenance("v-ap", "agroportal", "CAO").orElseThrow().backend());
+
+      // Multiple backends under one addressing key (e.g. bioportal:OBI refreshed from obofoundry)
+      catalog.upsertOntology(new OntologyInfo("bioportal", "OBI", "OBI", null, "OWL"));
+      catalog.addSnapshot(new SnapshotInfo("v-1", "OBI", "2025-01-01", "2025-01-01", "2025-01-02",
+          "OWL", "subsumption", 100, 90, "OBI/v-1.sqlite", "h1", "public", "bioportal"),
+          new CatalogStore.SnapshotProvenance("bioportal", 10, null));
+      catalog.addSnapshot(new SnapshotInfo("v-2", "OBI", "2026-01-01", "2026-01-01", "2026-01-02",
+          "OWL", "subsumption", 110, 95, "OBI/v-2.sqlite", "h2", "public", "bioportal"),
+          new CatalogStore.SnapshotProvenance("obofoundry", null, "2026-01-01"));
+      catalog.setTag("bioportal", "OBI", CatalogStore.TAG_LATEST, "v-2");
+      assertEquals(2, catalog.listSnapshots("bioportal", "OBI").size());
+      assertEquals("obofoundry", catalog.snapshotProvenance("v-2", "bioportal", "OBI").orElseThrow().backend());
+
+      // Shared canonical IRI across authorities (e.g. DICOM in bioportal and fhir)
+      catalog.upsertOntology(new OntologyInfo("bioportal", "DCM", "DICOM BioPortal", null, "OWL"));
+      catalog.upsertOntology(new OntologyInfo("fhir", "dicom-dcim", "DICOM FHIR", null, "FHIR"));
+      catalog.setOntologyIri("bioportal", "DCM", "http://dicom.nema.org/resources/ontology/DCM", null);
+      catalog.setOntologyIri("fhir", "dicom-dcim", "http://dicom.nema.org/resources/ontology/DCM", null);
+      var byIri = catalog.listSourcesByIri("http://dicom.nema.org/resources/ontology/DCM");
+      assertEquals(List.of(SourceKey.bioPortal("DCM"), SourceKey.of("fhir", "dicom-dcim")),
+          byIri.stream().map(OntologyInfo::key).toList());
+
+      // Reassigning source_system migrates every dependent row cleanly
+      catalog.upsertOntology(new OntologyInfo("bioportal", "AGROVOC", "AGROVOC", null, "SKOS"));
+      catalog.addSnapshot(new SnapshotInfo("v-ag", "AGROVOC", "2026", "2026-01-01", "2026-01-02",
+          "SKOS", "subsumption", 50, 40, "AGROVOC/v-ag.sqlite", "hag", "public", "bioportal"),
+          new CatalogStore.SnapshotProvenance("agrovoc", null, null));
+      catalog.setTag("bioportal", "AGROVOC", CatalogStore.TAG_LATEST, "v-ag");
+      assertTrue(catalog.reassignSourceSystem("bioportal", "AGROVOC", "agrovoc"));
+      assertTrue(catalog.resolveLatest("bioportal", "AGROVOC").isEmpty());
+      assertEquals("v-ag", catalog.resolveLatest("agrovoc", "AGROVOC").orElseThrow().versionId());
+    }
+  }
+
+  @Test
+  public void legacySingleAcronymCatalogMigratesAndCanAlsoBeReadWithoutMigration(@TempDir Path dir) throws Exception {
+    Path legacy = dir.resolve("legacy-single-acronym.sqlite");
+    try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + legacy);
+         var st = conn.createStatement()) {
+      st.executeUpdate("CREATE TABLE ontology (iri TEXT PRIMARY KEY, name TEXT NOT NULL)");
+      st.executeUpdate("""
+          CREATE TABLE ontology_source (
+            acronym TEXT PRIMARY KEY, iri TEXT REFERENCES ontology(iri), name TEXT NOT NULL,
+            source_iri TEXT, default_format TEXT, raw_namespace TEXT, kind TEXT NOT NULL DEFAULT 'ontology'
+          )""");
+      st.executeUpdate("""
+          CREATE TABLE snapshot (
+            version_id TEXT NOT NULL, acronym TEXT NOT NULL REFERENCES ontology_source(acronym),
+            declared_version TEXT, released_at TEXT, ingested_at TEXT NOT NULL, format TEXT NOT NULL,
+            hierarchy_status TEXT NOT NULL, class_count INTEGER, edge_count INTEGER,
+            file_path TEXT NOT NULL, file_hash TEXT NOT NULL, license_tier TEXT NOT NULL,
+            backend TEXT DEFAULT 'bioportal', submission_id INTEGER, source_date TEXT,
+            PRIMARY KEY (version_id, acronym)
+          )""");
+      st.executeUpdate("""
+          CREATE TABLE version_tag (
+            acronym TEXT NOT NULL REFERENCES ontology_source(acronym), tag TEXT NOT NULL, version_id TEXT NOT NULL,
+            PRIMARY KEY (acronym, tag),
+            FOREIGN KEY (version_id, acronym) REFERENCES snapshot(version_id, acronym)
+          )""");
+      st.executeUpdate("INSERT INTO ontology VALUES ('http://purl.obolibrary.org/obo/doid', 'Disease Ontology')");
+      st.executeUpdate("INSERT INTO ontology_source VALUES ('DOID', 'http://purl.obolibrary.org/obo/doid', 'Disease Ontology', null, 'OWL', null, 'ontology')");
+      st.executeUpdate("INSERT INTO snapshot VALUES ('v1', 'DOID', '2026', '2026-01-01', '2026-01-02', 'OWL', 'subsumption', 10, 5, 'DOID/v1.sqlite', 'h1', 'public', 'bioportal', 1, null)");
+      st.executeUpdate("INSERT INTO version_tag VALUES ('DOID', 'latest', 'v1')");
+    }
+    // Unmigrated read-only open serves BioPortal rows and returns empty for other systems
+    try (CatalogStore ro = CatalogStore.openForRead(legacy.toString())) {
+      assertFalse(ro.hasSourceSystemSchema());
+      assertEquals("v1", ro.resolveLatest("bioportal", "DOID").orElseThrow().versionId());
+      assertTrue(ro.resolveLatest("agroportal", "DOID").isEmpty());
+      assertEquals(1, ro.listOntologies().size());
+    }
+    // Migrating upgrades to composite PKs without data loss
+    try (CatalogStore rw = CatalogStore.openFile(legacy.toString())) {
+      rw.initSchema();
+      assertTrue(rw.hasSourceSystemSchema());
+      assertEquals("v1", rw.resolveLatest("bioportal", "DOID").orElseThrow().versionId());
+      rw.upsertOntology(new OntologyInfo("agroportal", "DOID", "AgroPortal DOID", null, "OWL"));
+      assertEquals(2, rw.listOntologies().size());
+    }
+  }
 }

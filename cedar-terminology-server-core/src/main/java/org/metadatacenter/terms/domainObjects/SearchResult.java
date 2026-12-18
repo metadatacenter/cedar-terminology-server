@@ -1,6 +1,7 @@
 package org.metadatacenter.terms.domainObjects;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -8,7 +9,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
-@JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source"})
+@JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source", "sourceSystem"})
 public class SearchResult {
   private @Nullable String id;
   @JsonProperty("@id")
@@ -22,6 +23,9 @@ public class SearchResult {
   @Schema(nullable = true)
   private @Nullable String definition;
   private @Nullable String source;
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @Schema(nullable = true)
+  private @Nullable String sourceSystem;
   @Schema(nullable = true)
   private @Nullable String matchType;
   private @Nullable List<String> matchedSynonyms;
@@ -118,6 +122,14 @@ public class SearchResult {
 
   public void setSource(String source) {
     this.source = source;
+  }
+
+  public @Nullable String getSourceSystem() {
+    return sourceSystem;
+  }
+
+  public void setSourceSystem(@Nullable String sourceSystem) {
+    this.sourceSystem = sourceSystem;
   }
 
   public @Nullable String getMatchType() { return matchType; }

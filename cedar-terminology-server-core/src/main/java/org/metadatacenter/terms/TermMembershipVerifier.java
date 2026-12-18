@@ -16,7 +16,7 @@ import org.jspecify.annotations.Nullable;
 public final class TermMembershipVerifier {
   private final SqliteTerminologyService.@Nullable SnapshotProvider provider;
   private final @Nullable ITerminologyService remote;
-  private final java.util.function.Predicate<String> localAvailability;
+  private final java.util.function.BiPredicate<@Nullable String, String> localAvailability;
   private static final int MAX_REMOTE_PARENT_LOOKUPS = 256;
   private static final class LookupBudget {
     private int remaining = 256;
@@ -28,11 +28,16 @@ public final class TermMembershipVerifier {
   }
 
   public TermMembershipVerifier(SqliteTerminologyService.@Nullable SnapshotProvider provider, @Nullable ITerminologyService remote) {
-    this(provider, remote, ontology -> true);
+    this(provider, remote, (system, ontology) -> true);
   }
 
   public TermMembershipVerifier(SqliteTerminologyService.@Nullable SnapshotProvider provider, @Nullable ITerminologyService remote,
                                 java.util.function.Predicate<String> localAvailability) {
+    this(provider, remote, (system, ontology) -> localAvailability.test(ontology));
+  }
+
+  public TermMembershipVerifier(SqliteTerminologyService.@Nullable SnapshotProvider provider, @Nullable ITerminologyService remote,
+                                java.util.function.BiPredicate<@Nullable String, String> localAvailability) {
     this.provider = provider;
     this.remote = remote;
     this.localAvailability = localAvailability;
@@ -120,7 +125,7 @@ public final class TermMembershipVerifier {
   }
 
   private Optional<SnapshotStore> snapshot(Scope scope) throws SQLException {
-    if (provider == null || !localAvailability.test(scope.acronym())) return Optional.empty();
+    if (provider == null || !localAvailability.test(scope.sourceSystem(), scope.acronym())) return Optional.empty();
     if (pinned(scope.version()) && !provider.supportsVersionPins()) {
       throw new UnsupportedOperationException("The configured terminology store cannot verify a pinned release.");
     }
@@ -128,14 +133,14 @@ public final class TermMembershipVerifier {
       // Canonical identity is additive, but when present it must match; acronym coincidence is
       // insufficient. A provider that cannot establish that identity must say so.
       if (!(provider instanceof CatalogSnapshotProvider catalog)
-          || !catalog.sourceIdentity(scope.acronym(), scope.version())
+          || !catalog.sourceIdentity(scope.sourceSystem(), scope.acronym(), scope.version())
               .map(org.metadatacenter.terms.store.CatalogStore.SnapshotIdentity::iri).filter(scope.iri()::equals).isPresent()) {
         throw new UnsupportedOperationException("The requested vocabulary identity is not available: " + scope.acronym());
       }
     } else if (nonBioPortal(scope.sourceSystem())) {
       throw new UnsupportedOperationException("The requested source cannot be identified without its canonical vocabulary IRI.");
     }
-    return provider.forOntology(scope.acronym(), scope.version());
+    return provider.forOntology(scope.sourceSystem(), scope.acronym(), scope.version());
   }
 
   /** The remote service, when it may verify this scope; otherwise the reason it may not. */

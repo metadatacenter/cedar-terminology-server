@@ -15,6 +15,7 @@ import org.metadatacenter.terms.domainObjects.*;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotDiff;
 import org.metadatacenter.terms.store.SearchIndexStore;
+import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.store.TermIdentifiers;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.util.ObjectConverter;
@@ -64,6 +65,13 @@ public class SqliteTerminologyService implements ITerminologyService {
       return forOntology(ontology);
     }
 
+    /** Source-explicit counterpart of {@link #forOntology(String, String)}. */
+    default Optional<SnapshotStore> forOntology(@Nullable String sourceSystem, @Nullable String ontology,
+                                                @Nullable String version) {
+      String sys = SourceKey.normalizeSystem(sourceSystem);
+      return SourceKey.DEFAULT_SYSTEM.equals(sys) ? forOntology(ontology, version) : Optional.empty();
+    }
+
     /** Exact verification must not trust a legacy provider that ignores the requested release. */
     default boolean supportsVersionPins() { return false; }
 
@@ -75,6 +83,12 @@ public class SqliteTerminologyService implements ITerminologyService {
       return List.of();
     }
 
+    /** Source-explicit counterpart of {@link #versions(String)}. */
+    default List<OntologyVersion> versions(@Nullable String sourceSystem, String ontology) {
+      String sys = SourceKey.normalizeSystem(sourceSystem);
+      return SourceKey.DEFAULT_SYSTEM.equals(sys) ? versions(ontology) : List.of();
+    }
+
     /**
      * The version triple of an ontology's current ("latest") snapshot, or empty when the provider
      * does not serve it. Empty by default. This is the "resolve current" capability the publish
@@ -82,6 +96,12 @@ public class SqliteTerminologyService implements ITerminologyService {
      */
     default Optional<VersionTriple> currentVersion(String ontology) {
       return Optional.empty();
+    }
+
+    /** Source-explicit counterpart of {@link #currentVersion(String)}. */
+    default Optional<VersionTriple> currentVersion(@Nullable String sourceSystem, String ontology) {
+      String sys = SourceKey.normalizeSystem(sourceSystem);
+      return SourceKey.DEFAULT_SYSTEM.equals(sys) ? currentVersion(ontology) : Optional.empty();
     }
 
     /**
@@ -93,6 +113,11 @@ public class SqliteTerminologyService implements ITerminologyService {
       return Optional.empty();
     }
 
+    /** Source-explicit counterpart of {@link #ontologyForConceptIri(String)}. */
+    default Optional<SourceKey> sourceKeyForConceptIri(String conceptIri) {
+      return ontologyForConceptIri(conceptIri).map(SourceKey::bioPortal);
+    }
+
     /**
      * The version triple of a value-set collection's current ("latest") snapshot, or empty when the
      * provider does not serve it as a value-set collection. Empty by default. The value-set analogue
@@ -100,6 +125,14 @@ public class SqliteTerminologyService implements ITerminologyService {
      */
     default Optional<VersionTriple> currentVersionForValueSetCollection(String vsCollection) {
       return Optional.empty();
+    }
+
+    /** Source-explicit counterpart of {@link #currentVersionForValueSetCollection(String)}. */
+    default Optional<VersionTriple> currentVersionForValueSetCollection(@Nullable String sourceSystem,
+                                                                        String vsCollection) {
+      String sys = SourceKey.normalizeSystem(sourceSystem);
+      return SourceKey.DEFAULT_SYSTEM.equals(sys)
+          ? currentVersionForValueSetCollection(vsCollection) : Optional.empty();
     }
 
     /**
@@ -185,37 +218,34 @@ public class SqliteTerminologyService implements ITerminologyService {
   /** The size this instance routes above, which is {@link #INDEX_ROUTING_TERMS} unless given. */
   private final long routeAbove;
 
-  /** Whether this backend currently serves the given ontology. */
+  /** Whether this backend currently serves the given BioPortal ontology. */
   public boolean isAvailable(@Nullable String ontology) {
-    return ontology != null && provider.forOntology(ontology).isPresent();
+    return isAvailable(SourceKey.DEFAULT_SYSTEM, ontology);
+  }
+
+  /** Whether this backend currently serves {@code (sourceSystem, ontology)}. */
+  public boolean isAvailable(@Nullable String sourceSystem, @Nullable String ontology) {
+    return ontology != null && provider.forOntology(sourceSystem, ontology, null).isPresent();
   }
 
   private SnapshotStore store(@Nullable String ontology) {
-    return provider.forOntology(ontology)
-        .orElseThrow(() -> new UnsupportedOperationException("Ontology not served locally: " + ontology));
+    return store(SourceKey.DEFAULT_SYSTEM, ontology, null);
   }
 
-  /**
-   * The snapshot for an ontology at a pinned version (null/blank/"latest" = current). The failure mode
-   * depends on whether a version was explicitly pinned:
-   * <ul>
-   *   <li>An <em>unpinned</em> (latest) miss throws {@link UnsupportedOperationException} — the ontology
-   *       is simply not served locally, so the router routes the request to BioPortal (latest), which is
-   *       the right answer for an unpinned request.</li>
-   *   <li>An <em>explicit pin</em> miss throws {@link PinnedVersionUnavailableException} — the router
-   *       must NOT downgrade this to BioPortal, because BioPortal serves latest and would silently break
-   *       the frozen read. A pin that cannot be honored fails loud.</li>
-   * </ul>
-   */
   private SnapshotStore store(@Nullable String ontology, @Nullable String version) {
-    Optional<SnapshotStore> snapshot = provider.forOntology(ontology, version);
+    return store(SourceKey.DEFAULT_SYSTEM, ontology, version);
+  }
+
+  private SnapshotStore store(@Nullable String sourceSystem, @Nullable String ontology, @Nullable String version) {
+    Optional<SnapshotStore> snapshot = provider.forOntology(sourceSystem, ontology, version);
     if (snapshot.isPresent()) {
       return snapshot.get();
     }
+    String label = ontology == null ? "null" : SourceKey.of(sourceSystem, ontology).format();
     if (isExplicitPin(version)) {
-      throw new PinnedVersionUnavailableException("Pinned version not served locally: " + ontology + "@" + version);
+      throw new PinnedVersionUnavailableException("Pinned version not served locally: " + label + "@" + version);
     }
-    throw new UnsupportedOperationException("Ontology not served locally: " + ontology);
+    throw new UnsupportedOperationException("Ontology not served locally: " + label);
   }
 
   /** A version request is an explicit pin unless it is null, blank, or the "latest" sentinel. */
@@ -287,33 +317,29 @@ public class SqliteTerminologyService implements ITerminologyService {
     if (lang != null && !lang.isBlank()) {
       return null;
     }
+    String sourceSystem = SourceKey.normalizeSystem(ont.getSourceSystem());
     String acronym = ont.getAcronym();
-    if (index.indexedTermCount(acronym) < routeAbove) {
+    SourceKey key = SourceKey.of(sourceSystem, acronym);
+    if (index.indexedTermCount(sourceSystem, acronym) < routeAbove) {
       return null;
     }
-    Optional<String> indexed = index.indexedVersion(acronym);
-    Optional<VersionTriple> current = provider.currentVersion(acronym);
+    Optional<String> indexed = index.indexedVersion(sourceSystem, acronym);
+    Optional<VersionTriple> current = provider.currentVersion(sourceSystem, acronym);
     if (indexed.isEmpty() || current.isEmpty() || !indexed.get().equals(current.get().id())) {
       return null;
     }
-    // The page and the count are asked for separately, because the index can answer each cheaply
-    // and cannot answer both at once. Fetching every match to count them is what the snapshot does,
-    // and doing it here cost more than the snapshot for an ontology whose matches are many: DDSS
-    // answered in 384 ms fetching ten thousand where it answers in 28 fetching a page.
     int size = pageSize <= 0 ? DEFAULT_PAGE_SIZE : pageSize;
-    // The index pages by distinct label and returns every term carrying the labels on the page, so
-    // it hands back more rows than were asked for. A caller counting on a page holding at most what
-    // it requested — which the snapshot path has always given it — would be handed a longer list
-    // and a page count describing something else. Cut it to the size asked for.
+    int offset = Math.max(page - 1, 0) * size;
     List<SearchResult> slice = new ArrayList<>();
     for (SearchIndexStore.IndexHit hit
-        : index.searchByLabelPage(query, List.of(acronym), false, Math.max(page, 1), size)) {
+        : index.searchLabelPageByKey(query, List.of(key), false, offset, size, Integer.MAX_VALUE, null).hits()) {
       if (slice.size() >= size) {
         break;
       }
       SearchIndexStore.IndexedTerm t = hit.term();
       SearchResult result = ObjectConverter.toSearchResult(toClass(
           new SnapshotStore.Concept(t.iri(), requireNonNull(t.prefLabel()), t.obsolete(), t.hasChildren()), acronym));
+      result.setSourceSystem(t.sourceSystem());
       result.setObsolete(t.obsolete());
       result.setDefinition(t.definition());
       result.setNotation(t.notation());
@@ -321,7 +347,7 @@ public class SqliteTerminologyService implements ITerminologyService {
           .filter(name -> !name.equalsIgnoreCase(t.prefLabel())).distinct().toList());
       slice.add(result);
     }
-    int total = index.matchCount(query, List.of(acronym), false, INDEX_ROUTING_CAP);
+    int total = index.matchCountByKey(query, List.of(key), false, false, INDEX_ROUTING_CAP);
     int pageCount = total == 0 ? 0 : (int) Math.ceil((double) total / size);
     return new PagedResults<>(total, page < pageCount, slice);
   }
@@ -357,12 +383,20 @@ public class SqliteTerminologyService implements ITerminologyService {
    */
   private PagedResults<SearchResult> pagedSearchResults(List<SnapshotStore.Concept> rows, @Nullable String ontology,
                                                         int page, int pageSize, @Nullable SnapshotStore st, @Nullable String lang,
+                                                        @Nullable String query) throws SQLException {
+    return pagedSearchResults(rows, SourceKey.DEFAULT_SYSTEM, ontology, page, pageSize, st, lang, query);
+  }
+
+  private PagedResults<SearchResult> pagedSearchResults(List<SnapshotStore.Concept> rows, @Nullable String sourceSystem,
+                                                        @Nullable String ontology, int page, int pageSize,
+                                                        @Nullable SnapshotStore st, @Nullable String lang,
                                                         @Nullable String query)
       throws SQLException {
     int total = rows.size();
     if (total == 0) {
       return new PagedResults<>(0, false, new ArrayList<>());
     }
+    String normalizedSystem = SourceKey.normalizeSystem(sourceSystem);
     int reqSize = pageSize <= 0 ? total : pageSize;
     int pageCount = (int) Math.ceil((double) total / reqSize);
     int from = Math.max(0, (page - 1) * reqSize);
@@ -376,6 +410,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         c = new SnapshotStore.Concept(c.iri(), label, c.obsolete(), c.hasChildren());
       }
       SearchResult result = ObjectConverter.toSearchResult(st == null ? toClass(c, ontology) : toClass(st, c, ontology, lang));
+      result.setSourceSystem(normalizedSystem);
       result.setObsolete(c.obsolete());
       if (st != null && query != null && !query.isBlank()) {
         String displayedLabel = c.prefLabel();
@@ -420,29 +455,53 @@ public class SqliteTerminologyService implements ITerminologyService {
 
   @Override
   public List<OntologyVersion> getVersions(String ontology) {
-    return provider.versions(ontology);
+    return getVersions(SourceKey.DEFAULT_SYSTEM, ontology);
+  }
+
+  @Override
+  public List<OntologyVersion> getVersions(@Nullable String sourceSystem, String ontology) {
+    return provider.versions(sourceSystem, ontology);
   }
 
   @Override
   public @Nullable VersionTriple resolveCurrentVersion(String ontology) {
-    return provider.currentVersion(ontology).orElse(null);
+    return resolveCurrentVersion(SourceKey.DEFAULT_SYSTEM, ontology);
+  }
+
+  @Override
+  public @Nullable VersionTriple resolveCurrentVersion(@Nullable String sourceSystem, String ontology) {
+    return provider.currentVersion(sourceSystem, ontology).orElse(null);
   }
 
   @Override
   public @Nullable VersionTriple resolveCurrentVersionForClass(String classIri) {
-    // classIri -> owning ontology (by namespace) -> that ontology's current triple.
-    return provider.ontologyForConceptIri(classIri).flatMap(provider::currentVersion).orElse(null);
+    // classIri -> owning source key (by namespace) -> that source's current triple.
+    return provider.sourceKeyForConceptIri(classIri)
+        .flatMap(k -> provider.currentVersion(k.sourceSystem(), k.acronym()))
+        .orElse(null);
   }
 
   @Override
   public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) {
-    return provider.currentVersionForValueSetCollection(vsCollection).orElse(null);
+    return resolveCurrentVersionForValueSetCollection(SourceKey.DEFAULT_SYSTEM, vsCollection);
+  }
+
+  @Override
+  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(@Nullable String sourceSystem,
+                                                                            String vsCollection) {
+    return provider.currentVersionForValueSetCollection(sourceSystem, vsCollection).orElse(null);
   }
 
   @Override
   public @Nullable VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) throws IOException {
-    Optional<SnapshotStore> from = provider.forOntology(ontology, fromVersion);
-    Optional<SnapshotStore> to = provider.forOntology(ontology, toVersion);
+    return diffVersions(SourceKey.DEFAULT_SYSTEM, ontology, fromVersion, toVersion);
+  }
+
+  @Override
+  public @Nullable VersionDiff diffVersions(@Nullable String sourceSystem, String ontology,
+                                            String fromVersion, String toVersion) throws IOException {
+    Optional<SnapshotStore> from = provider.forOntology(sourceSystem, ontology, fromVersion);
+    Optional<SnapshotStore> to = provider.forOntology(sourceSystem, ontology, toVersion);
     if (from.isEmpty() || to.isEmpty()) {
       return null; // unknown ontology or version — the resource turns this into a 404
     }
@@ -722,8 +781,9 @@ public class SqliteTerminologyService implements ITerminologyService {
     if (hasValueSets && valueSets.size() == 1 && !hasOntologies && !hasBranches && !hasClasses) {
       ValueSetValueConstraint vs = valueSets.get(0);
       String acronym = vsCollectionAcronym(vs.getVsCollection());
+      String sys = SourceKey.normalizeSystem(vs.getSourceSystem());
       try {
-        SnapshotStore st = store(acronym, vs.getVersion());
+        SnapshotStore st = store(sys, acronym, vs.getVersion());
         requireRoot(st, acronym, decodeIri(vs.getUri()));
         String query = normalizeSearchText(q.orElse(""));
         List<SnapshotStore.Concept> values = new ArrayList<>(query.isEmpty()
@@ -734,7 +794,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         values.sort(Comparator.comparing((SnapshotStore.Concept c) -> !iris.contains(c.iri()))
             .thenComparing(SnapshotStore.Concept::obsolete)
             .thenComparing(c -> c.prefLabel() == null ? "" : c.prefLabel(), String.CASE_INSENSITIVE_ORDER));
-        return pagedSearchResults(values, acronym, page, pageSize, st, lang, query);
+        return pagedSearchResults(values, sys, acronym, page, pageSize, st, lang, query);
       } catch (SQLException e) {
         throw new IOException(e);
       }
@@ -748,6 +808,7 @@ public class SqliteTerminologyService implements ITerminologyService {
     // can be honored; the picker's live search() stays latest.
     if (hasOntologies && ontologies.size() == 1 && !hasBranches && !hasClasses && !hasValueSets) {
       OntologyValueConstraint ont = ontologies.get(0);
+      String sys = SourceKey.normalizeSystem(ont.getSourceSystem());
       String query = normalizeSearchText(q.orElse(""));
       try {
         // Index answers have already been paged. Apply source restrictions to the complete snapshot first.
@@ -756,7 +817,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         if (fromIndex != null) {
           return fromIndex;
         }
-        SnapshotStore st = store(ont.getAcronym(), ont.getVersion());
+        SnapshotStore st = store(sys, ont.getAcronym(), ont.getVersion());
         List<SnapshotStore.Concept> rows;
         if (query.isEmpty()) {
           rows = new ArrayList<>(st.allConceptsDetailed());
@@ -764,7 +825,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         } else {
           rows = st.searchByLabel(query, false, 0);
         }
-        return pagedSearchResults(included(rows, ont.getExclusions()), ont.getAcronym(), page, pageSize, st, lang, query);
+        return pagedSearchResults(included(rows, ont.getExclusions()), sys, ont.getAcronym(), page, pageSize, st, lang, query);
       } catch (SQLException e) {
         throw new IOException(e);
       }
@@ -774,13 +835,14 @@ public class SqliteTerminologyService implements ITerminologyService {
     // matching; a normal IRI has nothing to decode.
     if (hasBranches && branches.size() == 1 && !hasOntologies && !hasClasses && !hasValueSets) {
       BranchValueConstraint branch = branches.get(0);
+      String sys = SourceKey.normalizeSystem(branch.getSourceSystem());
       String query = normalizeSearchText(q.orElse(""));
       try {
-        SnapshotStore st = store(branch.getAcronym(), branch.getVersion());
+        SnapshotStore st = store(sys, branch.getAcronym(), branch.getVersion());
         requireRoot(st, branch.getAcronym(), decodeIri(branch.getUri()));
         List<SnapshotStore.Concept> rows = st.searchByLabelUnderRoot(decodeIri(branch.getUri()), query, false, 0,
             branch.getMaxDepth() == null ? 0 : branch.getMaxDepth());
-        return pagedSearchResults(rows, branch.getAcronym(), page, pageSize, st, lang, query);
+        return pagedSearchResults(rows, sys, branch.getAcronym(), page, pageSize, st, lang, query);
       } catch (SQLException e) {
         throw new IOException(e);
       }
@@ -922,9 +984,13 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   private SnapshotStore retrievalStore(@Nullable String acronym, @Nullable String version) {
+    return retrievalStore(SourceKey.DEFAULT_SYSTEM, acronym, version);
+  }
+
+  private SnapshotStore retrievalStore(@Nullable String sourceSystem, @Nullable String acronym, @Nullable String version) {
     if (RetrievalSources.pinned(version) && !provider.supportsVersionPins())
       throw new PinnedVersionUnavailableException("The snapshot provider cannot honor a version pin.");
-    return store(acronym, version);
+    return store(sourceSystem, acronym, version);
   }
 
   private PagedResults<SearchResult> retrievePart(ValueConstraints part, int page, int pageSize) throws IOException {
@@ -932,26 +998,37 @@ public class SqliteTerminologyService implements ITerminologyService {
       if (!listOf(part.getClasses()).isEmpty()) {
         List<SearchResult> classes = new ArrayList<>();
         for (ClassValueConstraint c : part.getClasses()) {
-          if (!RetrievalSources.pinned(c.getVersion())) classes.add(ObjectConverter.toSearchResult(c, bpApiBase));
-          else {
+          String sys = SourceKey.normalizeSystem(c.getSourceSystem());
+          if (!RetrievalSources.pinned(c.getVersion())) {
+            SearchResult sr = ObjectConverter.toSearchResult(c, bpApiBase);
+            sr.setSourceSystem(sys);
+            classes.add(sr);
+          } else {
             String acronym = Util.getShortIdentifier(c.getSource());
-            SnapshotStore st = retrievalStore(acronym, c.getVersion());
+            SnapshotStore st = retrievalStore(sys, acronym, c.getVersion());
             var concept = st.get(decodeIri(c.getUri()));
-            if (concept.isPresent()) classes.add(ObjectConverter.toSearchResult(toClass(st, concept.get(), acronym, null)));
+            if (concept.isPresent()) {
+              SearchResult sr = ObjectConverter.toSearchResult(toClass(st, concept.get(), acronym, null));
+              sr.setSourceSystem(sys);
+              classes.add(sr);
+            }
           }
         }
         return pageOf(classes, page, pageSize);
       }
       SnapshotStore st;
+      String sys;
       String acronym;
       List<SnapshotStore.Concept> rows;
       if (!listOf(part.getOntologies()).isEmpty()) {
         var c = part.getOntologies().get(0); acronym = c.getAcronym();
-        st = retrievalStore(acronym, c.getVersion());
+        sys = SourceKey.normalizeSystem(c.getSourceSystem());
+        st = retrievalStore(sys, acronym, c.getVersion());
         rows = included(st.allConceptsDetailed(), c.getExclusions());
       } else if (!listOf(part.getBranches()).isEmpty()) {
         var c = part.getBranches().get(0); acronym = c.getAcronym();
-        st = retrievalStore(acronym, c.getVersion());
+        sys = SourceKey.normalizeSystem(c.getSourceSystem());
+        st = retrievalStore(sys, acronym, c.getVersion());
         String root = decodeIri(c.getUri());
         requireRoot(st, acronym, root);
         rows = new ArrayList<>(st.searchByLabelUnderRoot(root, "", false, 0, c.getMaxDepth() == null ? 0 : c.getMaxDepth()));
@@ -959,11 +1036,12 @@ public class SqliteTerminologyService implements ITerminologyService {
         rows.sort(Comparator.comparing(SnapshotStore.Concept::iri));
       } else {
         var c = part.getValueSets().get(0); acronym = vsCollectionAcronym(c.getVsCollection());
-        st = retrievalStore(acronym, c.getVersion());
+        sys = SourceKey.normalizeSystem(c.getSourceSystem());
+        st = retrievalStore(sys, acronym, c.getVersion());
         requireRoot(st, acronym, decodeIri(c.getUri()));
         rows = included(st.childrenDetailed(decodeIri(c.getUri())), c.getExclusions());
       }
-      return pagedSearchResults(rows, acronym, page, pageSize, st, null, "");
+      return pagedSearchResults(rows, sys, acronym, page, pageSize, st, null, "");
     } catch (SQLException e) { throw new IOException(e); }
   }
 

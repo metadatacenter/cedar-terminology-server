@@ -37,11 +37,17 @@ import org.jspecify.annotations.Nullable;
 public class RoutingTerminologyService implements ITerminologyService {
 
   /**
-   * Decides whether a given ontology is currently served by the local backend.
+   * Decides whether a given ontology (or {@code (sourceSystem, ontology)} pair) is currently served
+   * by the local backend.
    */
   @FunctionalInterface
   public interface LocalAvailability {
     boolean isLocal(String ontology);
+
+    default boolean isLocal(@Nullable String sourceSystem, String ontology) {
+      return (sourceSystem == null || sourceSystem.isBlank() || "bioportal".equalsIgnoreCase(sourceSystem))
+          && isLocal(ontology);
+    }
   }
 
   @FunctionalInterface
@@ -70,7 +76,8 @@ public class RoutingTerminologyService implements ITerminologyService {
   public TermVerification verifyTerm(String iri, ValueConstraints constraints, String apiKey) {
     SqliteTerminologyService.SnapshotProvider provider = local instanceof SqliteTerminologyService sqlite
         ? sqlite.snapshotProvider() : null;
-    return new TermMembershipVerifier(provider, localOnly ? null : remote, availability::isLocal).verify(iri, constraints, apiKey);
+    return new TermMembershipVerifier(provider, localOnly ? null : remote,
+        (system, ontology) -> availability.isLocal(system, ontology)).verify(iri, constraints, apiKey);
   }
 
   /**
@@ -434,34 +441,36 @@ public class RoutingTerminologyService implements ITerminologyService {
     if (vc == null) {
       return false;
     }
-    List<String> acronyms = new ArrayList<>();
+    record SourcePair(@Nullable String sourceSystem, @Nullable String acronym) {}
+    List<SourcePair> pairs = new ArrayList<>();
     if (vc.getOntologies() != null) {
       for (OntologyValueConstraint o : vc.getOntologies()) {
-        acronyms.add(o.getAcronym());
+        pairs.add(new SourcePair(o.getSourceSystem(), o.getAcronym()));
       }
     }
     if (vc.getBranches() != null) {
       for (BranchValueConstraint b : vc.getBranches()) {
-        acronyms.add(b.getAcronym());
+        pairs.add(new SourcePair(b.getSourceSystem(), b.getAcronym()));
       }
     }
     if (vc.getClasses() != null) {
       for (ClassValueConstraint c : vc.getClasses()) {
-        acronyms.add(c.getSource() == null ? null : Util.getShortIdentifier(c.getSource()));
+        pairs.add(new SourcePair(c.getSourceSystem(),
+            c.getSource() == null ? null : Util.getShortIdentifier(c.getSource())));
       }
     }
     // A value-set constraint is served locally when its collection is served locally: the collection
     // is a snapshot and the values are the value-set class's children.
     if (vc.getValueSets() != null) {
       for (ValueSetValueConstraint v : vc.getValueSets()) {
-        acronyms.add(vsCollectionAcronym(v.getVsCollection()));
+        pairs.add(new SourcePair(v.getSourceSystem(), vsCollectionAcronym(v.getVsCollection())));
       }
     }
-    if (acronyms.isEmpty()) {
+    if (pairs.isEmpty()) {
       return false;
     }
-    for (String acronym : acronyms) {
-      if (acronym == null || !availability.isLocal(acronym)) {
+    for (SourcePair pair : pairs) {
+      if (pair.acronym() == null || !availability.isLocal(pair.sourceSystem(), pair.acronym())) {
         return false;
       }
     }
@@ -553,10 +562,34 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   @Override
+  public List<OntologyVersion> getVersions(@Nullable String sourceSystem, String ontology) throws IOException {
+    if (!isNonBioPortalSource(sourceSystem)) {
+      return getVersions(ontology);
+    }
+    ITerminologyService local = this.local;
+    if (local != null && availability.isLocal(sourceSystem, ontology)) {
+      return local.getVersions(sourceSystem, ontology);
+    }
+    return List.of();
+  }
+
+  @Override
   public @Nullable VersionTriple resolveCurrentVersion(String ontology) throws IOException {
     // A local-store concept: a locally-served ontology resolves its current triple; everything else
     // returns null (the remote backend has no content-hash triple), signalling "cannot freeze here".
     return dispatchOrNull(ontology, s -> s.resolveCurrentVersion(ontology));
+  }
+
+  @Override
+  public @Nullable VersionTriple resolveCurrentVersion(@Nullable String sourceSystem, String ontology) throws IOException {
+    if (!isNonBioPortalSource(sourceSystem)) {
+      return resolveCurrentVersion(ontology);
+    }
+    ITerminologyService local = this.local;
+    if (local != null && availability.isLocal(sourceSystem, ontology)) {
+      return local.resolveCurrentVersion(sourceSystem, ontology);
+    }
+    return null;
   }
 
   @Override
@@ -574,8 +607,30 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   @Override
+  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(@Nullable String sourceSystem,
+                                                                            String vsCollection) throws IOException {
+    if (!isNonBioPortalSource(sourceSystem)) {
+      return resolveCurrentVersionForValueSetCollection(vsCollection);
+    }
+    return local != null ? local.resolveCurrentVersionForValueSetCollection(sourceSystem, vsCollection) : null;
+  }
+
+  @Override
   public @Nullable VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) throws IOException {
     return dispatchOrNull(ontology, s -> s.diffVersions(ontology, fromVersion, toVersion));
+  }
+
+  @Override
+  public @Nullable VersionDiff diffVersions(@Nullable String sourceSystem, String ontology,
+                                            String fromVersion, String toVersion) throws IOException {
+    if (!isNonBioPortalSource(sourceSystem)) {
+      return diffVersions(ontology, fromVersion, toVersion);
+    }
+    ITerminologyService local = this.local;
+    if (local != null && availability.isLocal(sourceSystem, ontology)) {
+      return local.diffVersions(sourceSystem, ontology, fromVersion, toVersion);
+    }
+    return null;
   }
 
   @Override

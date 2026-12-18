@@ -1332,6 +1332,11 @@ paths:
         required: true
         schema:
           type: string
+      - description: Source authority (defaults to bioportal).
+        in: query
+        name: source_system
+        schema:
+          type: string
       responses:
         "200":
           content:
@@ -1375,6 +1380,11 @@ paths:
         in: path
         name: acronym
         required: true
+        schema:
+          type: string
+      - description: Source authority (defaults to bioportal).
+        in: query
+        name: source_system
         schema:
           type: string
       - description: Base version (version_id or tag).
@@ -2547,6 +2557,11 @@ paths:
     get:
       operationId: find
       parameters:
+      - description: Source authority (defaults to bioportal)
+        in: query
+        name: source_system
+        schema:
+          type: string
       - in: query
         name: source_acronym
         schema:
@@ -2615,6 +2630,11 @@ paths:
         \ out the last."
       operationId: hierarchy
       parameters:
+      - description: Source authority (defaults to bioportal)
+        in: query
+        name: source_system
+        schema:
+          type: string
       - in: query
         name: source_acronym
         schema:
@@ -2704,6 +2724,11 @@ paths:
         \ out the last."
       operationId: roots
       parameters:
+      - description: Source authority (defaults to bioportal)
+        in: query
+        name: source_system
+        schema:
+          type: string
       - in: query
         name: source_acronym
         schema:
@@ -2847,6 +2872,11 @@ paths:
     get:
       operationId: versions
       parameters:
+      - description: Source authority (defaults to bioportal)
+        in: query
+        name: source_system
+        schema:
+          type: string
       - in: query
         name: source_acronym
         schema:
@@ -3158,6 +3188,11 @@ paths:
         \ holds the value set only where values hang below it."
       operationId: versionAwareSearchHierarchy
       parameters:
+      - description: Source authority (defaults to bioportal).
+        in: query
+        name: source_system
+        schema:
+          type: string
       - in: query
         name: source_acronym
         schema:
@@ -3374,6 +3409,11 @@ paths:
         \ 404; no remote version is substituted."
       operationId: resolve
       parameters:
+      - description: Source authority (defaults to bioportal)
+        in: query
+        name: source_system
+        schema:
+          type: string
       - description: Ontology acronym
         in: query
         name: source_acronym
@@ -4134,6 +4174,8 @@ components:
           $ref: "#/components/schemas/Property"
         sourceAcronym:
           type: string
+        sourceSystem:
+          type: string
         versionId:
           type: string
     Hierarchy:
@@ -4211,6 +4253,8 @@ components:
         property:
           $ref: "#/components/schemas/Summary"
         sourceAcronym:
+          type: string
+        sourceSystem:
           type: string
         versionId:
           type: string
@@ -5079,6 +5123,8 @@ components:
           $ref: "#/components/schemas/PageRequest"
         sourceAcronym:
           type: string
+        sourceSystem:
+          type: string
         totalCount:
           type: integer
           format: int64
@@ -5161,6 +5207,9 @@ components:
           type: string
         source:
           type: string
+        sourceSystem:
+          type: string
+          nullable: true
         type:
           type: string
     SelectionEventRequest:
@@ -5246,6 +5295,8 @@ components:
       type: object
       properties:
         sourceAcronym:
+          type: string
+        sourceSystem:
           type: string
         versionId:
           type: string
