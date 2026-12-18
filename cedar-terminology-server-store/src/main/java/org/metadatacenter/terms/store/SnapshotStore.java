@@ -539,6 +539,36 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Concepts carrying a declared notation matching {@code code}, exact-case matches first and then
+   * ASCII case-insensitive matches, ordered deterministically by concept IRI.
+   */
+  public List<Concept> findByNotation(@Nullable String code) throws SQLException {
+    if (code == null || code.isBlank() || !hasTable("notation")) {
+      return List.of();
+    }
+    try (PreparedStatement ps = connection().prepareStatement("""
+        SELECT c.iri, c.pref_label, c.obsolete,
+               EXISTS(SELECT 1 FROM edge e WHERE e.parent_id = c.id) AS has_children,
+               MIN(CASE WHEN n.value = ? THEN 0 ELSE 1 END) AS exact_rank
+          FROM notation n
+          JOIN concept c ON c.id = n.concept_id
+         WHERE n.value = ? COLLATE NOCASE
+         GROUP BY c.id
+         ORDER BY exact_rank, c.iri""")) {
+      ps.setString(1, code);
+      ps.setString(2, code);
+      try (ResultSet rs = ps.executeQuery()) {
+        List<Concept> out = new ArrayList<>();
+        while (rs.next()) {
+          out.add(new Concept(rs.getString("iri"), rs.getString("pref_label"),
+              rs.getInt("obsolete") != 0, rs.getInt("has_children") != 0));
+        }
+        return out;
+      }
+    }
+  }
+
   /** How many notations this snapshot holds, for a backfill to report and to resume by. */
   public int notationCount() throws SQLException {
     if (!hasTable("notation")) {

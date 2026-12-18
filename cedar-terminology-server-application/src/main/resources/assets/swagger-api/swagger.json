@@ -3342,6 +3342,105 @@
         "tags" : [ "Value sets" ]
       }
     },
+    "/code-systems" : {
+      "get" : {
+        "description" : "Returns the versioned curated CodeSystem registry table (SNOMED CT, LOINC, NCIt, ICD-10, RxNorm, UCUM, OBO Foundry, and standard authorities) with local availability. Pass include_catalog=true to also include locally ingested catalog CodeSystems (such as HL7/FHIR packages).",
+        "operationId" : "listCodeSystems",
+        "parameters" : [ {
+          "description" : "Include locally ingested catalog CodeSystems in addition to the curated table.",
+          "in" : "query",
+          "name" : "include_catalog",
+          "schema" : {
+            "type" : "boolean",
+            "default" : false
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RegistryListing"
+                }
+              }
+            },
+            "description" : "Authoritative CodeSystem mappings"
+          },
+          "500" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Could not read the local terminology catalog"
+          }
+        },
+        "summary" : "List authoritative CodeSystem mappings",
+        "tags" : [ "CodeSystems" ]
+      }
+    },
+    "/code-systems/resolve" : {
+      "post" : {
+        "description" : "Batch bidirectional translation between canonical FHIR (system, version, code) — including inline system|version canonicals — and CEDAR (sourceSystem, sourceAcronym, sourceIri, version, termIri). Prefers locally held snapshot notations when available and reports explicit unheld diagnostics for unheld release pins without substituting latest.",
+        "operationId" : "resolveCodeSystems",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ResolveRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ResolveResponse"
+                }
+              }
+            },
+            "description" : "Per-item resolution outcomes in request order"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Missing body, empty batch, or batch size exceeds limit"
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The request Content-Type is not application/json"
+          },
+          "500" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Could not read the local terminology store"
+          }
+        },
+        "summary" : "Resolve FHIR CodeSystem triples and CEDAR terminology identities",
+        "tags" : [ "CodeSystems" ]
+      }
+    },
     "/healthcheck" : {
       "get" : {
         "operationId" : "healthCheck",
@@ -5243,6 +5342,68 @@
         },
         "required" : [ "status", "statusCode" ]
       },
+      "CedarToFhirRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "properties" : {
+          "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceIri" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string"
+          },
+          "termIri" : {
+            "type" : "string"
+          },
+          "versionId" : {
+            "type" : "string"
+          }
+        }
+      },
+      "CedarToFhirResult" : {
+        "type" : "object",
+        "properties" : {
+          "canonicalSystem" : {
+            "type" : "string"
+          },
+          "code" : {
+            "type" : "string"
+          },
+          "codeFromNotation" : {
+            "type" : "boolean"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "display" : {
+            "type" : "string"
+          },
+          "reason" : {
+            "type" : "string"
+          },
+          "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceIri" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "tier" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "string"
+          }
+        }
+      },
       "Child" : {
         "type" : "object",
         "properties" : {
@@ -5454,6 +5615,86 @@
             "type" : "string"
           },
           "versionId" : {
+            "type" : "string"
+          }
+        }
+      },
+      "FhirToCedarRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "properties" : {
+          "code" : {
+            "type" : "string"
+          },
+          "system" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "string"
+          }
+        }
+      },
+      "FhirToCedarResult" : {
+        "type" : "object",
+        "properties" : {
+          "canonicalSystem" : {
+            "type" : "string"
+          },
+          "code" : {
+            "type" : "string"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "heldVersions" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/VersionTriple"
+            }
+          },
+          "notation" : {
+            "type" : "string"
+          },
+          "reason" : {
+            "type" : "string"
+          },
+          "requestedVersion" : {
+            "type" : "string"
+          },
+          "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceHeld" : {
+            "type" : "boolean"
+          },
+          "sourceIri" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "termIri" : {
+            "type" : "string"
+          },
+          "termLabel" : {
+            "type" : "string"
+          },
+          "termVerified" : {
+            "type" : "boolean"
+          },
+          "tier" : {
+            "type" : "string"
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/VersionTriple"
+          },
+          "versionAmbiguous" : {
+            "type" : "boolean"
+          },
+          "versionMatchKind" : {
             "type" : "string"
           }
         }
@@ -6530,6 +6771,75 @@
           }
         }
       },
+      "RegistryEntryView" : {
+        "type" : "object",
+        "properties" : {
+          "aliases" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "authority" : {
+            "type" : "string"
+          },
+          "canonicalSystem" : {
+            "type" : "string"
+          },
+          "codeStyle" : {
+            "type" : "string"
+          },
+          "held" : {
+            "type" : "boolean"
+          },
+          "iriPrefix" : {
+            "type" : "string"
+          },
+          "latestVersion" : {
+            "$ref" : "#/components/schemas/VersionTriple"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceIri" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string"
+          },
+          "tier" : {
+            "type" : "string"
+          },
+          "versionStyle" : {
+            "type" : "string"
+          }
+        }
+      },
+      "RegistryListing" : {
+        "type" : "object",
+        "properties" : {
+          "catalogCount" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "curatedCount" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "entries" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/RegistryEntryView"
+            }
+          },
+          "registryVersion" : {
+            "type" : "string"
+          }
+        }
+      },
       "Relation" : {
         "type" : "object",
         "properties" : {
@@ -6598,6 +6908,44 @@
             "items" : {
               "$ref" : "#/components/schemas/Source"
             }
+          }
+        }
+      },
+      "ResolveRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "properties" : {
+          "cedarToFhir" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CedarToFhirRequest"
+            }
+          },
+          "fhirToCedar" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FhirToCedarRequest"
+            }
+          }
+        }
+      },
+      "ResolveResponse" : {
+        "type" : "object",
+        "properties" : {
+          "cedarToFhir" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CedarToFhirResult"
+            }
+          },
+          "fhirToCedar" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FhirToCedarResult"
+            }
+          },
+          "registryVersion" : {
+            "type" : "string"
           }
         }
       },

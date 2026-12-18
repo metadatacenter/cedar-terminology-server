@@ -230,6 +230,7 @@ public class TerminologyServerApplicationSmokeTest {
    */
   private static final java.util.Set<String> UNAUTHENTICATED_ROUTES = java.util.Set.of(
       // Local property reads follow the same public-read contract as local class search.
+      "GET /code-systems", "POST /code-systems/resolve",
       "POST /properties/search", "GET /properties", "GET /properties/hierarchy",
       "GET /properties/roots", "GET /properties/versions",
       "POST /search",
