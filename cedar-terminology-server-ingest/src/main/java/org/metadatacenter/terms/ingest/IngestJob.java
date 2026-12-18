@@ -1517,6 +1517,9 @@ public class IngestJob {
     boolean deep = false;
     boolean pruneOrphans = false;
     boolean apply = false;
+    boolean includeExamples = false;
+    boolean setLatest = false;
+    List<Path> fhirPackages = new ArrayList<>();
     String sourceName = "bioportal";
     String sourceSystem = null;
     String oboRelease = null;
@@ -1561,6 +1564,12 @@ public class IngestJob {
           backfillHeaderIri = true;
         } else if ("--backfill-source-systems".equals(args[i])) {
           backfillSourceSystems = true;
+        } else if ("--package".equals(args[i]) && i + 1 < args.length) {
+          fhirPackages.add(Path.of(args[++i]));
+        } else if ("--include-examples".equals(args[i])) {
+          includeExamples = true;
+        } else if ("--set-latest".equals(args[i])) {
+          setLatest = true;
         } else if ("--source".equals(args[i]) && i + 1 < args.length) {
           sourceName = args[++i];
         } else if ("--source-system".equals(args[i]) && i + 1 < args.length) {
@@ -1592,8 +1601,9 @@ public class IngestJob {
 
     // A raw-file backfill, the integrity check, and the orphan prune read only local files, so they need
     // no source or credentials.
+    boolean fhirPackageMode = "fhir-package".equalsIgnoreCase(sourceName);
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
-        || backfillSourceSystems || verify || pruneOrphans)
+        || backfillSourceSystems || verify || pruneOrphans || fhirPackageMode)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     if (source instanceof EpaPfasSource) valuesets = true;
     IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem);
@@ -1709,6 +1719,23 @@ public class IngestJob {
                 + "after de-confliction: %d now identified, %d still acronym-only%n",
             sum.targets(), sum.headerFound(), sum.noHeader(), sum.failed(),
             sum.nowIdentified(), sum.stillAcronymOnly());
+        return;
+      }
+      if (fhirPackageMode) {
+        if (fhirPackages.isEmpty()) {
+          throw new IllegalArgumentException("--source fhir-package requires at least one --package <path.tgz>");
+        }
+        FhirPackageCodeSystemIngestor ingestor = new FhirPackageCodeSystemIngestor(
+            catalog, snapshotDir, includeExamples, setLatest);
+        for (Path pkg : fhirPackages) {
+          FhirPackageCodeSystemIngestor.Report r = ingestor.ingestPackage(pkg);
+          System.out.printf("fhir-package %s@%s: scanned=%d, ingested=%d, reused=%d, skipped=%d, failed=%d%n",
+              r.packageName(), r.packageVersion(), r.scannedCodeSystems(), r.ingested(),
+              r.reused(), r.skipped(), r.failed());
+          if (r.failed() > 0) {
+            throw new IOException("FHIR package ingest had " + r.failed() + " failure(s) for " + pkg);
+          }
+        }
         return;
       }
       if (backfillSourceSystems) {
