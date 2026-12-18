@@ -142,7 +142,7 @@ class FhirPinnedCorpusVerificationTest {
         assertEquals("versionNotHeld", task360.reason());
         assertNull(task360.version());
         assertTrue(task360.sourceHeld());
-        assertFalse(task360.heldVersions().isEmpty());
+        assertFalse(java.util.Objects.requireNonNull(task360.heldVersions()).isEmpty());
 
         for (String metaVer : List.of("20210721", "20220721")) {
           var metaRes = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
@@ -169,7 +169,7 @@ class FhirPinnedCorpusVerificationTest {
         var loinc281 = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
             "http://loinc.org", "2.81", "29463-7"));
         assertEquals("resolved", loinc281.status());
-        assertEquals("bp-loinc-281", loinc281.version().id());
+        assertEquals("bp-loinc-281", java.util.Objects.requireNonNull(loinc281.version()).id());
 
         // 4. Scoped search on fhir:fhir-observation-status finds "Final" with notation "final"
         VersionAwareSearchService search = new VersionAwareSearchService(provider);
@@ -178,8 +178,9 @@ class FhirPinnedCorpusVerificationTest {
             null, false, null, null, null));
         assertEquals("fhir", obs.sources().get(0).sourceSystem());
         assertEquals(SearchResponse.SourceBlock.SERVED_LOCAL, obs.sources().get(0).served());
-        assertTrue(obs.results().get("class").totalCount() >= 1);
-        var hit = assertInstanceOf(SearchResponse.ClassHit.class, obs.results().get("class").collection().get(0));
+        var classResults = java.util.Objects.requireNonNull(obs.results().get("class"));
+        assertTrue(classResults.totalCount() >= 1);
+        var hit = assertInstanceOf(SearchResponse.ClassHit.class, classResults.collection().get(0));
         assertEquals("final", hit.notation());
       }
     }

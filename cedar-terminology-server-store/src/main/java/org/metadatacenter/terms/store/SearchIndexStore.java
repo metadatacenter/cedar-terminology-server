@@ -1425,7 +1425,7 @@ public class SearchIndexStore implements AutoCloseable {
       return " AND 0";
     }
     if (!tableHasSourceSystem) {
-      List<String> acronyms = bySystem.get(SourceKey.DEFAULT_SYSTEM);
+      List<String> acronyms = bySystem.getOrDefault(SourceKey.DEFAULT_SYSTEM, List.of());
       return " AND t.acronym IN (" + String.join(",", Collections.nCopies(acronyms.size(), "?")) + ")";
     }
     StringBuilder sb = new StringBuilder(" AND (");
@@ -1450,7 +1450,7 @@ public class SearchIndexStore implements AutoCloseable {
       return p;
     }
     if (!tableHasSourceSystem) {
-      for (String acronym : bySystem.get(SourceKey.DEFAULT_SYSTEM)) {
+      for (String acronym : bySystem.getOrDefault(SourceKey.DEFAULT_SYSTEM, List.of())) {
         ps.setString(p++, acronym);
       }
       return p;

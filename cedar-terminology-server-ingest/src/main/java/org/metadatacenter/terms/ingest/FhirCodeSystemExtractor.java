@@ -198,7 +198,7 @@ public final class FhirCodeSystemExtractor {
 
       String definition = text(node, "definition");
       if (definition != null) {
-        definitions.add(new SnapshotStore.DefinitionRow(iri, "skos:definition", null, definition));
+        definitions.add(new SnapshotStore.DefinitionRow(iri, "skos:definition", "", definition));
       }
 
       JsonNode designations = node.get("designation");
@@ -210,7 +210,7 @@ public final class FhirCodeSystemExtractor {
           }
           String lang = text(d, "language");
           String prop = designationProperty(d.get("use"));
-          labels.add(new SnapshotStore.LabelRow(iri, prop, lang, value));
+          labels.add(new SnapshotStore.LabelRow(iri, prop, lang == null ? "" : lang, value));
         }
       }
 

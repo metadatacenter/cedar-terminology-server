@@ -40,7 +40,7 @@ class SourcePresentationTest {
     assertEquals("agroportal", agro.sourceSystem());
     assertEquals("agroportal", agro.presentation("AGROVOC").sourceSystem());
     assertEquals("AgroPortal", agro.presentation("AGROVOC").authorityLabel());
-    assertTrue(requireNonNull(agro.presentation("AGROVOC").links().get("ontology")).landingPage()
+    assertTrue(requireNonNull(requireNonNull(agro.presentation("AGROVOC").links().get("ontology")).landingPage())
         .startsWith("https://agroportal.lirmm.fr/ontologies/"));
 
     var eco = new BioPortalDownloader("k", "https://data.ecoportal.lifewatch.eu");

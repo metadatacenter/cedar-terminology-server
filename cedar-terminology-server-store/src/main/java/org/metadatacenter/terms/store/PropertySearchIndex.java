@@ -306,7 +306,7 @@ public final class PropertySearchIndex {
     List<Object> args = new ArrayList<>(List.of(tokens, query.trim()));
     StringBuilder scopeClause = new StringBuilder();
     if (!scoped) {
-      List<String> acronyms = bySystem.get(SourceKey.DEFAULT_SYSTEM);
+      List<String> acronyms = bySystem.getOrDefault(SourceKey.DEFAULT_SYSTEM, List.of());
       scopeClause.append("p.acronym IN (")
           .append(String.join(",", Collections.nCopies(acronyms.size(), "?")))
           .append(')');

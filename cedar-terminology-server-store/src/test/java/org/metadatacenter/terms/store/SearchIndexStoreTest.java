@@ -1177,9 +1177,10 @@ public class SearchIndexStoreTest {
     assertEquals(1, paired.branches().hits().size());
     assertEquals("E11.9", paired.branches().hits().get(0).term().notation());
     assertTrue(paired.branches().hits().get(0).identifier());
-    assertEquals(1, paired.vocabulary().size());
-    assertEquals("ICD", paired.vocabulary().get(0).acronym());
-    assertEquals(2, paired.vocabulary().get(0).matchCount());
+    var vocab = java.util.Objects.requireNonNull(paired.vocabulary());
+    assertEquals(1, vocab.size());
+    assertEquals("ICD", vocab.get(0).acronym());
+    assertEquals(2, vocab.get(0).matchCount());
 
     var punctHits = index.searchLabelPages("---", List.of("ICD"), 0, 10, 100, null, null, false);
     assertEquals(1, punctHits.classes().hits().size());
@@ -1244,9 +1245,10 @@ public class SearchIndexStoreTest {
     assertEquals(2, paired.classes().hits().size());
     assertEquals(1, paired.branches().hits().size());
     assertEquals("bioportal", paired.branches().hits().get(0).term().sourceSystem());
-    assertEquals(2, paired.vocabulary().size());
+    var pairedVocab = java.util.Objects.requireNonNull(paired.vocabulary());
+    assertEquals(2, pairedVocab.size());
     assertEquals(List.of(apCao, bpCao),
-        paired.vocabulary().stream().map(SearchIndexStore.VocabularyMatch::sourceKey).toList());
+        pairedVocab.stream().map(SearchIndexStore.VocabularyMatch::sourceKey).toList());
 
     // Label order rebuild preserves source_system isolation
     index.rebuildLabelOrder();

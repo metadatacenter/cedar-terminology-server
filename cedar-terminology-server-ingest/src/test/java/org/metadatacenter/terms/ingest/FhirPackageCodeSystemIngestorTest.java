@@ -220,7 +220,8 @@ class FhirPackageCodeSystemIngestorTest {
             "http://terminology.hl7.org/CodeSystem/v2-0006|2.4", null, "J"));
         assertEquals("resolved", r21.status());
         assertEquals("resolved", r24.status());
-        assertNotEquals(r21.version().id(), r24.version().id());
+        assertNotEquals(java.util.Objects.requireNonNull(r21.version()).id(),
+            java.util.Objects.requireNonNull(r24.version()).id());
         assertEquals("Baptist", r21.termLabel());
         assertEquals("Judaism", r24.termLabel());
         assertEquals(Boolean.TRUE, r21.termVerified());
@@ -241,11 +242,11 @@ class FhirPackageCodeSystemIngestorTest {
 
         VersionAwareSearchService search = new VersionAwareSearchService(provider, index);
         SearchResponse unscoped = search.search(new SearchRequest("Baptist", List.of("class"), List.of(), null, false, null, null, null));
-        assertEquals(0, unscoped.results().get("class").totalCount());
+        assertEquals(0, java.util.Objects.requireNonNull(unscoped.results().get("class")).totalCount());
 
         SearchResponse scoped = search.search(new SearchRequest("Baptist", List.of("class"),
             List.of(new SearchRequest.SourceSelector("fhir", "tho-v2-0006", null)), null, false, null, null, null));
-        assertEquals(1, scoped.results().get("class").totalCount());
+        assertEquals(1, java.util.Objects.requireNonNull(scoped.results().get("class")).totalCount());
         assertEquals("fhir", scoped.sources().get(0).sourceSystem());
       }
     }
@@ -289,5 +290,141 @@ class FhirPackageCodeSystemIngestorTest {
     for (int i = offset; i < start; i++) buf[i] = '0';
     for (int i = 0; i < octal.length(); i++) buf[start + i] = (byte) octal.charAt(i);
     buf[offset + digits] = 0;
+  }
+
+  @Test
+  void supportsPaxGnuLongLinkBase256SizesDeprecatedFlagAndIngestJobCli(@TempDir Path dir) throws Exception {
+    String paxCs = """
+        {
+          "resourceType": "CodeSystem",
+          "url": "https://example.org/fhir/CodeSystem/pax-demo",
+          "version": "1.2.3",
+          "name": "PaxDemo",
+          "content": "complete",
+          "concept": [
+            {
+              "code": "active-1",
+              "display": "Active One"
+            },
+            {
+              "code": "dep-1",
+              "display": "Deprecated One",
+              "property": [{ "code": "deprecated", "valueBoolean": true }]
+            }
+          ]
+        }""";
+    String gnuCs = """
+        {
+          "resourceType": "CodeSystem",
+          "url": "urn:ietf:bcp:13:test-longlink",
+          "version": "2.0",
+          "content": "complete",
+          "concept": [{ "code": "text/plain" }]
+        }""";
+    String brokenCs = "{ not valid json";
+
+    ByteArrayOutputStream tar = new ByteArrayOutputStream();
+    // 1. PAX extended header ('x') specifying long path + base-256 size encoding on the data entry
+    String paxPath = "package/CodeSystem-pax-very-long-name-exceeding-normal-limits.json";
+    String paxRecord = "path=" + paxPath + "\n";
+    String paxLine = (paxRecord.length() + 4) + " " + paxRecord;
+    // Exact PAX length prefix (self-inclusive)
+    int len = paxRecord.length() + 2;
+    while (true) {
+      String candidate = len + " " + paxRecord;
+      if (candidate.getBytes(StandardCharsets.UTF_8).length == len) {
+        paxLine = candidate;
+        break;
+      }
+      len = candidate.getBytes(StandardCharsets.UTF_8).length;
+    }
+    writeTarEntry(tar, "PaxHeader/p", paxLine.getBytes(StandardCharsets.UTF_8), (byte) 'x', false);
+    writeTarEntry(tar, "short-placeholder", paxCs.getBytes(StandardCharsets.UTF_8), (byte) '0', true);
+
+    // 2. GNU LongLink ('L') specifying long path
+    String gnuPath = "package/CodeSystem-gnu-longlink-urn.json";
+    writeTarEntry(tar, "././@LongLink", (gnuPath + "\0").getBytes(StandardCharsets.UTF_8), (byte) 'L', false);
+    writeTarEntry(tar, "truncated", gnuCs.getBytes(StandardCharsets.UTF_8), (byte) '0', false);
+
+    // 3. Broken JSON entry that should increment failed count without aborting the package
+    writeTarEntry(tar, "package/CodeSystem-broken.json", brokenCs.getBytes(StandardCharsets.UTF_8), (byte) '0', false);
+
+    tar.write(new byte[1024]);
+    Path tgz = dir.resolve("advanced.tgz");
+    try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(tgz))) {
+      out.write(tar.toByteArray());
+    }
+
+    Path catalogPath = dir.resolve("adv-catalog.sqlite");
+    Path snapDir = dir.resolve("adv-snaps");
+    try (CatalogStore catalog = CatalogStore.openFile(catalogPath.toString())) {
+      catalog.initSchema();
+      var report = new FhirPackageCodeSystemIngestor(catalog, snapDir, false, true).ingestPackage(tgz);
+      assertEquals(3, report.scannedCodeSystems());
+      assertEquals(2, report.ingested());
+      assertEquals(1, report.failed());
+
+      var paxSources = catalog.listSourcesByIri("https://example.org/fhir/CodeSystem/pax-demo");
+      assertEquals(1, paxSources.size());
+      var paxSnap = catalog.resolveLatest("fhir", paxSources.get(0).acronym()).orElseThrow();
+      try (SnapshotStore s = SnapshotStore.openForRead(java.util.Objects.requireNonNull(paxSnap.filePath()))) {
+        assertTrue(s.conceptMeta("https://example.org/fhir/CodeSystem/pax-demo#dep-1").orElseThrow().obsolete());
+        assertFalse(s.conceptMeta("https://example.org/fhir/CodeSystem/pax-demo#active-1").orElseThrow().obsolete());
+      }
+
+      var urnSources = catalog.listSourcesByIri("urn:ietf:bcp:13:test-longlink");
+      assertEquals(1, urnSources.size());
+      assertTrue(urnSources.get(0).acronym().startsWith("urn-"));
+    }
+
+    // Exercise IngestJob.main CLI wiring with positional <catalog> <snapshotsDir> --source fhir-package --package
+    Path cliTgz = dir.resolve("cli.tgz");
+    writeTgz(cliTgz, Map.of(
+        "package/package.json", "{\"name\":\"hl7.fhir.cli.test\",\"version\":\"1.0.0\"}",
+        "package/CodeSystem-cli.json", paxCs));
+    Path cliCatalog = dir.resolve("cli-catalog.sqlite");
+    Path cliSnaps = dir.resolve("cli-snaps");
+    IngestJob.main(new String[]{
+        cliCatalog.toString(),
+        cliSnaps.toString(),
+        "--source", "fhir-package",
+        "--package", cliTgz.toString(),
+        "--set-latest"
+    });
+    try (CatalogStore catalog = CatalogStore.openFile(cliCatalog.toString())) {
+      assertEquals(1, catalog.listSourcesByIri("https://example.org/fhir/CodeSystem/pax-demo").size());
+    }
+  }
+
+  private static void writeTarEntry(
+      ByteArrayOutputStream tar, String name, byte[] content, byte typeFlag, boolean base256Size) throws IOException {
+    byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+    byte[] header = new byte[512];
+    System.arraycopy(nameBytes, 0, header, 0, Math.min(nameBytes.length, 100));
+    writeOctal(header, 100, 8, 0644);
+    writeOctal(header, 108, 8, 0);
+    writeOctal(header, 116, 8, 0);
+    if (base256Size) {
+      header[124] = (byte) 0x80;
+      long v = content.length;
+      for (int i = 11; i >= 1; i--) {
+        header[124 + i] = (byte) (v & 0xff);
+        v >>>= 8;
+      }
+    } else {
+      writeOctal(header, 124, 12, content.length);
+    }
+    writeOctal(header, 136, 12, 0);
+    for (int i = 148; i < 156; i++) header[i] = ' ';
+    header[156] = typeFlag;
+    System.arraycopy("ustar\0".getBytes(StandardCharsets.US_ASCII), 0, header, 257, 6);
+    System.arraycopy("00".getBytes(StandardCharsets.US_ASCII), 0, header, 263, 2);
+    long sum = 0;
+    for (byte b : header) sum += (b & 0xff);
+    writeOctal(header, 148, 8, sum);
+    tar.write(header);
+    tar.write(content);
+    int pad = (512 - (content.length % 512)) % 512;
+    if (pad > 0) tar.write(new byte[pad]);
   }
 }

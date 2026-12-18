@@ -1440,7 +1440,7 @@ public class VersionAwareSearchServiceTest {
     }
 
     // Snapshot path (pinned version) + hierarchy
-    try (SnapshotStore ex = SnapshotStore.openFile(catalog.resolveVersion("EX", "hash-v2").orElseThrow().filePath())) {
+    try (SnapshotStore ex = SnapshotStore.openFile(requireNonNull(catalog.resolveVersion("EX", "hash-v2").orElseThrow().filePath()))) {
       ex.initSchema();
       ex.addNotations(List.of(
           new SnapshotStore.NotationRow(BASE + "mammal", "skos:notation", "MAM-1"),
@@ -1456,7 +1456,7 @@ public class VersionAwareSearchServiceTest {
     var lookup = service.hierarchy("EX", BASE + "mammal", "hash-v2", 0, 10, false);
     HierarchyResponse hier = ((HierarchyLookup.Found) lookup).hierarchy();
     assertEquals("MAM-1", hier.notation());
-    assertEquals("EX:CAT-42", hier.children().stream()
+    assertEquals("EX:CAT-42", requireNonNull(hier.children()).stream()
         .filter(c -> c.termIri().equals(BASE + "cat")).findFirst().orElseThrow().notation());
   }
 }

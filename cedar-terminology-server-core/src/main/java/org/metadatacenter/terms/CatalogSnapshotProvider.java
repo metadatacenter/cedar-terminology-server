@@ -111,7 +111,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   }
 
   /** Whether this provider is allowed to serve a BioPortal ontology at all, before any version is resolved. */
-  public boolean serves(@Nullable String ontology) {
+  public boolean serves(String ontology) {
     return ontology != null && !ontology.isBlank() && serves(SourceKey.bioPortal(ontology));
   }
 

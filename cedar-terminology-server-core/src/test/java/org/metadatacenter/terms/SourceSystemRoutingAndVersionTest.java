@@ -127,9 +127,9 @@ class SourceSystemRoutingAndVersionTest {
             });
 
         // Current version & version list stay distinct per authority
-        assertEquals("bp-v1", router.resolveCurrentVersion("bioportal", "EX").id());
-        assertEquals("agro-v2", router.resolveCurrentVersion("agroportal", "EX").id());
-        assertEquals("fhir-v1", router.resolveCurrentVersion("fhir", "fhir-observation-status").id());
+        assertEquals("bp-v1", java.util.Objects.requireNonNull(router.resolveCurrentVersion("bioportal", "EX")).id());
+        assertEquals("agro-v2", java.util.Objects.requireNonNull(router.resolveCurrentVersion("agroportal", "EX")).id());
+        assertEquals("fhir-v1", java.util.Objects.requireNonNull(router.resolveCurrentVersion("fhir", "fhir-observation-status")).id());
         assertNull(router.resolveCurrentVersion("ecoportal", "EX"));
         assertEquals(1, router.getVersions("bioportal", "EX").size());
         assertEquals(2, router.getVersions("agroportal", "EX").size());
@@ -155,11 +155,11 @@ class SourceSystemRoutingAndVersionTest {
 
         // Default un-scoped corpus search excludes fhir:* while explicit scoped search includes it
         SearchResponse unscoped = search.search(new SearchRequest("Final", List.of("class"), List.of(), null, false, null, null, null));
-        assertEquals(0, unscoped.results().get("class").totalCount());
+        assertEquals(0, java.util.Objects.requireNonNull(unscoped.results().get("class")).totalCount());
 
         SearchResponse scopedFhir = search.search(new SearchRequest("Final", List.of("class"),
             List.of(new SourceSelector("fhir", "fhir-observation-status", null)), null, false, null, null, null));
-        assertEquals(1, scopedFhir.results().get("class").totalCount());
+        assertEquals(1, java.util.Objects.requireNonNull(scopedFhir.results().get("class")).totalCount());
         assertEquals("fhir", scopedFhir.sources().get(0).sourceSystem());
 
         // Property routes resolve per sourceSystem

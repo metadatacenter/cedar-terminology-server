@@ -140,7 +140,7 @@ class CodeSystemRegistryTest {
       var loinc281 = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
           "http://loinc.org|2.81", null, "29463-7"));
       assertEquals("resolved", loinc281.status());
-      assertEquals("loinc-hash-281", loinc281.version().id());
+      assertEquals("loinc-hash-281", java.util.Objects.requireNonNull(loinc281.version()).id());
       assertEquals("normalizedLoincVersion", loinc281.versionMatchKind());
       assertEquals("Body weight", loinc281.termLabel());
       assertEquals(Boolean.TRUE, loinc281.termVerified());
@@ -161,8 +161,9 @@ class CodeSystemRegistryTest {
       assertTrue(loinc236.sourceHeld());
       assertNull(loinc236.version());
       assertEquals("versionNotHeld", loinc236.reason());
-      assertEquals(1, loinc236.heldVersions().size());
-      assertEquals("loinc-hash-281", loinc236.heldVersions().get(0).id());
+      var held = java.util.Objects.requireNonNull(loinc236.heldVersions());
+      assertEquals(1, held.size());
+      assertEquals("loinc-hash-281", held.get(0).id());
 
       // SNOMED US Edition refused (editionNotHeld), International Edition resolves
       var sctUs = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
@@ -174,19 +175,19 @@ class CodeSystemRegistryTest {
       var sctIntl = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
           "http://snomed.info/sct", "http://snomed.info/sct/900000000000207008/version/20250901", "73211009"));
       assertEquals("resolved", sctIntl.status());
-      assertEquals("sct-intl-20250901", sctIntl.version().id());
+      assertEquals("sct-intl-20250901", java.util.Objects.requireNonNull(sctIntl.version()).id());
       assertEquals(Boolean.TRUE, sctIntl.termVerified());
 
       // OBO date normalization: bare YYYY-MM-DD and full PURL both match "releases/2025-05-06"
       var hpBareDate = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
           "http://purl.obolibrary.org/obo/hp.owl", "2025-05-06", "HP:0001250"));
       assertEquals("resolved", hpBareDate.status());
-      assertEquals("hp-hash-2025", hpBareDate.version().id());
+      assertEquals("hp-hash-2025", java.util.Objects.requireNonNull(hpBareDate.version()).id());
 
       var hpFullPurl = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
           "http://purl.obolibrary.org/obo/hp.owl", "http://purl.obolibrary.org/obo/hp/releases/2025-05-06/hp.owl", "HP:0001250"));
       assertEquals("resolved", hpFullPurl.status());
-      assertEquals("hp-hash-2025", hpFullPurl.version().id());
+      assertEquals("hp-hash-2025", java.util.Objects.requireNonNull(hpFullPurl.version()).id());
     }
   }
 
@@ -235,7 +236,7 @@ class CodeSystemRegistryTest {
         assertEquals("fhir", v2.sourceSystem());
         assertEquals("tho-v2-0006", v2.sourceAcronym());
         assertEquals("catalog", v2.tier());
-        assertEquals("v2-0006-hash-21", v2.version().id());
+        assertEquals("v2-0006-hash-21", java.util.Objects.requireNonNull(v2.version()).id());
         assertEquals("Baptist", v2.termLabel());
         assertEquals(Boolean.TRUE, v2.termVerified());
 
@@ -261,6 +262,285 @@ class CodeSystemRegistryTest {
         var listing = registry.list(true);
         assertEquals(2, listing.catalogCount());
       }
+    }
+  }
+
+  @Test
+  void coversFhirCanonicalAndCodeSystemEntryEdgeCases() {
+    // Blank before '|', trailing '|' with blank version, whitespace/control chars, missing host, malformed URN, custom scheme
+    assertEquals("missingSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse(null, null)).reason());
+    assertEquals("missingSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("|2.1", null)).reason());
+    var trailingPipe = assertInstanceOf(FhirCanonical.Parsed.class, FhirCanonical.parse("http://loinc.org|  ", "2.81"));
+    assertEquals("http://loinc.org", trailingPipe.system());
+    assertEquals("2.81", trailingPipe.version());
+    assertFalse(trailingPipe.inlineVersion());
+
+    assertEquals("invalidSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("http://loinc.org/\u0007bad", null)).reason());
+    assertEquals("invalidSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("http://[bad-uri", null)).reason());
+    assertEquals("invalidSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("http:///no-host", null)).reason());
+    assertEquals("invalidSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("https:///no-host", null)).reason());
+    assertEquals("invalidSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("urn:bad", null)).reason());
+    assertEquals("invalidSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("custom:", null)).reason());
+    var customValid = assertInstanceOf(FhirCanonical.Parsed.class, FhirCanonical.parse("custom:foo/bar", null));
+    assertEquals("custom:foo/bar", customValid.system());
+
+    // splitUrl happy + error paths
+    var split = FhirCanonical.splitUrl("http://hl7.org/fhir/demo|1.0");
+    assertEquals("http://hl7.org/fhir/demo", split.system());
+    assertEquals("1.0", split.version());
+    assertThrows(IllegalArgumentException.class, () -> FhirCanonical.splitUrl("#relative"));
+
+    // CodeSystemEntry defaults, iriToCode edge cases, URL decode malformed escape, fromCatalog variants
+    CodeSystemEntry defaults = new CodeSystemEntry(
+        "http://example.org/cs", List.of(), "Ex", "Org", "", "EX", null, "http://example.org/cs/", "", "", "");
+    assertEquals(List.of(), defaults.aliases());
+    assertEquals("bioportal", defaults.sourceSystem());
+    assertEquals(CodeSystemEntry.CODE_STYLE_HASH_FRAGMENT, defaults.codeStyle());
+    assertEquals(CodeSystemEntry.VERSION_STYLE_EXACT, defaults.versionStyle());
+    assertEquals(CodeSystemEntry.TIER_CURATED, defaults.tier());
+
+    assertNull(defaults.iriToCode(null));
+    assertNull(defaults.iriToCode("   "));
+    assertNull(defaults.iriToCode("http://example.org/cs/")); // empty tail
+    assertEquals("a b+c", defaults.iriToCode("http://example.org/cs/a%20b+c"));
+    assertEquals("x/y", defaults.iriToCode("http://example.org/cs#x%2Fy")); // canonical # fallback
+    assertNull(defaults.iriToCode("http://other.org/cs#z"));
+    assertEquals("%ZZ", CodeSystemEntry.decodeCode("%ZZ")); // invalid percent escape falls back cleanly
+
+    CodeSystemEntry suffixEntry = new CodeSystemEntry(
+        "http://loinc.org", List.of(), "LOINC", "RI", "bioportal", "LOINC", null,
+        "http://purl.bioontology.org/ontology/LNC/", CodeSystemEntry.CODE_STYLE_SUFFIX, CodeSystemEntry.VERSION_STYLE_LOINC, "curated");
+    assertEquals("29463-7", suffixEntry.iriToCode("http://purl.bioontology.org/ontology/LNC/29463-7"));
+    assertEquals("http://purl.bioontology.org/ontology/LNC/29463-7", suffixEntry.codeToIri("29463-7"));
+
+    CodeSystemEntry oboEntry = new CodeSystemEntry(
+        "http://purl.obolibrary.org/obo/hp.owl", List.of(), "HP", "OBO", "bioportal", "HP", null,
+        "http://purl.obolibrary.org/obo/HP_", CodeSystemEntry.CODE_STYLE_OBO_CURIE, CodeSystemEntry.VERSION_STYLE_OBO_DATE, "curated");
+    assertEquals("NCBITaxon:9606", oboEntry.iriToCode("http://purl.obolibrary.org/obo/NCBITaxon_9606")); // /obo/ fallback
+    assertNull(oboEntry.iriToCode("http://example.org/not-obo"));
+    assertNull(oboEntry.iriToCode("http://purl.obolibrary.org/obo/notail_"));
+
+    CodeSystemEntry catSlash = CodeSystemEntry.fromCatalog("http://example.org/cs/", "agroportal", "AGRO", null);
+    assertEquals("http://example.org/cs/", catSlash.iriPrefix());
+    assertEquals("AGRO", catSlash.name());
+    assertEquals("AGROPORTAL", catSlash.authority());
+    CodeSystemEntry catHash = CodeSystemEntry.fromCatalog("http://example.org/cs#", "fhir", "fhir-ex", "  ");
+    assertEquals("http://example.org/cs#", catHash.iriPrefix());
+    assertEquals("fhir-ex", catHash.name());
+    assertEquals("HL7 FHIR", catHash.authority());
+  }
+
+  @Test
+  void coversVersionResolverBranchesAndAmbiguity(@TempDir Path dir) throws Exception {
+    // Null catalog returns sourceNotHeld
+    var noCat = assertInstanceOf(CodeSystemVersionResolver.Unheld.class,
+        CodeSystemVersionResolver.resolve(null, org.metadatacenter.terms.store.SourceKey.bioPortal("LOINC"),
+            "http://loinc.org", CodeSystemEntry.VERSION_STYLE_LOINC, "2.81"));
+    assertEquals("sourceNotHeld", noCat.reason());
+
+    assertNull(CodeSystemVersionResolver.toFhirVersion(CodeSystemEntry.VERSION_STYLE_EXACT, null));
+    assertNull(CodeSystemVersionResolver.toFhirVersion(CodeSystemEntry.VERSION_STYLE_EXACT, "  "));
+    assertEquals("2.81", CodeSystemVersionResolver.toFhirVersion(CodeSystemEntry.VERSION_STYLE_LOINC, "281"));
+    assertEquals("2.81", CodeSystemVersionResolver.toFhirVersion(CodeSystemEntry.VERSION_STYLE_LOINC, "2.81"));
+    assertEquals("custom-ver", CodeSystemVersionResolver.toFhirVersion(CodeSystemEntry.VERSION_STYLE_LOINC, "custom-ver"));
+    assertEquals("2025-05-06", CodeSystemVersionResolver.toFhirVersion(CodeSystemEntry.VERSION_STYLE_OBO_DATE, "releases/2025-05-06"));
+    assertEquals("v1", CodeSystemVersionResolver.toFhirVersion(CodeSystemEntry.VERSION_STYLE_OBO_DATE, "v1"));
+    assertEquals("4.0.1", CodeSystemVersionResolver.toFhirVersion(CodeSystemEntry.VERSION_STYLE_FHIR, "4.0.1"));
+
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("ver-catalog.sqlite").toString())) {
+      catalog.initSchema();
+
+      // Source with zero snapshots -> sourceNotHeld
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "EMPTY", "Empty", null, "OWL"));
+      assertEquals("sourceNotHeld", assertInstanceOf(CodeSystemVersionResolver.Unheld.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("EMPTY"),
+              "http://example.org/empty", CodeSystemEntry.VERSION_STYLE_EXACT, "1.0")).reason());
+
+      // Superseded snapshot (replaced by newer extraction of same raw bytes) still resolves by exact content hash
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "OLD", "Old", null, "OWL"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("old-hash-1", "OLD", "1.0", "2020-01-01",
+          "2020-01-02T00:00:00Z", "OWL", "flat", 1, 0, dir.resolve("missing.sqlite").toString(), "same-raw", "open", "bioportal"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("new-hash-2", "OLD", "1.0", "2020-01-01",
+          "2020-02-02T00:00:00Z", "OWL", "flat", 1, 0, dir.resolve("missing2.sqlite").toString(), "same-raw", "open", "bioportal"));
+      assertTrue(catalog.isSuperseded("old-hash-1", "bioportal", "OLD"));
+      var bySupersededHash = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("OLD"),
+              "http://example.org/old", CodeSystemEntry.VERSION_STYLE_EXACT, "old-hash-1"));
+      assertEquals("contentHash", bySupersededHash.matchKind());
+
+      // Exact/FHIR source with duplicate declaredVersion (ambiguous=true) + ISO releaseDate match + contentHash match
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("fhir", "fhir-dup", "Dup", null, "FHIR-JSON"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("dup-h1", "fhir-dup", "4.0.1", "2024-01-15",
+          "2024-01-16T00:00:00Z", "FHIR-JSON", "flat", 1, 0, dir.resolve("d1.sqlite").toString(), "fd1", "open", "fhir"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("dup-h2", "fhir-dup", "4.0.1", "2024-02-20",
+          "2024-02-21T00:00:00Z", "FHIR-JSON", "flat", 1, 0, dir.resolve("d2.sqlite").toString(), "fd2", "open", "fhir"));
+      catalog.setTag("fhir", "fhir-dup", CatalogStore.TAG_LATEST, "dup-h2");
+
+      var dupRes = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.of("fhir", "fhir-dup"),
+              "http://hl7.org/fhir/dup", CodeSystemEntry.VERSION_STYLE_FHIR, "4.0.1"));
+      assertTrue(dupRes.ambiguous());
+      assertEquals("declaredVersion", dupRes.matchKind());
+
+      var byDate = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.of("fhir", "fhir-dup"),
+              "http://hl7.org/fhir/dup", CodeSystemEntry.VERSION_STYLE_FHIR, "2024-01-15"));
+      assertEquals("releaseDate", byDate.matchKind());
+      assertEquals("dup-h1", byDate.version().id());
+
+      var byHash = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.of("fhir", "fhir-dup"),
+              "http://hl7.org/fhir/dup", CodeSystemEntry.VERSION_STYLE_FHIR, "dup-h1"));
+      assertEquals("contentHash", byHash.matchKind());
+
+      var notHeldFhir = assertInstanceOf(CodeSystemVersionResolver.Unheld.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.of("fhir", "fhir-dup"),
+              "http://hl7.org/fhir/dup", CodeSystemEntry.VERSION_STYLE_FHIR, "9.9.9"));
+      assertEquals("versionNotHeld", notHeldFhir.reason());
+
+      // SNOMED with US Edition + International Edition: edition-only URI, US edition URI, bare date, unknown edition, unknown date
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "SNOMEDCT", "SNOMED CT", null, "UMLS"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("sct-us-2025", "SNOMEDCT", "US1000124_20250301", "2025-03-01",
+          "2025-03-02T00:00:00Z", "UMLS", "subsumption", 1, 0, dir.resolve("s1.sqlite").toString(), "fs1", "open", "bioportal"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("sct-intl-2025", "SNOMEDCT", "2025AB", "2025-09-01",
+          "2025-09-02T00:00:00Z", "UMLS", "subsumption", 1, 0, dir.resolve("s2.sqlite").toString(), "fs2", "open", "bioportal"));
+      catalog.setTag("bioportal", "SNOMEDCT", CatalogStore.TAG_LATEST, "sct-intl-2025");
+
+      var usOnly = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("SNOMEDCT"),
+              "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED,
+              "http://snomed.info/sct/731000124108"));
+      assertEquals("snomedEdition", usOnly.matchKind());
+      assertEquals("sct-us-2025", usOnly.version().id());
+
+      var usDated = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("SNOMEDCT"),
+              "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED,
+              "http://snomed.info/sct/731000124108/version/20250301"));
+      assertEquals("snomedEditionVersion", usDated.matchKind());
+      assertEquals("sct-us-2025", usDated.version().id());
+
+      var usWrongDate = assertInstanceOf(CodeSystemVersionResolver.Unheld.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("SNOMEDCT"),
+              "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED,
+              "http://snomed.info/sct/731000124108/version/20200101"));
+      assertEquals("versionNotHeld", usWrongDate.reason());
+
+      var otherEdition = assertInstanceOf(CodeSystemVersionResolver.Unheld.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("SNOMEDCT"),
+              "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED,
+              "http://snomed.info/sct/999000041000000102/version/20250301"));
+      assertEquals("editionNotHeld", otherEdition.reason());
+
+      var bareExact = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("SNOMEDCT"),
+              "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED, "2025AB"));
+      assertEquals("declaredVersion", bareExact.matchKind());
+
+      var bareCompactDate = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("SNOMEDCT"),
+              "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED, "20250901"));
+      assertEquals("snomedDate", bareCompactDate.matchKind());
+      assertEquals("sct-intl-2025", bareCompactDate.version().id());
+
+      var bareMiss = assertInstanceOf(CodeSystemVersionResolver.Unheld.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("SNOMEDCT"),
+              "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED, "1999AB"));
+      assertEquals("versionNotHeld", bareMiss.reason());
+
+      // OBO date exact declaredVersion, releasedAt fallback, and unheld miss
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "DOID", "Disease Ontology", null, "OWL"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("doid-h1", "DOID", "v2025-alpha", "2025-04-10",
+          "2025-04-11T00:00:00Z", "OWL", "subsumption", 1, 0, dir.resolve("doid.sqlite").toString(), "fdo", "open", "bioportal"));
+      assertEquals("declaredVersion", assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("DOID"),
+              "http://purl.obolibrary.org/obo/doid.owl", CodeSystemEntry.VERSION_STYLE_OBO_DATE, "v2025-alpha")).matchKind());
+      assertEquals("normalizedOboDate", assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("DOID"),
+              "http://purl.obolibrary.org/obo/doid.owl", CodeSystemEntry.VERSION_STYLE_OBO_DATE, "2025-04-10")).matchKind());
+      assertEquals("versionNotHeld", assertInstanceOf(CodeSystemVersionResolver.Unheld.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("DOID"),
+              "http://purl.obolibrary.org/obo/doid.owl", CodeSystemEntry.VERSION_STYLE_OBO_DATE, "2019-01-01")).reason());
+    }
+  }
+
+  @Test
+  void coversRegistryBatchValidationUnmappedAndFallbackPaths(@TempDir Path dir) throws Exception {
+    Path snapNoNotation = dir.resolve("ncit.sqlite");
+    try (SnapshotStore s = SnapshotStore.openFile(snapNoNotation.toString())) {
+      s.initSchema();
+      s.addConcept("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224", "Melanoma");
+      s.materialize();
+    }
+
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("batch-cat.sqlite").toString())) {
+      catalog.initSchema();
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "NCIT", "NCI Thesaurus", null, "OWL"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("ncit-h1", "NCIT", "25.01d", "2025-01-27",
+          "2025-01-28T00:00:00Z", "OWL", "subsumption", 1, 0, snapNoNotation.toString(), "fn", "open", "bioportal"));
+      catalog.setTag("bioportal", "NCIT", CatalogStore.TAG_LATEST, "ncit-h1");
+      // Ontology with no IRI should be skipped cleanly in list(true)
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "NOIRI", "No IRI", null, "OWL"));
+
+      CodeSystemRegistry registry = CodeSystemRegistry.withCatalog(catalog);
+
+      // Batch validation errors
+      assertThrows(IllegalArgumentException.class, () -> registry.resolveBatch(null));
+      assertThrows(IllegalArgumentException.class,
+          () -> registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(List.of(), List.of())));
+      List<CodeSystemRegistry.FhirToCedarRequest> tooMany = java.util.Collections.nCopies(
+          CodeSystemRegistry.MAX_BATCH_ITEMS + 1,
+          new CodeSystemRegistry.FhirToCedarRequest("http://loinc.org", null, null));
+      assertThrows(IllegalArgumentException.class,
+          () -> registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(tooMany, null)));
+
+      // Mixed batch: null items, unmapped, codeNotFoundInRelease, IRI-fallback verification (no notation), cedarToFhir variants
+      var batch = registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(
+          java.util.Arrays.asList(
+              null,
+              new CodeSystemRegistry.FhirToCedarRequest("http://unknown.example.org/cs", null, "X"),
+              new CodeSystemRegistry.FhirToCedarRequest("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl", null, "C3224"),
+              new CodeSystemRegistry.FhirToCedarRequest("http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl", null, "C999999")),
+          java.util.Arrays.asList(
+              null,
+              new CodeSystemRegistry.CedarToFhirRequest("bioportal", null, null, null, null),
+              new CodeSystemRegistry.CedarToFhirRequest("bioportal", "UNKNOWN_ONTO", null, null, null),
+              new CodeSystemRegistry.CedarToFhirRequest("bioportal", null, "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl",
+                  null, "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C3224"),
+              new CodeSystemRegistry.CedarToFhirRequest("bioportal", null, "http://purl.obolibrary.org/obo/ro.owl",
+                  null, "http://purl.obolibrary.org/obo/RO_0000052"))));
+
+      assertEquals("invalid", batch.fhirToCedar().get(0).status());
+      assertEquals("unmapped", batch.fhirToCedar().get(1).status());
+      assertEquals("unknownCodeSystem", batch.fhirToCedar().get(1).reason());
+      // C3224 verified via deterministic IRI fallback when notation table has no row
+      assertEquals("resolved", batch.fhirToCedar().get(2).status());
+      assertEquals(Boolean.TRUE, batch.fhirToCedar().get(2).termVerified());
+      assertEquals("Melanoma", batch.fhirToCedar().get(2).termLabel());
+      // C999999 not found in release -> verified=false with codeNotFoundInRelease
+      assertEquals("resolved", batch.fhirToCedar().get(3).status());
+      assertEquals(Boolean.FALSE, batch.fhirToCedar().get(3).termVerified());
+      assertEquals("codeNotFoundInRelease", batch.fhirToCedar().get(3).reason());
+
+      assertEquals("invalid", batch.cedarToFhir().get(0).status());
+      assertEquals("invalid", batch.cedarToFhir().get(1).status());
+      assertEquals("missingSource", batch.cedarToFhir().get(1).reason());
+      assertEquals("unmapped", batch.cedarToFhir().get(2).status());
+      assertEquals("unknownSource", batch.cedarToFhir().get(2).reason());
+      // NCIT lookup by sourceIri with codeFromNotation=false fallback (no notation row in snapshot)
+      assertEquals("resolved", batch.cedarToFhir().get(3).status());
+      assertEquals("C3224", batch.cedarToFhir().get(3).code());
+      assertEquals("Melanoma", batch.cedarToFhir().get(3).display());
+      assertEquals(Boolean.FALSE, batch.cedarToFhir().get(3).codeFromNotation());
+      // Generic OBO lookup by sourceIri
+      assertEquals("resolved", batch.cedarToFhir().get(4).status());
+      assertEquals("obo-generic", batch.cedarToFhir().get(4).tier());
+      assertEquals("RO:0000052", batch.cedarToFhir().get(4).code());
+
+      var curatedOnly = registry.list(false);
+      assertEquals(0, curatedOnly.catalogCount());
+      var withCatalog = registry.list(true);
+      assertEquals(0, withCatalog.catalogCount()); // NCIT is curated, NOIRI has no IRI
     }
   }
 }

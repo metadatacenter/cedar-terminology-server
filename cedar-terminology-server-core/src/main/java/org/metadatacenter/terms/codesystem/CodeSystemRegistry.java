@@ -318,9 +318,8 @@ public final class CodeSystemRegistry {
         chosenRes = res;
       }
     }
-    assert chosenRes != null;
-
-    if (chosenRes instanceof CodeSystemVersionResolver.Unheld unheld) {
+    CodeSystemVersionResolver.VersionResolution resolved = java.util.Objects.requireNonNull(chosenRes);
+    if (resolved instanceof CodeSystemVersionResolver.Unheld unheld) {
       // Explicit pin unheld (or unpinned source not held): NEVER fabricate a VersionTriple.id or substitute latest.
       boolean sourceHeld = !unheld.heldVersions().isEmpty();
       String termIri = code == null ? null : chosen.codeToIri(code);
@@ -336,12 +335,12 @@ public final class CodeSystemRegistry {
     VersionTriple version;
     Boolean ambiguous;
     String matchKind;
-    if (chosenRes instanceof CodeSystemVersionResolver.Resolved r) {
+    if (resolved instanceof CodeSystemVersionResolver.Resolved r) {
       version = r.version();
       ambiguous = r.ambiguous() ? Boolean.TRUE : Boolean.FALSE;
       matchKind = r.matchKind();
     } else {
-      version = ((CodeSystemVersionResolver.Latest) chosenRes).version();
+      version = ((CodeSystemVersionResolver.Latest) resolved).version();
       ambiguous = Boolean.FALSE;
       matchKind = "latest";
     }

@@ -104,7 +104,7 @@ public class SearchResult {
     return notation;
   }
 
-  public void setNotation(String notation) {
+  public void setNotation(@Nullable String notation) {
     this.notation = notation;
   }
 
