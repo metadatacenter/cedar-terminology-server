@@ -645,7 +645,8 @@ public class VersionAwareSearchService {
       }
       truncated |= found.size() > COUNT_CAP;
       for (var concept : found.subList(0, Math.min(COUNT_CAP, found.size()))) {
-        matches.add(new SnapshotMatch(source, concept, displayLabel(store, concept, lang), iris.contains(concept.iri())));
+        boolean identifier = iris.contains(concept.iri()) || store.matchesNotation(concept.iri(), query);
+        matches.add(new SnapshotMatch(source, concept, displayLabel(store, concept, lang), identifier));
       }
     }
     int total = matches.size();
@@ -713,16 +714,18 @@ public class VersionAwareSearchService {
         : matched.isEmpty() ? SearchResponse.MATCH_TERM_LABEL : SearchResponse.MATCH_SYNONYM;
     Boolean imported = DefiningOntologyMatcher.isImported(
         source.acronym(), iri, ranking.basePrefixes()) ? Boolean.TRUE : null;
+    String notation = SnapshotStore.servedNotation(store.notations(iri));
     if (branches) {
       return new BranchHit(SearchRequest.TYPE_BRANCH, source.block().sourceSystem(), source.acronym(),
           iri, label, store.descendantCount(iri), kind, matched.isEmpty() ? null : matched, concept.obsolete(),
-          path(store, iri), examples(store, iri), snapshotNames(store.labels(iri), label)).withImported(imported);
+          path(store, iri), examples(store, iri), snapshotNames(store.labels(iri), label))
+          .withImported(imported).withNotation(notation);
     }
     return new ClassHit(SearchRequest.TYPE_CLASS, source.block().sourceSystem(), source.acronym(),
         iri, SearchRequest.TYPE_CLASS, label, kind, matched.isEmpty() ? null : matched, concept.obsolete(),
         replacedBy(store, concept), concept.hasChildren(), store.descendantCount(iri), path(store, iri),
         snapshotNames(store.labels(iri), label), SnapshotStore.servedDefinition(store.definitions(iri)))
-        .withImported(imported);
+        .withImported(imported).withNotation(notation);
   }
 
   /**
@@ -838,14 +841,14 @@ public class VersionAwareSearchService {
         hits.add(new BranchHit(SearchRequest.TYPE_BRANCH, defaultSystem(term.acronym(), systems), term.acronym(),
             term.iri(), label, term.descendantCount(), matchType,
             matched.isEmpty() ? null : matched, term.obsolete(), parent, null,
-            names.isEmpty() ? null : names).withImported(imported));
+            names.isEmpty() ? null : names).withImported(imported).withNotation(term.notation()));
       } else {
         hits.add(new ClassHit(SearchRequest.TYPE_CLASS, defaultSystem(term.acronym(), systems), term.acronym(),
             term.iri(), SearchRequest.TYPE_CLASS, label, matchType,
             matched.isEmpty() ? null : matched, term.obsolete(),
             term.replacedBy() == null ? null : new TermRef(term.replacedBy(), null),
             term.hasChildren(), term.descendantCount(), parent, names.isEmpty() ? null : names,
-            term.definition()).withImported(imported));
+            term.definition()).withImported(imported).withNotation(term.notation()));
       }
     }
     return hits;
@@ -969,6 +972,7 @@ public class VersionAwareSearchService {
       children.add(new HierarchyResponse.Child(child.iri(), child.prefLabel(),
           !store.children(child.iri()).isEmpty(), store.descendantCount(child.iri()),
           SnapshotStore.servedDefinition(store.definitions(child.iri())))
+          .withNotation(SnapshotStore.servedNotation(store.notations(child.iri())))
           .withLinks(descriptions.describe(reference(resolved.block(), "class", child.iri())).links()));
     }
     List<TermRef> path = path(store, termIri);
@@ -976,6 +980,7 @@ public class VersionAwareSearchService {
         resolved.block(), path, termIri, label.orElse(null), children.isEmpty() ? null : children,
         store.descendantCount(termIri),
         SnapshotStore.servedDefinition(store.definitions(termIri)), null, (long) store.childCount(termIri), (long) from, null)
+        .withNotation(SnapshotStore.servedNotation(store.notations(termIri)))
         .withLinks(descriptions.describe(reference(resolved.block(),
             valueSet ? SearchRequest.TYPE_VALUE_SET : "branch", termIri)).links()).paged(limit, null));
   }

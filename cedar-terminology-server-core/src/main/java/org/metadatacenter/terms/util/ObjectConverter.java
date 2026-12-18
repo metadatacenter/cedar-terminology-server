@@ -55,7 +55,12 @@ public class ObjectConverter {
   }
 
   public static OntologyClass toOntologyClass(BpClass c) {
-    return new OntologyClass(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(),
+    String notation = null;
+    if (c.getProperties() != null && c.getProperties().containsKey(SKOS_NOTATION_IRI)
+        && !c.getProperties().get(SKOS_NOTATION_IRI).isEmpty()) {
+      notation = c.getProperties().get(SKOS_NOTATION_IRI).get(0);
+    }
+    return new OntologyClass(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(), notation,
         null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()),
         c.getSynonym(), null, null, c.isProvisional(), null, c.getHasChildren());
   }
@@ -285,9 +290,8 @@ public class ObjectConverter {
    */
 
   public static Value toValue(OntologyClass c) {
-    String notation = null;
     String relatedMatch = null;
-    return new Value(c.getId(), c.getLdId(), c.getPrefLabel(), notation, relatedMatch, c.getCreator(),
+    return new Value(c.getId(), c.getLdId(), c.getPrefLabel(), c.getNotation(), relatedMatch, c.getCreator(),
         c.getSubclassOf(), c.getOntology(), c.getDefinitions(),
         c.getSynonyms(), c.getRelations(), c.isProvisional(), c.getCreated());
   }
@@ -317,7 +321,7 @@ public class ObjectConverter {
       definition = c.getDefinitions().get(0);
     }
 
-    return new SearchResult(c.getId(), c.getLdId(), c.getLdType(), c.getType(), c.getPrefLabel(), null,
+    return new SearchResult(c.getId(), c.getLdId(), c.getLdType(), c.getType(), c.getPrefLabel(), c.getNotation(),
         definition, c.getOntology(), null, new ArrayList<>());
   }
 

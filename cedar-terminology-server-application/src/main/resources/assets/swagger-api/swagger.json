@@ -5044,6 +5044,9 @@
               "$ref" : "#/components/schemas/MatchedLabel"
             }
           },
+          "notation" : {
+            "type" : "string"
+          },
           "obsolete" : {
             "type" : "boolean"
           },
@@ -5200,6 +5203,9 @@
           "links" : {
             "$ref" : "#/components/schemas/ConstraintLinks"
           },
+          "notation" : {
+            "type" : "string"
+          },
           "termIri" : {
             "type" : "string"
           },
@@ -5241,6 +5247,9 @@
             "items" : {
               "$ref" : "#/components/schemas/MatchedLabel"
             }
+          },
+          "notation" : {
+            "type" : "string"
           },
           "obsolete" : {
             "type" : "boolean"
@@ -5452,6 +5461,9 @@
           },
           "links" : {
             "$ref" : "#/components/schemas/ConstraintLinks"
+          },
+          "notation" : {
+            "type" : "string"
           },
           "paging" : {
             "type" : "object",
@@ -6064,6 +6076,9 @@
             "nullable" : true
           },
           "id" : {
+            "type" : "string"
+          },
+          "notation" : {
             "type" : "string"
           },
           "ontology" : {

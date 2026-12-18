@@ -69,11 +69,19 @@ public class SearchIndexStore implements AutoCloseable {
       int descendantCount,
       @Nullable String parentIri,
       @Nullable String parentLabel,
-      @Nullable String definition) {
+      @Nullable String definition,
+      @Nullable String notation) {
 
     public IndexedTerm(String acronym, String iri, @Nullable String prefLabel, boolean obsolete, @Nullable String replacedBy,
                        boolean hasChildren, int descendantCount) {
-      this(acronym, iri, prefLabel, obsolete, replacedBy, hasChildren, descendantCount, null, null, null);
+      this(acronym, iri, prefLabel, obsolete, replacedBy, hasChildren, descendantCount, null, null, null, null);
+    }
+
+    public IndexedTerm(String acronym, String iri, @Nullable String prefLabel, boolean obsolete, @Nullable String replacedBy,
+                       boolean hasChildren, int descendantCount, @Nullable String parentIri, @Nullable String parentLabel,
+                       @Nullable String definition) {
+      this(acronym, iri, prefLabel, obsolete, replacedBy, hasChildren, descendantCount, parentIri, parentLabel,
+          definition, null);
     }
   }
 
@@ -136,7 +144,7 @@ public class SearchIndexStore implements AutoCloseable {
             WHERE t.acronym = ? AND t.parent_iri IS NOT NULL AND up.depth < ?
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
-               t.descendant_count, t.parent_iri, t.parent_label, t.definition, up.depth
+               t.descendant_count, t.parent_iri, t.parent_label, t.definition, t.notation, up.depth
         FROM up CROSS JOIN term t ON t.iri = up.iri AND t.acronym = ?
         ORDER BY up.depth DESC""";
     List<IndexedTerm> chain = new ArrayList<>();
@@ -158,7 +166,7 @@ public class SearchIndexStore implements AutoCloseable {
   public Optional<IndexedTerm> term(String acronym, String iri) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
         "SELECT acronym, iri, pref_label, obsolete, replaced_by, has_children, descendant_count,"
-            + " parent_iri, parent_label, definition FROM term WHERE acronym = ? AND iri = ?")) {
+            + " parent_iri, parent_label, definition, notation FROM term WHERE acronym = ? AND iri = ?")) {
       ps.setString(1, acronym);
       ps.setString(2, iri);
       try (ResultSet rs = ps.executeQuery()) {
@@ -170,7 +178,7 @@ public class SearchIndexStore implements AutoCloseable {
   private static IndexedTerm readTerm(ResultSet rs) throws SQLException {
     return new IndexedTerm(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4) != 0,
         rs.getString(5), rs.getInt(6) != 0, rs.getInt(7), rs.getString(8), rs.getString(9),
-        rs.getString(10));
+        rs.getString(10), rs.getString(11));
   }
 
   /** Whether a table already has a column, so a migration runs once rather than failing twice. */
@@ -350,7 +358,8 @@ public class SearchIndexStore implements AutoCloseable {
             descendant_count INTEGER NOT NULL DEFAULT 0,
             parent_iri       TEXT,
             parent_label     TEXT,
-            definition       TEXT
+            definition       TEXT,
+            notation         TEXT
           )""");
       st.executeUpdate("CREATE INDEX IF NOT EXISTS term_by_acronym ON term(acronym)");
       // Terms are also reached by IRI alone, which is how a page of corpus-wide hits fetches its
@@ -364,6 +373,11 @@ public class SearchIndexStore implements AutoCloseable {
       if (!hasColumn(st, "term", "definition")) {
         st.executeUpdate("ALTER TABLE term ADD COLUMN definition TEXT");
       }
+      if (!hasColumn(st, "term", "notation")) {
+        st.executeUpdate("ALTER TABLE term ADD COLUMN notation TEXT");
+      }
+      st.executeUpdate(
+          "CREATE INDEX IF NOT EXISTS term_by_notation ON term(notation COLLATE NOCASE) WHERE notation IS NOT NULL");
       st.executeUpdate("""
           CREATE TABLE IF NOT EXISTS name (
             name_id  INTEGER PRIMARY KEY,
@@ -513,8 +527,8 @@ public class SearchIndexStore implements AutoCloseable {
       deleteOntologyRows(acronym);
       try (PreparedStatement insertTerm = connection().prepareStatement(
                "INSERT INTO term(acronym, iri, pref_label, obsolete, replaced_by, has_children, "
-                   + "descendant_count, parent_iri, parent_label, definition) "
-                   + "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   + "descendant_count, parent_iri, parent_label, definition, notation) "
+                   + "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                Statement.RETURN_GENERATED_KEYS);
            PreparedStatement insertName = connection().prepareStatement(
                "INSERT INTO name(term_id, property, lang, value, ont, pref_copy) VALUES (?,?,?,?,?,?)")) {
@@ -530,6 +544,7 @@ public class SearchIndexStore implements AutoCloseable {
           insertTerm.setString(8, t.parentIri());
           insertTerm.setString(9, t.parentLabel());
           insertTerm.setString(10, t.definition());
+          insertTerm.setString(11, t.notation());
           insertTerm.executeUpdate();
           long termId;
           try (ResultSet keys = insertTerm.getGeneratedKeys()) {
@@ -790,7 +805,7 @@ public class SearchIndexStore implements AutoCloseable {
    */
   public List<IndexHit> search(String query, Collection<String> acronyms, boolean branchesOnly, int limit)
       throws SQLException {
-    if (!TermIdentifiers.exactIris(query).isEmpty()) {
+    if (isIdentifierQuery(query, acronyms)) {
       return searchLabelPage(query, acronyms, branchesOnly, 0, limit, Integer.MAX_VALUE, null)
           .hits().stream().limit(Math.max(0, limit)).toList();
     }
@@ -804,7 +819,7 @@ public class SearchIndexStore implements AutoCloseable {
     StringBuilder sql = new StringBuilder("""
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition
+               t.definition, t.notation AS notation
         FROM name_fts f
         JOIN name n ON n.name_id = f.rowid
         JOIN term t ON t.term_id = n.term_id
@@ -855,7 +870,7 @@ public class SearchIndexStore implements AutoCloseable {
             }
             hit = new IndexHit(new IndexedTerm(rs.getString(1), rs.getString(2), rs.getString(3),
                 rs.getInt(4) != 0, rs.getString(5), rs.getInt(6) != 0, rs.getInt(7),
-                rs.getString(12), rs.getString(13), rs.getString(14)), new ArrayList<>());
+                rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15)), new ArrayList<>());
             byTerm.put(termId, hit);
           }
           hit.matched().add(new IndexedName(rs.getString(8), rs.getString(9), rs.getString(10)));
@@ -1028,7 +1043,7 @@ public class SearchIndexStore implements AutoCloseable {
       throws SQLException {
     // Use one term-level union for identifier searches, including branch-only requests.
     // The ordinary single-type fast paths below can still prune leaves before scoring.
-    if (!TermIdentifiers.exactIris(query).isEmpty()) {
+    if (isIdentifierQuery(query, acronyms)) {
       var both = searchLabelPages(query, acronyms, offset, limit, cap,
           branchesOnly ? null : intraFoldOrder, branchesOnly ? intraFoldOrder : null);
       return branchesOnly ? both.branches() : both.classes();
@@ -1078,7 +1093,7 @@ public class SearchIndexStore implements AutoCloseable {
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition, LOWER(t.pref_label), totals.*
+               t.definition, LOWER(t.pref_label), totals.*, t.notation AS notation
         FROM totals LEFT JOIN page ON page.label IS NOT NULL
         LEFT JOIN json_each(page.member_ids) m ON true
         %s
@@ -1088,9 +1103,9 @@ public class SearchIndexStore implements AutoCloseable {
             votes ? "COUNT(DISTINCT acronym)" : "0",
             branchesOnly ? "json_group_array(id)" : "'[' || group_concat(ids) || ']'",
             branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order, names.expansion(), order);
-    LabelRows rows = new LabelRows(List.of());
+    LabelRows rows = new LabelRows(List.of(), null);
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      int p = bindLabelMatch(ps, ranking, match, acronyms, plan, List.of());
+      int p = bindLabelMatch(ps, ranking, match, acronyms, plan, List.of(), null);
       ps.setInt(p++, Math.max(key.limit(), 1));
       ps.setInt(p, Math.max(key.offset(), 0));
       try (ResultSet rs = ps.executeQuery()) {
@@ -1116,13 +1131,43 @@ public class SearchIndexStore implements AutoCloseable {
         : " AND t.acronym IN (" + String.join(",", java.util.Collections.nCopies(acronyms.size(), "?")) + ")";
   }
 
+  private boolean isIdentifierQuery(@Nullable String query, @Nullable Collection<String> acronyms)
+      throws SQLException {
+    return !TermIdentifiers.exactIris(query).isEmpty() || hasNotationMatch(query, acronyms);
+  }
+
+  private boolean hasNotationMatch(@Nullable String query, @Nullable Collection<String> acronyms)
+      throws SQLException {
+    if (query == null || query.isBlank()) {
+      return false;
+    }
+    String sql = "SELECT 1 FROM term t WHERE t.notation IS NOT NULL AND t.notation = ? COLLATE NOCASE"
+        + acronymFilter(acronyms) + " LIMIT 1";
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      int p = 1;
+      ps.setString(p++, query);
+      if (acronyms != null) {
+        for (String acronym : acronyms) {
+          ps.setString(p++, acronym);
+        }
+      }
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
   private static int bindLabelMatch(PreparedStatement ps, MatchRank ranking, String match,
-                                    Collection<String> acronyms, MatchPlan plan, List<String> iris) throws SQLException {
+                                    Collection<String> acronyms, MatchPlan plan, List<String> iris,
+                                    @Nullable String notationQuery) throws SQLException {
     int p = 1;
-    for (String parameter : ranking.parameters()) ps.setString(p++, parameter);
-    ps.setString(p++, match);
-    if (!plan.residual().isEmpty()) ps.setString(p++, String.join(" ", plan.residual()));
+    if (!match.isEmpty()) {
+      for (String parameter : ranking.parameters()) ps.setString(p++, parameter);
+      ps.setString(p++, match);
+      if (!plan.residual().isEmpty()) ps.setString(p++, String.join(" ", plan.residual()));
+    }
     for (String iri : iris) ps.setString(p++, iri);
+    if (notationQuery != null) ps.setString(p++, notationQuery);
     if (acronyms != null) {
       for (String acronym : acronyms) ps.setString(p++, acronym);
     }
@@ -1133,9 +1178,11 @@ public class SearchIndexStore implements AutoCloseable {
     private final Map<Long, IndexHit> byTerm = new LinkedHashMap<>();
     private final Map<String, Integer> order = new LinkedHashMap<>();
     private final List<String> iris;
+    private final @Nullable String notationQuery;
 
-    LabelRows(List<String> iris) {
+    LabelRows(List<String> iris, @Nullable String notationQuery) {
       this.iris = iris;
+      this.notationQuery = notationQuery;
     }
 
     void add(ResultSet rs) throws SQLException {
@@ -1143,9 +1190,13 @@ public class SearchIndexStore implements AutoCloseable {
       long termId = rs.getLong(11);
       IndexHit hit = byTerm.get(termId);
       if (hit == null) {
-        hit = new IndexHit(new IndexedTerm(rs.getString(1), rs.getString(2), rs.getString(3),
+        String iri = rs.getString(2);
+        String notation = rs.getString("notation");
+        boolean identifier = iris.contains(iri)
+            || (notationQuery != null && notation != null && notationQuery.equalsIgnoreCase(notation));
+        hit = new IndexHit(new IndexedTerm(rs.getString(1), iri, rs.getString(3),
             rs.getInt(4) != 0, rs.getString(5), rs.getInt(6) != 0, rs.getInt(7),
-            rs.getString(12), rs.getString(13), rs.getString(14)), new ArrayList<>(), iris.contains(rs.getString(2)));
+            rs.getString(12), rs.getString(13), rs.getString(14), notation), new ArrayList<>(), identifier);
         byTerm.put(termId, hit);
       }
       if (!hit.identifier()) hit.matched().add(new IndexedName(rs.getString(8), rs.getString(9), rs.getString(10)));
@@ -1165,7 +1216,7 @@ public class SearchIndexStore implements AutoCloseable {
           : Comparator.comparing((IndexHit h) -> h.term().obsolete())
               .thenComparing(h -> h.term().acronym())
               .thenComparing(h -> h.term().iri());
-      if (!iris.isEmpty()) {
+      if (!iris.isEmpty() || notationQuery != null) {
         withinLabel = Comparator.comparing(IndexHit::identifier).reversed().thenComparing(withinLabel);
       }
       hits.sort(byLabel.thenComparing(withinLabel));
@@ -1204,7 +1255,7 @@ public class SearchIndexStore implements AutoCloseable {
       throws SQLException {
     MatchPlan plan = planFor(query, acronyms);
     boolean share = includeVocabulary && plan.equals(planFor(query, List.of()));
-    if (plan.match().isEmpty()) {
+    if (plan.match().isEmpty() && !isIdentifierQuery(query, acronyms)) {
       LabelPage empty = new LabelPage(List.of(), 0, 0);
       return new LabelPages(empty, empty, share ? List.of() : null);
     }
@@ -1218,15 +1269,16 @@ public class SearchIndexStore implements AutoCloseable {
   private PairedRows labelPages(PageKey key, FoldSource source) throws SQLException {
     MatchPlan plan = key.plan();
     List<String> acronyms = key.scope();
-    String match = scopedMatch(plan.match(), acronyms);
+    String match = plan.match().isEmpty() ? "" : scopedMatch(plan.match(), acronyms);
     MatchRank ranking = matchRank(key.query());
     List<String> iris = TermIdentifiers.exactIris(key.query());
+    String notationQuery = hasNotationMatch(key.query(), acronyms) ? key.query() : null;
     String sql = labelPagesSql(ranking.sql(), acronymFilter(acronyms), residualFilter(plan), pageNames(), source,
-        key.vocabulary(), key.classVotes(), key.branchVotes(), iris);
-    LabelRows classes = new LabelRows(iris);
-    LabelRows branches = new LabelRows(iris);
+        key.vocabulary(), key.classVotes(), key.branchVotes(), iris, notationQuery, !match.isEmpty());
+    LabelRows classes = new LabelRows(iris, notationQuery);
+    LabelRows branches = new LabelRows(iris, notationQuery);
     try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      int p = bindLabelMatch(ps, ranking, match, acronyms, plan, iris);
+      int p = bindLabelMatch(ps, ranking, match, acronyms, plan, iris, notationQuery);
       for (int i = 0; i < 2; i++) {
         ps.setInt(p++, Math.max(key.limit(), 1));
         ps.setInt(p++, Math.max(key.offset(), 0));
@@ -1254,6 +1306,12 @@ public class SearchIndexStore implements AutoCloseable {
 
   private static String groupedCandidates(String rank, String scope, String residual, boolean shareVocabulary,
                                           FoldSource source, List<String> iris) {
+    return groupedCandidates(rank, scope, residual, shareVocabulary, source, iris, null, true);
+  }
+
+  private static String groupedCandidates(String rank, String scope, String residual, boolean shareVocabulary,
+                                          FoldSource source, List<String> iris, @Nullable String notationQuery,
+                                          boolean hasTextMatch) {
     // OFFSET 0 prevents SQLite from flattening the projection. Compute rank and length before
     // sorting so the sort carries only integers, even for long preferred labels and synonyms.
     // Group the matching names by term before joining the wider metadata. Each term then
@@ -1263,31 +1321,49 @@ public class SearchIndexStore implements AutoCloseable {
     // The preferred name supplies the row for the existing page expansion. Its text is
     // never presented as the reason for an IRI match. Grouping by term_id absorbs overlaps
     // with FTS before scope, branch eligibility, vocabulary counts and label pagination.
-    String identifiers = iris.isEmpty() ? "" : """
-                UNION ALL
-                SELECT i.term_id, n.name_id, LENGTH(i.pref_label), -1
+    boolean hasIdentifiers = !iris.isEmpty() || notationQuery != null;
+    String idPredicate;
+    if (!iris.isEmpty() && notationQuery != null) {
+      idPredicate = "(i.iri IN (" + String.join(",", Collections.nCopies(iris.size(), "?"))
+          + ") OR (i.notation IS NOT NULL AND i.notation = ? COLLATE NOCASE))";
+    } else if (!iris.isEmpty()) {
+      idPredicate = "i.iri IN (" + String.join(",", Collections.nCopies(iris.size(), "?")) + ")";
+    } else if (notationQuery != null) {
+      idPredicate = "i.notation IS NOT NULL AND i.notation = ? COLLATE NOCASE";
+    } else {
+      idPredicate = "";
+    }
+    String textBranch = hasTextMatch ? """
+          SELECT * FROM (SELECT n.term_id, n.name_id, LENGTH(n.value) len, %s score
+                FROM name_fts f JOIN name n ON n.name_id = f.rowid
+                WHERE name_fts MATCH ?%s%s LIMIT -1 OFFSET 0)""".formatted(rank, residual, "") : "";
+    String identifierSelect = !hasIdentifiers ? "" : """
+                SELECT i.term_id, n.name_id, LENGTH(i.pref_label) len, -1 score
                 FROM term i JOIN name n ON n.term_id = i.term_id
-                WHERE i.iri IN (%s) AND n.property = 'prefLabel' AND n.value = i.pref_label
-        """.formatted(String.join(",", Collections.nCopies(iris.size(), "?")));
+                WHERE %s AND n.property = 'prefLabel' AND n.value = i.pref_label
+        """.formatted(idPredicate);
+    String unionBody = hasTextMatch && hasIdentifiers
+        ? textBranch + "\n                UNION ALL\n" + identifierSelect
+        : hasTextMatch ? textBranch : identifierSelect;
     return """
         WITH namesByTerm AS NOT MATERIALIZED (
           SELECT term_id, MIN(score) score, MIN(len) len, group_concat(%sname_id) ids
-          FROM (SELECT n.term_id, n.name_id, LENGTH(n.value) len, %s score
-                FROM name_fts f JOIN name n ON n.name_id = f.rowid
-                WHERE name_fts MATCH ?%s%s LIMIT -1 OFFSET 0)
+          FROM (%s)
           GROUP BY term_id
         ), candidates AS %s (
           SELECT m.score, m.len, m.ids, t.acronym, %s label,
                  t.has_children, t.obsolete, t.descendant_count
           FROM namesByTerm m JOIN %s t ON t.term_id = m.term_id WHERE 1%s
         )
-        """.formatted(iris.isEmpty() ? "" : "DISTINCT ", rank, residual, identifiers,
+        """.formatted(hasIdentifiers ? "DISTINCT " : "", unionBody,
             shareVocabulary ? "MATERIALIZED" : "", source.key(), source.table(), scope);
   }
 
   private static String labelPagesSql(String rank, String scope, String residual, PageNames names, FoldSource source,
-                                      boolean shareVocabulary, boolean classVotes, boolean branchVotes, List<String> iris) {
-    String candidates = groupedCandidates(rank, scope, names.filter() + residual, shareVocabulary, source, iris);
+                                      boolean shareVocabulary, boolean classVotes, boolean branchVotes,
+                                      List<String> iris, @Nullable String notationQuery, boolean hasTextMatch) {
+    String candidates = groupedCandidates(rank, scope, names.filter() + residual, shareVocabulary, source, iris,
+        notationQuery, hasTextMatch);
     // Vocabulary counts already materialize candidates. In that case keep name ID
     // lists out of the label sort and collect them only for labels on either page.
     // Without the facet we can stream candidates directly into the groups instead.
@@ -1335,7 +1411,8 @@ public class SearchIndexStore implements AutoCloseable {
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
                t.descendant_count, n.property, n.lang, n.value, t.term_id, t.parent_iri, t.parent_label,
-               t.definition, LOWER(t.pref_label), page.kind, totals.*, page.vocabulary, page.matches
+               t.definition, LOWER(t.pref_label), page.kind, totals.*, page.vocabulary, page.matches,
+               t.notation AS notation
         FROM totals LEFT JOIN page ON page.label IS NOT NULL OR page.kind = 2
         %s
         LEFT JOIN json_each('[' || %s || ']') m ON true
@@ -1448,7 +1525,7 @@ public class SearchIndexStore implements AutoCloseable {
    */
   public int matchCount(String query, Collection<String> acronyms, boolean distinctLabels,
                         boolean branchesOnly, int cap) throws SQLException {
-    if (!TermIdentifiers.exactIris(query).isEmpty()) {
+    if (isIdentifierQuery(query, acronyms)) {
       var page = searchLabelPage(query, acronyms, branchesOnly, 0, 1, cap, null);
       return distinctLabels ? page.labels() : page.terms();
     }
@@ -1510,7 +1587,7 @@ public class SearchIndexStore implements AutoCloseable {
    * ranked list; neither term nor ontology limits belong before that pagination.
    */
   public List<VocabularyMatch> vocabularyFacet(String query) throws SQLException {
-    if (!TermIdentifiers.exactIris(query).isEmpty()) {
+    if (isIdentifierQuery(query, List.of())) {
       return java.util.Objects.requireNonNull(
           searchLabelPages(query, List.of(), 0, 1, 1, null, null, true).vocabulary());
     }

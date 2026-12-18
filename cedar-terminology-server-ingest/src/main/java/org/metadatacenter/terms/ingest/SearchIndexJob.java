@@ -125,14 +125,21 @@ public class SearchIndexJob {
         defs.computeIfAbsent(row.conceptIri(), k -> new ArrayList<>())
             .add(new SnapshotStore.DefinitionEntry(row.property(), row.lang(), row.value()));
       }
+      Map<String, List<SnapshotStore.NotationEntry>> notations = new HashMap<>();
+      for (SnapshotStore.NotationRow row : store.allNotations()) {
+        notations.computeIfAbsent(row.conceptIri(), k -> new ArrayList<>())
+            .add(new SnapshotStore.NotationEntry(row.property(), row.value()));
+      }
       for (SnapshotStore.Concept concept : store.allConceptsDetailed()) {
         String[] parent = parents.get(concept.iri());
         List<SnapshotStore.DefinitionEntry> held = defs.get(concept.iri());
+        List<SnapshotStore.NotationEntry> heldNotations = notations.get(concept.iri());
         terms.add(new SearchIndexStore.IndexedTerm(acronym, concept.iri(), concept.prefLabel(),
             concept.obsolete(), replacements.get(concept.iri()), concept.hasChildren(),
             descendants.getOrDefault(concept.iri(), 0),
             parent == null ? null : parent[0], parent == null ? null : parent[1],
-            held == null ? null : SnapshotStore.servedDefinition(held)));
+            held == null ? null : SnapshotStore.servedDefinition(held),
+            heldNotations == null ? null : SnapshotStore.servedNotation(heldNotations)));
       }
       for (SnapshotStore.LabelRow row : store.allLabels()) {
         // The preferred label is added from the term itself, so skipping it here keeps one name from

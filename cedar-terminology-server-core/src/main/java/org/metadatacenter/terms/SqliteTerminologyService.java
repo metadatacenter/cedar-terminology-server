@@ -235,7 +235,8 @@ public class SqliteTerminologyService implements ITerminologyService {
       throws SQLException {
     List<String> synonyms = st.synonyms(c.iri());
     String label = st.labelInLang(c.iri(), lang).orElse(c.prefLabel());
-    return new OntologyClass(Util.getShortIdentifier(c.iri()), c.iri(), label, null, ontology,
+    String notation = SnapshotStore.servedNotation(st.notations(c.iri()));
+    return new OntologyClass(Util.getShortIdentifier(c.iri()), c.iri(), label, notation, null, ontology,
         st.definitions(c.iri()).stream().map(SnapshotStore.DefinitionEntry::value).distinct().toList(),
         synonyms.isEmpty() ? null : synonyms, null, null, false, null, c.hasChildren());
   }
@@ -315,6 +316,7 @@ public class SqliteTerminologyService implements ITerminologyService {
           new SnapshotStore.Concept(t.iri(), requireNonNull(t.prefLabel()), t.obsolete(), t.hasChildren()), acronym));
       result.setObsolete(t.obsolete());
       result.setDefinition(t.definition());
+      result.setNotation(t.notation());
       result.setMatchedSynonyms(hit.matched().stream().map(SearchIndexStore.IndexedName::value)
           .filter(name -> !name.equalsIgnoreCase(t.prefLabel())).distinct().toList());
       slice.add(result);

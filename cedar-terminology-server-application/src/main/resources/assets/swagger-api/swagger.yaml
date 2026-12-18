@@ -3631,6 +3631,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MatchedLabel"
+        notation:
+          type: string
         obsolete:
           type: boolean
         path:
@@ -3988,6 +3990,8 @@ components:
           type: boolean
         links:
           $ref: "#/components/schemas/ConstraintLinks"
+        notation:
+          type: string
         termIri:
           type: string
         termLabel:
@@ -4016,6 +4020,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MatchedLabel"
+        notation:
+          type: string
         obsolete:
           type: boolean
         parents:
@@ -4174,6 +4180,8 @@ components:
           format: int32
         links:
           $ref: "#/components/schemas/ConstraintLinks"
+        notation:
+          type: string
         paging:
           type: object
           additionalProperties:
@@ -4684,6 +4692,8 @@ components:
           type: boolean
           nullable: true
         id:
+          type: string
+        notation:
           type: string
         ontology:
           type: string

@@ -1419,4 +1419,43 @@ public class SnapshotStoreTest {
       assertTrue(c.resolveVersion("EX", "v1").isPresent());
     }
   }
+
+  @Test
+  void notationsAreAdditiveOutsideContentHashAndSearchable() throws Exception {
+    try (SnapshotStore store = SnapshotStore.openInMemory()) {
+      store.initSchema();
+      store.addConcept("http://ex/diabetes", "Type 2 diabetes mellitus");
+      store.addConcept("http://ex/other", "E11.9 related finding");
+      store.materialize();
+      String hashBeforeWithLabels = store.normalizedContentHash(true);
+      String hashBeforeStructure = store.normalizedContentHash(false);
+
+      store.addNotations(List.of(
+          new SnapshotStore.NotationRow("http://ex/diabetes", "oboInOwl:id", "ICD10:E11.9"),
+          new SnapshotStore.NotationRow("http://ex/diabetes", "skos:notation", "  E11.9  "),
+          new SnapshotStore.NotationRow("http://ex/diabetes", "skos:notation", "A00"),
+          new SnapshotStore.NotationRow("http://ex/diabetes", "skos:notation", "   "),
+          new SnapshotStore.NotationRow("http://ex/missing", "skos:notation", "MISSING")));
+
+      assertEquals(hashBeforeWithLabels, store.normalizedContentHash(true),
+          "notations must stay outside normalizedContentHash(true)");
+      assertEquals(hashBeforeStructure, store.normalizedContentHash(false),
+          "notations must stay outside normalizedContentHash(false)");
+
+      assertEquals(3, store.notationCount());
+      assertEquals("A00", SnapshotStore.servedNotation(store.notations("http://ex/diabetes")),
+          "prefers skos:notation over oboInOwl:id with deterministic lexical tie-break");
+      assertEquals(null, SnapshotStore.servedNotation(store.notations("http://ex/other")));
+      assertTrue(store.matchesNotation("http://ex/diabetes", "e11.9"));
+      assertTrue(store.matchesNotation("http://ex/diabetes", "icd10:e11.9"));
+      assertFalse(store.matchesNotation("http://ex/other", "e11.9"));
+
+      var found = store.searchByLabel("e11.9", false, 10);
+      assertEquals("http://ex/diabetes", found.get(0).iri(),
+          "exact notation match ranks ahead of label match");
+
+      store.removeConcepts(List.of("http://ex/diabetes"));
+      assertEquals(0, store.notationCount());
+    }
+  }
 }

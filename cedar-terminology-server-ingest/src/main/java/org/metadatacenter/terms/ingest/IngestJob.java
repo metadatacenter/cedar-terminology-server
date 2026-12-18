@@ -749,6 +749,117 @@ public class IngestJob {
     return new BackfillSummary(filled, already, 0, noRaw, none, failed, added);
   }
 
+  /** Marks a snapshot whose notations have been considered, so a resume skips it. */
+  private static final String NOTATED_MARKER = "notationsBackfilled";
+
+  // Bump on changes to supported notation predicates or extraction semantics.
+  private static final String NOTATION_REVISION = "1";
+
+  /**
+   * Fills in declared notations ({@code skos:notation}, {@code oboInOwl:id}) for snapshots already
+   * written, from the retained raw download each was built from.
+   *
+   * Additive throughout — the notation table is outside content identity, so no version id moves
+   * and no pin is disturbed. Resumable via {@code notationsBackfilled} in {@code meta}.
+   */
+  public BackfillSummary backfillNotationsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only)
+      throws SQLException {
+    return backfillNotationsFromRaw(catalog, snapshotDir, only, false);
+  }
+
+  public BackfillSummary backfillNotationsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only,
+                                                  boolean currentOnly) throws SQLException {
+    int filled = 0, already = 0, noRaw = 0, none = 0, failed = 0;
+    long added = 0;
+    List<String> acronyms = new ArrayList<>();
+    for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
+      if (only.isEmpty() || only.contains(o.acronym())) {
+        acronyms.add(o.acronym());
+      }
+    }
+    java.util.Optional<Path> base = catalog.baseDir();
+    int idx = 0;
+    for (String acronym : acronyms) {
+      idx++;
+      List<CatalogStore.SnapshotInfo> snapshots = currentOnly
+          ? catalog.resolveLatest(acronym).map(List::of).orElse(List.of())
+          : catalog.listSnapshots(acronym);
+      for (CatalogStore.SnapshotInfo snap : snapshots) {
+        String revision = NOTATION_REVISION + ":" + snap.fileHash();
+        Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));
+        try {
+          try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
+            existing.initSchema();
+            if (existing.notationCount() > 0 || revision.equals(existing.getMeta(NOTATED_MARKER).orElse(null))) {
+              already++;
+              continue;
+            }
+          }
+          Path rawDir = snapshotDir.resolve(acronym).resolve("raw");
+          Path raw = findRawByHash(rawDir, snap.fileHash());
+          if (raw == null) {
+            noRaw++;
+            continue;
+          }
+          String archiveRoot;
+          Optional<String> document;
+          try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
+            archiveRoot = existing.getMeta("archive_master_file").orElse(null);
+            document = existing.uniqueFileDocumentIri();
+          }
+          boolean original = sha256(raw).equals(snap.fileHash());
+          if (!original && !raw.toString().endsWith(".gz")) {
+            throw new IOException("Retained download hash mismatch");
+          }
+          Path expanded = decompress(raw, archiveRoot);
+          if (!original && !sha256(expanded).equals(snap.fileHash())) {
+            throw new IOException("Expanded download hash mismatch");
+          }
+          Path loadable = stripOboImports(expanded);
+          Submission sub = new Submission(0, "", "", snap.format());
+          Path tempFile = Files.createTempFile(rawDir.getParent(), snap.versionId(), ".notbackfill.tmp");
+          List<SnapshotStore.NotationRow> notations;
+          try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString())) {
+            tmp.initSchema();
+            HierarchyExtractor extractor = extractorFor(acronym, sub.format());
+            if (document.isPresent() && extractor instanceof OwlHierarchyExtractor owl) {
+              owl.extractWithDocumentIri(loadable.toFile(), document.get(), tmp);
+            } else {
+              extractInto(tmp, acronym, sub, loadable);
+            }
+            notations = tmp.allNotations();
+          } finally {
+            Files.deleteIfExists(tempFile);
+          }
+          int written;
+          try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
+            existing.setBusyTimeoutMillis(60_000);
+            existing.initSchema();
+            existing.addNotations(notations);
+            written = existing.notationCount();
+            if (written == 0 && !notations.isEmpty()) {
+              throw new IOException("No extracted notation matched a stored concept IRI");
+            }
+            existing.setMeta(NOTATED_MARKER, revision);
+          }
+          if (notations.isEmpty()) {
+            none++;
+          } else {
+            filled++;
+            added += written;
+          }
+          log.info("[{}/{}] {} {}: +{} notations ({} extracted from local raw)", idx, acronyms.size(), acronym,
+              snap.versionId(), written, notations.size());
+        } catch (Throwable e) {
+          failed++;
+          log.warn("[{}/{}] {} {}: notation backfill failed: {}", idx, acronyms.size(), acronym,
+              snap.versionId(), e.toString());
+        }
+      }
+    }
+    return new BackfillSummary(filled, already, 0, noRaw, none, failed, added);
+  }
+
   /**
    * Stores a download under the hash of its own bytes, compressed.
    *
@@ -1359,6 +1470,7 @@ public class IngestJob {
       "               [--base-url <ontoportal-api>] [--release <date>] [--all] [--valuesets] [--submission <id>]",
       "               [--presentation <public-resource-profile.json>]",
       "  Maintenance: --backfill-labels | --backfill-labels-from-raw | --backfill-definitions-from-raw [--current-only]",
+      "               | --backfill-notations-from-raw [--current-only]",
       "               | --refetch-definitions [--current-only] | --retain-raw-by-hash | --backfill-header-iri",
       "               | --verify [--deep] | --prune-orphans [--apply] [--protect-catalog <file> ...]");
 
@@ -1388,6 +1500,7 @@ public class IngestJob {
     boolean backfillLabels = false;
     boolean backfillLabelsFromRaw = false;
     boolean backfillDefinitionsFromRaw = false;
+    boolean backfillNotationsFromRaw = false;
     boolean retainRawByHash = false;
     boolean refetchDefinitions = false;
     boolean currentOnly = false;
@@ -1417,6 +1530,8 @@ public class IngestJob {
           backfillLabelsFromRaw = true;
         } else if ("--backfill-definitions-from-raw".equals(args[i])) {
           backfillDefinitionsFromRaw = true;
+        } else if ("--backfill-notations-from-raw".equals(args[i])) {
+          backfillNotationsFromRaw = true;
         } else if ("--retain-raw-by-hash".equals(args[i])) {
           retainRawByHash = true;
         } else if ("--refetch-definitions".equals(args[i])) {
@@ -1464,7 +1579,8 @@ public class IngestJob {
 
     // A raw-file backfill, the integrity check, and the orphan prune read only local files, so they need
     // no source or credentials.
-    SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || verify || pruneOrphans)
+    SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
+        || verify || pruneOrphans)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     if (source instanceof EpaPfasSource) valuesets = true;
     IngestJob job = new IngestJob(source);
@@ -1474,8 +1590,8 @@ public class IngestJob {
     job.protectedCatalogs.addAll(protectedCatalogs);
     if (pruneOrphans) {
       if (verify || deep || backfillLabels || backfillLabelsFromRaw || backfillDefinitionsFromRaw
-          || backfillHeaderIri || refetchDefinitions || retainRawByHash || all || valuesets || currentOnly
-          || !acronyms.isEmpty() || !submissionIds.isEmpty()) {
+          || backfillNotationsFromRaw || backfillHeaderIri || refetchDefinitions || retainRawByHash || all
+          || valuesets || currentOnly || !acronyms.isEmpty() || !submissionIds.isEmpty()) {
         throw new IllegalArgumentException("Run --prune-orphans separately from other operations");
       }
       if (!Files.isRegularFile(catalogPath) || !Files.isDirectory(snapshotDir)) {
@@ -1528,6 +1644,17 @@ public class IngestJob {
             sum.filled(), sum.labelsAdded(), sum.alreadyLabeled(), sum.mismatched(),
             sum.noSubmission(), sum.failed());
         if (sum.failed() > 0) throw new IOException("Definition backfill incomplete");
+        return;
+      }
+      if (backfillNotationsFromRaw) {
+        IngestJob.BackfillSummary sum =
+            job.backfillNotationsFromRaw(catalog, snapshotDir, new java.util.HashSet<>(acronyms), currentOnly);
+        System.out.printf(
+            "backfill-notations-from-raw: %d filled (+%d notations), %d already done, "
+                + "%d assert none, %d no-matching-raw, %d failed%n",
+            sum.filled(), sum.labelsAdded(), sum.alreadyLabeled(), sum.mismatched(),
+            sum.noSubmission(), sum.failed());
+        if (sum.failed() > 0) throw new IOException("Notation backfill incomplete");
         return;
       }
       if (refetchDefinitions) {

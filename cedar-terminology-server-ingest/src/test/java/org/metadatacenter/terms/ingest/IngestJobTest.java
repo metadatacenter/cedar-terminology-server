@@ -1235,4 +1235,53 @@ public class IngestJobTest {
       assertTrue(store.getMeta("ontology_iri").isEmpty(), "an anonymous ontology declares no IRI to record");
     }
   }
+
+  @Test
+  public void backfillNotationsFromRawPreservesVersionIdAndIsResumable() throws Exception {
+    org.semanticweb.owlapi.model.OWLOntologyManager m =
+        org.semanticweb.owlapi.apibinding.OWLManager.createOWLOntologyManager();
+    org.semanticweb.owlapi.model.OWLDataFactory df = m.getOWLDataFactory();
+    org.semanticweb.owlapi.model.OWLOntology ont =
+        m.createOntology(org.semanticweb.owlapi.model.IRI.create(BASE + "coded"));
+    org.semanticweb.owlapi.model.OWLClass cls =
+        df.getOWLClass(org.semanticweb.owlapi.model.IRI.create(BASE + "c1"));
+    m.addAxiom(ont, df.getOWLDeclarationAxiom(cls));
+    m.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(
+        df.getRDFSLabel(), cls.getIRI(), df.getOWLLiteral("Coded Term", "en")));
+    m.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(
+        df.getOWLAnnotationProperty(
+            org.semanticweb.owlapi.model.IRI.create("http://www.w3.org/2004/02/skos/core#notation")),
+        cls.getIRI(), df.getOWLLiteral("C-100")));
+    m.saveOntology(ont, Files.newOutputStream(sourceOwl));
+
+    Path snapDir = tempDir.resolve("snaps");
+    IngestJob job = new IngestJob(fakeSource());
+    IngestJob.IngestResult ingested = job.ingestLatest(catalog, "CODED", snapDir);
+    String versionBefore = ingested.versionId();
+
+    try (SnapshotStore store = SnapshotStore.openFile(ingested.snapshotFile().toString())) {
+      assertEquals(1, store.notationCount());
+      try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + ingested.snapshotFile());
+           var st = conn.createStatement()) {
+        st.executeUpdate("DELETE FROM notation");
+        st.executeUpdate("DELETE FROM meta WHERE key = 'notationsBackfilled'");
+      }
+      assertEquals(0, store.notationCount());
+    }
+
+    IngestJob.BackfillSummary first = job.backfillNotationsFromRaw(catalog, snapDir, Set.of("CODED"), false);
+    assertEquals(1, first.filled());
+    assertEquals(1, first.labelsAdded());
+    assertEquals(0, first.failed());
+
+    try (SnapshotStore store = SnapshotStore.openFile(ingested.snapshotFile().toString())) {
+      assertEquals("C-100", SnapshotStore.servedNotation(store.notations(BASE + "c1")));
+      assertEquals(versionBefore, store.normalizedContentHash(true),
+          "notation backfill must not alter snapshot version identity");
+    }
+
+    IngestJob.BackfillSummary second = job.backfillNotationsFromRaw(catalog, snapDir, Set.of("CODED"), false);
+    assertEquals(0, second.filled());
+    assertEquals(1, second.alreadyLabeled());
+  }
 }

@@ -84,6 +84,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     List<String[]> relations = new ArrayList<>(); // [subject, predicate, object] when retainRelations
     List<SnapshotStore.LabelRow> labelRows = new ArrayList<>(); // every name literal, all languages
     List<SnapshotStore.DefinitionRow> definitionRows = new ArrayList<>();
+    List<SnapshotStore.NotationRow> notationRows = new ArrayList<>();
 
     for (OWLAnnotationAssertionAxiom ax : ont.getAxioms(AxiomType.ANNOTATION_ASSERTION)) {
       if (!(ax.getSubject() instanceof IRI subject)) {
@@ -98,6 +99,13 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
         String text = curie == null ? null : defLiteral.getLiteral().trim();
         if (curie != null && text != null && !text.isEmpty()) {
           definitionRows.add(new SnapshotStore.DefinitionRow(s, curie, defLiteral.getLang(), text));
+        }
+        String notationCurie = NotationProperties.curieFor(prop);
+        if (notationCurie != null) {
+          String notation = defLiteral.getLiteral().trim();
+          if (!notation.isEmpty()) {
+            notationRows.add(new SnapshotStore.NotationRow(s, notationCurie, notation));
+          }
         }
       }
 
@@ -186,6 +194,17 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     // that did not become a concept are dropped, exactly as its edges/relations would be.
     LabelProperties.storeLabels(store, labelRows);
     store.addDefinitions(definitionRows);
+    for (var ax : ont.getAxioms(AxiomType.DATA_PROPERTY_ASSERTION)) {
+      if (ax.getSubject().isAnonymous() || ax.getProperty().isAnonymous()) continue;
+      String notationCurie = NotationProperties.curieFor(ax.getProperty().asOWLDataProperty().getIRI());
+      if (notationCurie == null) continue;
+      String text = ax.getObject().getLiteral().trim();
+      if (!text.isEmpty()) {
+        notationRows.add(new SnapshotStore.NotationRow(
+            ax.getSubject().asOWLNamedIndividual().getIRI().toString(), notationCurie, text));
+      }
+    }
+    store.addNotations(notationRows);
     int edgeCount = 0;
     for (String edge : edges) {
       int tab = edge.indexOf('\t');

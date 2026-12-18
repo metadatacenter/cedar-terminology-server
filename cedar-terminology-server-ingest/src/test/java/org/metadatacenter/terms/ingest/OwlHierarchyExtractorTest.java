@@ -651,4 +651,35 @@ public class OwlHierarchyExtractorTest {
       }
     }
   }
+
+  @Test
+  public void capturesSkosNotationAndOboInOwlId() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(BASE + "notations"));
+    OWLClass cls = df.getOWLClass(iri("disease"));
+    OWLClass dataCls = df.getOWLClass(iri("coded"));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(cls));
+    m.addAxiom(o, df.getOWLDeclarationAxiom(dataCls));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(
+        df.getOWLAnnotationProperty(IRI.create("http://www.w3.org/2004/02/skos/core#notation")),
+        cls.getIRI(), df.getOWLLiteral("E11.9")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(
+        df.getOWLAnnotationProperty(IRI.create("http://www.geneontology.org/formats/oboInOwl#id")),
+        cls.getIRI(), df.getOWLLiteral("ICD10CM:E11.9")));
+    m.addAxiom(o, df.getOWLDataPropertyAssertionAxiom(
+        df.getOWLDataProperty(IRI.create("http://www.w3.org/2004/02/skos/core#notation")),
+        df.getOWLNamedIndividual(dataCls.getIRI()), df.getOWLLiteral("29463-7")));
+
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new OwlHierarchyExtractor().extract(o, s);
+      assertEquals("E11.9", SnapshotStore.servedNotation(s.notations(BASE + "disease")));
+      assertEquals(List.of(
+          new SnapshotStore.NotationEntry("oboInOwl:id", "ICD10CM:E11.9"),
+          new SnapshotStore.NotationEntry("skos:notation", "E11.9")),
+          s.notations(BASE + "disease"));
+      assertEquals("29463-7", SnapshotStore.servedNotation(s.notations(BASE + "coded")));
+    }
+  }
 }

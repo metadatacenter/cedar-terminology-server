@@ -1385,4 +1385,51 @@ public class VersionAwareSearchServiceTest {
       assertEquals(List.of("OTHER", "EX"), legacy.stream().map(OntologyHit::sourceAcronym).toList());
     }
   }
+
+  @Test
+  public void returnsAndMatchesNotationAcrossSearchAndHierarchy() throws Exception {
+    try (SearchIndexStore notIndex = SearchIndexStore.openInMemory()) {
+      notIndex.initSchema();
+      notIndex.replaceOntology("EX", "hash-v2", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", BASE + "animal", "Animal",
+              false, null, true, 1, null, null, "An animal", "AN-1"),
+          new SearchIndexStore.IndexedTerm("EX", BASE + "cat", "Cat",
+              false, null, false, 0, BASE + "animal", "Animal", "A feline", "CAT-42")),
+          java.util.Map.of());
+      notIndex.rebuildFullText();
+
+      var indexed = new VersionAwareSearchService(provider, notIndex);
+      SearchResponse resp = indexed.search(request("cat-42", List.of("class"), List.of()));
+      List<ClassHit> classHits = hits(resp, "class");
+      assertEquals(1, classHits.size());
+      assertEquals(SearchResponse.MATCH_IDENTIFIER, classHits.get(0).matchType());
+      assertEquals("CAT-42", classHits.get(0).notation());
+
+      SearchResponse branchResp = indexed.search(request("an-1", List.of("branch"), List.of()));
+      List<BranchHit> branchHits = hits(branchResp, "branch");
+      assertEquals(1, branchHits.size());
+      assertEquals(SearchResponse.MATCH_IDENTIFIER, branchHits.get(0).matchType());
+      assertEquals("AN-1", branchHits.get(0).notation());
+    }
+
+    // Snapshot path (pinned version) + hierarchy
+    try (SnapshotStore ex = SnapshotStore.openFile(catalog.resolveVersion("EX", "hash-v2").orElseThrow().filePath())) {
+      ex.initSchema();
+      ex.addNotations(List.of(
+          new SnapshotStore.NotationRow(BASE + "mammal", "skos:notation", "MAM-1"),
+          new SnapshotStore.NotationRow(BASE + "cat", "oboInOwl:id", "EX:CAT-42")));
+    }
+    SearchRequest pinnedReq = request("ex:cat-42", List.of("class"), List.of(
+        new SourceSelector("bioportal", "EX", new VersionSelector("hash-v2"))));
+    List<ClassHit> pinnedClasses = hits(service.search(pinnedReq), "class");
+    assertEquals(1, pinnedClasses.size());
+    assertEquals(SearchResponse.MATCH_IDENTIFIER, pinnedClasses.get(0).matchType());
+    assertEquals("EX:CAT-42", pinnedClasses.get(0).notation());
+
+    var lookup = service.hierarchy("EX", BASE + "mammal", "hash-v2", 0, 10, false);
+    HierarchyResponse hier = ((HierarchyLookup.Found) lookup).hierarchy();
+    assertEquals("MAM-1", hier.notation());
+    assertEquals("EX:CAT-42", hier.children().stream()
+        .filter(c -> c.termIri().equals(BASE + "cat")).findFirst().orElseThrow().notation());
+  }
 }

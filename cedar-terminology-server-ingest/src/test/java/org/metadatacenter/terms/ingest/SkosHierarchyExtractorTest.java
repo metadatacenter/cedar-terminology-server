@@ -145,4 +145,26 @@ public class SkosHierarchyExtractorTest {
     assertTrue(a.obsolete());
     assertEquals(BASE + "C", a.replacedBy());
   }
+
+  @Test
+  public void capturesSkosNotationAndOboInOwlId() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology vocabulary = m.createOntology(IRI.create(BASE + "codes"));
+    OWLAnnotationProperty prefLabel = df.getOWLAnnotationProperty(IRI.create(SKOS + "prefLabel"));
+    OWLAnnotationProperty notation = df.getOWLAnnotationProperty(IRI.create(SKOS + "notation"));
+    OWLAnnotationProperty oboId =
+        df.getOWLAnnotationProperty(IRI.create("http://www.geneontology.org/formats/oboInOwl#id"));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(prefLabel, c("x"), df.getOWLLiteral("Ex", "en")));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(notation, c("x"), df.getOWLLiteral("X-01")));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(oboId, c("x"), df.getOWLLiteral("EX:01")));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(notation, c("notaconcept"), df.getOWLLiteral("IGN")));
+
+    try (SnapshotStore codes = SnapshotStore.openInMemory()) {
+      codes.initSchema();
+      new SkosHierarchyExtractor().extract(vocabulary, codes);
+      assertEquals("X-01", SnapshotStore.servedNotation(codes.notations(BASE + "x")));
+      assertEquals(2, codes.notationCount());
+    }
+  }
 }

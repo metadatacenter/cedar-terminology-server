@@ -95,6 +95,12 @@ public class SnapshotStore implements AutoCloseable {
   /** One captured definition read back, without the concept IRI. */
   public record DefinitionEntry(String property, @Nullable String lang, String value) {}
 
+  /** A declared local code/notation to capture, addressed by the concept's IRI. */
+  public record NotationRow(String conceptIri, String property, String value) {}
+
+  /** One captured notation read back, without the concept IRI. */
+  public record NotationEntry(String property, String value) {}
+
   /** Property tables share this snapshot's connection and version identity. */
   public SnapshotProperties properties() { return new SnapshotProperties(this::connection); }
 
@@ -262,6 +268,17 @@ public class SnapshotStore implements AutoCloseable {
             value      TEXT NOT NULL,
             PRIMARY KEY (concept_id, property, lang, value)
           ) WITHOUT ROWID""");
+      // Declared local codes (skos:notation, oboInOwl:id). Additive and outside content identity
+      // for the same reason as label and definition: admitting notations to normalizedContentHash
+      // would alter every existing snapshot version_id and break pinned constraints.
+      s.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS notation (
+            concept_id INTEGER NOT NULL,
+            property   TEXT NOT NULL,
+            value      TEXT NOT NULL,
+            PRIMARY KEY (concept_id, property, value)
+          ) WITHOUT ROWID""");
+      s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_notation_value ON notation(value COLLATE NOCASE)");
       // Small key/value provenance for the snapshot itself (e.g. a marker that label backfill has run,
       // so a resume skips a snapshot even when it legitimately has zero real labels). Outside identity.
       s.executeUpdate("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
@@ -457,6 +474,119 @@ public class SnapshotStore implements AutoCloseable {
          ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM definition")) {
       return rs.next() ? rs.getInt(1) : 0;
     }
+  }
+
+  /**
+   * Captures declared notations ({@code skos:notation}, {@code oboInOwl:id}), ignoring any whose
+   * concept is not in this snapshot. Insert-or-ignore keeps repeated assertions and backfills
+   * idempotent.
+   */
+  public void addNotations(List<NotationRow> rows) throws SQLException {
+    if (rows.isEmpty()) {
+      return;
+    }
+    boolean autoCommit = connection().getAutoCommit();
+    connection().setAutoCommit(false);
+    try (PreparedStatement ps = connection().prepareStatement("""
+        INSERT OR IGNORE INTO notation (concept_id, property, value)
+        SELECT c.id, ?, ? FROM concept c WHERE c.iri = ?""")) {
+      for (NotationRow r : rows) {
+        if (r.value() == null || r.value().isBlank()) continue;
+        ps.setString(1, r.property());
+        ps.setString(2, r.value().trim());
+        ps.setString(3, r.conceptIri());
+        ps.addBatch();
+      }
+      ps.executeBatch();
+      connection().commit();
+    } finally {
+      connection().setAutoCommit(autoCommit);
+    }
+  }
+
+  /** Every declared notation a concept carries, or empty where the snapshot predates the capture. */
+  public List<NotationEntry> notations(String conceptIri) throws SQLException {
+    if (!hasTable("notation")) {
+      return List.of();
+    }
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT n.property, n.value FROM notation n JOIN concept c ON c.id = n.concept_id "
+            + "WHERE c.iri = ? ORDER BY n.property, n.value")) {
+      ps.setString(1, conceptIri);
+      try (ResultSet rs = ps.executeQuery()) {
+        List<NotationEntry> out = new ArrayList<>();
+        while (rs.next()) {
+          out.add(new NotationEntry(rs.getString("property"), rs.getString("value")));
+        }
+        return out;
+      }
+    }
+  }
+
+  /** Whether any declared notation of {@code conceptIri} matches {@code query} (ASCII case-insensitive). */
+  public boolean matchesNotation(String conceptIri, @Nullable String query) throws SQLException {
+    if (query == null || query.isBlank() || !hasTable("notation")) {
+      return false;
+    }
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT 1 FROM notation n JOIN concept c ON c.id = n.concept_id "
+            + "WHERE c.iri = ? AND n.value = ? COLLATE NOCASE LIMIT 1")) {
+      ps.setString(1, conceptIri);
+      ps.setString(2, query);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
+  /** How many notations this snapshot holds, for a backfill to report and to resume by. */
+  public int notationCount() throws SQLException {
+    if (!hasTable("notation")) {
+      return 0;
+    }
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM notation")) {
+      return rs.next() ? rs.getInt(1) : 0;
+    }
+  }
+
+  /** Every captured notation in the snapshot, for a bulk pass such as building the index. */
+  public List<NotationRow> allNotations() throws SQLException {
+    if (!hasTable("notation")) {
+      return List.of();
+    }
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery(
+             "SELECT c.iri, n.property, n.value FROM notation n JOIN concept c ON c.id = n.concept_id")) {
+      List<NotationRow> out = new ArrayList<>();
+      while (rs.next()) {
+        out.add(new NotationRow(rs.getString("iri"), rs.getString("property"), rs.getString("value")));
+      }
+      return out;
+    }
+  }
+
+  /**
+   * Which of a concept's notations to serve, where it has more than one.
+   *
+   * Prefers {@code skos:notation} over {@code oboInOwl:id}, breaking ties deterministically in
+   * Unicode code-point order so one release always serves one code.
+   */
+  public static @Nullable String servedNotation(List<NotationEntry> entries) {
+    return entries.stream()
+        .min(java.util.Comparator
+            .comparingInt((NotationEntry e) -> notationPropertyRank(e.property()))
+            .thenComparing(NotationEntry::value))
+        .map(NotationEntry::value)
+        .orElse(null);
+  }
+
+  private static int notationPropertyRank(String property) {
+    return switch (property) {
+      case "skos:notation" -> 0;
+      case "oboInOwl:id" -> 1;
+      default -> 2;
+    };
   }
 
   private boolean hasTable(String name) throws SQLException {
@@ -821,6 +951,9 @@ public class SnapshotStore implements AutoCloseable {
       s.executeUpdate("DELETE FROM label WHERE concept_id IN (SELECT id FROM removed_concept)");
       if (hasTable("definition")) {
         s.executeUpdate("DELETE FROM definition WHERE concept_id IN (SELECT id FROM removed_concept)");
+      }
+      if (hasTable("notation")) {
+        s.executeUpdate("DELETE FROM notation WHERE concept_id IN (SELECT id FROM removed_concept)");
       }
       s.executeUpdate("DELETE FROM edge WHERE child_id IN (SELECT id FROM removed_concept)"
           + " OR parent_id IN (SELECT id FROM removed_concept)");
@@ -1613,6 +1746,7 @@ public class SnapshotStore implements AutoCloseable {
     // is a browse: pref_label already matches every concept, so the label join is skipped (and its per-row
     // cost avoided).
     boolean searchNames = query != null && !query.isEmpty() && hasLabelTable();
+    boolean searchNotations = query != null && !query.isBlank() && hasTable("notation");
     boolean bounded = rootIri != null && maxDepth > 0;
     StringBuilder sql = new StringBuilder();
     if (bounded) {
@@ -1662,13 +1796,21 @@ public class SnapshotStore implements AutoCloseable {
     String grams = schema != null && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
         ? candidateTrigrams(query, commonIriPrefix()) : "";
     if (!grams.isEmpty()) {
-      sql.append("c.id IN (SELECT rowid FROM ").append(schema)
-          .append(".label_trigram WHERE label_trigram MATCH ?) AND ");
-      params.add(grams);
+      if (searchNotations) {
+        sql.append("(c.id IN (SELECT rowid FROM ").append(schema)
+            .append(".label_trigram WHERE label_trigram MATCH ?)")
+            .append(" OR EXISTS(SELECT 1 FROM notation nt WHERE nt.concept_id = c.id AND nt.value = ? COLLATE NOCASE)) AND ");
+        params.add(grams);
+        params.add(query);
+      } else {
+        sql.append("c.id IN (SELECT rowid FROM ").append(schema)
+            .append(".label_trigram WHERE label_trigram MATCH ?) AND ");
+        params.add(grams);
+      }
     }
     // The match, used identically in the rooted and unrooted forms.
     sql.append('(');
-    if (query != null && !query.isBlank()) sql.append(identifierMatch(query, params)).append(" OR ");
+    if (query != null && !query.isBlank()) sql.append(identifierMatch(query, params, searchNotations)).append(" OR ");
     sql.append(allLike("COALESCE(c.pref_label, '')", words, pattern, params));
     if (searchNames) {
       sql.append(" OR EXISTS(SELECT 1 FROM label l WHERE l.concept_id = c.id AND ")
@@ -1682,7 +1824,7 @@ public class SnapshotStore implements AutoCloseable {
     // "asthmalgine" above both. Browsing keeps live concepts first, then sorts by length.
     if (query != null && !query.isEmpty()) {
       List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
-      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params)).append(" THEN 0 ELSE 1 END, c.obsolete, CASE\n")
+      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params, searchNotations)).append(" THEN 0 ELSE 1 END, c.obsolete, CASE\n")
           .append(" WHEN lower(c.pref_label) = lower(?) THEN -1\n");
       params.add(query);
       if (searchNames) {
@@ -1734,13 +1876,18 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
-  /** Exact raw IRI or boundary-delimited local identifier. CURIEs use the OBO underscore form. */
-  private static String identifierMatch(String query, List<Object> params) {
+  /** Exact raw IRI, boundary-delimited local identifier (CURIEs use the OBO underscore form), or declared notation. */
+  private static String identifierMatch(String query, List<Object> params, boolean searchNotations) {
     params.add(query);
     String local = query.matches("[A-Za-z][A-Za-z0-9]*:[^/\\s]+") ? query.replace(':', '_') : query;
     params.add("%/" + escapeLike(local));
     params.add("%#" + escapeLike(local));
-    return "(c.iri = ? OR c.iri LIKE ? ESCAPE '\\' OR c.iri LIKE ? ESCAPE '\\')";
+    if (!searchNotations) {
+      return "(c.iri = ? OR c.iri LIKE ? ESCAPE '\\' OR c.iri LIKE ? ESCAPE '\\')";
+    }
+    params.add(query);
+    return "(c.iri = ? OR c.iri LIKE ? ESCAPE '\\' OR c.iri LIKE ? ESCAPE '\\'"
+        + " OR EXISTS(SELECT 1 FROM notation nt WHERE nt.concept_id = c.id AND nt.value = ? COLLATE NOCASE))";
   }
 
   /** Characters that separate the words of a name, besides white space. */

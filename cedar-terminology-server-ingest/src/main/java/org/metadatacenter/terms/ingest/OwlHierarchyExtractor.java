@@ -126,6 +126,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     int classCount = 0;
     List<SnapshotStore.LabelRow> labelRows = new ArrayList<>();
     List<SnapshotStore.DefinitionRow> definitionRows = new ArrayList<>();
+    List<SnapshotStore.NotationRow> notationRows = new ArrayList<>();
     for (OWLClass cls : ont.getClassesInSignature(Imports.INCLUDED)) {
       if (cls.isOWLThing() || cls.isOWLNothing()) {
         continue;
@@ -134,6 +135,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
           isDeprecated(cls, ont, deprecated), replacedBy(cls, ont, replacedBy));
       captureLabels(cls, ont, labelRows);
       captureDefinitions(cls, ont, definitionRows);
+      captureNotations(cls, ont, notationRows);
       classCount++;
     }
     // Preserve every language variant of every name (labels + synonyms) alongside the single served
@@ -147,16 +149,22 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // individual. SnapshotStore joins only subjects that are also concepts in this release.
     for (var ax : ont.getAxioms(AxiomType.DATA_PROPERTY_ASSERTION, Imports.INCLUDED)) {
       if (ax.getSubject().isAnonymous() || ax.getProperty().isAnonymous()) continue;
-      String property = DefinitionProperties.curieFor(ax.getProperty().asOWLDataProperty().getIRI());
-      if (property == null) continue;
+      IRI propIri = ax.getProperty().asOWLDataProperty().getIRI();
       OWLLiteral literal = ax.getObject();
       String text = literal.getLiteral().trim();
-      if (!text.isEmpty()) {
-        definitionRows.add(new SnapshotStore.DefinitionRow(
-            ax.getSubject().asOWLNamedIndividual().getIRI().toString(), property, literal.getLang(), text));
+      if (text.isEmpty()) continue;
+      String subjectIri = ax.getSubject().asOWLNamedIndividual().getIRI().toString();
+      String defProperty = DefinitionProperties.curieFor(propIri);
+      if (defProperty != null) {
+        definitionRows.add(new SnapshotStore.DefinitionRow(subjectIri, defProperty, literal.getLang(), text));
+      }
+      String notationProperty = NotationProperties.curieFor(propIri);
+      if (notationProperty != null) {
+        notationRows.add(new SnapshotStore.NotationRow(subjectIri, notationProperty, text));
       }
     }
     store.addDefinitions(definitionRows);
+    store.addNotations(notationRows);
 
     int edgeCount = 0;
     // Asserted rdfs:subClassOf. A named superclass is a parent; a named genus inside an
@@ -431,6 +439,24 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
         String text = curie == null ? null : literal.getLiteral().trim();
         if (curie != null && text != null && !text.isEmpty()) {
           out.add(new SnapshotStore.DefinitionRow(iri, curie, literal.getLang(), text));
+        }
+      }
+    }
+  }
+
+  /** Records every declared notation literal ({@code skos:notation}, {@code oboInOwl:id}) of a class into {@code out}. */
+  private static void captureNotations(OWLClass cls, OWLOntology ont,
+                                       List<SnapshotStore.NotationRow> out) {
+    String iri = cls.getIRI().toString();
+    for (OWLOntology o : ont.getImportsClosure()) {
+      for (OWLAnnotationAssertionAxiom ax : o.getAnnotationAssertionAxioms(cls.getIRI())) {
+        if (!(ax.getValue() instanceof OWLLiteral literal)) {
+          continue;
+        }
+        String curie = NotationProperties.curieFor(ax.getProperty().getIRI());
+        String text = curie == null ? null : literal.getLiteral().trim();
+        if (curie != null && text != null && !text.isEmpty()) {
+          out.add(new SnapshotStore.NotationRow(iri, curie, text));
         }
       }
     }

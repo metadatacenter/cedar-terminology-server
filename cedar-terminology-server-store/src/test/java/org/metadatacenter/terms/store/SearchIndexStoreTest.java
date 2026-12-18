@@ -1153,6 +1153,60 @@ public class SearchIndexStoreTest {
     assertEquals("b cell", ranked.get(0).term().prefLabel());
   }
 
+  @Test
+  public void notationRoundTripsMigratesAndMatchesAsIdentifier() throws Exception {
+    index.replaceOntology("ICD", "hash-icd1", "2026-12-18T00:00:00Z", List.of(
+        new SearchIndexStore.IndexedTerm("ICD", "http://icd/e11_9", "Type 2 diabetes mellitus",
+            false, null, true, 5, null, null, "Diabetes without complications", "E11.9"),
+        new SearchIndexStore.IndexedTerm("ICD", "http://icd/other", "E11.9 note",
+            false, null, false, 0, "http://icd/e11_9", "Type 2 diabetes mellitus", null, "Z99"),
+        new SearchIndexStore.IndexedTerm("ICD", "http://icd/punct", "Dash code",
+            false, null, false, 0, null, null, null, "---")), Map.of());
+    index.rebuildFullText();
+
+    assertEquals("E11.9", index.term("ICD", "http://icd/e11_9").orElseThrow().notation());
+    assertEquals("E11.9", index.ancestors("ICD", "http://icd/other", 5).get(0).notation());
+
+    var hits = index.search("e11.9", List.of("ICD"), 10);
+    assertEquals("http://icd/e11_9", hits.get(0).term().iri(), "exact notation ranks ahead of label match");
+    assertTrue(hits.get(0).identifier());
+    assertEquals("E11.9", hits.get(0).term().notation());
+    assertTrue(hits.get(0).matched().isEmpty());
+
+    var paired = index.searchLabelPages("e11.9", List.of(), 0, 10, 100, null, null, true);
+    assertEquals(1, paired.branches().hits().size());
+    assertEquals("E11.9", paired.branches().hits().get(0).term().notation());
+    assertTrue(paired.branches().hits().get(0).identifier());
+    assertEquals(1, paired.vocabulary().size());
+    assertEquals("ICD", paired.vocabulary().get(0).acronym());
+    assertEquals(2, paired.vocabulary().get(0).matchCount());
+
+    var punctHits = index.searchLabelPages("---", List.of("ICD"), 0, 10, 100, null, null, false);
+    assertEquals(1, punctHits.classes().hits().size());
+    assertEquals("http://icd/punct", punctHits.classes().hits().get(0).term().iri());
+    assertTrue(punctHits.classes().hits().get(0).identifier());
+    assertEquals(1, index.matchCount("---", List.of("ICD"), false, 100));
+  }
+
+  @Test
+  public void initSchemaMigratesLegacyTermTableWithoutNotationColumn(@TempDir Path dir) throws Exception {
+    Path legacyFile = dir.resolve("legacy-index.sqlite");
+    try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + legacyFile);
+         var st = conn.createStatement()) {
+      st.executeUpdate("""
+          CREATE TABLE term (
+            term_id INTEGER PRIMARY KEY, acronym TEXT NOT NULL, iri TEXT NOT NULL, pref_label TEXT,
+            obsolete INTEGER NOT NULL DEFAULT 0, replaced_by TEXT, has_children INTEGER NOT NULL DEFAULT 0,
+            descendant_count INTEGER NOT NULL DEFAULT 0, parent_iri TEXT, parent_label TEXT, definition TEXT
+          )""");
+      st.executeUpdate("INSERT INTO term (acronym, iri, pref_label) VALUES ('EX', 'http://ex/a', 'Alpha')");
+    }
+    try (SearchIndexStore migrated = SearchIndexStore.openForServing(legacyFile.toString())) {
+      assertEquals("Alpha", migrated.term("EX", "http://ex/a").orElseThrow().prefLabel());
+      assertEquals(null, migrated.term("EX", "http://ex/a").orElseThrow().notation());
+    }
+  }
+
   private static void writeIndex(Path file) throws Exception {
     try (SearchIndexStore writer = SearchIndexStore.openFile(file.toString())) {
       writer.initSchema();

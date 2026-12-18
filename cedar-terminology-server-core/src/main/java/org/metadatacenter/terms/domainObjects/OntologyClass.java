@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.domainObjects;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -9,7 +10,7 @@ import java.util.List;
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import org.jspecify.annotations.Nullable;
 
-@JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "creator", "ontology", "definitions",
+@JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "creator", "ontology", "definitions",
     "synonyms", "subclassOf", "relations", "provisional", "created", "hasChildren"})
 public class OntologyClass {
 
@@ -21,6 +22,8 @@ public class OntologyClass {
   private String ldType = BP_TYPE_BASE + BP_TYPE_CLASS;
   private String type = BP_TYPE_CLASS;
   private @Nullable String prefLabel;
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private @Nullable String notation;
   private @Nullable String creator;
   private @Nullable String ontology;
   private @Nullable List<String> definitions;
@@ -40,9 +43,15 @@ public class OntologyClass {
 
   public OntologyClass(@Nullable String id, @Nullable String ldId, @Nullable String prefLabel, @Nullable String creator, @Nullable String ontology,
                        @Nullable List<String> definitions, @Nullable List<String> synonyms, @Nullable String subclassOf, @Nullable List<Relation> relations, boolean provisional, @Nullable String created, @Nullable Boolean hasChildren) {
+    this(id, ldId, prefLabel, null, creator, ontology, definitions, synonyms, subclassOf, relations, provisional, created, hasChildren);
+  }
+
+  public OntologyClass(@Nullable String id, @Nullable String ldId, @Nullable String prefLabel, @Nullable String notation, @Nullable String creator, @Nullable String ontology,
+                       @Nullable List<String> definitions, @Nullable List<String> synonyms, @Nullable String subclassOf, @Nullable List<Relation> relations, boolean provisional, @Nullable String created, @Nullable Boolean hasChildren) {
     this.id = id;
     this.ldId = ldId;
     this.prefLabel = prefLabel;
+    this.notation = notation;
     this.creator = creator;
     this.ontology = ontology;
     this.definitions = definitions;
@@ -92,6 +101,14 @@ public class OntologyClass {
 
   public void setPrefLabel(String prefLabel) {
     this.prefLabel = prefLabel;
+  }
+
+  public @Nullable String getNotation() {
+    return notation;
+  }
+
+  public void setNotation(@Nullable String notation) {
+    this.notation = notation;
   }
 
   public @Nullable String getCreator() {
