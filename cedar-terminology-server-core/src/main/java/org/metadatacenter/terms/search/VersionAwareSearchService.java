@@ -532,7 +532,7 @@ public class VersionAwareSearchService {
     boolean countMatches = useIndex && index != null && !eligible.isEmpty();
     Map<String, Integer> matches = !countMatches
         ? Map.of()
-        : (shared == null ? index.vocabularyFacet(query) : shared).stream()
+        : (shared == null ? index().vocabularyFacet(query) : shared).stream()
             .filter(match -> eligible.contains(match.acronym()))
             .collect(java.util.stream.Collectors.toMap(
                 SearchIndexStore.VocabularyMatch::acronym, SearchIndexStore.VocabularyMatch::matchCount,
