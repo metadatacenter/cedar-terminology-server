@@ -11,7 +11,6 @@ import org.metadatacenter.terms.domainObjects.*;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -181,7 +180,7 @@ public class ObjectConverter {
       String type = null;
       String ontology = Util.getShortIdentifier(Util.linkedOntology(c.getLinks(), c.getId()));
       // If the ontology is a value set collection
-      if (Arrays.asList(BP_VS_COLLECTIONS_READ).contains(ontology)) {
+      if (BP_VS_COLLECTIONS_READ.contains(ontology)) {
         if (resolvedValueSetIds == null) {
           resolvedValueSetIds = valueSetIds.get();
         }
@@ -333,7 +332,7 @@ public class ObjectConverter {
         definition, v.getVsCollection(), null, new ArrayList<>());
   }
 
-  public static SearchResult toSearchResult(ClassValueConstraint c) {
+  public static SearchResult toSearchResult(ClassValueConstraint c, String bpApiBase) {
 
     String ldType = c.getType();
     String source = c.getSource();
@@ -342,7 +341,7 @@ public class ObjectConverter {
       ldType = BP_TYPE_BASE + ldType;
     }
     if (!Util.isUrl(source)) {
-      source = BP_API_BASE + BP_ONTOLOGIES + source;
+      source = bpApiBase + BP_ONTOLOGIES + source;
     }
 
     return new SearchResult(Util.getShortIdentifier(c.getUri()), c.getUri(), ldType, c.getType(), c.getPrefLabel(), null,

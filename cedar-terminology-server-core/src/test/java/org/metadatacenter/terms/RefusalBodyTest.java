@@ -57,7 +57,7 @@ class RefusalBodyTest {
   @Test
   void aMalformedOntologyUriIsRefusedWithTheUri() {
     assertRefused("Malformed ontology URI: not-an-ontology",
-        () -> Util.getOntologyAcronymFromOntologyUri("not-an-ontology"));
+        () -> Util.getOntologyAcronymFromOntologyUri("not-an-ontology", "https://example.org/"));
   }
 
   private static void assertRefused(String message, Executable call) {

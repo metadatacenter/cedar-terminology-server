@@ -12,6 +12,11 @@ import org.jspecify.annotations.Nullable;
 
 public interface ITerminologyService {
 
+  /** Base for BioPortal source identifiers returned by this service. */
+  default String bioPortalBase() {
+    return org.metadatacenter.cedar.terminology.util.Constants.DEFAULT_BP_API_BASE;
+  }
+
   /** Exact semantic membership; callers apply their own template/instance save policy. */
   default TermVerification verifyTerm(String iri, ValueConstraints constraints, String apiKey) {
     return new TermMembershipVerifier(null, this).verify(iri, constraints, apiKey);

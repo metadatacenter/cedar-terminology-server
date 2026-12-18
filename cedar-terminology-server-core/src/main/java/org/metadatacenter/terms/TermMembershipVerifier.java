@@ -162,7 +162,7 @@ public final class TermMembershipVerifier {
       OntologyClass found = remote.findClass(iri, scope.acronym(), apiKey);
       if (found != null) {
         if (!iri.equals(found.getLdId())) throw new IOException("The terminology service returned a different identifier.");
-        requireSource(scope, found);
+        requireSource(remote, scope, found);
       }
       return found;
     } catch (HTTPException e) {
@@ -189,7 +189,7 @@ public final class TermMembershipVerifier {
     return true;
   }
 
-  private static void requireSource(Scope scope, OntologyClass found) throws IOException {
+  private static void requireSource(ITerminologyService remote, Scope scope, OntologyClass found) throws IOException {
     String source = found.getOntology();
     // In particular, the global provisional fallback must not prove membership in an unrelated
     // ontology. Only BioPortal's source identity, at data.bioontology.org or at the BioPortal this
@@ -197,7 +197,7 @@ public final class TermMembershipVerifier {
     if (!scope.acronym().equals(source)
         && !("http://data.bioontology.org/ontologies/" + scope.acronym()).equals(source)
         && !("https://data.bioontology.org/ontologies/" + scope.acronym()).equals(source)
-        && !(org.metadatacenter.cedar.terminology.util.Constants.BP_API_BASE + "ontologies/" + scope.acronym()).equals(source)) {
+        && !(remote.bioPortalBase() + "ontologies/" + scope.acronym()).equals(source)) {
       throw new IOException("The terminology service did not establish the requested vocabulary identity.");
     }
   }
@@ -227,7 +227,7 @@ public final class TermMembershipVerifier {
         for (OntologyClass parent : parents) {
           if (parent == null || parent.getLdId() == null || parent.getLdId().isBlank())
             throw new IOException("The terminology service returned an incomplete hierarchy answer.");
-          requireSource(scope, parent);
+          requireSource(remote, scope, parent);
           identifiers.add(parent.getLdId());
         }
         return identifiers;

@@ -29,6 +29,7 @@ import org.jspecify.annotations.Nullable;
 public class BioPortalService implements IBioPortalService {
   private static final Logger logger = LoggerFactory.getLogger(BioPortalService.class);
 
+  private final String bpApiBase;
   private final int connectTimeout;
   private final int socketTimeout;
   private BpProvisionalClassDAO bpProvClassDAO;
@@ -37,14 +38,15 @@ public class BioPortalService implements IBioPortalService {
   private BpOntologyDAO bpOntologyDAO;
   private BpPropertyDAO bpPropertyDAO;
 
-  public BioPortalService(int connectTimeout, int socketTimeout) {
+  public BioPortalService(String bpApiBase, int connectTimeout, int socketTimeout) {
+    this.bpApiBase = bpApiBase;
     this.connectTimeout = connectTimeout;
     this.socketTimeout = socketTimeout;
-    this.bpProvClassDAO = new BpProvisionalClassDAO(connectTimeout, socketTimeout);
-    this.bpProvRelationDAO = new BpProvisionalRelationDAO(connectTimeout, socketTimeout);
-    this.bpClassDAO = new BpClassDAO(connectTimeout, socketTimeout);
-    this.bpOntologyDAO = new BpOntologyDAO(connectTimeout, socketTimeout);
-    this.bpPropertyDAO = new BpPropertyDAO(connectTimeout, socketTimeout);
+    this.bpProvClassDAO = new BpProvisionalClassDAO(bpApiBase, connectTimeout, socketTimeout);
+    this.bpProvRelationDAO = new BpProvisionalRelationDAO(bpApiBase, connectTimeout, socketTimeout);
+    this.bpClassDAO = new BpClassDAO(bpApiBase, connectTimeout, socketTimeout);
+    this.bpOntologyDAO = new BpOntologyDAO(bpApiBase, connectTimeout, socketTimeout);
+    this.bpPropertyDAO = new BpPropertyDAO(bpApiBase, connectTimeout, socketTimeout);
   }
 
   /**
@@ -59,20 +61,20 @@ public class BioPortalService implements IBioPortalService {
     String url = "";
     // Search for ontology classes, value sets and values
     if (scope.contains(BP_SEARCH_SCOPE_ALL) || (!scope.contains(BP_SEARCH_SCOPE_ALL) && scope.size() == 3)) {
-      url = BP_API_BASE + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&valueset_exclude_roots=false";
+      url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&valueset_exclude_roots=false";
     } else if (scope.size() == 1) {
       // Search for ontology classes
       if (scope.contains(BP_SEARCH_SCOPE_CLASSES)) {
-        url = BP_API_BASE + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types=ONTOLOGY";
+        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types=ONTOLOGY";
       }
       // Search for value sets
       else if (scope.contains(BP_SEARCH_SCOPE_VALUE_SETS)) {
-        url = BP_API_BASE + BP_SEARCH + "?q=" + q
+        url = bpApiBase + BP_SEARCH + "?q=" + q
             + "&also_search_provisional=true&ontology_types=VALUE_SET_COLLECTION&valueset_roots_only=true";
       }
       // Search for values in value sets
       else if ((scope.contains(BP_SEARCH_SCOPE_VALUES))) {
-        url = BP_API_BASE + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types" +
+        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types" +
             "=VALUE_SET_COLLECTION";
 
         // 'valueset_exclude_roots=true' is omitted because the root is not returned anyway and
@@ -83,15 +85,15 @@ public class BioPortalService implements IBioPortalService {
       // search to value sets and ignores ontology classes
       // Search for ontology classes and value sets
       if (scope.contains(BP_SEARCH_SCOPE_CLASSES) && scope.contains(BP_SEARCH_SCOPE_VALUE_SETS)) {
-        url = BP_API_BASE + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&valueset_roots_only=true";
+        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&valueset_roots_only=true";
       }
       // Search for ontology classes and values
       else if (scope.contains(BP_SEARCH_SCOPE_CLASSES) && scope.contains(BP_SEARCH_SCOPE_VALUES)) {
-        url = BP_API_BASE + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&valueset_exclude_roots=true";
+        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&valueset_exclude_roots=true";
       }
       // Search for value sets and values
       else if (scope.contains(BP_SEARCH_SCOPE_VALUE_SETS) && scope.contains(BP_SEARCH_SCOPE_VALUES)) {
-        url = BP_API_BASE + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types=VALUE_SET_COLLECTION";
+        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types=VALUE_SET_COLLECTION";
       }
     }
 
@@ -156,7 +158,7 @@ public class BioPortalService implements IBioPortalService {
     // Encode query
     q = Util.encodeIfNeeded(q);
     /** Build url **/
-    String url = BP_API_BASE + BP_PROPERTY_SEARCH + "?q=" + q;
+    String url = bpApiBase + BP_PROPERTY_SEARCH + "?q=" + q;
 
     /** Add sources **/
     if (sources.size() > 0) {

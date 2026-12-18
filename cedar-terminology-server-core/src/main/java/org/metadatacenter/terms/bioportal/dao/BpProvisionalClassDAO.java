@@ -25,19 +25,21 @@ import static org.metadatacenter.util.json.JsonMapper.TOLERANT_MAPPER;
 import org.jspecify.annotations.Nullable;
 
 public class BpProvisionalClassDAO {
+  private final String bpApiBase;
   private final int connectTimeout;
   private final int socketTimeout;
 
   private static final Logger logger = LoggerFactory.getLogger(BpProvisionalClassDAO.class);
 
-  public BpProvisionalClassDAO(int connectTimeout, int socketTimeout) {
+  public BpProvisionalClassDAO(String bpApiBase, int connectTimeout, int socketTimeout) {
+    this.bpApiBase = bpApiBase;
     this.connectTimeout = connectTimeout;
     this.socketTimeout = socketTimeout;
   }
 
   // TODO: Issue: not able to retrieve provisional classes from bioportal using the full id
   public BpProvisionalClass find(String id, String apiKey) throws IOException {
-    String url = BP_API_BASE + BP_PROVISIONAL_CLASSES + id;
+    String url = bpApiBase + BP_PROVISIONAL_CLASSES + id;
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -58,9 +60,9 @@ public class BpProvisionalClassDAO {
     BpPagedResults<BpProvisionalClass> results = null;
     String url = null;
     if (ontology != null) {
-      url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + Constants.BP_PROVISIONAL_CLASSES;
+      url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + Constants.BP_PROVISIONAL_CLASSES;
     } else {
-      url = BP_API_BASE + BP_PROVISIONAL_CLASSES;
+      url = bpApiBase + BP_PROVISIONAL_CLASSES;
     }
     url = url + "?page=" + page + "&pagesize=" + pageSize;
     logger.info("Url: " + url);

@@ -62,6 +62,11 @@ public class RoutingTerminologyService implements ITerminologyService {
   private final boolean localOnly;
 
   @Override
+  public String bioPortalBase() {
+    return remote.bioPortalBase();
+  }
+
+  @Override
   public TermVerification verifyTerm(String iri, ValueConstraints constraints, String apiKey) {
     SqliteTerminologyService.SnapshotProvider provider = local instanceof SqliteTerminologyService sqlite
         ? sqlite.snapshotProvider() : null;
@@ -361,8 +366,11 @@ public class RoutingTerminologyService implements ITerminologyService {
     }
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(List.of(
         (p, size) -> local.integratedSearch(q, valueConstraints, p, size, apiKey, lang)));
-    List<SearchResult> arranged =
-        ResultActions.apply(window.results(), valueConstraints, action -> localTerm(local, action, valueConstraints, apiKey, lang));
+    // A local-only lookup must never consult the remote service, even for source identifiers.
+    String sourceBase = local instanceof SqliteTerminologyService sqlite ? sqlite.bioPortalBase()
+        : org.metadatacenter.cedar.terminology.util.Constants.DEFAULT_BP_API_BASE;
+    List<SearchResult> arranged = ResultActions.apply(window.results(), valueConstraints, sourceBase,
+        action -> localTerm(local, action, valueConstraints, apiKey, lang));
     PagedResults<SearchResult> results = Util.generatePaginatedResults(arranged, page, pageSize, Optional.empty());
     if (window.truncated()) {
       results.setCountCapped(true);

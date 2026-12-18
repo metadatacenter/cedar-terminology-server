@@ -69,7 +69,7 @@ public class Util {
    * Check that the value set collection is appropriate. Currently, creation is restricted to
    * the CEDARVS collection
    */
-  public static boolean validVsCollection(String vsCollection, boolean creation) {
+  public static boolean validVsCollection(String vsCollection, boolean creation, String bpApiBase) {
     if ((vsCollection == null) || (vsCollection.length() == 0)) {
       return false;
     }
@@ -80,7 +80,7 @@ public class Util {
       return true;
     }
     for (String vc : BP_VS_COLLECTIONS_WRITE) {
-      if ((vsCollection.compareTo(vc) == 0) || (vsCollection.compareTo(BP_API_BASE + BP_VS_COLLECTIONS + vc) == 0)) {
+      if ((vsCollection.compareTo(vc) == 0) || (vsCollection.compareTo(bpApiBase + BP_VS_COLLECTIONS + vc) == 0)) {
         return true;
       }
     }
@@ -207,8 +207,8 @@ public class Util {
     return results;
   }
 
-  public static String getOntologyAcronymFromOntologyUri(String ontologyUri) {
-    String prefix = BP_API_BASE + BP_ONTOLOGIES;
+  public static String getOntologyAcronymFromOntologyUri(String ontologyUri, String bpApiBase) {
+    String prefix = bpApiBase + BP_ONTOLOGIES;
     if (ontologyUri != null && ontologyUri.startsWith(prefix)) {
       return ontologyUri.substring(prefix.length());
     } else {

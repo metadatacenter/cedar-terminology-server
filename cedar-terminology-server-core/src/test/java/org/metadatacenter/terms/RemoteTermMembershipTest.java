@@ -17,7 +17,6 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.metadatacenter.cedar.terminology.util.Constants.BP_API_BASE;
 import static org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER;
 
 /** Exercises the actual BioPortal HTTP/parser/fallback path used by semantic verification. */
@@ -27,7 +26,6 @@ class RemoteTermMembershipTest {
   private static final String ONTOLOGY = "{\"ontologies\":[{\"acronym\":\"EX\"}]}";
   private static final String BRANCH = "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + BASE + "root\",\"maxDepth\":1}]}";
   private HttpServer server;
-  private @Nullable String previousBase;
   private TerminologyService remote;
   private volatile int regularStatus = 200;
   private volatile int provisionalStatus = 404;
@@ -36,7 +34,6 @@ class RemoteTermMembershipTest {
   private volatile String parentsBody = "[]";
 
   @BeforeEach void start() throws IOException {
-    previousBase = BP_API_BASE;
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext("/", this::answer);
     server.start();
@@ -45,7 +42,6 @@ class RemoteTermMembershipTest {
 
   @AfterEach void stop() {
     if (server != null) server.stop(0);
-    BP_API_BASE = previousBase;
   }
 
   @ParameterizedTest @ValueSource(ints = {401, 403, 429, 500, 502, 503, 504})
@@ -139,5 +135,23 @@ class RemoteTermMembershipTest {
     exchange.sendResponseHeaders(status, bytes.length);
     try (var output = exchange.getResponseBody()) { output.write(bytes); }
     exchange.close();
+  }
+
+  @Test void aSecondServiceCannotRedirectRequestsOrChangeAcceptedSources() throws Exception {
+    HttpServer other = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    other.createContext("/", exchange -> {
+      exchange.sendResponseHeaders(404, -1);
+      exchange.close();
+    });
+    other.start();
+    try {
+      var second = new TerminologyService("http://127.0.0.1:" + other.getAddress().getPort() + "/", 1000, 1000);
+      regularBody = concept(BASE + "child", remote.bioPortalBase() + "ontologies/EX");
+      assertEquals("passed", check(ONTOLOGY).status());
+      regularBody = concept(BASE + "child", second.bioPortalBase() + "ontologies/EX");
+      assertEquals("unavailable", check(ONTOLOGY).status());
+    } finally {
+      other.stop(0);
+    }
   }
 }

@@ -54,6 +54,11 @@ final class ResultActions {
 
   static List<SearchResult> apply(List<SearchResult> results, ValueConstraints valueConstraints,
                                   TermResolver resolver) throws IOException {
+    return apply(results, valueConstraints, org.metadatacenter.cedar.terminology.util.Constants.DEFAULT_BP_API_BASE, resolver);
+  }
+
+  static List<SearchResult> apply(List<SearchResult> results, ValueConstraints valueConstraints,
+                                  String bpApiBase, TermResolver resolver) throws IOException {
     List<SearchResult> updatedResults = new ArrayList<>();
 
     // Sort actions to apply them in the right order. First, we will apply the 'delete' actions. Then, move actions
@@ -86,7 +91,7 @@ final class ResultActions {
     // list: every action's term was removed above, so skipping an out-of-range one would drop the
     // term rather than move it.
     for (Move move : moveActions) {
-      SearchResult moved = resolve(move.action(), results, valueConstraints, resolver);
+      SearchResult moved = resolve(move.action(), results, valueConstraints, bpApiBase, resolver);
       // A term the source no longer serves costs its own action's effect and nothing more.
       // It was not among the results, so the removal above took nothing out of the list.
       if (moved == null) {
@@ -103,7 +108,7 @@ final class ResultActions {
    * enumerated classes when it is one, and otherwise from the resolver.
    */
   private static @Nullable SearchResult resolve(Action action, List<SearchResult> results,
-                                      ValueConstraints constraints,
+                                      ValueConstraints constraints, String bpApiBase,
                                       TermResolver resolver) throws IOException {
     for (SearchResult result : results) {
       if (action.getTermUri().equals(result.getLdId())) {
@@ -114,7 +119,7 @@ final class ResultActions {
     if (enumeratedClasses != null) {
       for (ClassValueConstraint c : enumeratedClasses) {
         if (c.getUri().equals(action.getTermUri())) {
-          return ObjectConverter.toSearchResult(c);
+          return ObjectConverter.toSearchResult(c, bpApiBase);
         }
       }
     }

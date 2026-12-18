@@ -172,7 +172,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       // One index, opened once and shared: version-aware search reads it, and integrated-search
       // reads it for the ontologies large enough that a snapshot answers them slowly.
       SearchIndexStore index = openSearchIndex();
-      SqliteTerminologyService local = new SqliteTerminologyService(provider, index);
+      SqliteTerminologyService local = new SqliteTerminologyService(provider, index, bioPortalService.bioPortalBase());
       // Over the union of the search and browse sets, like the provider: version-aware search has no
       // reason to refuse an ontology whose tree is served but whose search allowlist entry is absent.
       boolean rankingEnabled = Boolean.parseBoolean(System.getProperty(PROP_RANKING_ENABLED, "true"));

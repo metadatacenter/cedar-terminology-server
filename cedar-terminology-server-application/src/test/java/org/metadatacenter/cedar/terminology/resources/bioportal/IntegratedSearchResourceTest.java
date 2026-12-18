@@ -311,7 +311,7 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     Assertions.assertEquals(ENUMERATED_CLASS_TYPE, result.getType(), "Wrong type");
     Assertions.assertEquals(BP_TYPE_BASE + ENUMERATED_CLASS_TYPE, result.getLdType(), "Wrong ldType");
     Assertions.assertEquals(prefLabel, result.getPrefLabel(), "Wrong prefLabel");
-    Assertions.assertEquals(BP_API_BASE + BP_ONTOLOGIES + ENUMERATED_CLASS_SOURCE, result.getSource(), "Wrong source");
+    Assertions.assertEquals(bioPortal.base() + BP_ONTOLOGIES + ENUMERATED_CLASS_SOURCE, result.getSource(), "Wrong source");
     Assertions.assertNull(result.getDefinition(), "Wrong definition");
   }
 

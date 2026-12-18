@@ -28,14 +28,21 @@ public class TerminologyService implements ITerminologyService {
   private static final Logger log = LoggerFactory.getLogger(TerminologyService.class);
 
   private final IBioPortalService bpService;
+  private final String bpApiBase;
+
+  @Override
+  public String bioPortalBase() {
+    return bpApiBase;
+  }
 
   public TerminologyService(String bpApiBasePath, int connectTimeout, int socketTimeout) {
-    BP_API_BASE = bpApiBasePath;
-    this.bpService = new BioPortalService(connectTimeout, socketTimeout);
+    this.bpApiBase = bpApiBasePath;
+    this.bpService = new BioPortalService(bpApiBasePath, connectTimeout, socketTimeout);
   }
 
   /** A service answering from the given BioPortal, so a test can supply one it scripts. */
   TerminologyService(IBioPortalService bpService) {
+    this.bpApiBase = DEFAULT_BP_API_BASE;
     this.bpService = bpService;
   }
 
@@ -68,7 +75,7 @@ public class TerminologyService implements ITerminologyService {
                                                             int pageSize, String apiKey) throws IOException {
 
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false)) {
+    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
       PagedResults<SearchResult> results = null;
       // Find the value set and check if it is regular or provisional
       ValueSet vs = findValueSet(vsId, vsCollection, apiKey);
@@ -214,7 +221,7 @@ public class TerminologyService implements ITerminologyService {
   /** The results with a field's actions applied, a moved term missing from them fetched from BioPortal. */
   private List<SearchResult> applyActions(List<SearchResult> results, ValueConstraints valueConstraints,
                                           String apiKey) throws IOException {
-    return ResultActions.apply(results, valueConstraints, action -> bioPortalTerm(action, apiKey));
+    return ResultActions.apply(results, valueConstraints, bpApiBase, action -> bioPortalTerm(action, apiKey));
   }
 
   /**
@@ -418,7 +425,7 @@ public class TerminologyService implements ITerminologyService {
     List<SearchResult> searchResults = new ArrayList<>();
 
     for (ClassValueConstraint cvc : classValueConstraints) {
-      searchResults.add(ObjectConverter.toSearchResult(cvc));
+      searchResults.add(ObjectConverter.toSearchResult(cvc, bpApiBase));
     }
 
     if (q.isPresent()) { // Find classes by name
@@ -482,7 +489,7 @@ public class TerminologyService implements ITerminologyService {
     List<SearchResult> searchResults = new ArrayList<>(); // Convert enumerated classes to search results
 
     for (ClassValueConstraint cvc : classValueConstraints)
-      searchResults.add(ObjectConverter.toSearchResult(cvc));
+      searchResults.add(ObjectConverter.toSearchResult(cvc, bpApiBase));
 
     return Util.generatePaginatedResults(searchResults, page, pageSize, Optional.empty());
   }
@@ -641,7 +648,7 @@ public class TerminologyService implements ITerminologyService {
     int total = bpOntologies.size();
     for (BpOntology o : bpOntologies) {
       // Only keep ontologies. Value set collections will be excluded
-      if (o.getType() == null || o.getType().compareTo(BP_API_BASE + BP_ONTOLOGY_TYPE_VS_COLLECTION) != 0) {
+      if (o.getType() == null || o.getType().compareTo(bpApiBase + BP_ONTOLOGY_TYPE_VS_COLLECTION) != 0) {
         Ontology ont = ObjectConverter.toOntology(o);
         if (includeDetails) {
           try {
@@ -982,7 +989,7 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<ValueSet> findValueSetsByVsCollection(String vsCollection, int page, int pageSize, String
       apiKey) throws IOException {
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false)) {
+    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
       BpPagedResults<BpClass> bpResults = bpService.findValueSetsByValueSetCollection(vsCollection, page, pageSize,
           apiKey);
       return ObjectConverter.toValueSetResults(bpResults);
@@ -995,7 +1002,7 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<Value> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize, String
       apiKey) throws IOException {
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false)) {
+    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
       PagedResults<Value> results = null;
       // Check whether the value set is regular or provisional from its identifier
       boolean isProvisional = Util.isProvisionalClass(vsId);
@@ -1032,7 +1039,7 @@ public class TerminologyService implements ITerminologyService {
     List<BpOntology> bpOntologies = bpService.findAllOntologies(apiKey);
     List<ValueSetCollection> vsCollections = new ArrayList<>();
     for (BpOntology o : bpOntologies) {
-      if (o.getType() != null && o.getType().compareTo(BP_API_BASE + BP_ONTOLOGY_TYPE_VS_COLLECTION) == 0) {
+      if (o.getType() != null && o.getType().compareTo(bpApiBase + BP_ONTOLOGY_TYPE_VS_COLLECTION) == 0) {
         ValueSetCollection c = ObjectConverter.toVSCollection(ObjectConverter.toOntology(o));
         if (includeDetails) {
           c.setDetails(ObjectConverter.toVSCollectionDetails(getOntologyDetails(o.getAcronym(), apiKey)));

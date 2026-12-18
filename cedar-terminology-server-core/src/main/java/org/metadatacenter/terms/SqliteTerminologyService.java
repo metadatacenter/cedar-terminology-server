@@ -147,6 +147,17 @@ public class SqliteTerminologyService implements ITerminologyService {
    */
   static final int INDEX_ROUTING_CAP = 10_000;
 
+  private final String bpApiBase;
+
+  @Override
+  public String bioPortalBase() {
+    return bpApiBase;
+  }
+
+  public SqliteTerminologyService(SnapshotProvider provider, @Nullable SearchIndexStore index, String bpApiBase) {
+    this(provider, index, INDEX_ROUTING_TERMS, bpApiBase);
+  }
+
   public SqliteTerminologyService(SnapshotProvider provider) {
     this(provider, null);
   }
@@ -160,6 +171,12 @@ public class SqliteTerminologyService implements ITerminologyService {
    * assumed. A test cannot build an ontology of a quarter of a million terms to cross the real one.
    */
   SqliteTerminologyService(SnapshotProvider provider, @Nullable SearchIndexStore index, long routeAbove) {
+    this(provider, index, routeAbove, org.metadatacenter.cedar.terminology.util.Constants.DEFAULT_BP_API_BASE);
+  }
+
+  private SqliteTerminologyService(SnapshotProvider provider, @Nullable SearchIndexStore index, long routeAbove,
+                                   String bpApiBase) {
+    this.bpApiBase = bpApiBase;
     this.provider = provider;
     this.index = index;
     this.routeAbove = routeAbove;
@@ -847,7 +864,7 @@ public class SqliteTerminologyService implements ITerminologyService {
             || c.getPrefLabel().toLowerCase(Locale.ROOT).contains(query)))
         .sorted(Comparator.comparing((ClassValueConstraint c) -> !identifier.equals(c.getUri()))
             .thenComparing(ClassValueConstraint::getPrefLabel, String.CASE_INSENSITIVE_ORDER))
-        .forEach(c -> all.add(ObjectConverter.toSearchResult(c)));
+        .forEach(c -> all.add(ObjectConverter.toSearchResult(c, bpApiBase)));
     return pageOf(all, page, pageSize);
   }
 
@@ -913,7 +930,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       if (!listOf(part.getClasses()).isEmpty()) {
         List<SearchResult> classes = new ArrayList<>();
         for (ClassValueConstraint c : part.getClasses()) {
-          if (!RetrievalSources.pinned(c.getVersion())) classes.add(ObjectConverter.toSearchResult(c));
+          if (!RetrievalSources.pinned(c.getVersion())) classes.add(ObjectConverter.toSearchResult(c, bpApiBase));
           else {
             String acronym = Util.getShortIdentifier(c.getSource());
             SnapshotStore st = retrievalStore(acronym, c.getVersion());
