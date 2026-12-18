@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Offline synthetic cross-browser typing latency and correctness experiment harness for cedar-embeddable-term-picker (CETP)",
+  "description": "Offline synthetic cross-browser typing latency and correctness experiment harness for cedar-embeddable-value-constraint-designer (<cedar-embeddable-term-picker>)",
   "engines": {
     "node": ">=24.15.0"
   },

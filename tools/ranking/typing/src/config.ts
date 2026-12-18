@@ -9,20 +9,24 @@ export const RESULTS_DIR = join(LAB_ROOT, 'results');
 export const FIREFOX_HOME = join(LAB_ROOT, '.firefox-home');
 
 /**
- * Resolves the read-only CETP checkout path without baking machine-specific paths into source.
- * Precedence: CETP_CHECKOUT env -> $CEDAR_HOME/cedar-embeddable-term-picker -> ~/CEDAR/cedar-embeddable-term-picker.
+ * Resolves the read-only CEVCD/CETP checkout path without baking machine-specific paths into source.
+ * Precedence: CEVCD_CHECKOUT / CETP_CHECKOUT env -> $CEDAR_HOME/cedar-embeddable-value-constraint-designer
+ * -> ~/CEDAR/cedar-embeddable-value-constraint-designer.
  */
 export function resolveCetpCheckout(): string {
   const candidates: string[] = [];
-  if (process.env['CETP_CHECKOUT']) {
-    const dir = resolve(process.env['CETP_CHECKOUT']);
-    if (!existsSync(join(dir, 'src/app/cedar-embeddable-term-picker.ts'))) throw new Error('Invalid CETP_CHECKOUT');
+  const explicit = process.env['CEVCD_CHECKOUT'] || process.env['CETP_CHECKOUT'];
+  if (explicit) {
+    const dir = resolve(explicit);
+    if (!existsSync(join(dir, 'src/app/cedar-embeddable-term-picker.ts'))) {
+      throw new Error('Invalid CEVCD_CHECKOUT/CETP_CHECKOUT');
+    }
     return dir;
   }
   if (process.env['CEDAR_HOME']) {
-    candidates.push(join(resolve(process.env['CEDAR_HOME']), 'cedar-embeddable-term-picker'));
+    candidates.push(join(resolve(process.env['CEDAR_HOME']), 'cedar-embeddable-value-constraint-designer'));
   }
-  candidates.push(join(homedir(), 'CEDAR', 'cedar-embeddable-term-picker'));
+  candidates.push(join(homedir(), 'CEDAR', 'cedar-embeddable-value-constraint-designer'));
 
   for (const candidate of candidates) {
     if (existsSync(join(candidate, 'src', 'app', 'cedar-embeddable-term-picker.ts'))) {
@@ -30,7 +34,7 @@ export function resolveCetpCheckout(): string {
     }
   }
   throw new Error(
-    `Could not locate read-only cedar-embeddable-term-picker checkout. Set CETP_CHECKOUT or CEDAR_HOME. Tried: ${candidates.join(', ')}`,
+    `Could not locate read-only cedar-embeddable-value-constraint-designer checkout. Set CEVCD_CHECKOUT or CEDAR_HOME. Tried: ${candidates.join(', ')}`,
   );
 }
 

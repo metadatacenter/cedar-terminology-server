@@ -266,7 +266,7 @@ export function buildVariant(cetpCheckout: string, spec: VariantSpec, nodeBin: s
       );
     }
 
-    const builtBrowserDir = join(workDir, 'dist', 'cedar-embeddable-term-picker', 'browser');
+    const builtBrowserDir = join(workDir, 'dist', 'cedar-embeddable-value-constraint-designer', 'browser');
     rmSync(outBrowserDir, { recursive: true, force: true });
     mkdirSync(outBrowserDir, { recursive: true });
 
@@ -332,12 +332,23 @@ export function buildVariants(variantIds?: readonly string[]): BuildManifest {
   const cetpGitDirty = gitOutput(cetpCheckout, ['status', '--porcelain']).length > 0;
   const terminologyServerGitCommit = termServer ? gitOutput(termServer, ['rev-parse', 'HEAD']) : null;
 
-  const checkoutMainJsPath = join(cetpCheckout, 'dist', 'cedar-embeddable-term-picker', 'browser', 'main.js');
+  const checkoutMainJsPath = join(
+    cetpCheckout,
+    'dist',
+    'cedar-embeddable-value-constraint-designer',
+    'browser',
+    'main.js',
+  );
   const checkoutMainJsBuf = existsSync(checkoutMainJsPath) ? readFileSync(checkoutMainJsPath) : null;
   const checkoutMainJsSha256 = checkoutMainJsBuf ? sha256Buffer(checkoutMainJsBuf) : null;
   const checkoutMainJsBytes = checkoutMainJsBuf ? checkoutMainJsBuf.length : null;
 
-  const provenancePath = join(cetpCheckout, 'dist', 'cedar-embeddable-term-picker', 'cetp-build-inputs.json');
+  const provenancePath = join(
+    cetpCheckout,
+    'dist',
+    'cedar-embeddable-value-constraint-designer',
+    'cevcd-build-inputs.json',
+  );
   const cetpCheckoutBuildProvenance = existsSync(provenancePath)
     ? JSON.parse(readFileSync(provenancePath, 'utf8'))
     : null;

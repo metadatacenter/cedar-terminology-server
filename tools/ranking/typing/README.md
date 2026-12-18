@@ -1,10 +1,10 @@
 # Typing and picker latency experiments
 
 Run from this directory on a workstation with the sibling
-`cedar-embeddable-term-picker` checkout, its Node version, installed Angular and
+`cedar-embeddable-value-constraint-designer` checkout, its Node version, installed Angular and
 browser dependencies, and the three Playwright browsers. The scripts borrow those
 dependencies via local symlinks. Do not run an install in this directory. Use
-`CETP_CHECKOUT` and `CETP_NODE_BIN` for a nonstandard picker or Node location.
+`CEVCD_CHECKOUT` (or `CETP_CHECKOUT`) and `CETP_NODE_BIN` for a nonstandard checkout or Node location.
 
 ```bash
 ./run.sh --mode gate

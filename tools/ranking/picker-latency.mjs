@@ -1,5 +1,5 @@
 // Bundle with the picker's esbuild. Run against the native loopback stack only.
-import {searchKey} from '../../../cedar-embeddable-term-picker/src/app/search/text-match.ts';
+import {searchKey} from '../../../cedar-embeddable-value-constraint-designer/src/app/search/text-match.ts';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -21,7 +21,7 @@ if (variant) {
   verifyAssets(manifest, [variant], root);
   assert.notEqual(manifest.variants[variant].role, 'negative-control');
 }
-const dist = variantDir ? resolve(variantDir, 'browser') : resolve(picker, 'dist/cedar-embeddable-term-picker/browser');
+const dist = variantDir ? resolve(variantDir, 'browser') : resolve(picker, 'dist/cedar-embeddable-value-constraint-designer/browser');
 const assets = new Map(['index.html', 'styles.css', 'main.js', 'favicon.ico'].map(name =>
   ['/' + name, readFileSync(resolve(dist, name))]));
 const hash = createHash('sha256').update(assets.get('/main.js')).digest('hex');
