@@ -822,20 +822,16 @@ public class IngestJob {
             throw new IOException("Expanded download hash mismatch");
           }
           Path loadable = stripOboImports(expanded);
-          Submission sub = new Submission(0, "", "", snap.format());
-          Path tempFile = Files.createTempFile(rawDir.getParent(), snap.versionId(), ".notbackfill.tmp");
+          boolean unpackedArchive = expanded.getParent() != null
+              && expanded.getParent().getFileName() != null
+              && expanded.getParent().getFileName().toString().endsWith(".unpacked");
           List<SnapshotStore.NotationRow> notations;
-          try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString())) {
-            tmp.initSchema();
-            HierarchyExtractor extractor = extractorFor(acronym, sub.format());
-            if (document.isPresent() && extractor instanceof OwlHierarchyExtractor owl) {
-              owl.extractWithDocumentIri(loadable.toFile(), document.get(), tmp);
-            } else {
-              extractInto(tmp, acronym, sub, loadable);
-            }
-            notations = tmp.allNotations();
-          } finally {
-            Files.deleteIfExists(tempFile);
+          if (EpaPfasSource.FORMAT.equals(snap.format())) {
+            notations = List.of();
+          } else if (archiveRoot == null && !unpackedArchive && !NotationProperties.mayContainNotation(loadable)) {
+            notations = List.of();
+          } else {
+            notations = NotationProperties.extractFromFile(loadable, document.orElse(null));
           }
           int written;
           try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
@@ -844,11 +840,14 @@ public class IngestJob {
             existing.addNotations(notations);
             written = existing.notationCount();
             if (written == 0 && !notations.isEmpty()) {
-              throw new IOException("No extracted notation matched a stored concept IRI");
+              // Notation-only extraction reads every IRI subject (including headers/properties),
+              // so non-zero extracted rows can legitimately match zero stored concept IRIs.
+              log.warn("[{}/{}] {} {}: {} extracted notations matched no stored concept IRI",
+                  idx, acronyms.size(), acronym, snap.versionId(), notations.size());
             }
             existing.setMeta(NOTATED_MARKER, revision);
           }
-          if (notations.isEmpty()) {
+          if (written == 0) {
             none++;
           } else {
             filled++;
