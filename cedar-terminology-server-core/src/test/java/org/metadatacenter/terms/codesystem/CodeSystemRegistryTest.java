@@ -380,6 +380,7 @@ class CodeSystemRegistryTest {
           CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.of("fhir", "fhir-dup"),
               "http://hl7.org/fhir/dup", CodeSystemEntry.VERSION_STYLE_FHIR, "4.0.1"));
       assertTrue(dupRes.ambiguous());
+      assertEquals("dup-h2", dupRes.version().id()); // newest-first tie-breaking
       assertEquals("declaredVersion", dupRes.matchKind());
 
       var byDate = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
@@ -541,6 +542,55 @@ class CodeSystemRegistryTest {
       assertEquals(0, curatedOnly.catalogCount());
       var withCatalog = registry.list(true);
       assertEquals(0, withCatalog.catalogCount()); // NCIT is curated, NOIRI has no IRI
+
+      // Invalid URI through registry.fhirToCedar, exact MAX_BATCH_ITEMS succeeds, cedarToFhir over-limit throws
+      assertFalse(registry.registryVersion().isBlank());
+      var invThroughRegistry = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest("#hacked", null, "X"));
+      assertEquals("invalid", invThroughRegistry.status());
+      assertEquals("relativeSystemUri", invThroughRegistry.reason());
+
+      List<CodeSystemRegistry.FhirToCedarRequest> exactLimit = java.util.Collections.nCopies(
+          CodeSystemRegistry.MAX_BATCH_ITEMS,
+          new CodeSystemRegistry.FhirToCedarRequest("http://loinc.org", null, null));
+      assertEquals(CodeSystemRegistry.MAX_BATCH_ITEMS,
+          registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(exactLimit, null)).fhirToCedar().size());
+      List<CodeSystemRegistry.CedarToFhirRequest> tooManyC2f = java.util.Collections.nCopies(
+          CodeSystemRegistry.MAX_BATCH_ITEMS + 1,
+          new CodeSystemRegistry.CedarToFhirRequest("bioportal", "LOINC", null, null, null));
+      assertThrows(IllegalArgumentException.class,
+          () -> registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(null, tooManyC2f)));
+
+      // SNOMED International Edition refuses a catalog holding only US Edition
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "SNOMEDCT", "SNOMED CT", null, "UMLS"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("sct-us-only", "SNOMEDCT", "US1000124_20250301", "2025-03-01",
+          "2025-03-02T00:00:00Z", "UMLS", "subsumption", 1, 0, dir.resolve("s-us.sqlite").toString(), "fsus", "open", "bioportal"));
+      var intlOnUsOnly = assertInstanceOf(CodeSystemVersionResolver.Unheld.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("SNOMEDCT"),
+              "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED,
+              "http://snomed.info/sct/900000000000207008/version/20250301"));
+      assertEquals("editionNotHeld", intlOnUsOnly.reason());
+
+      // Exact LOINC declaredVersion ("281") reports matchKind = "declaredVersion"
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "LOINC", "LOINC", null, "UMLS"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("loinc-281", "LOINC", "281", "2025-08-01",
+          "2025-08-02T00:00:00Z", "UMLS", "subsumption", 1, 0, dir.resolve("l281.sqlite").toString(), "fl281", "open", "bioportal"));
+      var exactLoinc = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.bioPortal("LOINC"),
+              "http://loinc.org", CodeSystemEntry.VERSION_STYLE_LOINC, "281"));
+      assertEquals("declaredVersion", exactLoinc.matchKind());
+      assertFalse(exactLoinc.ambiguous());
+
+      // Multi-candidate shared IRI with unheld version pin prefers the held candidate to report heldVersions
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("fhir", "tho-dicom-dcim", "DICOM", null, "FHIR-JSON"));
+      catalog.setOntologyIri("fhir", "tho-dicom-dcim", "http://dicom.nema.org/resources/ontology/DCM", null);
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("dcm-v1", "tho-dicom-dcim", "2023.1", "2023-01-23",
+          "2026-01-01T00:00:00Z", "FHIR-JSON", "flat", 1, 0, dir.resolve("dcm.sqlite").toString(), "fdcm", "open", "fhir"));
+      var unheldMulti = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+          "http://dicom.nema.org/resources/ontology/DCM", "9999.9", "110150"));
+      assertEquals("unheld", unheldMulti.status());
+      assertEquals("fhir", unheldMulti.sourceSystem());
+      assertTrue(unheldMulti.sourceHeld());
+      assertEquals(1, java.util.Objects.requireNonNull(unheldMulti.heldVersions()).size());
     }
   }
 }
