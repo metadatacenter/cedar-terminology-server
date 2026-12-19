@@ -700,6 +700,72 @@ class ExtractionDeterminismTest {
     }
   }
 
+  /**
+   * A SKOS vocabulary, FAST's shape, in which some concepts carry only {@code rdfs:label}: tied
+   * English names, a name in another language stated first, an untagged name, a list packed into one
+   * literal, and a concept carrying both predicates. The scheme, the ontology header and a publishing
+   * authority carry {@code rdfs:label} as well and are not concepts.
+   */
+  private static List<Triple> rdfsLabelledSkosRelease() {
+    String scheme = EX + "fast";
+    String lcsh = EX + "lcsh";
+    String tied = EX + "tied";
+    String listed = EX + "listed";
+    String both = EX + "both";
+    String child = EX + "child";
+    List<Triple> t = new ArrayList<>();
+    t.add(Triple.link("http://example.org/det", RDF + "type", OWL + "Ontology"));
+    t.add(Triple.text("http://example.org/det", RDFS + "label", "Determinism", "en"));
+    t.add(Triple.link(scheme, RDF + "type", SKOS + "ConceptScheme"));
+    t.add(Triple.text(scheme, RDFS + "label", "FAST", "en"));
+    t.add(Triple.text(EX + "oclc", RDFS + "label", "OCLC", ""));
+    t.add(Triple.link(EX + "oclc", DCT + "publisher", scheme));
+    for (String k : List.of(lcsh, tied, listed, both)) {
+      t.add(Triple.link(k, RDF + "type", SKOS + "Concept"));
+    }
+    t.add(Triple.text(lcsh, RDFS + "label", "World beat (Music)", ""));
+    t.add(Triple.text(tied, RDFS + "label", "Chanson", "fr"));
+    t.add(Triple.text(tied, RDFS + "label", "Apple", "en"));
+    t.add(Triple.text(tied, RDFS + "label", "Zebra", "en"));
+    t.add(Triple.text(tied, RDFS + "label", "Zebra", "de"));
+    t.add(Triple.text(listed, RDFS + "label", "Rhinitis\nCoryza", "en"));
+    t.add(Triple.text(listed, RDFS + "label", "Common cold", "en"));
+    t.add(Triple.text(both, RDFS + "label", "Cat", "en"));
+    t.add(Triple.text(both, SKOS + "prefLabel", "Katze", "de"));
+    t.add(Triple.text(both, SKOS + "prefLabel", "Mieze", "de"));
+    t.add(Triple.link(child, SKOS + "broader", tied));
+    t.add(Triple.text(child, RDFS + "label", "Kitten", "en"));
+    t.add(Triple.link(lcsh, SKOS + "relatedMatch", both));
+    return t;
+  }
+
+  @Test
+  void rdfsLabelNamesDoNotDependOnOrder() throws Exception {
+    Path file = write("skos-rdfs-model.ttl", turtle(rdfsLabelledSkosRelease()));
+    for (String acronym : List.of("DETSKOS", "GDMT")) {
+      Fingerprint model = assertModelOrderFree(file, acronym, relationExtractor(acronym));
+      Fingerprint ttl = assertDocumentOrderFree("skos-rdfs-" + acronym + ".ttl", rdfsLabelledSkosRelease(),
+          ExtractionDeterminismTest::turtle, acronym, "SKOS");
+      Fingerprint rdf = assertDocumentOrderFree("skos-rdfs-" + acronym + ".rdf", rdfsLabelledSkosRelease(),
+          ExtractionDeterminismTest::rdfXml, acronym, "SKOS");
+      assertEquals(ttl, rdf, acronym + ": Turtle and RDF/XML give one release");
+      // No tie here depends on source order, so the model and the document agree in all three hashes.
+      for (Fingerprint f : List.of(ttl, rdf)) {
+        assertEquals(model.labelled(), f.labelled(), acronym + " labelled hash");
+        assertEquals(model.structural(), f.structural(), acronym + " structural hash");
+        assertEquals(model.allNames(), f.allNames(), acronym + " all-names hash");
+        assertEquals(model.concepts(), f.concepts(), acronym);
+      }
+      assertEquals(EX + "lcsh\tWorld beat (Music)\tfalse\tnull", ttl.concept(EX + "lcsh"), acronym);
+      assertEquals(EX + "tied\tApple\tfalse\tnull", ttl.concept(EX + "tied"), acronym);
+      assertEquals(EX + "listed\tCommon cold\tfalse\tnull", ttl.concept(EX + "listed"), acronym);
+      assertEquals(EX + "both\tKatze\tfalse\tnull", ttl.concept(EX + "both"), acronym);
+      assertEquals(EX + "child\tKitten\tfalse\tnull", ttl.concept(EX + "child"), acronym);
+      assertEquals(List.of(EX + "both", EX + "child", EX + "lcsh", EX + "listed", EX + "tied"),
+          ttl.concepts().stream().map(c -> c.substring(0, c.indexOf('\t'))).toList(), acronym);
+    }
+  }
+
   /** A MADS vocabulary: membership asserted both ways, broader and narrower both, tied labels. */
   private static List<Triple> madsRelease() {
     String audio = MEDIA + "/s";

@@ -41,9 +41,11 @@ import org.jspecify.annotations.Nullable;
  *
  * Concepts are the endpoints of those relations plus anything typed {@code skos:Concept} or
  * carrying the configured label predicate, except a property the source declares and does not also
- * type {@code skos:Concept}; labels prefer English. Obsolescence is
- * {@code owl:deprecated} with a successor from {@code dct:isReplacedBy}. Object-property assertions
- * of the configured predicates are also handled defensively.
+ * type {@code skos:Concept}. A concept is named by its label predicate, English first, then any
+ * language. A concept with no usable literal of it is named the same way by the configured fallback
+ * label predicate, which for SKOS is {@code rdfs:label}. The fallback predicate never makes a subject
+ * a concept. Obsolescence is {@code owl:deprecated} with a successor from {@code dct:isReplacedBy}.
+ * Object-property assertions of the configured predicates are also handled defensively.
  */
 public class RelationHierarchyExtractor implements HierarchyExtractor {
 
@@ -78,6 +80,10 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     Set<String> concepts = new LinkedHashSet<>();
     Labels en = new Labels();
     Labels any = new Labels();
+    // Names from the fallback predicate, consulted only for a concept the label predicate leaves
+    // unnamed. Held apart so that a label-predicate literal in any language outranks every one of them.
+    Labels fallbackEn = new Labels();
+    Labels fallbackAny = new Labels();
     Set<String> deprecated = new HashSet<>();
     Map<String, String> replacedBy = new HashMap<>();
     Set<String> edges = new LinkedHashSet<>(); // "child\tparent"
@@ -137,6 +143,10 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
           concepts.add(s);
           recordLabel(any, en, s, literal, order.position(ont, subject, prop, literal));
         }
+      } else if (value instanceof OWLLiteral literal && prop.equals(config.fallbackLabelPredicate())) {
+        // Not added to concepts: a scheme, an ontology header or a publishing authority carries this
+        // predicate too. The name is used below only if the subject is a concept on other grounds.
+        recordLabel(fallbackAny, fallbackEn, s, literal, order.position(ont, subject, prop, literal));
       } else if (prop.equals(DCT_IS_REPLACED_BY)) {
         if (value instanceof IRI r) {
           // A concept can name several successors. Keeping the last one met made the choice follow
@@ -189,7 +199,10 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
 
     int classCount = 0;
     for (String iri : concepts) {
-      String label = en.getOrDefault(iri, any.get(iri));
+      String label = en.get(iri);
+      if (label == null) label = any.get(iri);
+      if (label == null) label = fallbackEn.get(iri);
+      if (label == null) label = fallbackAny.get(iri);
       store.addConcept(iri, label, deprecated.contains(iri), replacedBy.get(iri));
       classCount++;
     }
@@ -333,14 +346,9 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       }
     }
 
-    @Nullable String get(@Nullable String concept) {
+    @Nullable String get(String concept) {
       Held h = held.get(concept);
       return h == null ? null : h.name();
-    }
-
-    @Nullable String getOrDefault(String concept, @Nullable String fallback) {
-      Held h = held.get(concept);
-      return h == null ? fallback : h.name();
     }
   }
 }
