@@ -8185,10 +8185,12 @@
         "type" : "object",
         "properties" : {
           "declaredVersion" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "effectiveDate" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "id" : {
             "type" : "string"

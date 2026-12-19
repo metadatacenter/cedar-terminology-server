@@ -6192,8 +6192,10 @@ components:
       properties:
         declaredVersion:
           type: string
+          nullable: true
         effectiveDate:
           type: string
+          nullable: true
         id:
           type: string
   securitySchemes:
