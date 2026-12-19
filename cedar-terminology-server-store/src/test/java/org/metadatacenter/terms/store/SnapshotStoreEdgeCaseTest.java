@@ -107,6 +107,31 @@ class SnapshotStoreEdgeCaseTest {
   }
 
   @Test
+  void equallyFrequentNamespacesResolveToTheSmallestWhateverTheOrderOfTheConcepts() throws Exception {
+    List<String> fallback = List.of("http://example.org/b/1", "http://example.org/b/2",
+        "http://example.org/a/1", "http://example.org/a/2");
+    List<String> own = List.of("http://purl.obolibrary.org/obo/FOO_1", "http://purl.obolibrary.org/obo/FOO_2",
+        "http://purl.obolibrary.org/obo/BAR_1", "http://purl.obolibrary.org/obo/BAR_2");
+    for (List<String> order : List.of(fallback, reversed(fallback), own, reversed(own))) {
+      try (SnapshotStore s = store()) {
+        for (String iri : order) {
+          s.addConcept(iri, iri);
+        }
+        String expected = order.get(0).contains("/obo/")
+            ? "http://purl.obolibrary.org/obo/BAR_" : "http://example.org/a/";
+        // "ZQ" matches no namespace, so the fallback decides; "FOO-BAR" owns both OBO spaces.
+        assertEquals(Optional.of(expected), s.dominantOwnIdspace(order.get(0).contains("/obo/") ? "FOO-BAR" : "ZQ"));
+      }
+    }
+  }
+
+  private static List<String> reversed(List<String> list) {
+    List<String> copy = new java.util.ArrayList<>(list);
+    java.util.Collections.reverse(copy);
+    return copy;
+  }
+
+  @Test
   void anOntologyOfOnlyImportsKeepsItsDominantNamespace() throws Exception {
     try (SnapshotStore s = store()) {
       for (int i = 0; i < 3; i++) {

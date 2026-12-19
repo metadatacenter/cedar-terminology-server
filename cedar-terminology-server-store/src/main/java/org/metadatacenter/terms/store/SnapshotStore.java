@@ -1224,7 +1224,7 @@ public class SnapshotStore implements AutoCloseable {
       if (pool.isEmpty()) {
         pool = freq; // pure aggregator — nothing but imports; keep the plain dominant
       }
-      own.add(java.util.Collections.max(pool.entrySet(), java.util.Map.Entry.comparingByValue()).getKey());
+      own.add(mostFrequent(pool));
     }
     return own;
   }
@@ -1257,8 +1257,19 @@ public class SnapshotStore implements AutoCloseable {
       // fallback picked a space no concept sits directly in): keep resolution deterministic.
       return java.util.Optional.of(java.util.Collections.min(own));
     }
-    return java.util.Optional.of(
-        java.util.Collections.max(freq.entrySet(), java.util.Map.Entry.comparingByValue()).getKey());
+    return java.util.Optional.of(mostFrequent(freq));
+  }
+
+  /**
+   * The most frequent ID-space, and of several equally frequent the smallest. Without the second
+   * rule, {@code Collections.max} returns whichever tied entry a {@code HashMap} visits first, and
+   * that can depend on the order the concepts were read in.
+   */
+  private static String mostFrequent(java.util.Map<String, Integer> freq) {
+    return java.util.Collections.max(freq.entrySet(),
+        java.util.Map.Entry.<String, Integer>comparingByValue()
+            .thenComparing(java.util.Map.Entry.comparingByKey(java.util.Comparator.reverseOrder())))
+        .getKey();
   }
 
   /** Common imported / upper-reference ontologies and meta vocabularies — consulted only in the

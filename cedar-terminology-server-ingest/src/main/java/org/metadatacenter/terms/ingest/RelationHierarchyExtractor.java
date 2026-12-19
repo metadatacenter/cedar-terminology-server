@@ -139,7 +139,10 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
         }
       } else if (prop.equals(DCT_IS_REPLACED_BY)) {
         if (value instanceof IRI r) {
-          replacedBy.put(s, r.toString());
+          // A concept can name several successors. Keeping the last one met made the choice follow
+          // the order OWLAPI yields the axioms in, which nothing fixes. The smallest is kept, as
+          // OwlHierarchyExtractor keeps it, so one release always gives one replaced_by.
+          replacedBy.merge(s, r.toString(), (held, offered) -> offered.compareTo(held) < 0 ? offered : held);
         }
       } else if (prop.equals(OWL_DEPRECATED)) {
         if (value instanceof OWLLiteral literal && literal.isBoolean() && literal.parseBoolean()) {

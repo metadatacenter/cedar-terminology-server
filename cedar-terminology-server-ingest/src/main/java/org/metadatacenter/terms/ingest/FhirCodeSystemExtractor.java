@@ -13,12 +13,10 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -139,13 +137,22 @@ public final class FhirCodeSystemExtractor {
     List<SnapshotStore.NotationRow> notations = new ArrayList<>();
     List<SnapshotStore.DefinitionRow> definitions = new ArrayList<>();
     List<SnapshotStore.LabelRow> labels = new ArrayList<>();
-    Set<String> seenIris = new LinkedHashSet<>();
-    int[] counts = new int[2]; // [concepts, edges]
+    Map<String, ConceptState> conceptStates = new LinkedHashMap<>();
+    List<String[]> edges = new ArrayList<>(); // [childIri, parentIri]
 
     JsonNode concepts = root.get("concept");
     if (concepts != null && concepts.isArray()) {
-      walkConcepts(canonicalUrl, concepts, null, store, seenIris, notations, definitions, labels, counts);
+      walkConcepts(canonicalUrl, concepts, null, conceptStates, edges, notations, definitions, labels);
     }
+    // Every concept is written before any edge, since an edge joins on both of its concepts.
+    for (Map.Entry<String, ConceptState> concept : conceptStates.entrySet()) {
+      ConceptState state = concept.getValue();
+      store.addConcept(concept.getKey(), state.prefLabel, state.obsolete, state.replacedBy);
+    }
+    for (String[] edge : edges) {
+      store.addEdge(edge[0], edge[1], "rdfs:subClassOf");
+    }
+    int[] counts = {conceptStates.size(), edges.size()}; // [concepts, edges]
 
     if (!notations.isEmpty()) {
       store.addNotations(notations);
@@ -166,16 +173,40 @@ public final class FhirCodeSystemExtractor {
         counts[0], counts[1], versionId));
   }
 
+  /**
+   * The concept row of one code. A code that occurs more than once in a CodeSystem's tree keeps the
+   * display of its first occurrence, as other extractors keep the label a source states first. The
+   * code is obsolete if any occurrence marks it so, and its successor is the smallest any occurrence
+   * names. Neither of those depends on which occurrence comes first.
+   */
+  private static final class ConceptState {
+    private final String prefLabel;
+    private boolean obsolete;
+    private @Nullable String replacedBy;
+
+    ConceptState(String prefLabel) {
+      this.prefLabel = prefLabel;
+    }
+
+    void merge(boolean obsolete, @Nullable String replacedBy) {
+      this.obsolete |= obsolete;
+      this.replacedBy = smaller(this.replacedBy, replacedBy);
+    }
+  }
+
+  private static @Nullable String smaller(@Nullable String held, @Nullable String offered) {
+    return held == null || offered != null && offered.compareTo(held) < 0 ? offered : held;
+  }
+
   private static void walkConcepts(
       String canonicalUrl,
       JsonNode concepts,
       @Nullable String parentIri,
-      SnapshotStore store,
-      Set<String> seenIris,
+      Map<String, ConceptState> conceptStates,
+      List<String[]> edges,
       List<SnapshotStore.NotationRow> notations,
       List<SnapshotStore.DefinitionRow> definitions,
-      List<SnapshotStore.LabelRow> labels,
-      int[] counts) throws SQLException {
+      List<SnapshotStore.LabelRow> labels) {
     for (JsonNode node : concepts) {
       if (node == null || !node.isObject()) {
         continue;
@@ -187,13 +218,8 @@ public final class FhirCodeSystemExtractor {
       String iri = conceptIri(canonicalUrl, code);
       String display = text(node, "display");
       String prefLabel = display != null ? display : code;
-      boolean obsolete = isObsolete(node);
-      String replacedBy = replacedByIri(canonicalUrl, node);
-
-      if (seenIris.add(iri)) {
-        store.addConcept(iri, prefLabel, obsolete, replacedBy);
-        counts[0]++;
-      }
+      conceptStates.computeIfAbsent(iri, ignored -> new ConceptState(prefLabel))
+          .merge(isObsolete(node), replacedByIri(canonicalUrl, node));
       notations.add(new SnapshotStore.NotationRow(iri, "skos:notation", code));
 
       String definition = text(node, "definition");
@@ -215,13 +241,12 @@ public final class FhirCodeSystemExtractor {
       }
 
       if (parentIri != null && !parentIri.equals(iri)) {
-        store.addEdge(iri, parentIri, "rdfs:subClassOf");
-        counts[1]++;
+        edges.add(new String[]{iri, parentIri});
       }
 
       JsonNode children = node.get("concept");
       if (children != null && children.isArray() && !children.isEmpty()) {
-        walkConcepts(canonicalUrl, children, iri, store, seenIris, notations, definitions, labels, counts);
+        walkConcepts(canonicalUrl, children, iri, conceptStates, edges, notations, definitions, labels);
       }
     }
   }
@@ -248,21 +273,26 @@ public final class FhirCodeSystemExtractor {
     return false;
   }
 
+  /**
+   * The successor a concept names, or null. Of several, the smallest IRI is kept, as the OWL and
+   * relation extractors keep it, rather than whichever the property array lists first.
+   */
   private static @Nullable String replacedByIri(String canonicalUrl, JsonNode concept) {
     JsonNode props = concept.get("property");
     if (props == null || !props.isArray()) {
       return null;
     }
+    String smallest = null;
     for (JsonNode prop : props) {
       String code = text(prop, "code");
       if ("replacedBy".equalsIgnoreCase(code)) {
         String val = text(prop, "valueCode");
         if (val != null) {
-          return conceptIri(canonicalUrl, val);
+          smallest = smaller(smallest, conceptIri(canonicalUrl, val));
         }
       }
     }
-    return null;
+    return smallest;
   }
 
   private static String designationProperty(@Nullable JsonNode use) {
