@@ -298,7 +298,7 @@ class SnapshotLabelIndexCliTest {
   }
 
   /** Strict recursive-descent RFC 8259 JSON validator (zero external dependencies). */
-  private static void assertValidJsonObject(String json) {
+  static void assertValidJsonObject(String json) {
     String trimmed = json.trim();
     assertFalse(trimmed.isEmpty(), "JSON output must not be empty");
     assertEquals('{', trimmed.charAt(0), "Expected JSON object: " + trimmed);

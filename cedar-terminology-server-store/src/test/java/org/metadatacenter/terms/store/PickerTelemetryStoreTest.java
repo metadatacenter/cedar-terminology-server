@@ -7,12 +7,23 @@ import org.metadatacenter.terms.store.PickerTelemetryStore.MonthlyPickCount;
 import org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent;
 
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * Recording picker selections: batches, the stored defining flag, failed batches, and the monthly
+ * counts that leave out narrowed searches and repeated picks within a session.
+ */
 public class PickerTelemetryStoreTest {
 
   private static SelectionEvent event(String acr, String period, String query, boolean narrowed, @Nullable String session) {
@@ -63,5 +74,66 @@ public class PickerTelemetryStoreTest {
     try (PickerTelemetryStore reader = PickerTelemetryStore.openFile(db.toString())) {
       assertEquals(2L, reader.totalEvents());
     }
+  }
+
+  @Test
+  public void theDefiningFlagIsStoredAsOneZeroOrNull(@TempDir Path dir) throws Exception {
+    Path db = dir.resolve("telemetry.sqlite");
+    try (PickerTelemetryStore store = PickerTelemetryStore.openFile(db.toString())) {
+      store.initSchema();
+      store.recordBatch(List.of(
+          definingEvent("A", Boolean.TRUE),
+          definingEvent("B", Boolean.FALSE),
+          definingEvent("C", null)));
+    }
+    List<String> stored = new ArrayList<>();
+    try (Connection read = DriverManager.getConnection("jdbc:sqlite:" + db);
+         Statement s = read.createStatement();
+         ResultSet rs = s.executeQuery("SELECT acronym, is_defining FROM picker_selection ORDER BY acronym")) {
+      while (rs.next()) {
+        stored.add(rs.getString(1) + "=" + rs.getString(2));
+      }
+    }
+    assertEquals(List.of("A=1", "B=0", "C=null"), stored);
+  }
+
+  @Test
+  public void anInMemoryStoreCountsWhatItRecords() throws Exception {
+    try (PickerTelemetryStore store = PickerTelemetryStore.openInMemory()) {
+      store.initSchema();
+      assertEquals(0L, store.totalEvents());
+      assertEquals(List.of(), store.monthlyPickCounts());
+      store.recordBatch(List.of(event("GO", "2026-12", "cell", false, null)));
+      assertEquals(1L, store.totalEvents());
+    }
+  }
+
+  @Test
+  public void aBatchThatFailsWritesNothingAndLeavesTheStoreUsable() throws Exception {
+    try (PickerTelemetryStore store = PickerTelemetryStore.openInMemory()) {
+      // Without its table the batch cannot even be prepared.
+      assertThrows(SQLException.class, () -> store.recordBatch(List.of(event("GO", "2026-12", "cell", false, null))));
+
+      store.initSchema();
+      assertThrows(SQLException.class, () -> store.recordBatch(List.of(
+          event("GO", "2026-12", "cell", false, null),
+          eventWithoutQuery())));
+      assertEquals(0L, store.totalEvents(), "part of a failed batch was written");
+
+      store.recordBatch(List.of(event("GO", "2026-12", "cell", false, null)));
+      assertEquals(1L, store.totalEvents(), "a later batch was not committed");
+    }
+  }
+
+  private static SelectionEvent definingEvent(String acronym, @Nullable Boolean defining) {
+    return new SelectionEvent("2026-12-11T12:00:00Z", "2026-12", "q", "termFold", null, acronym, null, defining,
+        0, 1, 0, false, null, null);
+  }
+
+  /** An event the schema refuses, since a query is required. */
+  @SuppressWarnings("NullAway")
+  private static SelectionEvent eventWithoutQuery() {
+    return new SelectionEvent("2026-12-11T12:00:00Z", "2026-12", null, "termFold", null, "GO", null, null,
+        0, 1, 0, false, null, null);
   }
 }

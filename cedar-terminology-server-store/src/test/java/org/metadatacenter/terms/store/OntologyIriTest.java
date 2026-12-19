@@ -84,4 +84,11 @@ public class OntologyIriTest {
     // No OBO id ⇒ no owner, so a placeholder/host base is owned by none.
     assertFalse(OntologyIri.isOboOwner("NIST_GEL", "http://webprotege.stanford.edu"));
   }
+
+  @Test
+  @SuppressWarnings("NullAway")
+  public void isOboOwner_noAcronymOwnsNothing() {
+    assertFalse(OntologyIri.isOboOwner(null, "http://purl.obolibrary.org/obo/po"));
+    assertFalse(OntologyIri.isOboOwner("PO", null));
+  }
 }

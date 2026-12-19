@@ -144,41 +144,112 @@ public class ReadConnectionsTest {
     Path file = dir.resolve("served.sqlite");
     createSnapshot(file);
     String path = readOnly(file);
-    // The new connection is held in preparation until the store has closed, so the close cannot
-    // have seen it.
-    java.util.concurrent.CountDownLatch preparing = new java.util.concurrent.CountDownLatch(1);
-    java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
-    Connection[] prepared = new Connection[1];
-    ReadConnections.Configurer waitForClose = fresh -> {
-      prepared[0] = fresh;
-      preparing.countDown();
-      try {
-        closed.await();
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
-    };
-    ReadConnections reads =
-        ReadConnections.of(path, DriverManager.getConnection("jdbc:sqlite:" + path), waitForClose, 2);
-    int takenByAll = ReadConnections.takenByAll();
-    Throwable[] thrown = new Throwable[1];
-    Thread reader = new Thread(() -> {
-      try {
-        reads.get();
-      } catch (Throwable t) {
-        thrown[0] = t;
-      }
-    });
-    reader.start();
-    preparing.await();
-    reads.close();
-    closed.countDown();
-    reader.join();
+    for (boolean counted : new boolean[] {true, false}) {
+      // The new connection is held in preparation until the store has closed, so the close cannot
+      // have seen it.
+      java.util.concurrent.CountDownLatch preparing = new java.util.concurrent.CountDownLatch(1);
+      java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
+      Connection[] prepared = new Connection[1];
+      ReadConnections.Configurer waitForClose = fresh -> {
+        prepared[0] = fresh;
+        preparing.countDown();
+        try {
+          closed.await();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      };
+      Connection first = DriverManager.getConnection("jdbc:sqlite:" + path);
+      ReadConnections reads = counted
+          ? ReadConnections.of(path, first, waitForClose, 2)
+          : ReadConnections.single(path, first, waitForClose, 2);
+      int takenByAll = ReadConnections.takenByAll();
+      Throwable[] thrown = new Throwable[1];
+      Thread reader = new Thread(() -> {
+        try {
+          reads.get();
+        } catch (Throwable t) {
+          thrown[0] = t;
+        }
+      });
+      reader.start();
+      preparing.await();
+      reads.close();
+      closed.countDown();
+      reader.join();
 
-    assertTrue(thrown[0] instanceof IllegalStateException, "the read was not refused: " + thrown[0]);
-    assertTrue(prepared[0].isClosed(), "the connection opened during the close was left open");
-    assertEquals(1, reads.taken(), "the store still counts the connection it closed");
-    assertEquals(takenByAll, ReadConnections.takenByAll(), "all stores still count it");
+      assertTrue(thrown[0] instanceof IllegalStateException, "the read was not refused: " + thrown[0]);
+      assertTrue(prepared[0].isClosed(), "the connection opened during the close was left open");
+      assertEquals(1, reads.taken(), "the store still counts the connection it closed");
+      assertEquals(takenByAll, ReadConnections.takenByAll(), "all stores still count it");
+    }
+  }
+
+  @Test
+  public void aStoreTheProcessHoldsOneOfGivesBackAConnectionItCannotPrepare(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("index.sqlite");
+    createSnapshot(file);
+    String path = readOnly(file);
+    ReadConnections.Configurer refuse = fresh -> {
+      throw new IllegalStateException("refused");
+    };
+    try (ReadConnections reads =
+             ReadConnections.single(path, DriverManager.getConnection("jdbc:sqlite:" + path), refuse, 2)) {
+      int takenByAll = ReadConnections.takenByAll();
+
+      assertThrows(IllegalStateException.class, reads::get);
+      assertEquals(1, reads.taken(), "the store still counts the connection it could not prepare");
+      assertEquals(takenByAll, ReadConnections.takenByAll(), "the shared allowance changed");
+    }
+  }
+
+  @Test
+  public void pastTheSharedAllowanceAThreadTakesOverAFinishedThreadsConnection(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("served.sqlite");
+    createSnapshot(file);
+    String path = readOnly(file);
+    Connection first = DriverManager.getConnection("jdbc:sqlite:" + path);
+    int before = ReadConnections.takenByAll();
+    int opened = 0;
+    try (ReadConnections reads = ReadConnections.of(path, first, c -> { }, Integer.MAX_VALUE)) {
+      // Each thread finishes before the next asks. While the shared allowance lasts, the store's own
+      // limit leaves room for every one of them to open a connection of its own.
+      java.util.Set<Connection> handedOut = new java.util.HashSet<>();
+      handedOut.add(first);
+      Connection got = connectionOnNewThread(reads);
+      while (handedOut.add(got)) {
+        opened++;
+        assertTrue(opened < 10_000, "the shared allowance never ran out");
+        got = connectionOnNewThread(reads);
+      }
+      assertTrue(opened > 0, "no connection was opened before the shared allowance ran out");
+      assertNotSame(first, got, "a finished thread's connection was free, yet the first was shared");
+      assertEquals(opened + 1, reads.taken(), "a connection was opened past the shared allowance");
+      assertEquals(before + opened, ReadConnections.takenByAll());
+    }
+    assertEquals(before, ReadConnections.takenByAll(), "closing the store did not give back its allowance");
+  }
+
+  @Test
+  public void aClosedStoreRefusesReadsAndIdentifiesItsFile(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("served.sqlite");
+    createSnapshot(file);
+    for (String path : new String[] {file.toString(), readOnly(file)}) {
+      ReadConnections reads = ReadConnections.single(path, DriverManager.getConnection("jdbc:sqlite:" + path),
+          c -> { }, 2);
+      reads.close();
+      IllegalStateException refused = assertThrows(IllegalStateException.class, reads::get);
+      assertEquals("The store at " + file + " is closed; open it again to read it", refused.getMessage());
+      reads.close();
+    }
+  }
+
+  private static Connection connectionOnNewThread(ReadConnections reads) throws InterruptedException {
+    Connection[] got = new Connection[1];
+    Thread thread = new Thread(() -> got[0] = connectionOf(reads));
+    thread.start();
+    thread.join();
+    return got[0];
   }
 
   private static Connection connectionOf(ReadConnections reads) {
