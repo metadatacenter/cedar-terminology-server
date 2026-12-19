@@ -91,16 +91,29 @@ class SnapshotLabelIndexMaintenanceRepairTest {
   }
 
   @Test
-  void stopsWithAnErrorWhenTheCompanionDirectoryIsARegularFile(@TempDir Path dir) throws Exception {
+  void refusesWhenTheCompanionDirectoryIsARegularFile(@TempDir Path dir) throws Exception {
     Path catalog = newCatalog(dir);
     Release rel = rich(dir, "DIRF", "v1.sqlite", false, "1");
     registerHistorical(catalog, rel);
     Files.writeString(rel.indexDir(), "not a directory");
 
-    assertEquals(IndexStatus.MISSING_PAIR, inspect(catalog, rel).status());
-    IOException failure = assertThrows(IOException.class, () -> repair(catalog, rel, RepairHooks.NOOP));
-    assertTrue(String.valueOf(failure.getMessage()).contains("Not a directory"), failure.getMessage());
+    var inspected = inspect(catalog, rel);
+    assertEquals(IndexStatus.UNSAFE_PATH, inspected.status());
+    assertFalse(inspected.repairable());
+    assertEquals("Companion directory path exists but is not a directory.", inspected.detail());
+    var inventory = SnapshotLabelIndexMaintenance.inspectInventory(catalog, List.of("DIRF"), 10, true);
+    assertEquals(List.of(IndexStatus.UNSAFE_PATH),
+        inventory.releases().stream().map(r -> r.status()).toList());
+    assertTrue(inventory.orphanArtifacts().isEmpty());
+
+    for (boolean apply : List.of(false, true)) {
+      RepairResult refused = SnapshotLabelIndexMaintenance.repairRelease(
+          catalog, rel.acronym(), rel.versionId(), rel.expected(), apply, false, RepairHooks.NOOP);
+      assertRefused(refused, "Refusing repair because fresh inspection reported unsafe_path: "
+          + "Companion directory path exists but is not a directory.");
+    }
     assertEquals("not a directory", Files.readString(rel.indexDir()));
+    assertFalse(Files.exists(SnapshotLabelIndexMaintenance.lockFileFor(rel.companion())));
   }
 
   @Test
@@ -371,13 +384,15 @@ class SnapshotLabelIndexMaintenanceRepairTest {
   }
 
   @Test
-  void reportsSuccessWhenStagingCleanupLeavesFilesBehind(@TempDir Path dir) throws Exception {
+  void reportsACleanupThatLeavesTheRunDirectoryBehind(@TempDir Path dir) throws Exception {
     Path catalog = newCatalog(dir);
     Release keep = rich(dir, "KEEP", "v1.sqlite", false, "1");
     Release locked = rich(dir, "WALK", "v1.sqlite", false, "2");
+    Release hidden = rich(dir, "HIDE", "v1.sqlite", false, "3");
     registerHistorical(catalog, keep);
     registerHistorical(catalog, locked);
-    Path[] staging = new Path[2];
+    registerHistorical(catalog, hidden);
+    Path[] staging = new Path[3];
 
     try {
       RepairResult partial = repair(catalog, keep, new RepairHooks() {
@@ -390,8 +405,10 @@ class SnapshotLabelIndexMaintenanceRepairTest {
         }
       });
       assertEquals("repaired", partial.outcome(), partial.detail());
-      assertTrue(partial.cleanedRunArtifacts());
+      assertEquals(SnapshotLabelIndexMaintenance.EXIT_OK, partial.exitCode());
+      assertFalse(partial.cleanedRunArtifacts());
       assertTrue(Files.exists(staging[0].resolve("sealed").resolve("note")));
+      assertEquals(List.of("run_artifacts_not_removed: " + relativeTo(dir, staging[0])), partial.warnings());
 
       RepairResult unwalkable = repair(catalog, locked, new RepairHooks() {
         @Override
@@ -401,18 +418,38 @@ class SnapshotLabelIndexMaintenanceRepairTest {
         }
       });
       assertEquals("repaired", unwalkable.outcome(), unwalkable.detail());
+      assertFalse(unwalkable.cleanedRunArtifacts());
       assertTrue(Files.isDirectory(staging[1]));
+      assertEquals(List.of("run_artifacts_not_removed: " + relativeTo(dir, staging[1])), unwalkable.warnings());
+
+      // A subdirectory the walk cannot enter fails the walk part way; that too is reported, not thrown.
+      RepairResult unlistable = repair(catalog, hidden, new RepairHooks() {
+        @Override
+        public void afterLockAcquired(Path stagingDir) throws IOException {
+          staging[2] = stagingDir;
+          chmod(Files.createDirectory(stagingDir.resolve("closed")), "---------");
+        }
+      });
+      assertEquals("repaired", unlistable.outcome(), unlistable.detail());
+      assertFalse(unlistable.cleanedRunArtifacts());
+      assertTrue(Files.isDirectory(staging[2].resolve("closed")));
+      assertEquals(List.of("run_artifacts_not_removed: " + relativeTo(dir, staging[2])), unlistable.warnings());
     } finally {
-      for (Path p : List.of(staging[0] == null ? dir : staging[0].resolve("sealed"), staging[1] == null ? dir : staging[1])) {
+      for (Path p : List.of(staging[0] == null ? dir : staging[0].resolve("sealed"), staging[1] == null ? dir : staging[1],
+          staging[2] == null ? dir : staging[2].resolve("closed"))) {
         chmod(p, "rwx------");
       }
     }
-    for (Release rel : List.of(keep, locked)) {
+    for (Release rel : List.of(keep, locked, hidden)) {
       var after = inspect(catalog, rel);
       assertEquals(IndexStatus.HEALTHY_COMPANION, after.status());
       assertEquals(1, after.strayArtifacts().size(), after.strayArtifacts().toString());
       assertTrue(after.strayArtifacts().get(0).contains("/.label-index/.repair-run-"));
     }
+  }
+
+  private static String relativeTo(Path root, Path path) throws IOException {
+    return root.toRealPath().relativize(path.toRealPath()).toString().replace('\\', '/');
   }
 
   @Test

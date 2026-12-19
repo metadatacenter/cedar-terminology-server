@@ -101,22 +101,56 @@ class SnapshotStoreLegacySchemaTest {
   }
 
   @Test
-  void aFailedRemovalLeavesTheSnapshotAsItWas(@TempDir Path dir) throws Exception {
+  void removingConceptsFromASnapshotWithoutALabelTableStillWorks(@TempDir Path dir) throws Exception {
     Path file = writeSnapshot(dir, "label");
     try (SnapshotStore s = SnapshotStore.openFile(file.toString())) {
+      assertFalse(s.hasLabelTable());
+      s.removeConcepts(List.of(HEART));
+      assertFalse(s.contains(HEART));
+      assertTrue(s.contains(ROOT));
+      assertTrue(s.contains(VALVE));
+      assertEquals(0, s.definitionCount());
+      assertEquals(0, s.notationCount());
+      // The valve lost its only parent and becomes a root; the closure no longer passes through the heart.
+      assertTrue(s.parents(VALVE).isEmpty());
+      assertEquals(List.of(ROOT, VALVE), s.roots().stream().sorted().toList());
+      assertTrue(s.ancestors(VALVE).isEmpty());
+      assertFalse(s.hasLabelTable());
+    }
+  }
+
+  @Test
+  void aFailedRemovalLeavesTheSnapshotAsItWas(@TempDir Path dir) throws Exception {
+    Path file = writeSnapshot(dir);
+    try (SnapshotStore s = SnapshotStore.openFile(file.toString())) {
       String before = s.normalizedContentHash(true);
-      assertThrows(SQLException.class, () -> s.removeConcepts(List.of(HEART)));
+      List<String> rootsBefore = s.roots().stream().sorted().toList();
+      try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + file);
+           Statement st = c.createStatement()) {
+        st.executeUpdate("CREATE TRIGGER forced_failure BEFORE DELETE ON concept"
+            + " BEGIN SELECT RAISE(ABORT, 'forced failure'); END");
+      }
+      SQLException failure = assertThrows(SQLException.class, () -> s.removeConcepts(List.of(HEART)));
+      assertTrue(String.valueOf(failure.getMessage()).contains("forced failure"), failure.toString());
       assertTrue(s.contains(HEART));
       assertEquals(List.of(HEART), s.parents(VALVE));
+      assertEquals(List.of(HEART, ROOT), s.ancestors(VALVE).stream().sorted().toList());
+      assertEquals(rootsBefore, s.roots().stream().sorted().toList());
       assertEquals(1, s.definitionCount());
+      assertEquals(1, s.notationCount());
+      assertEquals(2, s.labels(HEART).size());
       assertEquals(before, s.normalizedContentHash(true));
 
-      // The rollback also discarded the working tables, so a retry on the migrated snapshot succeeds.
-      s.initSchema();
+      // The rollback also discarded the working tables, so a retry without the trigger succeeds.
+      try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + file);
+           Statement st = c.createStatement()) {
+        st.executeUpdate("DROP TRIGGER forced_failure");
+      }
       s.removeConcepts(List.of(HEART));
       assertFalse(s.contains(HEART));
       assertEquals(0, s.definitionCount());
       assertEquals(0, s.notationCount());
+      assertTrue(s.labels(HEART).isEmpty());
     }
   }
 

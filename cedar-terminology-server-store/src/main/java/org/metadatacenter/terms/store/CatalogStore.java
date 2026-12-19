@@ -519,14 +519,8 @@ public class CatalogStore implements AutoCloseable {
     if (!connection().getAutoCommit()) {
       throw new SQLException("Catalog schema migration must run outside an existing transaction");
     }
-    boolean foreignKeys;
-    try (Statement st = connection().createStatement();
-         ResultSet rows = st.executeQuery("PRAGMA foreign_keys")) {
-      foreignKeys = rows.next() && rows.getInt(1) != 0;
-    }
-    try (Statement st = connection().createStatement()) {
-      st.execute("PRAGMA foreign_keys=OFF");
-    }
+    boolean foreignKeys = foreignKeysEnabled();
+    setForeignKeys(false);
     try {
       inTransaction(() -> {
         try (Statement st = connection().createStatement()) {
@@ -711,9 +705,7 @@ public class CatalogStore implements AutoCloseable {
       });
       sourceSystemScoped = true;
     } finally {
-      try (Statement st = connection().createStatement()) {
-        st.execute("PRAGMA foreign_keys=" + (foreignKeys ? "ON" : "OFF"));
-      }
+      setForeignKeys(foreignKeys);
     }
   }
 
@@ -800,16 +792,10 @@ public class CatalogStore implements AutoCloseable {
     if (!hasLegacyVersionTagReference()) return;
     if (!connection().getAutoCommit())
       throw new SQLException("Catalog schema migration must run outside an existing transaction");
-    boolean foreignKeys;
-    try (Statement statement = connection().createStatement();
-         ResultSet rows = statement.executeQuery("PRAGMA foreign_keys")) {
-      foreignKeys = rows.next() && rows.getInt(1) != 0;
-    }
+    boolean foreignKeys = foreignKeysEnabled();
     // SQLite requires this outside the transaction when rebuilding a table. In particular, the
     // malformed old reference can otherwise reject even the zero-row writer-reservation UPDATE.
-    try (Statement statement = connection().createStatement()) {
-      statement.execute("PRAGMA foreign_keys=OFF");
-    }
+    setForeignKeys(false);
     try {
       inTransaction(() -> {
         try (Statement statement = connection().createStatement()) {
@@ -866,9 +852,7 @@ public class CatalogStore implements AutoCloseable {
         }
       });
     } finally {
-      try (Statement statement = connection().createStatement()) {
-        statement.execute("PRAGMA foreign_keys=" + (foreignKeys ? "ON" : "OFF"));
-      }
+      setForeignKeys(foreignKeys);
     }
   }
 
@@ -1770,12 +1754,34 @@ public class CatalogStore implements AutoCloseable {
    * and {@code file_hash} are left untouched: {@code file_hash} already holds the raw hash (now
    * provenance), and existing snapshot files keep their names ({@code file_path} stays authoritative).
    * Foreign-key enforcement is disabled first so the intermediate state (tags repointed before rows)
-   * is allowed.
+   * is allowed, and the connection's prior setting is restored once the transaction has ended,
+   * whether it committed or rolled back.
    */
   public void cutoverToContentHash(List<VersionRemap> remaps) throws SQLException {
-    try (Statement fk = connection().createStatement()) {
-      fk.execute("PRAGMA foreign_keys=OFF"); // a no-op inside a transaction, so set it before one
+    boolean foreignKeys = foreignKeysEnabled();
+    setForeignKeys(false); // a no-op inside a transaction, so set it before one
+    try {
+      applyContentHashRemaps(remaps);
+    } finally {
+      setForeignKeys(foreignKeys); // likewise a no-op until the transaction has ended
     }
+  }
+
+  /** Whether this connection currently enforces foreign keys. */
+  boolean foreignKeysEnabled() throws SQLException {
+    try (Statement st = connection().createStatement();
+         ResultSet rows = st.executeQuery("PRAGMA foreign_keys")) {
+      return rows.next() && rows.getInt(1) != 0;
+    }
+  }
+
+  private void setForeignKeys(boolean enabled) throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      st.execute("PRAGMA foreign_keys=" + (enabled ? "ON" : "OFF"));
+    }
+  }
+
+  private void applyContentHashRemaps(List<VersionRemap> remaps) throws SQLException {
     boolean autoCommit = connection().getAutoCommit();
     connection().setAutoCommit(false);
     try (PreparedStatement tag = connection().prepareStatement(
@@ -1846,14 +1852,8 @@ public class CatalogStore implements AutoCloseable {
     if (!connection().getAutoCommit()) {
       throw new SQLException("reassignSourceSystem must run outside an existing transaction");
     }
-    boolean foreignKeys;
-    try (Statement st = connection().createStatement();
-         ResultSet rows = st.executeQuery("PRAGMA foreign_keys")) {
-      foreignKeys = rows.next() && rows.getInt(1) != 0;
-    }
-    try (Statement st = connection().createStatement()) {
-      st.execute("PRAGMA foreign_keys=OFF");
-    }
+    boolean foreignKeys = foreignKeysEnabled();
+    setForeignKeys(false);
     try {
       inTransaction(() -> {
         String[] tables = {
@@ -1881,9 +1881,7 @@ public class CatalogStore implements AutoCloseable {
       });
       return true;
     } finally {
-      try (Statement st = connection().createStatement()) {
-        st.execute("PRAGMA foreign_keys=" + (foreignKeys ? "ON" : "OFF"));
-      }
+      setForeignKeys(foreignKeys);
     }
   }
 

@@ -15,6 +15,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -89,12 +91,39 @@ class SnapshotLabelIndexMaintenanceInspectionTest {
     assertEquals(IndexStatus.UNSAFE_PATH, root.status());
     assertEquals("Snapshot path resolves to the catalog root directory itself.", root.detail());
 
-    // The catalog itself cannot read a row whose path holds a NUL byte.
-    assertThrows(java.nio.file.InvalidPathException.class, () -> SnapshotLabelIndexMaintenance.inspectRelease(
-        catalog, "PATHS", "nul", ExpectedIdentity.NONE));
+    // The catalog cannot read a row whose path holds a NUL byte; inspection reports it, not throws.
+    var nulReport = SnapshotLabelIndexMaintenance.inspectRelease(catalog, "PATHS", "nul", ExpectedIdentity.NONE);
+    ReleaseInspection nul = nulReport.releases().get(0);
+    assertEquals(IndexStatus.UNSAFE_PATH, nul.status());
+    assertFalse(nul.repairable());
+    assertEquals("Catalog snapshot file_path is not a valid filesystem path: Nul character not allowed.",
+        nul.detail());
+    assertEquals(List.of("unsafe_path"), nul.fallbackReasons());
+    assertEquals(SnapshotLabelIndexMaintenance.EXIT_ACTIONABLE, nulReport.exitCode());
+    var refused = SnapshotLabelIndexMaintenance.repairRelease(catalog, "PATHS", "nul",
+        new ExpectedIdentity("a".repeat(64), null, null, null), true, true);
+    assertEquals("refused", refused.outcome());
+    assertEquals(SnapshotLabelIndexMaintenance.EXIT_ACTIONABLE, refused.exitCode());
 
     // The well-formed sibling is unaffected by its malformed neighbours.
     assertEquals(IndexStatus.MISSING_PAIR, inspect(catalog, rel).status());
+
+    // An inventory reports the unreadable row alongside the rest instead of aborting.
+    Map<String, IndexStatus> expected = Map.of("blank", IndexStatus.UNSAFE_PATH, "root", IndexStatus.UNSAFE_PATH,
+        "nul", IndexStatus.UNSAFE_PATH, rel.versionId(), IndexStatus.MISSING_PAIR);
+    for (boolean includeIneligible : List.of(true, false)) {
+      Map<String, IndexStatus> statuses = new TreeMap<>();
+      SnapshotLabelIndexMaintenance.inspectInventory(catalog, List.of("PATHS"), 10, includeIneligible)
+          .releases().forEach(r -> statuses.put(r.versionId(), r.status()));
+      assertEquals(expected, statuses, "includeIneligible=" + includeIneligible);
+    }
+
+    // When the unreadable row is the latest, a sibling's eligibility cannot be read and is reported so.
+    sql(catalog, "INSERT INTO version_tag (acronym, tag, version_id) VALUES ('PATHS', 'latest', 'nul')");
+    ReleaseInspection sibling = inspect(catalog, rel);
+    assertEquals(IndexStatus.UNSAFE_PATH, sibling.status());
+    assertTrue(String.valueOf(sibling.detail()).startsWith("Another catalog release of PATHS has a file_path"),
+        sibling.detail());
   }
 
   @Test

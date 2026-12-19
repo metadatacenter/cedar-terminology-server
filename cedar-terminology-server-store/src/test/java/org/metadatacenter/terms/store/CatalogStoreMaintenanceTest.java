@@ -181,6 +181,31 @@ class CatalogStoreMaintenanceTest {
   }
 
   @Test
+  void cutoverRestoresForeignKeyEnforcementAfterACommitAndAfterARollback() throws Exception {
+    Path file = seededFile("cutover.sqlite");
+    try (CatalogStore writer = CatalogStore.openFile(file + "?foreign_keys=on")) {
+      assertTrue(writer.foreignKeysEnabled());
+      writer.cutoverToContentHash(List.of(new VersionRemap("DOID", "v2", "c2", true)));
+      assertTrue(writer.foreignKeysEnabled(), "enforcement is restored after a committed cutover");
+      assertThrows(SQLException.class, () -> writer.addSnapshot(snapshot("bioportal", "NOSOURCE", "v9")),
+          "the restored setting is in force, not only reported");
+
+      SQLException collision = assertThrows(SQLException.class,
+          () -> writer.cutoverToContentHash(List.of(new VersionRemap("DOID", "v1", "c2", true))));
+      assertTrue(requireNonNull(collision.getMessage()).contains("UNIQUE"), collision.toString());
+      assertTrue(writer.foreignKeysEnabled(), "enforcement is restored after a rolled-back cutover");
+      assertThrows(SQLException.class, () -> writer.addSnapshot(snapshot("bioportal", "NOSOURCE", "v9")));
+    }
+    try (CatalogStore writer = CatalogStore.openFile(file.toString())) {
+      assertFalse(writer.foreignKeysEnabled());
+      writer.cutoverToContentHash(List.of(new VersionRemap("DOID", "c2", "c3", true)));
+      assertFalse(writer.foreignKeysEnabled(), "a connection that did not enforce keys is left as it was");
+    }
+    assertEquals(List.of(List.of("c3"), List.of("v1")),
+        rows(file, "SELECT version_id FROM snapshot ORDER BY version_id"));
+  }
+
+  @Test
   void identityPromotionRefusesAnIncompleteOrInconsistentReview() throws Exception {
     var original = new SnapshotIdentity("Original", "http://original", "http://original/");
     var replacement = new SnapshotIdentity("Replacement", "http://replacement", "http://replacement/");

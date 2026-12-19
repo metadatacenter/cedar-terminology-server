@@ -980,7 +980,9 @@ public class SnapshotStore implements AutoCloseable {
       s.executeUpdate("INSERT OR IGNORE INTO orphan_candidate (id) SELECT child_id FROM edge"
           + " WHERE parent_id IN (SELECT id FROM removed_concept)"
           + " AND child_id NOT IN (SELECT id FROM removed_concept)");
-      s.executeUpdate("DELETE FROM label WHERE concept_id IN (SELECT id FROM removed_concept)");
+      if (hasTable("label")) {
+        s.executeUpdate("DELETE FROM label WHERE concept_id IN (SELECT id FROM removed_concept)");
+      }
       if (hasTable("definition")) {
         s.executeUpdate("DELETE FROM definition WHERE concept_id IN (SELECT id FROM removed_concept)");
       }
