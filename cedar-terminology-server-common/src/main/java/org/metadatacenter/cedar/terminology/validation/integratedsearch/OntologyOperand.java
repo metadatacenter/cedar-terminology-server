@@ -32,7 +32,7 @@ public final class OntologyOperand extends AbstractCodedOperand implements Atomi
   @NotEmpty
   @Schema(description = "Name of the vocabulary.", requiredMode = Schema.RequiredMode.REQUIRED)
   private String sourceName;
-  @Schema(description = "Service address of the vocabulary. Absent means its BioPortal address.", format = "uri")
+  @Schema(description = "Service address of the vocabulary, which an entry may leave out. A lookup finds the vocabulary by its acronym and source system.", format = "uri")
   private @Nullable String sourceUri;
   @Schema(description = "Canonical IRI of the vocabulary. When present, the served release must have this identity.")
   private @Nullable String sourceIri;
