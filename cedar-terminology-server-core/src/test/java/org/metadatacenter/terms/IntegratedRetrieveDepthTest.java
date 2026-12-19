@@ -25,7 +25,8 @@ class IntegratedRetrieveDepthTest {
   void depthIsAppliedBeforeCountingAndPagingAndAgreesWithMembership(int depth) throws Exception {
     var service = service();
     var constraints = constraints(depth, false);
-    var expected = ORDER.stream().skip(1).filter(term -> depth <= 0 || distance(term) <= depth).map(term -> BASE + term).toList();
+    // The is-a branch is its root, read on its own, then BioPortal's descendants within the depth.
+    var expected = ORDER.stream().filter(term -> depth <= 0 || distance(term) <= depth).map(term -> BASE + term).toList();
     for (int limit : List.of(1, 2, 3, 7)) {
       List<String> walked = new ArrayList<>();
       for (int offset = 0; offset <= expected.size() + 1; offset++) {

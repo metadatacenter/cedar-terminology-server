@@ -254,8 +254,10 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   private OntologyClass toClass(SnapshotStore.Concept c, @Nullable String ontology) {
-    return new OntologyClass(Util.getShortIdentifier(c.iri()), c.iri(), c.prefLabel(), null, ontology,
-        null, null, null, null, false, null, c.hasChildren());
+    OntologyClass converted = new OntologyClass(Util.getShortIdentifier(c.iri()), c.iri(), c.prefLabel(), null,
+        ontology, null, null, null, null, false, null, c.hasChildren());
+    converted.setObsolete(c.obsolete());
+    return converted;
   }
 
   /** As {@link #toClass(SnapshotStore.Concept, String)} but also fills the captured synonyms (altLabels
@@ -266,9 +268,11 @@ public class SqliteTerminologyService implements ITerminologyService {
     List<String> synonyms = st.synonyms(c.iri());
     String label = st.labelInLang(c.iri(), lang).orElse(c.prefLabel());
     String notation = SnapshotStore.servedNotation(st.notations(c.iri()));
-    return new OntologyClass(Util.getShortIdentifier(c.iri()), c.iri(), label, notation, null, ontology,
-        st.definitions(c.iri()).stream().map(SnapshotStore.DefinitionEntry::value).distinct().toList(),
+    OntologyClass converted = new OntologyClass(Util.getShortIdentifier(c.iri()), c.iri(), label, notation, null,
+        ontology, st.definitions(c.iri()).stream().map(SnapshotStore.DefinitionEntry::value).distinct().toList(),
         synonyms.isEmpty() ? null : synonyms, null, null, false, null, c.hasChildren());
+    converted.setObsolete(c.obsolete());
+    return converted;
   }
 
   private PagedResults<OntologyClass> paginate(List<SnapshotStore.Concept> rows, String ontology,
@@ -304,7 +308,8 @@ public class SqliteTerminologyService implements ITerminologyService {
    * property, while a snapshot ranks by the preferred label and puts synonym-only matches last.
    */
   private @Nullable PagedResults<SearchResult> indexAnswer(OntologyValueConstraint ont, String query,
-                                                int page, int pageSize, @Nullable String lang)
+                                                int page, int pageSize, @Nullable String lang,
+                                                boolean includeInactive)
       throws SQLException {
     if (index == null || query.isEmpty() || isPinned(ont.getVersion())
         || query.contains(":") || query.matches("[A-Za-z]+[_]?[0-9]+")) {
@@ -326,6 +331,11 @@ public class SqliteTerminologyService implements ITerminologyService {
     Optional<String> indexed = index.indexedVersion(sourceSystem, acronym);
     Optional<VersionTriple> current = provider.currentVersion(sourceSystem, acronym);
     if (indexed.isEmpty() || current.isEmpty() || !indexed.get().equals(current.get().id())) {
+      return null;
+    }
+    // The index pages and counts every match, obsolete ones included, and cannot leave them out. A field
+    // that admits no inactive term is answered from the index only when the snapshot has none to leave out.
+    if (!includeInactive && store(sourceSystem, acronym, null).hasObsoleteConcepts()) {
       return null;
     }
     int size = pageSize <= 0 ? DEFAULT_PAGE_SIZE : pageSize;
@@ -789,7 +799,8 @@ public class SqliteTerminologyService implements ITerminologyService {
         List<SnapshotStore.Concept> values = new ArrayList<>(query.isEmpty()
             ? st.childrenDetailed(decodeIri(vs.getUri()))
             : st.searchByLabelUnderRoot(decodeIri(vs.getUri()), query, false, 0, 1));
-        values.removeIf(c -> vs.getExclusions().contains(c.iri()));
+        values.removeIf(c -> vs.getExclusions().contains(c.iri())
+            || (!valueConstraints.isIncludeInactive() && c.obsolete()));
         var iris = TermIdentifiers.exactIris(query);
         values.sort(Comparator.comparing((SnapshotStore.Concept c) -> !iris.contains(c.iri()))
             .thenComparing(SnapshotStore.Concept::obsolete)
@@ -801,7 +812,8 @@ public class SqliteTerminologyService implements ITerminologyService {
     }
     // Enumerated classes on their own — self-contained, no snapshot needed.
     if (hasClasses && !hasOntologies && !hasBranches && !hasValueSets) {
-      return integratedSearchEnumeratedClasses(q, classes, page, pageSize);
+      return integratedSearchEnumeratedClasses(q, admittedClasses(classes, valueConstraints.isIncludeInactive()),
+          page, pageSize);
     }
     // A single ontology — enumerate on empty text, else label-search — served at the constraint's
     // pinned version (null = latest). Resolved here rather than via the public search() so the version
@@ -812,27 +824,29 @@ public class SqliteTerminologyService implements ITerminologyService {
       String query = normalizeSearchText(q.orElse(""));
       try {
         // Index answers have already been paged. Apply source restrictions to the complete snapshot first.
+        boolean includeInactive = valueConstraints.isIncludeInactive();
         PagedResults<SearchResult> fromIndex = ont.getExclusions().isEmpty()
-            ? indexAnswer(ont, query, page, pageSize, lang) : null;
+            ? indexAnswer(ont, query, page, pageSize, lang, includeInactive) : null;
         if (fromIndex != null) {
           return fromIndex;
         }
         SnapshotStore st = store(sys, ont.getAcronym(), ont.getVersion());
         List<SnapshotStore.Concept> rows;
         if (query.isEmpty()) {
-          rows = new ArrayList<>(st.allConceptsDetailed());
+          rows = new ArrayList<>(st.allConceptsDetailed(includeInactive));
           rows.sort(Comparator.comparing(SnapshotStore.Concept::obsolete));
         } else {
-          rows = st.searchByLabel(query, false, 0);
+          rows = st.searchByLabel(query, false, 0, includeInactive);
         }
         return pagedSearchResults(included(rows, ont.getExclusions()), sys, ont.getAcronym(), page, pageSize, st, lang, query);
       } catch (SQLException e) {
         throw new IOException(e);
       }
     }
-    // A single branch (class + descendants) at the constraint's pinned version. The branch root IRI is
-    // decoded first: some ontologies (e.g. GDMT) store it percent-encoded and BioPortal decodes before
-    // matching; a normal IRI has nothing to decode.
+    // A single branch at the constraint's pinned version, read as its operator says: the class and its
+    // descendants (is-a), its descendants (descendant-of), or its leaf descendants (descendant-leaf), to the
+    // branch's depth. The branch root IRI is decoded first: some ontologies (e.g. GDMT) store it
+    // percent-encoded and BioPortal decodes before matching; a normal IRI has nothing to decode.
     if (hasBranches && branches.size() == 1 && !hasOntologies && !hasClasses && !hasValueSets) {
       BranchValueConstraint branch = branches.get(0);
       String sys = SourceKey.normalizeSystem(branch.getSourceSystem());
@@ -840,8 +854,9 @@ public class SqliteTerminologyService implements ITerminologyService {
       try {
         SnapshotStore st = store(sys, branch.getAcronym(), branch.getVersion());
         requireRoot(st, branch.getAcronym(), decodeIri(branch.getUri()));
-        List<SnapshotStore.Concept> rows = st.searchByLabelUnderRoot(decodeIri(branch.getUri()), query, false, 0,
-            branch.getMaxDepth() == null ? 0 : branch.getMaxDepth());
+        List<SnapshotStore.Concept> rows = st.searchBranchByLabel(decodeIri(branch.getUri()), query, false, 0,
+            ConstraintSemantics.maxDepth(branch), ConstraintSemantics.operator(branch),
+            valueConstraints.isIncludeInactive());
         return pagedSearchResults(rows, sys, branch.getAcronym(), page, pageSize, st, lang, query);
       } catch (SQLException e) {
         throw new IOException(e);
@@ -864,18 +879,20 @@ public class SqliteTerminologyService implements ITerminologyService {
   private PagedResults<SearchResult> integratedSearchCombined(Optional<String> q, ValueConstraints vc, int page,
                                                               int pageSize, String apiKey, @Nullable String lang)
       throws IOException {
+    // Each part admits inactive terms exactly when the field does.
+    boolean includeInactive = vc.isIncludeInactive();
     List<ValueConstraints> parts = new ArrayList<>();
     for (OntologyValueConstraint ontology : listOf(vc.getOntologies())) {
-      parts.add(ValueConstraints.part(List.of(ontology), List.of(), List.of(), List.of()));
+      parts.add(ValueConstraints.part(List.of(ontology), List.of(), List.of(), List.of(), includeInactive));
     }
     for (BranchValueConstraint branch : listOf(vc.getBranches())) {
-      parts.add(ValueConstraints.part(List.of(), List.of(branch), List.of(), List.of()));
+      parts.add(ValueConstraints.part(List.of(), List.of(branch), List.of(), List.of(), includeInactive));
     }
     for (ValueSetValueConstraint valueSet : listOf(vc.getValueSets())) {
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(valueSet), List.of()));
+      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(valueSet), List.of(), includeInactive));
     }
     if (!listOf(vc.getClasses()).isEmpty()) {
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(), vc.getClasses()));
+      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(), vc.getClasses(), includeInactive));
     }
     if (parts.size() < 2) {
       throw unsupported("integratedSearch (a constraint shape the local store does not serve)");
@@ -911,6 +928,43 @@ public class SqliteTerminologyService implements ITerminologyService {
 
   private static <T> List<T> listOf(List<T> list) {
     return list == null ? List.of() : list;
+  }
+
+  /**
+   * The enumerated classes a field admits. A field that admits no inactive term leaves out a class its
+   * source's snapshot marks obsolete, at the release the class names. A class whose source this
+   * backend does not serve keeps its place, since nothing here says it is inactive.
+   */
+  private List<ClassValueConstraint> admittedClasses(List<ClassValueConstraint> classes, boolean includeInactive)
+      throws IOException {
+    if (includeInactive) {
+      return classes;
+    }
+    List<ClassValueConstraint> admitted = new ArrayList<>();
+    for (ClassValueConstraint c : classes) {
+      if (!knownObsolete(c)) {
+        admitted.add(c);
+      }
+    }
+    return admitted;
+  }
+
+  /** Whether the snapshot an enumerated class names marks it obsolete; false when no snapshot is served. */
+  private boolean knownObsolete(ClassValueConstraint c) throws IOException {
+    String acronym = c.getSource() == null ? null : Util.getShortIdentifier(c.getSource());
+    if (acronym == null || c.getUri() == null) {
+      return false;
+    }
+    Optional<SnapshotStore> snapshot = provider.forOntology(SourceKey.normalizeSystem(c.getSourceSystem()), acronym,
+        c.getVersion());
+    if (snapshot.isEmpty()) {
+      return false;
+    }
+    try {
+      return snapshot.get().conceptMeta(decodeIri(c.getUri())).map(SnapshotStore.ConceptMeta::obsolete).orElse(false);
+    } catch (SQLException e) {
+      throw new IOException(e);
+    }
   }
 
   /**
@@ -995,11 +1049,15 @@ public class SqliteTerminologyService implements ITerminologyService {
 
   private PagedResults<SearchResult> retrievePart(ValueConstraints part, int page, int pageSize) throws IOException {
     try {
+      boolean includeInactive = part.isIncludeInactive();
       if (!listOf(part.getClasses()).isEmpty()) {
         List<SearchResult> classes = new ArrayList<>();
         for (ClassValueConstraint c : part.getClasses()) {
           String sys = SourceKey.normalizeSystem(c.getSourceSystem());
           if (!RetrievalSources.pinned(c.getVersion())) {
+            if (!includeInactive && knownObsolete(c)) {
+              continue;
+            }
             SearchResult sr = ObjectConverter.toSearchResult(c, bpApiBase);
             sr.setSourceSystem(sys);
             classes.add(sr);
@@ -1007,7 +1065,7 @@ public class SqliteTerminologyService implements ITerminologyService {
             String acronym = Util.getShortIdentifier(c.getSource());
             SnapshotStore st = retrievalStore(sys, acronym, c.getVersion());
             var concept = st.get(decodeIri(c.getUri()));
-            if (concept.isPresent()) {
+            if (concept.isPresent() && (includeInactive || !concept.get().obsolete())) {
               SearchResult sr = ObjectConverter.toSearchResult(toClass(st, concept.get(), acronym, null));
               sr.setSourceSystem(sys);
               classes.add(sr);
@@ -1024,22 +1082,23 @@ public class SqliteTerminologyService implements ITerminologyService {
         var c = part.getOntologies().get(0); acronym = c.getAcronym();
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
         st = retrievalStore(sys, acronym, c.getVersion());
-        rows = included(st.allConceptsDetailed(), c.getExclusions());
+        rows = included(st.allConceptsDetailed(includeInactive), c.getExclusions());
       } else if (!listOf(part.getBranches()).isEmpty()) {
         var c = part.getBranches().get(0); acronym = c.getAcronym();
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
         st = retrievalStore(sys, acronym, c.getVersion());
         String root = decodeIri(c.getUri());
         requireRoot(st, acronym, root);
-        rows = new ArrayList<>(st.searchByLabelUnderRoot(root, "", false, 0, c.getMaxDepth() == null ? 0 : c.getMaxDepth()));
-        rows.removeIf(term -> root.equals(term.iri()));
-        rows.sort(Comparator.comparing(SnapshotStore.Concept::iri));
+        rows = st.branchMembers(root, ConstraintSemantics.maxDepth(c), ConstraintSemantics.operator(c), includeInactive);
       } else {
         var c = part.getValueSets().get(0); acronym = vsCollectionAcronym(c.getVsCollection());
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
         st = retrievalStore(sys, acronym, c.getVersion());
         requireRoot(st, acronym, decodeIri(c.getUri()));
         rows = included(st.childrenDetailed(decodeIri(c.getUri())), c.getExclusions());
+        if (!includeInactive) {
+          rows = rows.stream().filter(term -> !term.obsolete()).toList();
+        }
       }
       return pagedSearchResults(rows, sys, acronym, page, pageSize, st, null, "");
     } catch (SQLException e) { throw new IOException(e); }

@@ -492,11 +492,14 @@ public class RoutingTerminologyService implements ITerminologyService {
                                                        String apiKey) throws IOException {
     if (RetrievalSources.restricted(valueConstraints) && ResultActions.present(valueConstraints))
       throw Util.badRequest("Retrieval does not support result actions.");
-    if (!RetrievalSources.pinned(valueConstraints) && !RetrievalSources.restricted(valueConstraints))
+    // BioPortal cannot list a branch's leaves, so a leaf branch the snapshot serves is read from it.
+    if (!RetrievalSources.pinned(valueConstraints) && !RetrievalSources.restricted(valueConstraints)
+        && !ConstraintSemantics.needsLeaves(valueConstraints))
       return remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey);
     List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
     for (ValueConstraints part : RetrievalSources.parts(valueConstraints)) {
-      if (RetrievalSources.restricted(part) && local != null && integratedSearchServedLocally(part)) {
+      if ((RetrievalSources.restricted(part) || ConstraintSemantics.needsLeaves(part))
+          && local != null && integratedSearchServedLocally(part)) {
         // Filtering a remote page loses the total and shifts subsequent offsets. Prefer the full snapshot.
         ITerminologyService snapshot = local;
         sources.add((p, size) -> snapshot.integratedRetrieve(part, p, size, apiKey));

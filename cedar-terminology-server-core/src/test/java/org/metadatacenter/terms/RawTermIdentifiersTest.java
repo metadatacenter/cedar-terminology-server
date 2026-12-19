@@ -49,9 +49,10 @@ class RawTermIdentifiersTest {
           for (String name : List.of("ontologies", "classes", "valueSets")) json.putArray(name);
           json.putArray("branches").addObject().put("uri", input).put("acronym", "RAW").put("version", "v1").put("maxDepth", 1);
           var constraints = mapper.treeToValue(json, ValueConstraints.class);
+          // The is-a branch admits its root, which keeps its raw identifier as its children do.
           var found = router.integratedSearch(Optional.empty(), constraints, 1, 5, UNUSED_API_KEY, null);
-          assertEquals(List.of(child), found.getCollection().stream().map(SearchResult::getLdId).sorted().toList());
-          assertEquals(List.of(child), router.integratedRetrieve(constraints, 1, 5, UNUSED_API_KEY).getCollection().stream().map(SearchResult::getLdId).toList());
+          assertEquals(List.of(root, child), found.getCollection().stream().map(SearchResult::getLdId).sorted().toList());
+          assertEquals(List.of(root, child), router.integratedRetrieve(constraints, 1, 5, UNUSED_API_KEY).getCollection().stream().map(SearchResult::getLdId).toList());
           json.putArray("actions").addObject().put("action", "move").put("termUri", encodedInput ? encoded(child) : child)
               .put("source", "RAW").put("type", "OntologyClass").put("to", 0);
           constraints = mapper.treeToValue(json, ValueConstraints.class);

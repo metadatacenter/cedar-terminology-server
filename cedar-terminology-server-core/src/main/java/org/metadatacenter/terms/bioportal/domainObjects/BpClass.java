@@ -22,6 +22,8 @@ public class BpClass {
   private boolean hasChildren;
   private @Nullable Map<String, List<String>> properties;
   private @Nullable String matchType;
+  // BioPortal's own flag for a class its ontology marks obsolete; absent from an answer that did not ask for it.
+  private boolean obsolete;
 
   public BpClass() {
   }
@@ -116,6 +118,10 @@ public class BpClass {
   public @Nullable String getMatchType() { return matchType; }
 
   public void setMatchType(String matchType) { this.matchType = matchType; }
+
+  public boolean isObsolete() { return obsolete; }
+
+  public void setObsolete(boolean obsolete) { this.obsolete = obsolete; }
 
   @Override
   public String toString() {

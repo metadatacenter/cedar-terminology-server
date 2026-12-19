@@ -60,9 +60,11 @@ public class ObjectConverter {
         && !c.getProperties().get(SKOS_NOTATION_IRI).isEmpty()) {
       notation = c.getProperties().get(SKOS_NOTATION_IRI).get(0);
     }
-    return new OntologyClass(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(), notation,
-        null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()),
+    OntologyClass converted = new OntologyClass(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(),
+        notation, null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()),
         c.getSynonym(), null, null, c.isProvisional(), null, c.getHasChildren());
+    converted.setObsolete(c.isObsolete());
+    return converted;
   }
 
   public static ValueSet toValueSet(BpProvisionalClass pc) {
@@ -217,6 +219,7 @@ public class ObjectConverter {
       }
       SearchResult r = new SearchResult(c.getId(), c.getId(), BP_TYPE_BASE + type, type,
           c.getPrefLabel(), null, definition, source, c.getMatchType(), matchedSynonyms);
+      r.setObsolete(c.isObsolete());
       results.add(r);
     }
     return new PagedResults<>(bpr.getTotalCount(), bpr.getNextPage() != null, results);
@@ -321,8 +324,10 @@ public class ObjectConverter {
       definition = c.getDefinitions().get(0);
     }
 
-    return new SearchResult(c.getId(), c.getLdId(), c.getLdType(), c.getType(), c.getPrefLabel(), c.getNotation(),
-        definition, c.getOntology(), null, new ArrayList<>());
+    SearchResult result = new SearchResult(c.getId(), c.getLdId(), c.getLdType(), c.getType(), c.getPrefLabel(),
+        c.getNotation(), definition, c.getOntology(), null, new ArrayList<>());
+    result.setObsolete(c.isObsolete());
+    return result;
   }
 
   public static SearchResult toSearchResult(Value v) {

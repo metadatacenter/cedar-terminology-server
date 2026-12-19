@@ -2,6 +2,7 @@ package org.metadatacenter.terms;
 
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.*;
 import org.metadatacenter.terms.domainObjects.OntologyClass;
+import org.metadatacenter.terms.store.BranchOperator;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.util.HTTPException;
 
@@ -12,7 +13,9 @@ import org.jspecify.annotations.Nullable;
 
 /** Exact-identifier membership, independent of label search, paging, and UI save policy.
  * Every constraint is checked: a partially available union is never reported as verified.
- * An explicit pin never falls back to a current remote release. */
+ * An explicit pin never falls back to a current remote release.
+ * A term its source marks obsolete is admitted by no operand unless the field sets includeInactive,
+ * and a branch admits what its operator states, as integrated search and retrieval read them. */
 public final class TermMembershipVerifier {
   private final SqliteTerminologyService.@Nullable SnapshotProvider provider;
   private final @Nullable ITerminologyService remote;
@@ -49,32 +52,36 @@ public final class TermMembershipVerifier {
   public TermVerification verify(String iri, ValueConstraints constraints, String apiKey) {
     if (constraints == null) return TermVerification.unavailable(iri, "No value constraints were supplied.");
     LookupBudget budget = new LookupBudget();
+    boolean inactive = constraints.isIncludeInactive();
     List<Check> checks = new ArrayList<>();
     List<Scope> scopes = new ArrayList<>();
     for (OntologyValueConstraint c : list(constraints.getOntologies())) {
       Scope scope = new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
       scopes.add(scope);
-      checks.add(() -> !c.getExclusions().contains(iri) && contains(scope, iri, apiKey, budget));
+      checks.add(() -> !c.getExclusions().contains(iri) && contains(scope, iri, inactive, apiKey, budget));
     }
     for (BranchValueConstraint c : list(constraints.getBranches())) {
       Scope scope = new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
       scopes.add(scope);
-      checks.add(() -> inBranch(scope, c.getUri(), iri, c.getMaxDepth(), apiKey, budget));
+      BranchOperator operator = ConstraintSemantics.operator(c);
+      checks.add(() -> inBranch(scope, c.getUri(), iri, ConstraintSemantics.maxDepth(c), operator, inactive,
+          apiKey, budget));
     }
     for (ValueSetValueConstraint c : list(constraints.getValueSets())) {
       Scope scope = new Scope(acronym(c.getVsCollection()), c.getVersion(), c.getIri(), c.getSourceSystem());
       scopes.add(scope);
       // Value-set values are the direct children, not every descendant of the value-set node.
       checks.add(() -> !c.getExclusions().contains(iri) && !c.getUri().equals(iri)
-          && inBranch(scope, c.getUri(), iri, 1, apiKey, budget));
+          && inBranch(scope, c.getUri(), iri, 1, BranchOperator.DESCENDANT_OF, inactive, apiKey, budget));
     }
     for (ClassValueConstraint c : list(constraints.getClasses())) {
       Scope scope = new Scope(acronym(c.getSource()), c.getVersion(), c.getIri(), c.getSourceSystem());
       scopes.add(scope);
       checks.add(() -> {
         // An explicit class list proves admission by equality, but the admitted term must resolve
-        // in its declared source/release. A stored label is not evidence of existence.
-        return c.getUri().equals(iri) && contains(scope, iri, apiKey, budget);
+        // in its declared source/release, and be active there unless the field admits inactive
+        // terms. A stored label is not evidence of existence.
+        return c.getUri().equals(iri) && contains(scope, iri, inactive, apiKey, budget);
       });
     }
 
@@ -109,7 +116,7 @@ public final class TermMembershipVerifier {
       try {
         if (matching.size() > 1) throw new UnsupportedOperationException("The moved term's source names multiple releases or identities.");
         Scope scope = matching.isEmpty() ? new Scope(source, null, null, null) : matching.get(0);
-        admitted = contains(scope, iri, apiKey, budget);
+        admitted = contains(scope, iri, inactive, apiKey, budget);
       } catch (IOException | SQLException | UnsupportedOperationException | HTTPException e) {
         unavailable.add("The moved term could not be verified against its source.");
       }
@@ -154,11 +161,20 @@ public final class TermMembershipVerifier {
     return remote;
   }
 
-  private boolean contains(Scope scope, String iri, String apiKey, LookupBudget budget) throws SQLException, IOException {
+  /** Whether the scope holds the term, and holds it active unless {@code inactive} admits it either way. */
+  private boolean contains(Scope scope, String iri, boolean inactive, String apiKey, LookupBudget budget)
+      throws SQLException, IOException {
     Optional<SnapshotStore> local = snapshot(scope);
-    if (local.isPresent()) return local.get().contains(iri);
+    if (local.isPresent()) return active(local.get(), iri, inactive);
     ITerminologyService remote = requireRemote(scope);
-    return remoteClass(remote, scope, iri, apiKey, budget) != null;
+    OntologyClass found = remoteClass(remote, scope, iri, apiKey, budget);
+    return found != null && (inactive || !found.isObsolete());
+  }
+
+  /** Whether the snapshot holds the term, and holds it active unless {@code inactive}. */
+  private static boolean active(SnapshotStore store, String iri, boolean inactive) throws SQLException {
+    Optional<SnapshotStore.ConceptMeta> meta = store.conceptMeta(iri);
+    return meta.isPresent() && (inactive || !meta.get().obsolete());
   }
 
   private @Nullable OntologyClass remoteClass(ITerminologyService remote, Scope scope, String iri, String apiKey, LookupBudget budget) throws IOException {
@@ -207,22 +223,34 @@ public final class TermMembershipVerifier {
     }
   }
 
-  private boolean inBranch(Scope scope, String root, String iri, @Nullable Integer maximum, String apiKey, LookupBudget budget)
+  /**
+   * Whether a branch admits the term: the root itself under {@code is-a} only, a term below the root
+   * within {@code depth} levels (every level when it is 0), and under {@code descendant-leaf} only a
+   * term with no child. An obsolete term is admitted only when {@code inactive}.
+   */
+  private boolean inBranch(Scope scope, String root, String iri, int depth, BranchOperator operator, boolean inactive,
+                           String apiKey, LookupBudget budget)
       throws SQLException, IOException {
-    int depth = maximum == null ? 0 : maximum;
     Optional<SnapshotStore> local = snapshot(scope);
     if (local.isPresent()) {
       SnapshotStore store = local.get();
       if (!store.contains(root)) throw new UnsupportedOperationException("The constrained branch or value set is absent from its vocabulary release.");
-      if (!store.contains(iri)) return false;
-      if (root.equals(iri)) return true;
-      if (depth == 0) return store.subsumes(root, iri);
-      return reachesRoot(root, iri, depth, store::parents, Integer.MAX_VALUE);
+      if (!active(store, iri, inactive)) return false;
+      if (root.equals(iri)) return operator.admitsBase();
+      boolean below = depth == 0 ? store.subsumes(root, iri)
+          : reachesRoot(root, iri, depth, store::parents, Integer.MAX_VALUE);
+      return below && (operator != BranchOperator.DESCENDANT_LEAF || store.isLeaf(iri));
+    }
+    if (operator == BranchOperator.DESCENDANT_LEAF) {
+      // BioPortal has no query for a branch's leaves; an answer from it would not be exact.
+      throw new UnsupportedConstraintException("The leaves of the branch " + root + " cannot be verified without a "
+          + "locally served release of " + scope.acronym() + ".");
     }
     ITerminologyService remote = requireRemote(scope);
     if (remoteClass(remote, scope, root, apiKey, budget) == null) throw new UnsupportedOperationException("The constrained branch or value set cannot be resolved.");
-    if (remoteClass(remote, scope, iri, apiKey, budget) == null) return false;
-    if (root.equals(iri)) return true;
+    OntologyClass found = remoteClass(remote, scope, iri, apiKey, budget);
+    if (found == null || (!inactive && found.isObsolete())) return false;
+    if (root.equals(iri)) return operator.admitsBase();
     return reachesRoot(root, iri, depth, term -> {
       budget.use();
       try {

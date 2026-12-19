@@ -10,6 +10,7 @@ import org.metadatacenter.terms.bioportal.customObjects.BpPagedResults;
 import org.metadatacenter.terms.bioportal.domainObjects.*;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.*;
+import org.metadatacenter.terms.store.BranchOperator;
 import org.metadatacenter.terms.util.IntegratedSearchUtil;
 import org.metadatacenter.terms.util.ObjectConverter;
 import org.metadatacenter.terms.util.Util;
@@ -120,7 +121,8 @@ public class TerminologyService implements ITerminologyService {
   // lang is honored only on the local path; BioPortal returns labels in its own default language.
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints,
                                                      int page, int pageSize, String apiKey, @Nullable String lang) throws IOException {
-
+    requireAnswerableBranches(valueConstraints);
+    boolean includeInactive = valueConstraints.isIncludeInactive();
     boolean multipleSources = IntegratedSearchUtil.hasMultipleSources(valueConstraints);
     boolean hasActions = valueConstraints.getActions() != null && !valueConstraints.getActions().isEmpty();
     boolean classesOnly = valueConstraints.getOntologies().isEmpty() && valueConstraints.getBranches().isEmpty()
@@ -129,14 +131,16 @@ public class TerminologyService implements ITerminologyService {
     // A single source searched by name, or a list of enumerated classes, keeps the order its source
     // gives it, so the source's own paging is exact.
     if (!multipleSources && !hasActions && !RetrievalSources.restricted(valueConstraints) && (q.isPresent() || classesOnly)) {
-      return integratedSearchSingleSource(q, valueConstraints, page, pageSize, apiKey);
+      return admittedPage(integratedSearchSingleSource(q, valueConstraints, page, pageSize, apiKey), includeInactive);
     }
 
     // Everything else is reordered: several sources are sorted together, a source listed without a
     // query is sorted alphabetically, and actions remove and move terms. A page is cut from the
-    // whole reordered window, never from one upstream page.
+    // whole reordered window, never from one upstream page. An inactive term the field does not admit
+    // leaves the window before it is paged, so every page is full.
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(windowSources(q, valueConstraints, apiKey));
-    List<SearchResult> ordered = window.results();
+    List<SearchResult> ordered = new ArrayList<>(ConstraintSemantics.admitted(
+        onceEach(window.results(), branchRoots(valueConstraints)), includeInactive));
     if (q.isEmpty()) {
       ordered = Util.sortByPrefLabel(ordered);
     } else if (multipleSources) {
@@ -175,11 +179,18 @@ public class TerminologyService implements ITerminologyService {
       }
     }
     for (BranchValueConstraint branch : valueConstraints.getBranches()) {
+      if (ConstraintSemantics.operator(branch) == BranchOperator.IS_A) {
+        sources.add(branchRoot(branch, q, apiKey)::page);
+      }
+      // A subtree search can answer with its root. The root is a member only under is-a, and then
+      // the source above supplies it.
+      Set<String> root = Set.of(branch.getUri());
       if (q.isPresent()) {
-        sources.add((page, size) -> integratedSearchBranches(q, branch, page, size, apiKey));
+        sources.add(IntegratedSearchWindow.excluding(root,
+            (page, size) -> integratedSearchBranches(q, branch, page, size, apiKey)));
       } else {
-        sources.add((page, size) -> ObjectConverter.classResultsToSearchResults(
-            getClassDescendants(branch.getUri(), branch.getAcronym(), page, size, apiKey)));
+        sources.add(IntegratedSearchWindow.excluding(root, (page, size) -> ObjectConverter.classResultsToSearchResults(
+            getClassDescendants(branch.getUri(), branch.getAcronym(), page, size, apiKey))));
       }
     }
     for (ValueSetValueConstraint valueSet : valueConstraints.getValueSets()) {
@@ -200,13 +211,22 @@ public class TerminologyService implements ITerminologyService {
   {
     if (valueConstraints.getActions() != null && !valueConstraints.getActions().isEmpty())
       throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
-    if (!RetrievalSources.restricted(valueConstraints))
-      return integratedRetrieveMultipleSources(valueConstraints, page, pageSize, apiKey);
+    requireAnswerableBranches(valueConstraints);
+    boolean includeInactive = valueConstraints.isIncludeInactive();
+    if (!RetrievalSources.restricted(valueConstraints) && branchRoots(valueConstraints).isEmpty())
+      return admittedPage(integratedRetrieveMultipleSources(valueConstraints, page, pageSize, apiKey), includeInactive);
 
+    // An is-a branch is its root followed by BioPortal's descendants, the root read once on its own.
     List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
     for (var part : RetrievalSources.parts(valueConstraints)) {
       if (!RetrievalSources.restricted(part)) {
-        sources.add((p, size) -> integratedRetrieveMultipleSources(part, p, size, apiKey));
+        Set<String> roots = branchRoots(part);
+        for (BranchValueConstraint branch : part.getBranches()) {
+          if (roots.contains(branch.getUri())) {
+            sources.add(branchRoot(branch, Optional.empty(), apiKey)::page);
+          }
+        }
+        sources.add((p, size) -> withoutTerms(integratedRetrieveMultipleSources(part, p, size, apiKey), roots));
         continue;
       }
       var filtered = IntegratedSearchWindow.collect(windowSources(Optional.empty(), part, apiKey));
@@ -215,7 +235,116 @@ public class TerminologyService implements ITerminologyService {
         throw Util.badRequest("This source needs a local snapshot for retrieval with exclusions.");
       sources.add((p, size) -> Util.generatePaginatedResults(filtered.results(), p, size, Optional.empty()));
     }
-    return RetrievalSources.page(sources, page, pageSize);
+    return admittedPage(RetrievalSources.page(sources, page, pageSize), includeInactive);
+  }
+
+  /**
+   * Refuses a field naming a {@code descendant-leaf} branch.
+   *
+   * BioPortal answers a branch with every descendant and has no query for its leaves. Offering every
+   * descendant would offer terms the field's own membership check refuses.
+   */
+  private static void requireAnswerableBranches(ValueConstraints constraints) {
+    for (BranchValueConstraint branch : constraints.getBranches()) {
+      if (ConstraintSemantics.operator(branch) == BranchOperator.DESCENDANT_LEAF) {
+        throw ConstraintSemantics.leavesUnsupported(branch);
+      }
+    }
+  }
+
+  /** The base terms of the field's is-a branches, which BioPortal's descendant queries leave out. */
+  private static Set<String> branchRoots(ValueConstraints constraints) {
+    Set<String> roots = new LinkedHashSet<>();
+    for (BranchValueConstraint branch : constraints.getBranches()) {
+      if (ConstraintSemantics.operator(branch) == BranchOperator.IS_A) {
+        roots.add(branch.getUri());
+      }
+    }
+    return roots;
+  }
+
+  /** A branch's base term as a source of one result, or none; read from BioPortal once. */
+  private IntegratedSearchWindow.Source branchRoot(BranchValueConstraint branch, Optional<String> q, String apiKey) {
+    List<SearchResult> memo = new ArrayList<>();
+    boolean[] read = {false};
+    return (page, size) -> {
+      if (!read[0]) {
+        SearchResult root = rootResult(branch, apiKey);
+        if (root != null && (q.isEmpty() || !Util.filterByQuery(q.get(), List.of(root)).isEmpty())) {
+          memo.add(root);
+        }
+        read[0] = true;
+      }
+      List<SearchResult> slice = page == 1 ? List.copyOf(memo) : List.of();
+      return new PagedResults<>(memo.size(), false, new ArrayList<>(slice));
+    };
+  }
+
+  /** The base term of a branch, or null when BioPortal says it has no such class. */
+  private @Nullable SearchResult rootResult(BranchValueConstraint branch, String apiKey) throws IOException {
+    try {
+      OntologyClass root = findClass(branch.getUri(), branch.getAcronym(), apiKey);
+      return root == null ? null : ObjectConverter.toSearchResult(root);
+    } catch (HTTPException e) {
+      if (definitiveNotFound(e)) {
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  /** Whether a lookup failed only because BioPortal does not have the class, with no fault behind it. */
+  private static boolean definitiveNotFound(HTTPException failure) {
+    if (failure.getStatusCode() != 404) {
+      return false;
+    }
+    for (Throwable earlier : failure.getSuppressed()) {
+      if (!(earlier instanceof HTTPException http) || http.getStatusCode() != 404) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** The results with the first occurrence of each of {@code terms} kept and every later one left out. */
+  private static List<SearchResult> onceEach(List<SearchResult> results, Set<String> terms) {
+    if (terms.isEmpty()) {
+      return results;
+    }
+    Set<String> seen = new HashSet<>();
+    List<SearchResult> out = new ArrayList<>();
+    for (SearchResult result : results) {
+      String iri = result.getLdId();
+      if (iri == null || !terms.contains(iri) || seen.add(iri)) {
+        out.add(result);
+      }
+    }
+    return out;
+  }
+
+  /** The page without {@code terms}, which another source already answers. Its count is BioPortal's. */
+  private static PagedResults<SearchResult> withoutTerms(PagedResults<SearchResult> page, Set<String> terms) {
+    if (terms.isEmpty()) {
+      return page;
+    }
+    page.setCollection(new ArrayList<>(page.getCollection().stream()
+        .filter(r -> r.getLdId() == null || !terms.contains(r.getLdId())).toList()));
+    return page;
+  }
+
+  /**
+   * The page with the inactive terms a field does not admit left out.
+   *
+   * The page keeps the positions and the count BioPortal gave it, so paging stays stable and the count
+   * is at most what was left out too many. BioPortal's search leaves obsolete classes out unless asked
+   * for them, and its class listings report no obsolete flag, so this removes a term only where
+   * BioPortal marked one.
+   */
+  private static PagedResults<SearchResult> admittedPage(PagedResults<SearchResult> page, boolean includeInactive) {
+    if (!includeInactive) {
+      page.setCollection(new ArrayList<>(ConstraintSemantics.admitted(page.getCollection(), false)));
+    }
+    return page;
   }
 
   /** The results with a field's actions applied, a moved term missing from them fetched from BioPortal. */
@@ -300,7 +429,19 @@ public class TerminologyService implements ITerminologyService {
     }
     /* Branch constraints */
     if (valueConstraints.getBranches().size() > 0) {
-      results = integratedSearchBranches(q, valueConstraints.getBranches().get(0), page, pageSize, apiKey);
+      BranchValueConstraint branch = valueConstraints.getBranches().get(0);
+      Set<String> root = Set.of(branch.getUri());
+      if (ConstraintSemantics.operator(branch) == BranchOperator.IS_A) {
+        // The base term, when its label matches, ahead of BioPortal's descendants in BioPortal's own
+        // order. Each is paged on its own count, so paging stays exact.
+        List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> parts = List.of(
+            branchRoot(branch, q, apiKey)::page,
+            (p, size) -> withoutTerms(integratedSearchBranches(q, branch, p, size, apiKey), root));
+        results = RetrievalSources.page(parts, page, pageSize);
+      } else {
+        // A subtree search can answer with its root, which descendant-of leaves out.
+        results = withoutTerms(integratedSearchBranches(q, branch, page, pageSize, apiKey), root);
+      }
     }
     /* Value set constraints */
     if (valueConstraints.getValueSets().size() > 0) {

@@ -102,7 +102,7 @@ class RawTermIdentifiersResourceTest {
         ObjectNode constraints = MAPPER.createObjectNode();
         for (String name : List.of("ontologies", "classes", "valueSets")) constraints.putArray(name);
         constraints.putArray("branches").addObject().put("uri", encodedInput ? encoded(root) : root)
-            .put("acronym", "RAW").put("version", "v1").put("maxDepth", 1);
+            .put("acronym", "RAW").put("version", "v1").put("maxDepth", 1).put("operator", "descendant-of");
         ObjectNode retrieve = MAPPER.createObjectNode().put("limit", 1).put("offset", 0);
         retrieve.set("valueConstraints", constraints);
         JsonNode page = post("integrated-retrieve", retrieve);

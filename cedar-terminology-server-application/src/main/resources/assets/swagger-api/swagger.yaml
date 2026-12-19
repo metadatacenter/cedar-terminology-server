@@ -96,12 +96,18 @@ paths:
         \ <br /> <br />The results are paged by limit (1 to 500, default 100; a larger\
         \ limit is refused with 400) and offset, sent in the body. Offsets address\
         \ the concatenated sources, including windows that cross a source boundary.\
-        \ Source order and overlapping terms are preserved. Branch maxDepth limits\
-        \ descendants before counting and paging; the root is excluded, and omitted\
-        \ or zero depth is unlimited. Explicit version pins read their local snapshots;\
-        \ an unavailable pin returns 422 pinnedVersionUnavailable and never falls\
-        \ back to latest. <br /> <br />A credential is optional. The route has served\
-        \ anonymous callers in every release since it was introduced in 2024."
+        \ Source order and overlapping terms are preserved. A branch's operator states\
+        \ which terms of its subtree it admits: is-a (the default) admits the branch\
+        \ class and every class below it, descendant-of every class below it, and\
+        \ descendant-leaf the classes below it that have no subclasses. Branch maxDepth\
+        \ limits descendants before counting and paging; omitted or zero depth is\
+        \ unlimited. Unless includeInactive is true, obsolete terms are left out.\
+        \ A descendant-leaf branch whose ontology is not served locally returns 422,\
+        \ since BioPortal cannot list a branch's leaves. Explicit version pins read\
+        \ their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable\
+        \ and never falls back to latest. <br /> <br />A credential is optional. The\
+        \ route has served anonymous callers in every release since it was introduced\
+        \ in 2024."
       operationId: cedarIntegratedRetrieve
       requestBody:
         content:
@@ -145,7 +151,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CedarError"
-          description: A pinned release cannot be served
+          description: "A pinned release cannot be served, or a descendant-leaf branch's\
+            \ ontology is not served locally"
         "500":
           content:
             application/json:
@@ -166,11 +173,17 @@ paths:
         \ value constraints. This endpoint JSON term IRIs preserve literal plus signs\
         \ and percent escapes; fully transport-encoded IRIs remain accepted. This\
         \ endpoint takes a controlled term field specification and any user-supplied\
-        \ initial characters and returns conforming values. Moved terms looked up\
-        \ outside the matching results use their source constraint's release; terms\
-        \ absent from that release are not inserted. An unavailable or ambiguous fallback\
-        \ release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample\
-        \ calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json.\
+        \ initial characters and returns conforming values. A branch's operator states\
+        \ which terms of its subtree it admits: is-a (the default) admits the branch\
+        \ class and every class below it, descendant-of every class below it, and\
+        \ descendant-leaf the classes below it that have no subclasses. Unless includeInactive\
+        \ is true, obsolete terms are left out. A descendant-leaf branch whose ontology\
+        \ is not served locally returns 422, since BioPortal cannot list a branch's\
+        \ leaves. Moved terms looked up outside the matching results use their source\
+        \ constraint's release; terms absent from that release are not inserted. An\
+        \ unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable.\
+        \ <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format\
+        \ are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json.\
         \ <br /> <br />When the server reorders what BioPortal returns (several sources\
         \ sorted together, one source listed without a query and sorted by label,\
         \ or a field's actions applied), it reads up to the first 1,000 results of\
@@ -233,7 +246,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CedarError"
-          description: A constraint pins a vocabulary version that cannot be served
+          description: "A constraint pins a vocabulary version that cannot be served,\
+            \ or a descendant-leaf branch's ontology is not served locally"
         "500":
           content:
             application/json:
@@ -1698,7 +1712,12 @@ paths:
       description: "Returns passed, failed, notChecked or unavailable independently\
         \ of save policy. An unavailable release, incomplete lookup or outage is never\
         \ a failed membership check. No constraints means notChecked, not proof of\
-        \ existence. Identifier spelling is preserved."
+        \ existence. Identifier spelling is preserved. A branch admits what its operator\
+        \ states: is-a (the default) admits the branch class and every class below\
+        \ it, descendant-of every class below it, and descendant-leaf the classes\
+        \ below it that have no subclasses. Unless includeInactive is true, a term\
+        \ its source marks obsolete is admitted by no constraint. A descendant-leaf\
+        \ branch only BioPortal can answer is unavailable."
       operationId: verify
       requestBody:
         content:
@@ -3778,6 +3797,16 @@ components:
           format: int32
         name:
           type: string
+        operator:
+          type: string
+          description: "Which terms of the subtree the branch admits: is-a admits\
+            \ the branch class and every class below it, descendant-of admits every\
+            \ class below it, and descendant-leaf admits the classes below it that\
+            \ have no subclasses. Absent means is-a."
+          enum:
+          - is-a
+          - descendant-of
+          - descendant-leaf
         source:
           type: string
         sourceSystem:
@@ -4466,6 +4495,23 @@ components:
         acronym:
           type: string
           description: Ontology acronym.
+        maxDepth:
+          type: integer
+          format: int32
+          description: How many levels below the branch class the branch reaches.
+            Absent or 0 means every level.
+          minimum: 0
+        operator:
+          type: string
+          default: is-a
+          description: "Which terms of the subtree the branch admits: is-a admits\
+            \ the branch class and every class below it, descendant-of every class\
+            \ below it, and descendant-leaf the classes below it that have no subclasses.\
+            \ Absent means is-a; any other value is refused with 400."
+          enum:
+          - is-a
+          - descendant-of
+          - descendant-leaf
         uri:
           type: string
           description: Branch URI.
@@ -4619,6 +4665,12 @@ components:
           description: List of ontology classes used to constrain the values.
           items:
             $ref: "#/components/schemas/IntegratedRetrieveConstraintClass"
+        includeInactive:
+          type: boolean
+          default: false
+          description: "Whether the field admits inactive terms, such as obsolete\
+            \ or deprecated ones. When false or absent, a term its source marks obsolete\
+            \ is left out. Must be a Boolean."
         ontologies:
           type: array
           description: List of ontologies used to constrain the values.
@@ -4677,6 +4729,23 @@ components:
         acronym:
           type: string
           description: Ontology acronym.
+        maxDepth:
+          type: integer
+          format: int32
+          description: How many levels below the branch class the branch reaches.
+            Absent or 0 means every level.
+          minimum: 0
+        operator:
+          type: string
+          default: is-a
+          description: "Which terms of the subtree the branch admits: is-a admits\
+            \ the branch class and every class below it, descendant-of every class\
+            \ below it, and descendant-leaf the classes below it that have no subclasses.\
+            \ Absent means is-a; any other value is refused with 400."
+          enum:
+          - is-a
+          - descendant-of
+          - descendant-leaf
         uri:
           type: string
           description: Branch URI.
@@ -4835,6 +4904,12 @@ components:
           description: List of ontology classes used to constrain the values.
           items:
             $ref: "#/components/schemas/IntegratedSearchConstraintClass"
+        includeInactive:
+          type: boolean
+          default: false
+          description: "Whether the field admits inactive terms, such as obsolete\
+            \ or deprecated ones. When false or absent, a term its source marks obsolete\
+            \ is left out. Must be a Boolean."
         ontologies:
           type: array
           description: List of ontologies used to constrain the values.
@@ -5927,6 +6002,11 @@ components:
             $ref: "#/components/schemas/ClassValueConstraint"
         defaultValue:
           $ref: "#/components/schemas/ControlledTermDefaultValue"
+        includeInactive:
+          type: boolean
+          default: false
+          description: "Whether the field admits inactive terms, such as obsolete\
+            \ or deprecated ones. Absent means false."
         multipleChoice:
           type: boolean
         ontologies:

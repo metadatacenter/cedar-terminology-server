@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.domainObjects;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
@@ -36,6 +37,13 @@ public class OntologyClass {
   private @Nullable String created;
   @Schema(nullable = true)
   private @Nullable Boolean hasChildren;
+  /**
+   * Whether the source marks the class obsolete. Read by the server to decide whether a constraint
+   * that admits no inactive term admits the class; it is not part of any answer.
+   */
+  @JsonIgnore
+  @Schema(hidden = true)
+  private boolean obsolete;
 
   // The default constructor is used by Jackson for deserialization
   public OntologyClass() {
@@ -181,5 +189,15 @@ public class OntologyClass {
 
   public void setHasChildren(Boolean hasChildren) {
     this.hasChildren = hasChildren;
+  }
+
+  @JsonIgnore
+  public boolean isObsolete() {
+    return obsolete;
+  }
+
+  @JsonIgnore
+  public void setObsolete(boolean obsolete) {
+    this.obsolete = obsolete;
   }
 }

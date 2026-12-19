@@ -1,6 +1,12 @@
 package org.metadatacenter.cedar.terminology.validation.integratedsearch;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import io.swagger.v3.oas.annotations.media.Schema;
+import org.metadatacenter.artifacts.model.core.fields.constraints.BranchOperator;
 import org.metadatacenter.artifacts.model.core.fields.constraints.VersionSpec;
 import org.hibernate.validator.constraints.NotEmpty;
 import org.jspecify.annotations.Nullable;
@@ -27,6 +33,15 @@ public class BranchValueConstraint extends RejectUnknownFields {
   private @Nullable VersionSpec version;
   // Optional source system; absent/blank means BioPortal (see OntologyValueConstraint).
   private @Nullable String sourceSystem;
+  /**
+   * Which terms of the subtree the branch admits. Absent means {@code is-a}, so a constraint written
+   * before the operator existed keeps its meaning. A stated operator is kept as stated.
+   */
+  @Schema(allowableValues = {"is-a", "descendant-of", "descendant-leaf"},
+      description = "Which terms of the subtree the branch admits: is-a admits the branch class and every "
+          + "class below it, descendant-of admits every class below it, and descendant-leaf admits the classes "
+          + "below it that have no subclasses. Absent means is-a.")
+  private @Nullable String operator;
 
   public BranchValueConstraint() { }
 
@@ -54,6 +69,33 @@ public class BranchValueConstraint extends RejectUnknownFields {
 
   public @Nullable String getSourceSystem() {
     return sourceSystem;
+  }
+
+  /** The operator as the constraint states it, or null when it states none. */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public @Nullable String getOperator() { return operator; }
+
+  /**
+   * The operator this branch applies: the stated one, or {@code is-a} when none is stated.
+   *
+   * @return one of {@code is-a}, {@code descendant-of} and {@code descendant-leaf}
+   */
+  public String effectiveOperator() {
+    return operator == null ? BranchOperator.IS_A.getText() : operator;
+  }
+
+  /**
+   * Reads the operator, refusing anything but one of the three tokens.
+   *
+   * The token is matched exactly, as the artifact library reads it, so a misspelling such as
+   * {@code descendent-of} is refused rather than read as the default and silently widening the branch.
+   */
+  @JsonSetter(value = "operator", nulls = Nulls.FAIL)
+  private void readOperator(JsonNode value) {
+    if (!value.isTextual() || BranchOperator.fromText(value.textValue()).isEmpty()) {
+      throw new IllegalArgumentException("A branch operator must be one of is-a, descendant-of or descendant-leaf");
+    }
+    operator = value.textValue();
   }
 
 }

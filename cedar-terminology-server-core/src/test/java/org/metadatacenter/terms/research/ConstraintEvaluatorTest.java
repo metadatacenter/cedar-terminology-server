@@ -233,4 +233,61 @@ class ConstraintEvaluatorTest {
     assertTrue(requireNonNull(diff.removed()).isEmpty());
     assertEquals(Set.of("a"), diff.pathsChanged());
   }
+
+  @Test void aStatedOperatorOutranksTheLegacyPolicyWhichSettlesOnlyAnUnstatedOne() throws Exception {
+    var stated = BRANCH.replace("\"uri\":\"root\"", "\"uri\":\"root\",\"operator\":\"%s\"");
+    for (var policy : List.of(INCLUSIVE, DESCENDANTS, DECLARED)) {
+      var isA = engine.evaluate(JSON.readTree(stated.formatted("is-a")), Map.of("EX", "next"), policy, List.of(), null);
+      assertEquals(Set.of("root", "a", "b", "c", "other"), isA.members().keySet(), policy.name());
+      var below = engine.evaluate(JSON.readTree(stated.formatted("descendant-of")), Map.of("EX", "next"), policy,
+          List.of(), null);
+      assertEquals(Set.of("a", "b", "c", "other"), below.members().keySet(), policy.name());
+      var leaves = engine.evaluate(JSON.readTree(stated.formatted("descendant-leaf")), Map.of("EX", "next"), policy,
+          List.of(), null);
+      assertEquals(Set.of("a", "c", "other"), leaves.members().keySet(), policy.name());
+    }
+    var unstated = JSON.readTree(BRANCH);
+    assertFalse(engine.evaluate(unstated, Map.of("EX", "next"), DESCENDANTS, List.of(), null).members().containsKey("root"));
+    assertTrue(engine.evaluate(unstated, Map.of("EX", "next"), INCLUSIVE, List.of(), null).members().containsKey("root"));
+    assertTrue(engine.evaluate(unstated, Map.of("EX", "next"), List.of(), null).members().containsKey("root"),
+        "a field without an operator reads as is-a");
+  }
+
+  @Test void anUnknownOperatorMakesTheDefinitionMalformed() throws Exception {
+    var definition = JSON.readTree(BRANCH.replace("\"uri\":\"root\"", "\"uri\":\"root\",\"operator\":\"child-of\""));
+    var result = engine.evaluate(definition, Map.of("EX", "next"), List.of(), null);
+    assertTrue(result.members().isEmpty());
+    assertTrue(result.diagnostics().contains("Malformed or unsupported constraint"), result.diagnostics().toString());
+  }
+
+  @Test void inactiveTermsJoinOnlyAFieldThatAdmitsThem() throws Exception {
+    var retired = SnapshotStore.openInMemory();
+    retired.initSchema();
+    retired.addConcept("root", "root");
+    retired.addConcept("live", "live");
+    retired.addConcept("gone", "gone", true, "live");
+    retired.addEdge("live", "root", "subclass");
+    retired.addEdge("gone", "root", "subclass");
+    retired.materialize();
+    try {
+      var withRetired = new ConstraintEvaluator(new SnapshotProvider() {
+        public boolean supportsVersionPins() { return true; }
+        public Optional<SnapshotStore> forOntology(@Nullable String name) { return Optional.empty(); }
+        public Optional<SnapshotStore> forOntology(@Nullable String name, @Nullable String version) {
+          return "EX".equals(name) ? Optional.of(retired) : Optional.empty();
+        }
+      }, 100);
+      for (var raw : List.of(BRANCH, "{\"ontologies\":[{\"acronym\":\"EX\"}]}",
+          "{\"classes\":[{\"source\":\"EX\",\"uri\":\"gone\"},{\"source\":\"EX\",\"uri\":\"live\"}]}")) {
+        var active = withRetired.evaluate(JSON.readTree(raw), Map.of("EX", "v"), List.of(), null);
+        assertFalse(active.members().containsKey("gone"), raw);
+        assertTrue(active.members().containsKey("live"), raw);
+        var all = withRetired.evaluate(JSON.readTree(raw.trim().replaceFirst("}$", ",\"includeInactive\":true}")),
+            Map.of("EX", "v"), List.of(), null);
+        assertTrue(all.members().containsKey("gone"), raw);
+      }
+    } finally {
+      retired.close();
+    }
+  }
 }

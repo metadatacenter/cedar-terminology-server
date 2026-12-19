@@ -38,13 +38,16 @@ class IntegratedRetrieveResourceTest extends AbstractTerminologyServerResourceTe
     }
   }
 
+  /** A branch without an operator is is-a and offers its root ahead of its descendants; descendant-of does not. */
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(ints = {-1, 0, 1, 2})
-  void depthLimitsCountsAndWindowsBeforeCombiningSources(int depth) {
+  @org.junit.jupiter.params.provider.CsvSource({"-1,", "0,", "1,", "2,",
+      "-1,descendant-of", "0,descendant-of", "1,descendant-of", "2,descendant-of"})
+  void depthLimitsCountsAndWindowsBeforeCombiningSources(int depth, @org.jspecify.annotations.Nullable String operator) {
     ObjectNode constraints = mapper.createObjectNode();
     for (String name : List.of("classes", "ontologies", "branches", "valueSets")) constraints.putArray(name);
     var branch = constraints.putArray("branches").addObject().put("uri", ORGANISM).put("acronym", VIRUSES);
     if (depth >= 0) branch.put("maxDepth", depth);
+    if (operator != null) branch.put("operator", operator);
     List<String> descendants = depth == 1 ? List.of(VIRUS, BACTERIUM)
         : depth == 2 ? List.of(VIRUS, CORONAVIRUS, INFLUENZA_VIRUS, BACTERIUM)
         : List.of(VIRUS, CORONAVIRUS, HUMAN_CORONAVIRUS, BAT_CORONAVIRUS, INFLUENZA_VIRUS, BACTERIUM);
@@ -56,6 +59,7 @@ class IntegratedRetrieveResourceTest extends AbstractTerminologyServerResourceTe
             .put("prefLabel", "Root").put("label", "Root").put("type", "OntologyClass");
         expected.add(ROOT);
       }
+      if (operator == null) expected.add(ORGANISM);
       expected.addAll(descendants);
       for (int limit : List.of(1, 2, 3)) {
         List<String> walked = new ArrayList<>();
@@ -67,7 +71,7 @@ class IntegratedRetrieveResourceTest extends AbstractTerminologyServerResourceTe
           if (offset % limit == 0) walked.addAll(ids);
         }
         assertEquals(expected, walked);
-        assertFalse(walked.contains(ORGANISM), "retrieval continues to exclude the branch root");
+        assertEquals(operator == null, walked.contains(ORGANISM), "only an is-a branch offers its root");
       }
       for (String iri : expected) {
         ObjectNode verification = mapper.createObjectNode().put("termIri", iri);

@@ -107,6 +107,8 @@ public class SnapshotStore implements AutoCloseable {
   private final Connection connection;
   private final @Nullable SnapshotLabelIndex companion;
   private @Nullable Boolean labelTablePresent; // cached: a snapshot ingested before label capture has no label table
+  // Cached only for a served snapshot, which nothing writes; a store opened to write can gain an obsolete concept.
+  private volatile @Nullable Boolean obsoletePresent;
 
   /**
    * A connection each reading thread, or {@code null} when this store was opened to write.
@@ -1689,10 +1691,52 @@ public class SnapshotStore implements AutoCloseable {
 
   /** Every concept as a row, ordered by IRI — for whole-ontology enumeration. */
   public List<Concept> allConceptsDetailed() throws SQLException {
+    return allConceptsDetailed(true);
+  }
+
+  /**
+   * Every concept as a row, ordered by IRI, leaving out obsolete concepts unless {@code includeInactive}.
+   * This is the whole-ontology operand of a value constraint, which admits an inactive term only when
+   * the constraint says it does.
+   */
+  public List<Concept> allConceptsDetailed(boolean includeInactive) throws SQLException {
     return queryConcepts("""
         SELECT c.iri, c.pref_label, c.obsolete,
                EXISTS(SELECT 1 FROM edge e2 WHERE e2.parent_id = c.id) AS has_children
-        FROM concept c ORDER BY c.iri""", null);
+        FROM concept c""" + (includeInactive ? "" : " WHERE c.obsolete = 0") + " ORDER BY c.iri", null);
+  }
+
+  /**
+   * Whether any concept is obsolete.
+   *
+   * A served snapshot is never written, so its answer is kept. The question costs a scan of every
+   * concept when the answer is no, and the search path asks it of large ontologies.
+   */
+  public boolean hasObsoleteConcepts() throws SQLException {
+    Boolean cached = obsoletePresent;
+    if (cached != null) {
+      return cached;
+    }
+    boolean present;
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("SELECT EXISTS(SELECT 1 FROM concept WHERE obsolete <> 0)")) {
+      present = rs.next() && rs.getInt(1) != 0;
+    }
+    if (reads != null) {
+      obsoletePresent = present;
+    }
+    return present;
+  }
+
+  /**
+   * Whether a concept is a leaf: it has no child over the direct edges {@link #children} reads.
+   *
+   * A branch's {@code descendant-leaf} operator admits only leaves, and the search and the membership
+   * check both decide it with these edges, so they cannot disagree about a term whose only child edge
+   * is a genus edge another parent implies.
+   */
+  public boolean isLeaf(String iri) throws SQLException {
+    return childCount(iri) == 0;
   }
 
   /* --------------------------------------------------------------------------------------------
@@ -1721,6 +1765,16 @@ public class SnapshotStore implements AutoCloseable {
     return labelSearch(null, query, prefixOnly, limit, 0);
   }
 
+  /**
+   * As {@link #searchByLabel(String, boolean, int)}, leaving out obsolete concepts unless
+   * {@code includeInactive}. Admitted obsolete concepts still rank after every live one.
+   */
+  public List<Concept> searchByLabel(String query, boolean prefixOnly, int limit, boolean includeInactive)
+      throws SQLException {
+    return labelSearch(null, query, prefixOnly, limit == 0 ? -1 : limit, 0, 0, BranchOperator.DESCENDANT_OF,
+        includeInactive).classes();
+  }
+
   /** Matching branches only; apply child eligibility before the bounded result window. */
   public List<Concept> searchBranchesByLabel(String query, boolean prefixOnly, int limit) throws SQLException {
     return labelSearch(null, query, prefixOnly, 0, limit == 0 ? -1 : limit, 0).branches();
@@ -1735,7 +1789,9 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   /** As {@link #searchByLabel}, but restricted to the strict descendants of {@code rootIri}; the
-   * branch root itself is excluded, matching BioPortal's branch semantics. */
+   * branch root itself is excluded, matching BioPortal's branch semantics. Obsolete descendants are
+   * included. This is the {@code descendant-of} reading of a branch, with inactive terms admitted; a
+   * value constraint states its own reading, which {@link #searchBranchByLabel} applies. */
   public List<Concept> searchByLabelUnderRoot(@Nullable String rootIri, String query, boolean prefixOnly, int limit)
       throws SQLException {
     return labelSearch(rootIri, query, prefixOnly, limit, 0);
@@ -1755,14 +1811,57 @@ public class SnapshotStore implements AutoCloseable {
     return labelSearch(rootIri, query, prefixOnly, limit, maxDepth);
   }
 
+  /**
+   * Concepts a branch admits whose identifier or names match {@code query}, ranked as
+   * {@link #searchByLabel} ranks them. An empty query enumerates the branch.
+   *
+   * <ul>
+   *   <li>{@link BranchOperator#IS_A} admits {@code rootIri} itself and the terms below it;</li>
+   *   <li>{@link BranchOperator#DESCENDANT_OF} admits the terms below it, never the root, even when a
+   *       cycle leads back to it;</li>
+   *   <li>{@link BranchOperator#DESCENDANT_LEAF} admits the terms below it that {@link #isLeaf} calls
+   *       leaves.</li>
+   * </ul>
+   *
+   * A positive {@code maxDepth} admits terms at most that many direct edges below the root; zero or less
+   * admits every depth. The root counts as depth 0, so {@code is-a} at depth 1 is the root and its
+   * children. Obsolete concepts are left out unless {@code includeInactive}, the root included.
+   */
+  public List<Concept> searchBranchByLabel(String rootIri, String query, boolean prefixOnly, int limit, int maxDepth,
+                                           BranchOperator operator, boolean includeInactive) throws SQLException {
+    return labelSearch(rootIri, query, prefixOnly, limit == 0 ? -1 : limit, 0, maxDepth, operator, includeInactive)
+        .classes();
+  }
+
+  /**
+   * Every concept a branch admits, ordered by IRI: {@link #searchBranchByLabel} with no query, for a
+   * caller that enumerates the branch rather than ranking it.
+   */
+  public List<Concept> branchMembers(String rootIri, int maxDepth, BranchOperator operator, boolean includeInactive)
+      throws SQLException {
+    List<Concept> members = new ArrayList<>(searchBranchByLabel(rootIri, "", false, 0, maxDepth, operator,
+        includeInactive));
+    members.sort(java.util.Comparator.comparing(Concept::iri));
+    return members;
+  }
+
   private List<Concept> labelSearch(@Nullable String rootIri, String query, boolean prefixOnly, int limit, int maxDepth)
       throws SQLException {
     return labelSearch(rootIri, query, prefixOnly, limit == 0 ? -1 : limit, 0, maxDepth).classes();
   }
 
-  // Internally a zero window omits that type. A negative limit retains the uncapped single-type API.
+  // The reading every caller had before a branch stated its operator: the strict descendants, with
+  // obsolete concepts admitted and ranked last.
   private LabelMatches labelSearch(@Nullable String rootIri, String query, boolean prefixOnly,
                                    int classLimit, int branchLimit, int maxDepth) throws SQLException {
+    return labelSearch(rootIri, query, prefixOnly, classLimit, branchLimit, maxDepth, BranchOperator.DESCENDANT_OF,
+        true);
+  }
+
+  // Internally a zero window omits that type. A negative limit retains the uncapped single-type API.
+  private LabelMatches labelSearch(@Nullable String rootIri, String query, boolean prefixOnly,
+                                   int classLimit, int branchLimit, int maxDepth, BranchOperator operator,
+                                   boolean includeInactive) throws SQLException {
     boolean branchesOnly = classLimit == 0;
     String escaped = escapeLike(query == null ? "" : query);
     // A search finds a name holding every word of the query, as BioPortal does: "breast carcinoma" finds
@@ -1802,22 +1901,35 @@ public class SnapshotStore implements AutoCloseable {
     // '%'), while a real search term still cannot match a label-less concept ('' LIKE '%term%' is
     // false) — so browse enumerates the subtree while prefix search stays label-driven.
     if (rootIri != null) {
-      // The branch's descendants only — the root itself is excluded, matching BioPortal's branch
-      // semantics (a branch value constraint offers the subtypes of the class, not the class itself).
-      // The closure is non-reflexive, but a broader/narrower cycle (which some SKOS vocabularies
-      // contain, e.g. HRAVS) can make a node reach itself; the explicit c.iri <> root guards that.
+      // The terms below the root, and the root itself only under is-a. The closure is non-reflexive,
+      // but a broader/narrower cycle (which some SKOS vocabularies contain, e.g. HRAVS) can make a node
+      // reach itself; the explicit c.iri <> root keeps the root out of the other two operators. The
+      // root joins is-a as a member of the set rather than through an OR, so the set stays one lookup.
       sql.append(bounded
-              ? "WHERE c.id IN (SELECT id FROM down)\n"
+              ? "WHERE c.id IN (SELECT id FROM down"
               : "WHERE c.id IN (\n" +
                 "        SELECT cl.descendant_id FROM closure cl\n" +
-                "        JOIN concept a ON a.id = cl.ancestor_id WHERE a.iri = ?)\n")
-          .append("  AND c.iri <> ?\n  AND ");
+                "        JOIN concept a ON a.id = cl.ancestor_id WHERE a.iri = ?");
       if (!bounded) {
         params.add(rootIri);
       }
-      params.add(rootIri);
+      if (operator.admitsBase()) {
+        sql.append("\n        UNION SELECT base.id FROM concept base WHERE base.iri = ?)\n  AND ");
+        params.add(rootIri);
+      } else {
+        sql.append(")\n  AND c.iri <> ?\n  AND ");
+        params.add(rootIri);
+      }
+      if (operator == BranchOperator.DESCENDANT_LEAF) {
+        // A leaf by the direct edges, as isLeaf decides it.
+        sql.append("NOT EXISTS (SELECT 1 FROM edge e WHERE e.parent_id = c.id AND ").append(DIRECT_EDGE)
+            .append(")\n  AND ");
+      }
     } else {
       sql.append("WHERE ");
+    }
+    if (!includeInactive) {
+      sql.append("c.obsolete = 0 AND ");
     }
     // Even a query too short for a trigram can reuse a verified name profile.
     // Rooted queries are already bounded and keep the ordinary predicates.

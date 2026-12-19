@@ -129,6 +129,18 @@ public class RoutingTerminologyServiceTest {
   }
 
   @Test
+  public void leafRetrievalStaysLocalBecauseBioPortalCannotListLeaves() throws Exception {
+    String branch = "{\"ontologies\":[],\"valueSets\":[],\"classes\":[],\"branches\":[{\"acronym\":\"EX\","
+        + "\"uri\":\"" + iri("mammal") + "\",\"operator\":\"%s\"}]}";
+    ValueConstraints leaves = new ObjectMapper().readValue(branch.formatted("descendant-leaf"), ValueConstraints.class);
+    assertEquals(List.of(iri("cat"), iri("dog")), ldIds(router.integratedRetrieve(leaves, 1, 50, UNUSED_API_KEY)));
+    ValueConstraints below = new ObjectMapper().readValue(branch.formatted("descendant-of"), ValueConstraints.class);
+    UnsupportedOperationException remote = assertThrows(UnsupportedOperationException.class,
+        () -> router.integratedRetrieve(below, 1, 50, UNUSED_API_KEY));
+    assertTrue(String.valueOf(remote.getMessage()).contains("remote stub"), "an unpinned branch goes to BioPortal");
+  }
+
+  @Test
   public void searchAcrossMultipleSources_servedByRemote() throws Exception {
     PagedResults<SearchResult> r = router.search("a", List.of("classes"), List.of(EX, "OTHER"), false, null, null, 0,
         1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE);

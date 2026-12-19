@@ -61,8 +61,12 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
           "integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to " + PageLimits.MAX_LIMIT +
           ", default " + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400) and offset, sent in the " +
           "body. Offsets address the concatenated sources, including windows that cross a source boundary. " +
-          "Source order and overlapping terms are preserved. Branch maxDepth limits descendants before counting and paging; " +
-          "the root is excluded, and omitted or zero depth is unlimited. Explicit version pins read their local snapshots; " +
+          "Source order and overlapping terms are preserved. A branch's operator states which terms of its subtree it " +
+          "admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below " +
+          "it, and descendant-leaf the classes below it that have no subclasses. Branch maxDepth limits descendants " +
+          "before counting and paging; omitted or zero depth is unlimited. Unless includeInactive is true, obsolete " +
+          "terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since " +
+          "BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; " +
           "an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every " +
           "release since it was introduced in 2024.", tags = {"Classes", "Value sets", "Values"})
   @RequestBody(description = "The `valueConstraints` object is based on a controlled-term field's " +
@@ -74,7 +78,7 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "The request Content-Type is not application/json"),
-      @ApiResponse(responseCode = "422", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A pinned release cannot be served"),
+      @ApiResponse(responseCode = "422", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A pinned release cannot be served, or a descendant-leaf branch's ontology is not served locally"),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
   @AnonymousAccess
@@ -95,6 +99,10 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
     } catch (org.metadatacenter.terms.PinnedVersionUnavailableException e) {
       return org.metadatacenter.util.http.CedarResponse.status(org.metadatacenter.http.CedarResponseStatus.UNPROCESSABLE_ENTITY)
           .errorKey(org.metadatacenter.error.CedarErrorKey.PINNED_VERSION_UNAVAILABLE).message(e.getMessage()).build();
+    } catch (org.metadatacenter.terms.UnsupportedConstraintException e) {
+      // The request is well formed and names a real source, but no backend serving it can apply it.
+      return org.metadatacenter.util.http.CedarResponse.status(org.metadatacenter.http.CedarResponseStatus.UNPROCESSABLE_ENTITY)
+          .message(e.getMessage()).build();
     } catch (org.metadatacenter.terms.UnresolvedConstraintException e) {
       return CedarResponse.notFound().message(e.getMessage()).build();
     } catch (HTTPException e) {

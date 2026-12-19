@@ -63,7 +63,11 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
   @Operation(summary = "Search for classes and values based on CEDAR value constraints", description = "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint " +
           "JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. " +
           "This endpoint takes a controlled term field specification and any user-supplied initial characters and returns " +
-          "conforming values. Moved terms looked up outside the matching results use their source constraint's " +
+          "conforming values. A branch's operator states which terms of its subtree it admits: is-a (the default) " +
+          "admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf " +
+          "the classes below it that have no subclasses. Unless includeInactive is true, obsolete terms are left out. " +
+          "A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a " +
+          "branch's leaves. Moved terms looked up outside the matching results use their source constraint's " +
           "release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release " +
           "returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are " +
           "available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/" +
@@ -85,7 +89,7 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "The request Content-Type is not application/json"),
-      @ApiResponse(responseCode = "422", description = "A constraint pins a vocabulary version that cannot be served", content = @Content(schema = @Schema(implementation = CedarError.class))),
+      @ApiResponse(responseCode = "422", description = "A constraint pins a vocabulary version that cannot be served, or a descendant-leaf branch's ontology is not served locally", content = @Content(schema = @Schema(implementation = CedarError.class))),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
   @AnonymousAccess
@@ -117,6 +121,11 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
       // errorKey is how a client recognizes this failure.
       return CedarResponse.status(org.metadatacenter.http.CedarResponseStatus.UNPROCESSABLE_ENTITY)
           .errorKey(CedarErrorKey.PINNED_VERSION_UNAVAILABLE)
+          .message(e.getMessage())
+          .build();
+    } catch (org.metadatacenter.terms.UnsupportedConstraintException e) {
+      // The request is well formed and names a real source, but no backend serving it can apply it.
+      return CedarResponse.status(org.metadatacenter.http.CedarResponseStatus.UNPROCESSABLE_ENTITY)
           .message(e.getMessage())
           .build();
     } catch (org.metadatacenter.terms.UnresolvedConstraintException e) {

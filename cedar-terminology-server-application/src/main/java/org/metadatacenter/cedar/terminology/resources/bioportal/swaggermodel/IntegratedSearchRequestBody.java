@@ -82,6 +82,10 @@ public class IntegratedSearchRequestBody {
     @Schema(description = "List of actions applied to the value constraints.")
     private @Nullable List<ConstraintAction> actions;
 
+    @Schema(description = "Whether the field admits inactive terms, such as obsolete or deprecated ones. When "
+        + "false or absent, a term its source marks obsolete is left out. Must be a Boolean.", defaultValue = "false")
+    private @Nullable Boolean includeInactive;
+
     public @Nullable List<ConstraintClass> getClasses() {
       return classes;
     }
@@ -120,6 +124,14 @@ public class IntegratedSearchRequestBody {
 
     public void setActions(List<ConstraintAction> actions) {
       this.actions = actions;
+    }
+
+    public @Nullable Boolean getIncludeInactive() {
+      return includeInactive;
+    }
+
+    public void setIncludeInactive(Boolean includeInactive) {
+      this.includeInactive = includeInactive;
     }
   }
 
@@ -195,6 +207,16 @@ public class IntegratedSearchRequestBody {
     @Schema(description = "Ontology acronym.", requiredMode = Schema.RequiredMode.REQUIRED)
     private @Nullable String acronym;
 
+    @Schema(description = "Which terms of the subtree the branch admits: is-a admits the branch class and every "
+        + "class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no "
+        + "subclasses. Absent means is-a; any other value is refused with 400.",
+        allowableValues = {"is-a", "descendant-of", "descendant-leaf"}, defaultValue = "is-a")
+    private @Nullable String operator;
+
+    @Schema(description = "How many levels below the branch class the branch reaches. Absent or 0 means every level.",
+        minimum = "0")
+    private @Nullable Integer maxDepth;
+
     public @Nullable String getUri() {
       return uri;
     }
@@ -209,6 +231,22 @@ public class IntegratedSearchRequestBody {
 
     public void setAcronym(String acronym) {
       this.acronym = acronym;
+    }
+
+    public @Nullable String getOperator() {
+      return operator;
+    }
+
+    public void setOperator(String operator) {
+      this.operator = operator;
+    }
+
+    public @Nullable Integer getMaxDepth() {
+      return maxDepth;
+    }
+
+    public void setMaxDepth(Integer maxDepth) {
+      this.maxDepth = maxDepth;
     }
   }
 

@@ -21,6 +21,7 @@ import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueCon
 import org.metadatacenter.config.CedarConfig;
 import org.metadatacenter.model.validation.IriReference;
 import org.metadatacenter.terms.TermVerification;
+import org.metadatacenter.terms.store.BranchOperator;
 import org.metadatacenter.util.http.CedarResponse;
 import org.metadatacenter.util.http.CedarError;
 import org.metadatacenter.util.json.JsonMapper;
@@ -46,7 +47,11 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
   @Operation(summary = "Verify an exact term identifier against complete field value constraints",
       description = "Returns passed, failed, notChecked or unavailable independently of save policy. "
           + "An unavailable release, incomplete lookup or outage is never a failed membership check. "
-          + "No constraints means notChecked, not proof of existence. Identifier spelling is preserved.")
+          + "No constraints means notChecked, not proof of existence. Identifier spelling is preserved. "
+          + "A branch admits what its operator states: is-a (the default) admits the branch class and every class "
+          + "below it, descendant-of every class below it, and descendant-leaf the classes below it that have no "
+          + "subclasses. Unless includeInactive is true, a term its source marks obsolete is admitted by no "
+          + "constraint. A descendant-leaf branch only BioPortal can answer is unavailable.")
   @RequestBody(required = true, content = @Content(schema = @Schema(implementation = VerificationRequest.class)))
   @ApiResponse(responseCode = "200", description = "Semantic verification facts", content = @Content(schema = @Schema(implementation = TermVerification.class)))
   @ApiResponse(responseCode = "400", description = "Malformed identifier or value-constraint shape", content = @Content(schema = @Schema(implementation = CedarError.class)))
@@ -84,7 +89,11 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
       for (JsonNode branch : input.path("branches")) {
         if (branch.has("maxDepth") && (!branch.path("maxDepth").isIntegralNumber()
             || !branch.path("maxDepth").canConvertToInt() || branch.path("maxDepth").intValue() < 0)) return invalid("maxDepth must be a nonnegative integer.");
+        if (branch.has("operator") && BranchOperator.fromText(branch.path("operator").textValue()).isEmpty())
+          return invalid("A branch operator must be one of is-a, descendant-of or descendant-leaf.");
       }
+      if (input.has("includeInactive") && !input.path("includeInactive").isBoolean())
+        return invalid("includeInactive must be a Boolean.");
       ValueConstraints constraints = MAPPER.treeToValue(input, ValueConstraints.class);
       if (!VALIDATOR.validate(constraints).isEmpty()) return invalid("The value constraints are incomplete or malformed.");
       if (terminologyService == null) return Response.ok(TermVerification.unavailable(iri, "Terminology verification is not configured.")).build();

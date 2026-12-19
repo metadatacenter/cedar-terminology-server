@@ -13,16 +13,18 @@ import org.jspecify.annotations.Nullable;
 final class RetrievalSources {
   private RetrievalSources() {}
 
+  /** One part per source, each admitting inactive terms exactly when the field does. */
   static List<ValueConstraints> parts(ValueConstraints constraints) {
+    boolean inactive = constraints.isIncludeInactive();
     List<ValueConstraints> parts = new ArrayList<>();
     if (!list(constraints.getClasses()).isEmpty())
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(), constraints.getClasses()));
+      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(), constraints.getClasses(), inactive));
     for (var source : list(constraints.getOntologies()))
-      parts.add(ValueConstraints.part(List.of(source), List.of(), List.of(), List.of()));
+      parts.add(ValueConstraints.part(List.of(source), List.of(), List.of(), List.of(), inactive));
     for (var source : list(constraints.getBranches()))
-      parts.add(ValueConstraints.part(List.of(), List.of(source), List.of(), List.of()));
+      parts.add(ValueConstraints.part(List.of(), List.of(source), List.of(), List.of(), inactive));
     for (var source : list(constraints.getValueSets()))
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(source), List.of()));
+      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(source), List.of(), inactive));
     return parts;
   }
 

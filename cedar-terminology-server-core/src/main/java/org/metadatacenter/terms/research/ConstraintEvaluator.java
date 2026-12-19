@@ -9,6 +9,7 @@ import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.SqliteTerminologyService.SnapshotProvider;
 import org.metadatacenter.terms.TermMembershipVerifier;
 import org.metadatacenter.terms.TermVerification;
+import org.metadatacenter.terms.store.BranchOperator;
 import org.metadatacenter.terms.store.SnapshotStore;
 
 import org.jspecify.annotations.Nullable;
@@ -16,11 +17,34 @@ import java.sql.SQLException;
 import java.util.*;
 
 /** Offline, bounded expansion of coded fields. No label queries or remote fallback.
- * One evaluator per immutable set of snapshots and permission scope. */
+ * One evaluator per immutable set of snapshots and permission scope.
+ *
+ * <p>A branch admits what its operator states, and an obsolete term is a member only when the field
+ * sets {@code includeInactive}, as the membership check reads them. A legacy {@link RootPolicy} still
+ * decides a branch that states no operator, so a study of root handling can ask what a field would
+ * hold under either reading; a branch that states its operator is read as stated. */
 public final class ConstraintEvaluator {
-  public enum RootPolicy { DESCENDANTS, INCLUSIVE }
+  /**
+   * How a branch that states no operator is read. {@link #DECLARED} reads it as the default,
+   * {@code is-a}, which is what search, retrieval and the membership check do. {@link #INCLUSIVE}
+   * reads it as {@code is-a} too and {@link #DESCENDANTS} as {@code descendant-of}.
+   */
+  public enum RootPolicy {
+    DESCENDANTS, INCLUSIVE, DECLARED;
+
+    BranchOperator unstated() {
+      return this == DESCENDANTS ? BranchOperator.DESCENDANT_OF : BranchOperator.IS_A;
+    }
+  }
+  /** One operand. {@code operator} is the reading a branch applies; a value set reads its direct
+   * children, and every other kind has none. */
   public record Source(String kind, int ordinal, String acronym, @Nullable String declared, @Nullable String resolved,
-                       String target, int maxDepth) {}
+                       String target, int maxDepth, @Nullable BranchOperator operator) {
+    public Source(String kind, int ordinal, String acronym, @Nullable String declared, @Nullable String resolved,
+                  String target, int maxDepth) {
+      this(kind, ordinal, acronym, declared, resolved, target, maxDepth, null);
+    }
+  }
   public record Evidence(Source source, List<String> path, @Nullable String label, boolean obsolete, @Nullable String replacedBy) {}
   public record Check(String decision, String reason, TermVerification verification) {}
   public record Coverage(Map<String,Integer> records, Map<String,Integer> occurrences) {}
@@ -103,11 +127,22 @@ public final class ConstraintEvaluator {
     return evaluate(definition, versions, policy, probes, observations, null);
   }
 
+  /** As {@link #evaluate(JsonNode, Map, RootPolicy, Collection, List)}, every branch read as it states. */
+  public Expansion evaluate(JsonNode definition, Map<String,String> versions,
+                            Collection<String> probes, @Nullable List<List<String>> observations) throws SQLException {
+    return evaluate(definition, versions, RootPolicy.DECLARED, probes, observations, null);
+  }
+
   /** Only exact pins matching this baseline and vocabulary participate in this hypothetical change. */
   record PinUpgrade(String acronym, String baseline) {}
 
   /** Membership on the requested keys only. Never treat this as an enumeration or compare its size to one. */
   record Projection(String status, List<String> diagnostics, @Nullable Set<String> included) {}
+
+  Projection project(JsonNode definition, Map<String,String> versions, Collection<String> identifiers)
+      throws SQLException {
+    return project(definition, versions, RootPolicy.DECLARED, identifiers);
+  }
 
   Projection project(JsonNode definition, Map<String,String> versions, RootPolicy policy,
                      Collection<String> identifiers) throws SQLException {
@@ -171,12 +206,20 @@ public final class ConstraintEvaluator {
           JsonNode depth = entry.path("maxDepth");
           if (!depth.isMissingNode() && !depth.isNull() && (!depth.isIntegralNumber() || !depth.canConvertToInt()
               || depth.asInt() < 0)) throw new IllegalArgumentException();
+          BranchOperator operator = switch (kind) {
+            case "branches" -> entry.has("operator")
+                ? BranchOperator.fromText(entry.path("operator").textValue()).orElseThrow(IllegalArgumentException::new)
+                : policy.unstated();
+            case "valueSets" -> BranchOperator.DESCENDANT_OF;
+            default -> null;
+          };
           Source source = new Source(kind, i, name, declared, resolved, target,
-              kind.equals("valueSets") ? 1 : depth.asInt(0));
+              kind.equals("valueSets") ? 1 : depth.asInt(0), operator);
           state.sources.add(source);
         }
       }
       constraints = JSON.treeToValue(copy, ValueConstraints.class);
+      state.includeInactive = constraints.isIncludeInactive();
       if (constraints.getActions() != null) for (var action : constraints.getActions()) {
         if (action == null || !Set.of("move", "delete").contains(Objects.toString(action.getAction(), ""))
             || action.getTermUri() == null || action.getSource() == null || action.getSource().isBlank()
@@ -196,7 +239,7 @@ public final class ConstraintEvaluator {
           else {
             // No paths or labels leave the projection. Keep keys for union and action semantics only.
             for (String iri : projection) {
-              if (!state.members.containsKey(iri) && store.contains(iri)) state.members.put(iri, new ArrayList<>());
+              if (!state.members.containsKey(iri) && state.admitted(store, iri)) state.members.put(iri, new ArrayList<>());
             }
           }
         } else if (!store.contains(source.target)) {
@@ -206,9 +249,9 @@ public final class ConstraintEvaluator {
           // This exact release already contributes every concept. The target must still resolve.
           continue;
         } else if (source.kind.equals("classes")) {
-          state.add(store, source, List.of(source.target));
+          if (state.admitted(store, source.target)) state.add(store, source, List.of(source.target));
         } else {
-          state.walk(store, source, policy);
+          state.walk(store, source);
         }
       }
       state.actions(constraints);
@@ -232,7 +275,8 @@ public final class ConstraintEvaluator {
           : verifier.verify(iri, constraints, "");
       String reason = state.actions.getOrDefault(iri, switch (decision) {
         case "included" -> "See membership paths";
-        case "excluded" -> state.roots.contains(iri) ? "Branch root excluded by policy" : "Outside evaluated sources or depth";
+        case "excluded" -> state.roots.contains(iri) ? "Branch root excluded by its operator or policy"
+            : "Outside evaluated sources, depth or activity";
         default -> "See diagnostics";
       });
       checks.put(iri, new Check(decision, reason, original));
@@ -291,12 +335,20 @@ public final class ConstraintEvaluator {
     final Set<SnapshotStore> stores = new LinkedHashSet<>();
     final Set<String> roots = new HashSet<>();
     boolean unresolved;
+    // Whether an obsolete term can be a member, as the field states; absent is false.
+    boolean includeInactive;
     int count;
     long pathEntries;
 
     void unavailable(String message) {
       unresolved = true;
       problems.add(message);
+    }
+
+    /** Whether the snapshot holds the term, and holds it active unless obsolete terms are admitted. */
+    boolean admitted(SnapshotStore store, String iri) throws SQLException {
+      var meta = store.conceptMeta(iri);
+      return meta.isPresent() && (includeInactive || !meta.get().obsolete());
     }
 
     void ontology(SnapshotStore store, Source source) throws SQLException {
@@ -306,6 +358,7 @@ public final class ConstraintEvaluator {
         var page = store.conceptStatesAfter(cursor, 512);
         for (var term : page) {
           cursor = term.iri();
+          if (!includeInactive && term.obsolete()) continue;
           count++;
           pathEntries++;
           members.computeIfAbsent(cursor, ignored -> new ArrayList<>()).add(
@@ -324,10 +377,12 @@ public final class ConstraintEvaluator {
           new Evidence(source, path, store.prefLabel(iri).orElse(null), meta.obsolete(), meta.replacedBy()));
     }
 
-    // Breadth first, preserving one deterministic shortest explanation per source and member.
-    void walk(SnapshotStore store, Source source, RootPolicy policy) throws SQLException {
+    // Breadth first, preserving one deterministic shortest explanation per source and member. An
+    // inactive or, under descendant-leaf, inner term is walked through but is not a member.
+    void walk(SnapshotStore store, Source source) throws SQLException {
       roots.add(source.target);
-      if (policy == RootPolicy.INCLUSIVE && source.kind.equals("branches"))
+      BranchOperator operator = Objects.requireNonNull(source.operator);
+      if (operator.admitsBase() && admitted(store, source.target))
         add(store, source, List.of(source.target));
       Set<String> seen = new HashSet<>();
       seen.add(source.target);
@@ -346,7 +401,8 @@ public final class ConstraintEvaluator {
           var next = new ArrayList<>(path);
           next.add(child);
           var frozen = List.copyOf(next);
-          add(store, source, frozen);
+          if (admitted(store, child) && (operator != BranchOperator.DESCENDANT_LEAF || store.isLeaf(child)))
+            add(store, source, frozen);
           pending.addLast(frozen);
         }
       }
@@ -369,7 +425,7 @@ public final class ConstraintEvaluator {
         }
         Source moved = new Source("move", constraints.getActions().indexOf(action), name, null, releases.get(0), iri, 0);
         var store = provider.forOntology(name, moved.resolved);
-        if (store.isPresent() && store.get().contains(iri)) add(store.get(), moved, List.of(iri));
+        if (store.isPresent() && admitted(store.get(), iri)) add(store.get(), moved, List.of(iri));
         else warnings.add("Moved identifier absent: " + iri);
       }
       actions.forEach((iri, action) -> { if (action.equals("delete")) members.remove(iri); });

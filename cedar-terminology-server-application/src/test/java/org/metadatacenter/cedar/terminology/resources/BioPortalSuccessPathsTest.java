@@ -142,8 +142,11 @@ public class BioPortalSuccessPathsTest {
     assertEquals(0, descendants.path("totalCount").asInt(-1));
     assertTrue(descendants.path("collection").isEmpty());
     ObjectNode leaf = JSON.createObjectNode().put("acronym", ONTOLOGY).put("source", ONTOLOGY)
-        .put("uri", HEART).put("name", "Heart").put("maxDepth", 0);
+        .put("uri", HEART).put("name", "Heart").put("maxDepth", 0).put("operator", "descendant-of");
     assertTrue(integrated("integrated-retrieve", null, constraints("branches", leaf)).isEmpty());
+    // Under is-a, the default, the branch is the leaf class alone.
+    leaf.remove("operator");
+    assertEquals(List.of("Heart"), labels(integrated("integrated-retrieve", null, constraints("branches", leaf))));
   }
 
   @Test
@@ -254,8 +257,9 @@ public class BioPortalSuccessPathsTest {
 
   /**
    * What each DAO sends BioPortal: a GET carrying the configured key, asking for the attributes the server reads. The
-   * class reads name {@code properties} only where the server reads a value's notation and matched concept, and the
-   * searches ask for links, which every search result is read through.
+   * class reads name {@code properties} only where the server reads a value's notation and matched concept, a single
+   * class read asks for {@code obsolete}, which decides whether a field that admits no inactive term admits the class,
+   * and the searches ask for links, which every search result is read through.
    */
   @Test
   void eachDaoSendsTheRequestBioPortalExpects() {
@@ -264,7 +268,7 @@ public class BioPortalSuccessPathsTest {
     String attributes = "prefLabel,hasChildren,created,synonym,definition";
 
     FakeBioPortal.Request classRead = sent(classes + enc(HEART), "/ontologies/" + ONTOLOGY + "/classes/" + HEART);
-    assertEquals(attributes + ",properties", classRead.parameter("include"));
+    assertEquals(attributes + ",properties,obsolete", classRead.parameter("include"));
     FakeBioPortal.Request values = sent(collection + "/value-sets/" + enc(VALUE_SET) + "/values",
         "/ontologies/" + VS_COLLECTION + "/classes/" + VALUE_SET + "/children");
     assertEquals(attributes + ",properties", values.parameter("include"), "a caDSR value is read with its properties");

@@ -241,7 +241,8 @@ public class LocalStoreResourceTest {
           var result = response.readEntity(JsonNode.class);
           Assertions.assertEquals(root.equals("missing") ? 404 : 200, response.getStatus(), result.toString());
           if (root.equals("missing")) Assertions.assertTrue(result.path("message").asText().contains("constraint root"));
-          else Assertions.assertEquals(0, result.path("totalCount").asInt());
+          // A branch without an operator is is-a, so a leaf's branch is the leaf alone.
+          else Assertions.assertEquals(1, result.path("totalCount").asInt());
         }
       }
     }
@@ -968,8 +969,9 @@ public class LocalStoreResourceTest {
           .put("acronym", ONT).put("name", "Local").put("version", "v1");
       if (kind.equals("branches")) source.put("uri", BASE + "disease").put("acronym", ONT).put("maxDepth", 1).put("version", "v1");
       if (kind.equals("valueSets")) source.put("uri", BASE + "disease").put("vsCollection", VS).put("name", "Values").put("version", "vs1");
-      List<String> expected = kind.equals("ontologies")
-          ? List.of(BASE + "cancer", BASE + "disease", BASE + "melanoma") : List.of(BASE + "cancer");
+      // The branch is is-a, so it holds its root; a value set holds only the values below its node.
+      List<String> expected = kind.equals("valueSets") ? List.of(BASE + "cancer")
+          : List.of(BASE + "cancer", BASE + "disease", BASE + "melanoma").subList(0, kind.equals("ontologies") ? 3 : 2);
       for (int offset = 0; offset <= expected.size(); offset++) {
         var body = mapper.createObjectNode().put("limit", 1).put("offset", offset);
         body.set("valueConstraints", constraints);

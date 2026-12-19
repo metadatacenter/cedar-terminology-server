@@ -140,7 +140,8 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     PagedResults<SearchResult> results = search(generateRequestBody("", none(), branch(VIRUSES, VIRUS), none(), none(),
         Optional.empty(), Optional.of(3)));
     Assertions.assertEquals(List.of("Bat coronavirus", "Coronavirus", "Human coronavirus"), labels(results));
-    assertPaging(results, 4, 3, 0);
+    // A branch without an operator is is-a, so its root "Virus" is the fifth class.
+    assertPaging(results, 5, 3, 0);
   }
 
   @Test
@@ -148,7 +149,8 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     PagedResults<SearchResult> results = search(generateRequestBody(null, none(), branch(VIRUSES, VIRUS), none(),
         none(), Optional.empty(), Optional.of(3)));
     Assertions.assertEquals(List.of("Bat coronavirus", "Coronavirus", "Human coronavirus"), labels(results));
-    assertPaging(results, 4, 3, 0);
+    // A branch without an operator is is-a, so its root "Virus" is the fifth class.
+    assertPaging(results, 5, 3, 0);
   }
 
   @Test
