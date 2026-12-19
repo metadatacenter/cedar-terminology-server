@@ -15,7 +15,9 @@ import org.jspecify.annotations.Nullable;
  * Every constraint is checked: a partially available union is never reported as verified.
  * An explicit pin never falls back to a current remote release.
  * A term its source marks obsolete is admitted by no operand unless the field sets includeInactive,
- * and a branch admits what its operator states, as integrated search and retrieval read them. */
+ * and a branch admits what its operator states, as integrated search and retrieval read them.
+ * A composed rule is decided for the one identifier, operand by operand, so an ontology or a branch
+ * is never enumerated to answer whether one term is in it, out of it, or in an intersection with it. */
 public final class TermMembershipVerifier {
   private final SqliteTerminologyService.@Nullable SnapshotProvider provider;
   private final @Nullable ITerminologyService remote;
@@ -51,38 +53,26 @@ public final class TermMembershipVerifier {
 
   public TermVerification verify(String iri, ValueConstraints constraints, String apiKey) {
     if (constraints == null) return TermVerification.unavailable(iri, "No value constraints were supplied.");
+    if (constraints.isComposed()) return verifyComposed(iri, ComposedRule.of(constraints), apiKey);
     LookupBudget budget = new LookupBudget();
     boolean inactive = constraints.isIncludeInactive();
     List<Check> checks = new ArrayList<>();
     List<Scope> scopes = new ArrayList<>();
     for (OntologyValueConstraint c : list(constraints.getOntologies())) {
-      Scope scope = new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
-      scopes.add(scope);
-      checks.add(() -> !c.getExclusions().contains(iri) && contains(scope, iri, inactive, apiKey, budget));
+      scopes.add(scope(c));
+      checks.add(check(c, iri, inactive, apiKey, budget));
     }
     for (BranchValueConstraint c : list(constraints.getBranches())) {
-      Scope scope = new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
-      scopes.add(scope);
-      BranchOperator operator = ConstraintSemantics.operator(c);
-      checks.add(() -> inBranch(scope, c.getUri(), iri, ConstraintSemantics.maxDepth(c), operator, inactive,
-          apiKey, budget));
+      scopes.add(scope(c));
+      checks.add(check(c, iri, inactive, apiKey, budget));
     }
     for (ValueSetValueConstraint c : list(constraints.getValueSets())) {
-      Scope scope = new Scope(acronym(c.getVsCollection()), c.getVersion(), c.getIri(), c.getSourceSystem());
-      scopes.add(scope);
-      // Value-set values are the direct children, not every descendant of the value-set node.
-      checks.add(() -> !c.getExclusions().contains(iri) && !c.getUri().equals(iri)
-          && inBranch(scope, c.getUri(), iri, 1, BranchOperator.DESCENDANT_OF, inactive, apiKey, budget));
+      scopes.add(scope(c));
+      checks.add(check(c, iri, inactive, apiKey, budget));
     }
     for (ClassValueConstraint c : list(constraints.getClasses())) {
-      Scope scope = new Scope(acronym(c.getSource()), c.getVersion(), c.getIri(), c.getSourceSystem());
-      scopes.add(scope);
-      checks.add(() -> {
-        // An explicit class list proves admission by equality, but the admitted term must resolve
-        // in its declared source/release, and be active there unless the field admits inactive
-        // terms. A stored label is not evidence of existence.
-        return c.getUri().equals(iri) && contains(scope, iri, inactive, apiKey, budget);
-      });
+      scopes.add(scope(c));
+      checks.add(check(c, iri, inactive, apiKey, budget));
     }
 
     List<Action> matchingActions = list(constraints.getActions()).stream()
@@ -97,15 +87,7 @@ public final class TermMembershipVerifier {
     boolean admitted = false;
     List<String> unavailable = new ArrayList<>();
     for (Check check : checks) {
-      try { admitted |= check.check(); }
-      catch (UnsupportedOperationException e) {
-        unavailable.add(e.getMessage() == null ? "A terminology source could not be checked." : e.getMessage());
-      } catch (IOException | SQLException e) {
-        unavailable.add("A terminology source could not be read for verification.");
-      } catch (HTTPException e) {
-        // A source refusing a relationship query is not proof of non-membership.
-        unavailable.add("The terminology service could not verify membership (HTTP " + e.getStatusCode() + ").");
-      }
+      admitted |= run(check, unavailable);
     }
     if (moved && !admitted && !ResultActions.excludedFromLookup(constraints, iri)) {
       // Existing result actions can insert a named term. Inherit the field's version for that
@@ -124,6 +106,212 @@ public final class TermMembershipVerifier {
     if (!unavailable.isEmpty()) return TermVerification.unavailable(iri, String.join(" ", new LinkedHashSet<>(unavailable)));
     return answer(iri, admitted, admitted ? "The exact identifier is permitted by the field's constraints."
         : "The exact identifier is not permitted by the field's constraints.");
+  }
+
+  /** Runs one check. A check that cannot be answered is recorded as unavailable, never read as non-membership. */
+  private static boolean run(Check check, List<String> unavailable) {
+    try {
+      return check.check();
+    } catch (UnsupportedOperationException e) {
+      unavailable.add(e.getMessage() == null ? "A terminology source could not be checked." : e.getMessage());
+    } catch (IOException | SQLException e) {
+      unavailable.add("A terminology source could not be read for verification.");
+    } catch (HTTPException e) {
+      // A source refusing a relationship query is not proof of non-membership.
+      unavailable.add("The terminology service could not verify membership (HTTP " + e.getStatusCode() + ").");
+    }
+    return false;
+  }
+
+  private static Scope scope(OntologyValueConstraint c) {
+    return new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
+  }
+
+  private static Scope scope(BranchValueConstraint c) {
+    return new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
+  }
+
+  private static Scope scope(ValueSetValueConstraint c) {
+    return new Scope(acronym(c.getVsCollection()), c.getVersion(), c.getIri(), c.getSourceSystem());
+  }
+
+  private static Scope scope(ClassValueConstraint c) {
+    return new Scope(acronym(c.getSource()), c.getVersion(), c.getIri(), c.getSourceSystem());
+  }
+
+  private Check check(OntologyValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
+    Scope scope = scope(c);
+    return () -> !c.getExclusions().contains(iri) && contains(scope, iri, inactive, apiKey, budget);
+  }
+
+  private Check check(BranchValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
+    Scope scope = scope(c);
+    BranchOperator operator = ConstraintSemantics.operator(c);
+    return () -> inBranch(scope, c.getUri(), iri, ConstraintSemantics.maxDepth(c), operator, inactive, apiKey, budget);
+  }
+
+  private Check check(ValueSetValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
+    Scope scope = scope(c);
+    // Value-set values are the direct children, not every descendant of the value-set node.
+    return () -> !c.getExclusions().contains(iri) && !c.getUri().equals(iri)
+        && inBranch(scope, c.getUri(), iri, 1, BranchOperator.DESCENDANT_OF, inactive, apiKey, budget);
+  }
+
+  private Check check(ClassValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
+    Scope scope = scope(c);
+    // An explicit class list proves admission by equality, but the admitted term must resolve
+    // in its declared source/release, and be active there unless the field admits inactive
+    // terms. A stored label is not evidence of existence.
+    return () -> c.getUri().equals(iri) && contains(scope, iri, inactive, apiKey, budget);
+  }
+
+  /* ------------------------------------------------------------------------------------------------
+   * Composed rules.
+   * ---------------------------------------------------------------------------------------------- */
+
+  /**
+   * Whether a rule admits a term, and whether it admits the term through an active witness.
+   *
+   * <p>{@code member} is the rule's answer under its own {@code includeInactive}. {@code active} says whether the term
+   * is still admitted when every source is read as admitting only active terms. A referring rule that admits no
+   * inactive term keeps a referenced member only when it is active in this sense.
+   */
+  private record Verdict(boolean member, boolean active) {
+    static final Verdict NONE = new Verdict(false, false);
+
+    Verdict or(Verdict other) {
+      return new Verdict(member || other.member, active || other.active);
+    }
+
+    Verdict and(Verdict other) {
+      return new Verdict(member && other.member, active && other.active);
+    }
+  }
+
+  /**
+   * Exact membership of one identifier in a composed rule, without enumerating any operand. Every operand is
+   * evaluated: one that cannot be, a missing release, an unresolved reference or an outage, makes the answer
+   * unavailable, so an exclusion or intersection is never skipped and a union never stands in for either.
+   */
+  private TermVerification verifyComposed(String iri, ComposedRule rule, String apiKey) {
+    List<String> unavailable = new ArrayList<>();
+    Verdict verdict = rule(rule, iri, apiKey, new LookupBudget(), unavailable);
+    if (!unavailable.isEmpty()) return TermVerification.unavailable(iri, String.join(" ", new LinkedHashSet<>(unavailable)));
+    return answer(iri, verdict.member(), verdict.member() ? "The exact identifier is permitted by the field's constraints."
+        : "The exact identifier is not permitted by the field's constraints.");
+  }
+
+  /** {@code (⋃ values) \ (⋃ exclude)}, each operand read under the rule's own flag. */
+  private Verdict rule(ComposedRule rule, String iri, String apiKey, LookupBudget budget, List<String> unavailable) {
+    boolean inactive = rule.includeInactive();
+    Verdict admitted = Verdict.NONE;
+    for (CodedOperand operand : rule.values()) {
+      admitted = admitted.or(operand(operand, iri, inactive, apiKey, budget, unavailable));
+    }
+    boolean removed = false;
+    for (CodedOperand operand : rule.exclude()) {
+      removed |= operand(operand, iri, inactive, apiKey, budget, unavailable).member();
+    }
+    return new Verdict(admitted.member() && !removed, admitted.active() && !removed);
+  }
+
+  /** An atomic operand, or {@code ⋂ of} for an intersection. */
+  private Verdict operand(CodedOperand operand, String iri, boolean inactive, String apiKey, LookupBudget budget,
+                          List<String> unavailable) {
+    Verdict verdict = new Verdict(true, true);
+    for (AtomicCodedOperand atom : operand.atoms()) {
+      verdict = verdict.and(atom(atom, iri, inactive, apiKey, budget, unavailable));
+    }
+    return verdict;
+  }
+
+  private Verdict atom(AtomicCodedOperand atom, String iri, boolean inactive, String apiKey, LookupBudget budget,
+                       List<String> unavailable) {
+    if (atom instanceof ReferenceOperand reference) {
+      ComposedRule nested = ComposedRule.resolved(reference);
+      if (nested == null) {
+        unavailable.add(ComposedRule.unresolvedMessage(reference));
+        return Verdict.NONE;
+      }
+      // The referenced rules keep their own flag; this rule then applies its own.
+      Verdict referenced = rule(nested, iri, apiKey, budget, unavailable);
+      return new Verdict(referenced.member() && (inactive || referenced.active()), referenced.active());
+    }
+    if (!inactive) {
+      boolean admitted = run(check(atom, iri, false, apiKey, budget), unavailable);
+      return new Verdict(admitted, admitted);
+    }
+    if (!run(check(atom, iri, true, apiKey, budget), unavailable)) return Verdict.NONE;
+    return new Verdict(true, run(check(atom, iri, false, apiKey, budget), unavailable));
+  }
+
+  private Check check(AtomicCodedOperand atom, String iri, boolean inactive, String apiKey, LookupBudget budget) {
+    if (atom instanceof ClassOperand c) {
+      // The named term is read even for another identifier, so a release that cannot be read makes the answer
+      // unavailable instead of a silent non-member.
+      ClassValueConstraint named = c.asConstraint();
+      Scope scope = scope(named);
+      return () -> {
+        boolean same = named.getUri().equals(iri);
+        boolean held = contains(scope, named.getUri(), inactive || !same, apiKey, budget);
+        return same && held;
+      };
+    }
+    if (atom instanceof BranchOperand b) return check(b.asConstraint(), iri, inactive, apiKey, budget);
+    return check(((OntologyOperand) atom).asConstraint(), iri, inactive, apiKey, budget);
+  }
+
+  /**
+   * Refuses a composed rule that cannot be evaluated wholly from local snapshots: one holding an unresolved
+   * reference, naming a release or source that is not served, or whose branch base term is absent from its
+   * release. Search and retrieval enumerate candidates from the snapshots and verify each, so a source they cannot
+   * read would otherwise be skipped silently, and with it an exclusion or an intersection.
+   *
+   * @throws UnresolvedReferenceException       for a reference without resolved rules
+   * @throws PinnedVersionUnavailableException   for a pinned release that is not served
+   * @throws UnsupportedConstraintException      for a source that is not served or whose identity differs
+   * @throws UnresolvedConstraintException       for a branch whose base term is absent from its release
+   */
+  public void requireLocal(ValueConstraints constraints) throws IOException {
+    ComposedRule rule = ComposedRule.of(constraints);
+    List<ReferenceOperand> unresolved = rule.unresolved();
+    if (!unresolved.isEmpty()) throw new UnresolvedReferenceException(unresolved.get(0));
+    for (AtomicCodedOperand atom : rule.sources()) {
+      Scope scope = new Scope(ComposedRule.acronym(atom), ComposedRule.version(atom), sourceIri(atom),
+          ComposedRule.sourceSystem(atom));
+      Optional<SnapshotStore> store;
+      try {
+        store = snapshot(scope);
+      } catch (SQLException e) {
+        throw new IOException(e);
+      } catch (UnsupportedOperationException e) {
+        if (pinned(scope.version())) throw new PinnedVersionUnavailableException(String.valueOf(e.getMessage()));
+        throw new UnsupportedConstraintException(String.valueOf(e.getMessage()));
+      }
+      if (store.isEmpty()) {
+        if (pinned(scope.version())) {
+          throw new PinnedVersionUnavailableException("Pinned version not served locally: " + scope.acronym() + "@"
+              + scope.version());
+        }
+        throw new UnsupportedConstraintException("The vocabulary " + scope.acronym() + " is not served locally. A "
+            + "composed value constraint is evaluated only against locally served snapshots, so it cannot be answered.");
+      }
+      if (atom instanceof BranchOperand branch) {
+        try {
+          if (!store.get().contains(branch.getTermBaseIri())) {
+            throw new UnresolvedConstraintException(scope.acronym(), branch.getTermBaseIri());
+          }
+        } catch (SQLException e) {
+          throw new IOException(e);
+        }
+      }
+    }
+  }
+
+  private static @Nullable String sourceIri(AtomicCodedOperand atom) {
+    if (atom instanceof ClassOperand c) return c.getSourceIri();
+    if (atom instanceof BranchOperand b) return b.getSourceIri();
+    return ((OntologyOperand) atom).getSourceIri();
   }
 
   private static TermVerification answer(String iri, boolean admitted, String message) {

@@ -121,6 +121,7 @@ public class TerminologyService implements ITerminologyService {
   // lang is honored only on the local path; BioPortal returns labels in its own default language.
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints,
                                                      int page, int pageSize, String apiKey, @Nullable String lang) throws IOException {
+    refuseComposed(valueConstraints);
     requireAnswerableBranches(valueConstraints);
     boolean includeInactive = valueConstraints.isIncludeInactive();
     boolean multipleSources = IntegratedSearchUtil.hasMultipleSources(valueConstraints);
@@ -154,6 +155,18 @@ public class TerminologyService implements ITerminologyService {
       results.setCountCapped(true);
     }
     return results;
+  }
+
+  /**
+   * Refuses a composed rule. BioPortal has no query for an intersection, an exclusion or a reference, and this
+   * adapter reads only grouped entries, which a composed rule leaves empty, so any answer would be wrong.
+   */
+  private static void refuseComposed(ValueConstraints valueConstraints) {
+    if (valueConstraints.isComposed()) {
+      throw new UnsupportedConstraintException("BioPortal cannot evaluate a composed value constraint: it has no "
+          + "query for an intersection, an exclusion or a reference. A composed constraint is answered only from "
+          + "locally served snapshots.");
+    }
   }
 
   /**
@@ -209,6 +222,7 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<SearchResult> integratedRetrieve(ValueConstraints valueConstraints,
     int page, int pageSize, String apiKey) throws IOException
   {
+    refuseComposed(valueConstraints);
     if (valueConstraints.getActions() != null && !valueConstraints.getActions().isEmpty())
       throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
     requireAnswerableBranches(valueConstraints);

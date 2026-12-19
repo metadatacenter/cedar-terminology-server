@@ -122,7 +122,7 @@
     },
     "/bioportal/integrated-retrieve" : {
       "post" : {
-        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Branch maxDepth limits descendants before counting and paging; omitted or zero depth is unlimited. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024.",
+        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Branch maxDepth limits descendants before counting and paging; omitted or zero depth is unlimited. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
         "operationId" : "cedarIntegratedRetrieve",
         "requestBody" : {
           "content" : {
@@ -154,7 +154,7 @@
                 }
               }
             },
-            "description" : "Bad request"
+            "description" : "Bad request, including a composed rule that cannot be read"
           },
           "404" : {
             "content" : {
@@ -184,7 +184,7 @@
                 }
               }
             },
-            "description" : "A pinned release cannot be served, or a descendant-leaf branch's ontology is not served locally"
+            "description" : "A pinned release cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"
           },
           "500" : {
             "content" : {
@@ -206,7 +206,7 @@
     },
     "/bioportal/integrated-search" : {
       "post" : {
-        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Moved terms looked up outside the matching results use their source constraint's release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send.",
+        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Moved terms looked up outside the matching results use their source constraint's release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
         "operationId" : "cedarIntegratedSearch",
         "parameters" : [ {
           "description" : "Optional BCP-47 language for result labels (e.g. fr). Honored for locally-served, single-source constraints; ignored for BioPortal-proxied ones.",
@@ -246,7 +246,7 @@
                 }
               }
             },
-            "description" : "Bad request"
+            "description" : "Bad request, including a composed rule that cannot be read"
           },
           "404" : {
             "content" : {
@@ -276,7 +276,7 @@
                 }
               }
             },
-            "description" : "A constraint pins a vocabulary version that cannot be served, or a descendant-leaf branch's ontology is not served locally"
+            "description" : "A constraint pins a vocabulary version that cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"
           },
           "500" : {
             "content" : {
@@ -2359,7 +2359,7 @@
     },
     "/bioportal/validate-term" : {
       "post" : {
-        "description" : "Returns passed, failed, notChecked or unavailable independently of save policy. An unavailable release, incomplete lookup or outage is never a failed membership check. No constraints means notChecked, not proof of existence. Identifier spelling is preserved. A branch admits what its operator states: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, a term its source marks obsolete is admitted by no constraint. A descendant-leaf branch only BioPortal can answer is unavailable.",
+        "description" : "Returns passed, failed, notChecked or unavailable independently of save policy. An unavailable release, incomplete lookup or outage is never a failed membership check. No constraints means notChecked, not proof of existence. Identifier spelling is preserved. A branch admits what its operator states: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, a term its source marks obsolete is admitted by no constraint. A descendant-leaf branch only BioPortal can answer is unavailable. A composed rule, which states values and, optionally, exclude, is checked exactly: the identifier must be admitted by one value and by no exclusion, and by every operand of an intersection. Any operand that cannot be read, such as a reference without resolved rules or a release that is not served, makes the answer unavailable.",
         "operationId" : "verify",
         "requestBody" : {
           "content" : {
@@ -2390,7 +2390,7 @@
                 }
               }
             },
-            "description" : "Malformed identifier or value-constraint shape"
+            "description" : "Malformed identifier or value-constraint shape. A composed rule the server cannot read names its reason, such as unsupported-operator for an unknown operand type."
           },
           "415" : {
             "content" : {
@@ -5552,6 +5552,299 @@
         },
         "required" : [ "prefLabel", "source", "type", "uri" ]
       },
+      "CodedBranchOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A subtree of one vocabulary. The operator states which of its terms are admitted, and termMaxDepth how far below the base term it reaches.",
+        "properties" : {
+          "links" : {
+            "$ref" : "#/components/schemas/ConstraintLinks"
+          },
+          "operator" : {
+            "type" : "string",
+            "description" : "Which terms of the subtree the branch admits: is-a admits the base term and every term below it, descendant-of every term below it, and descendant-leaf the terms below it that have no subterms. Absent means is-a.",
+            "enum" : [ "is-a", "descendant-of", "descendant-leaf" ]
+          },
+          "sourceAcronym" : {
+            "type" : "string",
+            "description" : "Acronym of the vocabulary.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "Canonical IRI of the vocabulary. When present, the served release must have this identity."
+          },
+          "sourceName" : {
+            "type" : "string",
+            "description" : "Name of the vocabulary.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the vocabulary comes from. Absent means BioPortal."
+          },
+          "termBaseIri" : {
+            "type" : "string",
+            "format" : "uri",
+            "description" : "IRI of the branch's base term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "termBaseLabel" : {
+            "type" : "string",
+            "description" : "Label of the branch's base term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "termMaxDepth" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many levels below the base term the branch reaches. Absent or 0 means every level.",
+            "minimum" : 0
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "branch" ]
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/CodedVersionPin"
+          }
+        },
+        "required" : [ "sourceAcronym", "sourceName", "termBaseIri", "termBaseLabel", "type" ]
+      },
+      "CodedClassOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "One named term. Admitted when it resolves in its source's release and, unless inactive terms are admitted, is active there.",
+        "properties" : {
+          "links" : {
+            "$ref" : "#/components/schemas/ConstraintLinks"
+          },
+          "sourceAcronym" : {
+            "type" : "string",
+            "description" : "Acronym of the vocabulary that defines the term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "Canonical IRI of the vocabulary. When present, the served release must have this identity."
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the vocabulary comes from. Absent means BioPortal."
+          },
+          "termDisplayLabel" : {
+            "type" : "string",
+            "description" : "A label of the template's own for the term."
+          },
+          "termIri" : {
+            "type" : "string",
+            "format" : "uri",
+            "description" : "IRI of the term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "termLabel" : {
+            "type" : "string",
+            "description" : "The vocabulary's preferred label for the term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "termType" : {
+            "type" : "string",
+            "description" : "Whether the term is an ontology class or a value-set value.",
+            "enum" : [ "class", "value" ],
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "class" ]
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/CodedVersionPin"
+          }
+        },
+        "required" : [ "sourceAcronym", "termIri", "termLabel", "termType", "type" ]
+      },
+      "CodedIntersectionOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "The terms every listed operand admits. Lists at least two class, branch, ontology or reference operands; a nested intersection is refused with 400 unsupported-operator.",
+        "properties" : {
+          "of" : {
+            "type" : "array",
+            "description" : "The operands, each of which must admit a term.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "maxItems" : 2147483647,
+            "minItems" : 2
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "intersection" ]
+          }
+        },
+        "required" : [ "of", "type" ]
+      },
+      "CodedOntologyOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A whole vocabulary. Per-source exclusions are refused; a composed constraint removes terms with exclude.",
+        "properties" : {
+          "links" : {
+            "$ref" : "#/components/schemas/ConstraintLinks"
+          },
+          "sourceAcronym" : {
+            "type" : "string",
+            "description" : "Acronym of the vocabulary.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "Canonical IRI of the vocabulary. When present, the served release must have this identity."
+          },
+          "sourceName" : {
+            "type" : "string",
+            "description" : "Name of the vocabulary.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the vocabulary comes from. Absent means BioPortal."
+          },
+          "sourceUri" : {
+            "type" : "string",
+            "format" : "uri",
+            "description" : "Service address of the vocabulary. Absent means its BioPortal address."
+          },
+          "termCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms the vocabulary holds, as recorded when the constraint was written."
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "ontology" ]
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/CodedVersionPin"
+          }
+        },
+        "required" : [ "sourceAcronym", "sourceName", "type" ]
+      },
+      "CodedOperand" : {
+        "type" : "object",
+        "description" : "One operand of a composed coded value constraint, selected by its type: class, branch, ontology, intersection or reference. Any other type is refused with 400 unsupported-operator.",
+        "discriminator" : {
+          "mapping" : {
+            "branch" : "#/components/schemas/CodedBranchOperand",
+            "class" : "#/components/schemas/CodedClassOperand",
+            "intersection" : "#/components/schemas/CodedIntersectionOperand",
+            "ontology" : "#/components/schemas/CodedOntologyOperand",
+            "reference" : "#/components/schemas/CodedReferenceOperand"
+          },
+          "propertyName" : "type"
+        },
+        "oneOf" : [ {
+          "$ref" : "#/components/schemas/CodedClassOperand"
+        }, {
+          "$ref" : "#/components/schemas/CodedBranchOperand"
+        }, {
+          "$ref" : "#/components/schemas/CodedOntologyOperand"
+        }, {
+          "$ref" : "#/components/schemas/CodedIntersectionOperand"
+        }, {
+          "$ref" : "#/components/schemas/CodedReferenceOperand"
+        } ],
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          }
+        }
+      },
+      "CodedReferenceOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A reference to one exact published coded value constraint. The terms it admits are those its resolved rules admit, evaluated with their own includeInactive. Without resolved rules the reference is unresolved: search and retrieval answer 422 unresolved-reference and verification answers unavailable.",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "format" : "uri",
+            "description" : "IRI of the referenced value-constraint revision.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "resolved" : {
+            "$ref" : "#/components/schemas/CodedResolvedRules"
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "reference" ]
+          },
+          "version" : {
+            "type" : "string",
+            "description" : "The referenced revision's exact version, such as 1.2.0.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          }
+        },
+        "required" : [ "id", "type", "version" ]
+      },
+      "CodedResolvedRules" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A referenced revision's rules: the union of values, less every term exclude admits. includeInactive applies to these rules alone.",
+        "properties" : {
+          "exclude" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
+          },
+          "includeInactive" : {
+            "type" : "boolean",
+            "default" : false,
+            "description" : "Whether these rules admit inactive terms. Absent means false."
+          },
+          "values" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "maxItems" : 2147483647,
+            "minItems" : 1
+          }
+        },
+        "required" : [ "values" ]
+      },
+      "CodedVersionPin" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A mapping that pins one release of a vocabulary. Omit the version, or send the string latest, to read the latest release.",
+        "properties" : {
+          "declaredVersion" : {
+            "type" : "string",
+            "description" : "The version the vocabulary declares for the release."
+          },
+          "effectiveDate" : {
+            "type" : "string",
+            "description" : "The date the release took effect."
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "The release identifier."
+          }
+        },
+        "required" : [ "id" ]
+      },
       "ConstraintLinks" : {
         "type" : "object",
         "properties" : {
@@ -5842,7 +6135,6 @@
       },
       "IntegratedRetrieveConstraintAction" : {
         "type" : "object",
-        "description" : "List of actions applied to the value constraints.",
         "properties" : {
           "action" : {
             "type" : "string",
@@ -5865,7 +6157,6 @@
       },
       "IntegratedRetrieveConstraintBranch" : {
         "type" : "object",
-        "description" : "List of ontology branches used to constrain the values.",
         "properties" : {
           "acronym" : {
             "type" : "string",
@@ -5892,7 +6183,6 @@
       },
       "IntegratedRetrieveConstraintClass" : {
         "type" : "object",
-        "description" : "List of ontology classes used to constrain the values.",
         "properties" : {
           "prefLabel" : {
             "type" : "string",
@@ -5915,7 +6205,6 @@
       },
       "IntegratedRetrieveConstraintOntology" : {
         "type" : "object",
-        "description" : "List of ontologies used to constrain the values.",
         "properties" : {
           "acronym" : {
             "type" : "string",
@@ -5926,7 +6215,6 @@
       },
       "IntegratedRetrieveConstraintValueSet" : {
         "type" : "object",
-        "description" : "List of value sets used to constrain the values.",
         "properties" : {
           "uri" : {
             "type" : "string",
@@ -6037,24 +6325,32 @@
         "properties" : {
           "actions" : {
             "type" : "array",
-            "description" : "List of actions applied to the value constraints.",
+            "description" : "List of actions applied to the value constraints. A composed rule states none.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintAction"
             }
           },
           "branches" : {
             "type" : "array",
-            "description" : "List of ontology branches used to constrain the values.",
+            "description" : "List of ontology branches used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintBranch"
             }
           },
           "classes" : {
             "type" : "array",
-            "description" : "List of ontology classes used to constrain the values.",
+            "description" : "List of ontology classes used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintClass"
             }
+          },
+          "exclude" : {
+            "type" : "array",
+            "description" : "The operands whose terms a composed rule removes from what its values admit. Requires values.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
           },
           "includeInactive" : {
             "type" : "boolean",
@@ -6063,20 +6359,27 @@
           },
           "ontologies" : {
             "type" : "array",
-            "description" : "List of ontologies used to constrain the values.",
+            "description" : "List of ontologies used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintOntology"
             }
           },
           "valueSets" : {
             "type" : "array",
-            "description" : "List of value sets used to constrain the values.",
+            "description" : "List of value sets used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintValueSet"
             }
+          },
+          "values" : {
+            "type" : "array",
+            "description" : "The operands of a composed rule, which admits the union of what they admit. Stated in place of the grouped lists, never beside a non-empty one. An operand of an unknown type is refused with 400 and the reason unsupported-operator.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
           }
-        },
-        "required" : [ "branches", "classes", "ontologies", "valueSets" ]
+        }
       },
       "IntegratedSearchBody" : {
         "type" : "object",
@@ -6100,7 +6403,6 @@
       },
       "IntegratedSearchConstraintAction" : {
         "type" : "object",
-        "description" : "List of actions applied to the value constraints.",
         "properties" : {
           "action" : {
             "type" : "string",
@@ -6123,7 +6425,6 @@
       },
       "IntegratedSearchConstraintBranch" : {
         "type" : "object",
-        "description" : "List of ontology branches used to constrain the values.",
         "properties" : {
           "acronym" : {
             "type" : "string",
@@ -6150,7 +6451,6 @@
       },
       "IntegratedSearchConstraintClass" : {
         "type" : "object",
-        "description" : "List of ontology classes used to constrain the values.",
         "properties" : {
           "prefLabel" : {
             "type" : "string",
@@ -6173,7 +6473,6 @@
       },
       "IntegratedSearchConstraintOntology" : {
         "type" : "object",
-        "description" : "List of ontologies used to constrain the values.",
         "properties" : {
           "acronym" : {
             "type" : "string",
@@ -6184,7 +6483,6 @@
       },
       "IntegratedSearchConstraintValueSet" : {
         "type" : "object",
-        "description" : "List of value sets used to constrain the values.",
         "properties" : {
           "uri" : {
             "type" : "string",
@@ -6299,24 +6597,32 @@
         "properties" : {
           "actions" : {
             "type" : "array",
-            "description" : "List of actions applied to the value constraints.",
+            "description" : "List of actions applied to the value constraints. A composed rule states none.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintAction"
             }
           },
           "branches" : {
             "type" : "array",
-            "description" : "List of ontology branches used to constrain the values.",
+            "description" : "List of ontology branches used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintBranch"
             }
           },
           "classes" : {
             "type" : "array",
-            "description" : "List of ontology classes used to constrain the values.",
+            "description" : "List of ontology classes used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintClass"
             }
+          },
+          "exclude" : {
+            "type" : "array",
+            "description" : "The operands whose terms a composed rule removes from what its values admit. Requires values.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
           },
           "includeInactive" : {
             "type" : "boolean",
@@ -6325,20 +6631,27 @@
           },
           "ontologies" : {
             "type" : "array",
-            "description" : "List of ontologies used to constrain the values.",
+            "description" : "List of ontologies used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintOntology"
             }
           },
           "valueSets" : {
             "type" : "array",
-            "description" : "List of value sets used to constrain the values.",
+            "description" : "List of value sets used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintValueSet"
             }
+          },
+          "values" : {
+            "type" : "array",
+            "description" : "The operands of a composed rule, which admits the union of what they admit. Stated in place of the grouped lists, never beside a non-empty one. An operand of an unknown type is refused with 400 and the reason unsupported-operator.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
           }
-        },
-        "required" : [ "branches", "classes", "ontologies", "valueSets" ]
+        }
       },
       "Literal" : {
         "type" : "object",
@@ -7844,18 +8157,28 @@
           },
           "branches" : {
             "type" : "array",
+            "description" : "Required in a grouped rule. A composed rule, which states values, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/BranchValueConstraint"
             }
           },
           "classes" : {
             "type" : "array",
+            "description" : "Required in a grouped rule. A composed rule, which states values, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/ClassValueConstraint"
             }
           },
           "defaultValue" : {
             "$ref" : "#/components/schemas/ControlledTermDefaultValue"
+          },
+          "exclude" : {
+            "type" : "array",
+            "description" : "The operands whose terms a composed rule removes from the union of values. An operand that cannot be evaluated is never skipped. The request fails, or verification answers unavailable.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
           },
           "includeInactive" : {
             "type" : "boolean",
@@ -7867,6 +8190,7 @@
           },
           "ontologies" : {
             "type" : "array",
+            "description" : "Required in a grouped rule. A composed rule, which states values, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/OntologyValueConstraint"
             }
@@ -7879,12 +8203,20 @@
           },
           "valueSets" : {
             "type" : "array",
+            "description" : "Required in a grouped rule. A composed rule, which states values, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/ValueSetValueConstraint"
             }
+          },
+          "values" : {
+            "type" : "array",
+            "description" : "The operands whose union a composed rule admits. A composed rule states no grouped ontologies, branches, valueSets, classes or actions. Stating both is refused with 400.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
           }
-        },
-        "required" : [ "branches", "classes", "ontologies", "valueSets" ]
+        }
       },
       "ValueSet" : {
         "type" : "object",

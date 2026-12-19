@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.metadatacenter.cedar.terminology.validation.integratedsearch.CodedOperand;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.SqliteTerminologyService.SnapshotProvider;
@@ -22,7 +23,15 @@ import java.util.*;
  * <p>A branch admits what its operator states, and an obsolete term is a member only when the field
  * sets {@code includeInactive}, as the membership check reads them. A legacy {@link RootPolicy} still
  * decides a branch that states no operator, so a study of root handling can ask what a field would
- * hold under either reading; a branch that states its operator is read as stated. */
+ * hold under either reading; a branch that states its operator is read as stated.
+ *
+ * <p>A composed rule, which states {@code values} and {@code exclude}, is expanded as
+ * {@code (⋃ values) \ (⋃ exclude)}, an intersection as what every one of its operands holds. Each resolved
+ * reference is expanded under its own {@code includeInactive}, and the referring rule then keeps an inactive term
+ * only when it admits inactive terms itself. A reference without resolved rules, like any operand that cannot be
+ * read, leaves the whole expansion unavailable: no exclusion or intersection operand is ever skipped. A projection
+ * of a composed rule asks the exact membership check about each requested identifier, so no operand is enumerated
+ * to answer it. */
 public final class ConstraintEvaluator {
   /**
    * How a branch that states no operator is read. {@link #DECLARED} reads it as the default,
@@ -218,6 +227,12 @@ public final class ConstraintEvaluator {
           state.sources.add(source);
         }
       }
+      CompositeRule composed = null;
+      if (copy.has("values") || copy.has("exclude")) {
+        // Read the rule as stated first, so a refusal names what was stated, not what a release assignment added.
+        JSON.treeToValue(copy, ValueConstraints.class);
+        composed = state.bind(copy, versions, policy, upgrade);
+      }
       constraints = JSON.treeToValue(copy, ValueConstraints.class);
       state.includeInactive = constraints.isIncludeInactive();
       if (constraints.getActions() != null) for (var action : constraints.getActions()) {
@@ -227,8 +242,9 @@ public final class ConstraintEvaluator {
         // A move can depend on membership even when its target is outside the requested batch.
         if (projection != null) projection.add(action.getTermUri());
       }
-      if (state.sources.isEmpty()) state.problems.add("No supported terminology constraint");
-      for (Source source : state.sources) {
+      if (state.sources.isEmpty() && composed == null) state.problems.add("No supported terminology constraint");
+      if (composed != null) state.evaluate(composed, constraints, projection);
+      else for (Source source : state.sources) {
         if (source.resolved == null) continue;
         JsonNode entry = copy.path(source.kind).path(source.ordinal);
         SnapshotStore store = resolve(source, entry, state);
@@ -256,7 +272,9 @@ public final class ConstraintEvaluator {
       }
       state.actions(constraints);
     } catch (IllegalArgumentException | JsonProcessingException e) {
-      state.problems.add("Malformed or unsupported constraint");
+      var refusal = org.metadatacenter.cedar.terminology.validation.integratedsearch.CodedCompositionException.find(e);
+      state.problems.add(refusal == null ? "Malformed or unsupported constraint"
+          : "Malformed or unsupported constraint (" + refusal.failure().code() + "): " + refusal.getMessage());
       constraints = null;
     } catch (LimitReached e) {
       state.problems.add("Expansion limit reached");
@@ -305,7 +323,7 @@ public final class ConstraintEvaluator {
 
   private @Nullable SnapshotStore resolve(Source source, JsonNode entry, State state) throws SQLException {
     String version = Objects.requireNonNull(source.resolved);
-    String iri = entry.path("iri").textValue();
+    String iri = entry.path(entry.has("type") ? "sourceIri" : "iri").textValue();
     String system = entry.path("sourceSystem").asText("");
     if (provider instanceof CatalogSnapshotProvider catalog) {
       var info = catalog.snapshotInfo(source.acronym, version);
@@ -323,6 +341,30 @@ public final class ConstraintEvaluator {
     var selected = provider.forOntology(source.acronym, source.resolved);
     if (selected.isEmpty()) state.unavailable("Unavailable snapshot: " + source.acronym + "@" + source.resolved);
     return selected.orElse(null);
+  }
+
+  /** A composed rule with each operand bound to its release. */
+  private record CompositeRule(List<Operand> values, List<Operand> exclude, boolean includeInactive) {}
+  private sealed interface Operand permits Atom, Both, Referenced {}
+  /** A class, branch or ontology, with its entry as bound. */
+  private record Atom(Source source, ObjectNode entry) implements Operand {}
+  /** An intersection. */
+  private record Both(List<Operand> of) implements Operand {}
+  /** A reference, with its resolved rules when the snapshot carries them. */
+  private record Referenced(String label, @Nullable CompositeRule rule) implements Operand {}
+  /** A term a composed operand holds: whether an active witness holds it, and the evidence for it. */
+  private record Hit(boolean active, List<Evidence> evidence) {
+    Hit or(Hit other) {
+      List<Evidence> both = new ArrayList<>(evidence);
+      both.addAll(other.evidence);
+      return new Hit(active || other.active, both);
+    }
+
+    Hit and(Hit other) {
+      List<Evidence> both = new ArrayList<>(evidence);
+      both.addAll(other.evidence);
+      return new Hit(active && other.active, both);
+    }
   }
 
   private static final class LimitReached extends RuntimeException {}
@@ -347,21 +389,30 @@ public final class ConstraintEvaluator {
 
     /** Whether the snapshot holds the term, and holds it active unless obsolete terms are admitted. */
     boolean admitted(SnapshotStore store, String iri) throws SQLException {
+      return admitted(store, iri, includeInactive);
+    }
+
+    boolean admitted(SnapshotStore store, String iri, boolean inactive) throws SQLException {
       var meta = store.conceptMeta(iri);
-      return meta.isPresent() && (includeInactive || !meta.get().obsolete());
+      return meta.isPresent() && (inactive || !meta.get().obsolete());
     }
 
     void ontology(SnapshotStore store, Source source) throws SQLException {
+      ontology(store, source, members, includeInactive);
+    }
+
+    void ontology(SnapshotStore store, Source source, Map<String,List<Evidence>> into, boolean inactive)
+        throws SQLException {
       if (store.conceptCount() > limit - count) throw new LimitReached();
       String cursor = null;
       while (true) {
         var page = store.conceptStatesAfter(cursor, 512);
         for (var term : page) {
           cursor = term.iri();
-          if (!includeInactive && term.obsolete()) continue;
+          if (!inactive && term.obsolete()) continue;
           count++;
           pathEntries++;
-          members.computeIfAbsent(cursor, ignored -> new ArrayList<>()).add(
+          into.computeIfAbsent(cursor, ignored -> new ArrayList<>()).add(
               new Evidence(source, List.of(cursor), term.prefLabel(), term.obsolete(), term.replacedBy()));
         }
         if (page.size() < 512) break;
@@ -369,21 +420,31 @@ public final class ConstraintEvaluator {
     }
 
     void add(SnapshotStore store, Source source, List<String> path) throws SQLException {
+      add(store, source, path, members);
+    }
+
+    void add(SnapshotStore store, Source source, List<String> path, Map<String,List<Evidence>> into)
+        throws SQLException {
       pathEntries += path.size();
       if (++count > limit || pathEntries > 64L * limit) throw new LimitReached();
       String iri = path.get(path.size() - 1);
       var meta = store.conceptMeta(iri).orElseThrow();
-      members.computeIfAbsent(iri, ignored -> new ArrayList<>()).add(
+      into.computeIfAbsent(iri, ignored -> new ArrayList<>()).add(
           new Evidence(source, path, store.prefLabel(iri).orElse(null), meta.obsolete(), meta.replacedBy()));
     }
 
     // Breadth first, preserving one deterministic shortest explanation per source and member. An
     // inactive or, under descendant-leaf, inner term is walked through but is not a member.
     void walk(SnapshotStore store, Source source) throws SQLException {
+      walk(store, source, members, includeInactive);
+    }
+
+    void walk(SnapshotStore store, Source source, Map<String,List<Evidence>> into, boolean inactive)
+        throws SQLException {
       roots.add(source.target);
       BranchOperator operator = Objects.requireNonNull(source.operator);
-      if (operator.admitsBase() && admitted(store, source.target))
-        add(store, source, List.of(source.target));
+      if (operator.admitsBase() && admitted(store, source.target, inactive))
+        add(store, source, List.of(source.target), into);
       Set<String> seen = new HashSet<>();
       seen.add(source.target);
       Deque<List<String>> pending = new ArrayDeque<>();
@@ -401,11 +462,177 @@ public final class ConstraintEvaluator {
           var next = new ArrayList<>(path);
           next.add(child);
           var frozen = List.copyOf(next);
-          if (admitted(store, child) && (operator != BranchOperator.DESCENDANT_LEAF || store.isLeaf(child)))
-            add(store, source, frozen);
+          if (admitted(store, child, inactive) && (operator != BranchOperator.DESCENDANT_LEAF || store.isLeaf(child)))
+            add(store, source, frozen, into);
           pending.addLast(frozen);
         }
       }
+    }
+
+    /* ----------------------------------------------------------------------------------------------
+     * Composed rules.
+     * -------------------------------------------------------------------------------------------- */
+
+    /** Assigns each composed operand its release, as {@link #evaluateInternal} does for grouped entries. */
+    CompositeRule bind(JsonNode rules, Map<String,String> versions, RootPolicy policy, @Nullable PinUpgrade upgrade) {
+      JsonNode flag = rules.path("includeInactive");
+      return new CompositeRule(operands(rules.path("values"), versions, policy, upgrade),
+          operands(rules.path("exclude"), versions, policy, upgrade), flag.isBoolean() && flag.booleanValue());
+    }
+
+    private List<Operand> operands(JsonNode entries, Map<String,String> versions, RootPolicy policy,
+                                   @Nullable PinUpgrade upgrade) {
+      if (entries.isMissingNode()) return List.of();
+      if (!entries.isArray()) throw new IllegalArgumentException();
+      List<Operand> operands = new ArrayList<>();
+      for (JsonNode entry : entries) {
+        if (CodedOperand.INTERSECTION.equals(entry.path("type").textValue())) {
+          List<Operand> of = new ArrayList<>();
+          for (JsonNode atom : entry.path("of")) of.add(atom(atom, versions, policy, upgrade));
+          operands.add(new Both(of));
+        } else operands.add(atom(entry, versions, policy, upgrade));
+      }
+      return operands;
+    }
+
+    private Operand atom(JsonNode entry, Map<String,String> versions, RootPolicy policy, @Nullable PinUpgrade upgrade) {
+      if (!(entry instanceof ObjectNode object)) throw new IllegalArgumentException();
+      String type = Objects.requireNonNull(object.path("type").textValue());
+      if (type.equals(CodedOperand.REFERENCE)) {
+        String label = object.path("id").asText() + "@" + object.path("version").asText();
+        JsonNode resolved = object.path("resolved");
+        if (!resolved.isObject()) {
+          problems.add("Unresolved reference: " + label);
+          return new Referenced(label, null);
+        }
+        return new Referenced(label, bind(resolved, versions, policy, upgrade));
+      }
+      String kind = switch (type) {
+        case CodedOperand.CLASS -> "classes";
+        case CodedOperand.BRANCH -> "branches";
+        default -> "ontologies";
+      };
+      String name = required(object, "sourceAcronym");
+      String target = kind.equals("ontologies") ? "" : required(object, kind.equals("classes") ? "termIri" : "termBaseIri");
+      JsonNode pin = object.path("version");
+      String declared = pin.isObject() ? required(pin, "id") : null;
+      String resolved = declared;
+      boolean upgradePin = upgrade != null && name.equals(upgrade.acronym) && upgrade.baseline.equals(declared);
+      if (upgradePin || declared == null) {
+        resolved = versions.get(name);
+        if (resolved == null || resolved.isBlank() || resolved.equalsIgnoreCase("latest")) {
+          problems.add("No explicit simulation release for " + name);
+          resolved = null;
+        } else object.set("version", JSON.createObjectNode().put("id", resolved));
+      }
+      BranchOperator operator = kind.equals("branches") ? object.has("operator")
+          ? BranchOperator.fromText(object.path("operator").textValue()).orElseThrow(IllegalArgumentException::new)
+          : policy.unstated() : null;
+      Source source = new Source(kind, sources.size(), name, declared, resolved, target,
+          object.path("termMaxDepth").asInt(0), operator);
+      sources.add(source);
+      return new Atom(source, object);
+    }
+
+    /**
+     * Expands a composed rule, or, for a projection, asks the exact check about each requested identifier. Every
+     * operand's release is read and its base term found first. Any problem leaves no member reported, since without
+     * one operand neither a union, an intersection nor an exclusion bounds what the rule holds.
+     */
+    void evaluate(CompositeRule rule, ValueConstraints constraints, @Nullable Set<String> projection)
+        throws SQLException {
+      Map<Source,SnapshotStore> selected = new HashMap<>();
+      Map<Source,Atom> atoms = atoms(rule);
+      for (Source source : sources) {
+        Atom atom = atoms.get(source);
+        if (source.resolved == null || atom == null) continue;
+        SnapshotStore store = resolve(source, atom.entry, this);
+        if (store == null) continue;
+        stores.add(store);
+        selected.put(source, store);
+        if (!source.kind.equals("ontologies") && !store.contains(source.target))
+          problems.add("Missing target: " + source.target);
+      }
+      if (!problems.isEmpty()) return;
+      if (projection != null) {
+        for (String iri : projection) {
+          TermVerification verdict = verifier.verify(iri, constraints, "");
+          if (verdict.status().equals("passed")) members.put(iri, new ArrayList<>());
+          else if (!verdict.status().equals("failed")) unavailable(verdict.message());
+        }
+      } else {
+        expand(rule, selected).forEach((iri, hit) -> members.put(iri, hit.evidence()));
+      }
+      if (!problems.isEmpty()) members.clear();
+    }
+
+    private Map<Source,Atom> atoms(CompositeRule rule) {
+      Map<Source,Atom> found = new HashMap<>();
+      collect(rule, found);
+      return found;
+    }
+
+    private void collect(CompositeRule rule, Map<Source,Atom> found) {
+      for (List<Operand> operands : List.of(rule.values(), rule.exclude())) {
+        for (Operand operand : operands) {
+          for (Operand part : operand instanceof Both both ? both.of() : List.of(operand)) {
+            if (part instanceof Atom atom) found.put(atom.source(), atom);
+            else if (part instanceof Referenced referenced && referenced.rule() != null)
+              collect(Objects.requireNonNull(referenced.rule()), found);
+          }
+        }
+      }
+    }
+
+    private Map<String,Hit> expand(CompositeRule rule, Map<Source,SnapshotStore> selected) throws SQLException {
+      Map<String,Hit> admitted = new TreeMap<>();
+      for (Operand operand : rule.values()) union(admitted, operand(operand, rule.includeInactive(), selected));
+      Set<String> removed = new HashSet<>();
+      for (Operand operand : rule.exclude()) removed.addAll(operand(operand, rule.includeInactive(), selected).keySet());
+      admitted.keySet().removeAll(removed);
+      return admitted;
+    }
+
+    private Map<String,Hit> operand(Operand operand, boolean inactive, Map<Source,SnapshotStore> selected)
+        throws SQLException {
+      if (operand instanceof Both both) {
+        Map<String,Hit> common = null;
+        for (Operand part : both.of()) {
+          Map<String,Hit> next = operand(part, inactive, selected);
+          if (common == null) common = new TreeMap<>(next);
+          else {
+            common.keySet().retainAll(next.keySet());
+            for (var entry : common.entrySet()) entry.setValue(entry.getValue().and(Objects.requireNonNull(next.get(entry.getKey()))));
+          }
+        }
+        return common == null ? Map.of() : common;
+      }
+      if (operand instanceof Referenced referenced) {
+        CompositeRule nested = referenced.rule();
+        if (nested == null) return Map.of();
+        Map<String,Hit> held = expand(nested, selected);
+        // The referenced rule kept its own flag; this rule now applies its own.
+        if (!inactive) held.values().removeIf(hit -> !hit.active());
+        return held;
+      }
+      Atom atom = (Atom) operand;
+      SnapshotStore store = Objects.requireNonNull(selected.get(atom.source()));
+      Map<String,List<Evidence>> found = new TreeMap<>();
+      switch (atom.source().kind) {
+        case "ontologies" -> ontology(store, atom.source(), found, true);
+        case "classes" -> { if (admitted(store, atom.source().target, true)) add(store, atom.source(), List.of(atom.source().target), found); }
+        default -> walk(store, atom.source(), found, true);
+      }
+      Map<String,Hit> held = new TreeMap<>();
+      found.forEach((iri, evidence) -> {
+        boolean active = evidence.stream().anyMatch(e -> !e.obsolete());
+        if (inactive || active) held.put(iri, new Hit(active, evidence));
+      });
+      return held;
+    }
+
+    private void union(Map<String,Hit> into, Map<String,Hit> more) {
+      more.forEach((iri, hit) -> into.merge(iri, hit, Hit::or));
     }
 
     void actions(ValueConstraints constraints) throws SQLException {

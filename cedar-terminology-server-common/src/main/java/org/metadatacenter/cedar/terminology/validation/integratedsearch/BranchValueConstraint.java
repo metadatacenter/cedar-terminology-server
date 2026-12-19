@@ -45,6 +45,25 @@ public class BranchValueConstraint extends RejectUnknownFields {
 
   public BranchValueConstraint() { }
 
+  /** A branch entry built from a composed branch operand's keys. */
+  static BranchValueConstraint of(String uri, String acronym, @Nullable String source, @Nullable String name,
+                                  @Nullable Integer maxDepth, @Nullable String iri, @Nullable VersionSpec version,
+                                  @Nullable String sourceSystem, @Nullable String operator,
+                                  org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
+    BranchValueConstraint entry = new BranchValueConstraint();
+    entry.uri = uri;
+    entry.acronym = acronym;
+    entry.source = source;
+    entry.name = name;
+    entry.maxDepth = maxDepth;
+    entry.iri = iri;
+    entry.version = version;
+    entry.sourceSystem = sourceSystem;
+    entry.operator = operator;
+    entry.links = links;
+    return entry;
+  }
+
   public String getUri() {
     return uri;
   }

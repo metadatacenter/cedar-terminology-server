@@ -113,6 +113,22 @@ class RemoteTermMembershipTest {
     assertEquals("passed", check(BRANCH).status());
   }
 
+  @Test void aComposedExclusionTheRemoteCannotAnswerLeavesTheTermUnverified() throws Exception {
+    String branch = "{\"type\":\"branch\",\"sourceAcronym\":\"EX\",\"sourceName\":\"Example\","
+        + "\"termBaseIri\":\"" + BASE + "root\",\"termBaseLabel\":\"root\",\"termMaxDepth\":1}";
+    String ontology = "{\"type\":\"ontology\",\"sourceAcronym\":\"EX\",\"sourceName\":\"Example\"}";
+    String subtracted = "{\"values\":[" + ontology + "],\"exclude\":[" + branch + "]}";
+    String intersected = "{\"values\":[{\"type\":\"intersection\",\"of\":[" + ontology + "," + branch + "]}]}";
+    assertEquals("passed", check(subtracted).status());
+    assertEquals("failed", check(intersected).status());
+    parentsBody = "[" + concept(BASE + "root", "EX") + "]";
+    assertEquals("failed", check(subtracted).status());
+    assertEquals("passed", check(intersected).status());
+    parentsBody = "{}";
+    assertEquals("unavailable", check(subtracted).status(), "the positive operand alone does not decide");
+    assertEquals("unavailable", check(intersected).status());
+  }
+
   private TermVerification check(String constraints) throws Exception {
     return new TermMembershipVerifier(null, remote).verify(BASE + "child",
         STRICT_MAPPER.readValue(constraints, ValueConstraints.class), "key");

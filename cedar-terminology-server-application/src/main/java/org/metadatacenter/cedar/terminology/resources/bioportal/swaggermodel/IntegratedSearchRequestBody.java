@@ -1,6 +1,8 @@
 package org.metadatacenter.cedar.terminology.resources.bioportal.swaggermodel;
 
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
+import org.metadatacenter.cedar.terminology.validation.integratedsearch.CodedOperand;
 import org.metadatacenter.terms.paging.PageLimits;
 
 import java.util.List;
@@ -67,20 +69,35 @@ public class IntegratedSearchRequestBody {
   @Schema(name = "IntegratedSearchValueConstraints")
   public static class ValueConstraints {
 
-    @Schema(description = "List of ontology classes used to constrain the values.", requiredMode = Schema.RequiredMode.REQUIRED)
+    @ArraySchema(arraySchema = @Schema(description = "List of ontology classes used to constrain the values. Required in a "
+        + "grouped rule. A composed rule, which states values instead, leaves it out or states it empty."))
     private @Nullable List<ConstraintClass> classes;
 
-    @Schema(description = "List of ontologies used to constrain the values.", requiredMode = Schema.RequiredMode.REQUIRED)
+    @ArraySchema(arraySchema = @Schema(description = "List of ontologies used to constrain the values. Required in a "
+        + "grouped rule. A composed rule, which states values instead, leaves it out or states it empty."))
     private @Nullable List<ConstraintOntology> ontologies;
 
-    @Schema(description = "List of ontology branches used to constrain the values.", requiredMode = Schema.RequiredMode.REQUIRED)
+    @ArraySchema(arraySchema = @Schema(description = "List of ontology branches used to constrain the values. Required in a "
+        + "grouped rule. A composed rule, which states values instead, leaves it out or states it empty."))
     private @Nullable List<ConstraintBranch> branches;
 
-    @Schema(description = "List of value sets used to constrain the values.", requiredMode = Schema.RequiredMode.REQUIRED)
+    @ArraySchema(arraySchema = @Schema(description = "List of value sets used to constrain the values. Required in a "
+        + "grouped rule. A composed rule, which states values instead, leaves it out or states it empty."))
     private @Nullable List<ConstraintValueSet> valueSets;
 
-    @Schema(description = "List of actions applied to the value constraints.")
+    @ArraySchema(arraySchema = @Schema(description = "List of actions applied to the value constraints. A composed "
+        + "rule states none."))
     private @Nullable List<ConstraintAction> actions;
+
+    @ArraySchema(arraySchema = @Schema(description = "The operands of a composed rule, which admits the union of "
+        + "what they admit. Stated in place of the grouped lists, never beside a non-empty one. An operand of an "
+        + "unknown type is refused with 400 and the reason unsupported-operator."),
+        schema = @Schema(implementation = CodedOperand.class), minItems = 1)
+    private @Nullable List<CodedOperand> values;
+
+    @ArraySchema(arraySchema = @Schema(description = "The operands whose terms a composed rule removes from what its "
+        + "values admit. Requires values."), schema = @Schema(implementation = CodedOperand.class), minItems = 1)
+    private @Nullable List<CodedOperand> exclude;
 
     @Schema(description = "Whether the field admits inactive terms, such as obsolete or deprecated ones. When "
         + "false or absent, a term its source marks obsolete is left out. Must be a Boolean.", defaultValue = "false")
@@ -124,6 +141,22 @@ public class IntegratedSearchRequestBody {
 
     public void setActions(List<ConstraintAction> actions) {
       this.actions = actions;
+    }
+
+    public @Nullable List<CodedOperand> getValues() {
+      return values;
+    }
+
+    public void setValues(List<CodedOperand> values) {
+      this.values = values;
+    }
+
+    public @Nullable List<CodedOperand> getExclude() {
+      return exclude;
+    }
+
+    public void setExclude(List<CodedOperand> exclude) {
+      this.exclude = exclude;
     }
 
     public @Nullable Boolean getIncludeInactive() {

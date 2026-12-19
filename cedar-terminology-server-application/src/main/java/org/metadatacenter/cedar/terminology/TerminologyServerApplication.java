@@ -348,6 +348,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
 
     registerSearchIndexHealth(environment);
     environment.jersey().register(new RetiredTerminologyQueryFilter());
+    environment.jersey().register(new CodedCompositionRefusalMapper());
     environment.jersey().register(index);
     // Register resources
     var manager = refresh;

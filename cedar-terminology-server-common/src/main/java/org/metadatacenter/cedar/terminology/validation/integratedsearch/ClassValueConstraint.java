@@ -29,6 +29,23 @@ public class ClassValueConstraint extends RejectUnknownFields {
 
   public ClassValueConstraint() { }
 
+  /** A class entry built from a composed class operand's keys. */
+  static ClassValueConstraint of(String uri, String prefLabel, String type, @Nullable String label, String source,
+                                 @Nullable String iri, @Nullable String sourceSystem, @Nullable VersionSpec version,
+                                 org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
+    ClassValueConstraint entry = new ClassValueConstraint();
+    entry.uri = uri;
+    entry.prefLabel = prefLabel;
+    entry.type = type;
+    entry.label = label;
+    entry.source = source;
+    entry.iri = iri;
+    entry.sourceSystem = sourceSystem;
+    entry.version = version;
+    entry.links = links;
+    return entry;
+  }
+
   public String getUri() {
     return uri;
   }

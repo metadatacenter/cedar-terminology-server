@@ -16,7 +16,9 @@ import jakarta.validation.Validator;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.metadatacenter.cedar.terminology.CodedCompositionRefusalMapper;
 import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerResource;
+import org.metadatacenter.cedar.terminology.validation.integratedsearch.CodedCompositionException;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
 import org.metadatacenter.config.CedarConfig;
 import org.metadatacenter.model.validation.IriReference;
@@ -51,10 +53,14 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
           + "A branch admits what its operator states: is-a (the default) admits the branch class and every class "
           + "below it, descendant-of every class below it, and descendant-leaf the classes below it that have no "
           + "subclasses. Unless includeInactive is true, a term its source marks obsolete is admitted by no "
-          + "constraint. A descendant-leaf branch only BioPortal can answer is unavailable.")
+          + "constraint. A descendant-leaf branch only BioPortal can answer is unavailable. A composed rule, which states "
+          + "values and, optionally, exclude, is checked exactly: the identifier must be admitted by one value and by no "
+          + "exclusion, and by every operand of an intersection. Any operand that cannot be read, such as a reference "
+          + "without resolved rules or a release that is not served, makes the answer unavailable.")
   @RequestBody(required = true, content = @Content(schema = @Schema(implementation = VerificationRequest.class)))
   @ApiResponse(responseCode = "200", description = "Semantic verification facts", content = @Content(schema = @Schema(implementation = TermVerification.class)))
-  @ApiResponse(responseCode = "400", description = "Malformed identifier or value-constraint shape", content = @Content(schema = @Schema(implementation = CedarError.class)))
+  @ApiResponse(responseCode = "400", description = "Malformed identifier or value-constraint shape. A composed rule "
+      + "the server cannot read names its reason, such as unsupported-operator for an unknown operand type.", content = @Content(schema = @Schema(implementation = CedarError.class)))
   @ApiResponse(responseCode = "415", description = "Unsupported media type", content = @Content(schema = @Schema(implementation = CedarError.class)))
   public Response verify(@Parameter(hidden = true) @Nullable JsonNode body) {
     try {
@@ -94,13 +100,33 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
       }
       if (input.has("includeInactive") && !input.path("includeInactive").isBoolean())
         return invalid("includeInactive must be a Boolean.");
+      if (!absoluteOperands(input.path("values")) || !absoluteOperands(input.path("exclude")))
+        return invalid("Constraint identifiers must be absolute IRIs.");
       ValueConstraints constraints = MAPPER.treeToValue(input, ValueConstraints.class);
       if (!VALIDATOR.validate(constraints).isEmpty()) return invalid("The value constraints are incomplete or malformed.");
       if (terminologyService == null) return Response.ok(TermVerification.unavailable(iri, "Terminology verification is not configured.")).build();
       return Response.ok(terminologyService().verifyTerm(iri, constraints, apiKey)).build();
     } catch (java.io.IOException | java.net.URISyntaxException | IllegalArgumentException e) {
+      CodedCompositionException refusal = CodedCompositionException.find(e);
+      if (refusal != null) return CodedCompositionRefusalMapper.refusal(refusal);
       return invalid("The term verification request is malformed.");
     }
+  }
+
+  /** The terms a composed rule names, at any depth, must be identified by absolute IRIs, as grouped ones must. */
+  private static boolean absoluteOperands(JsonNode operands) throws java.net.URISyntaxException {
+    // A shape the reader refuses is reported by the reader, with its reason.
+    if (!operands.isArray()) return true;
+    for (JsonNode operand : operands) {
+      for (String key : Set.of("termIri", "termBaseIri")) {
+        JsonNode identifier = operand.path(key);
+        if (identifier.isTextual() && !IriReference.toUri(identifier.textValue()).isAbsolute()) return false;
+      }
+      JsonNode resolved = operand.path("resolved");
+      if (!absoluteOperands(operand.path("of")) || !absoluteOperands(resolved.path("values"))
+          || !absoluteOperands(resolved.path("exclude"))) return false;
+    }
+    return true;
   }
 
   private static Response invalid(String message) { return CedarResponse.badRequest().message(message).build(); }

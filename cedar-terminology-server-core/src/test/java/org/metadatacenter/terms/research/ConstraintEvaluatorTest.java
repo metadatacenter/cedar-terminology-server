@@ -290,4 +290,80 @@ class ConstraintEvaluatorTest {
       retired.close();
     }
   }
+
+  /* --- Composed rules. --- */
+
+  private static String branchOperand(@Nullable String version) {
+    return "{\"type\":\"branch\",\"sourceAcronym\":\"EX\",\"sourceName\":\"Example\",\"termBaseIri\":\"root\","
+        + "\"termBaseLabel\":\"root\",\"operator\":\"descendant-of\""
+        + (version == null ? "" : ",\"version\":{\"id\":\"" + version + "\"}") + "}";
+  }
+
+  private static String classOperand(String iri) {
+    return "{\"type\":\"class\",\"sourceAcronym\":\"EX\",\"termIri\":\"" + iri + "\",\"termType\":\"class\","
+        + "\"termLabel\":\"" + iri + "\"}";
+  }
+
+  @Test void aComposedProjectionAndItsChecksAgreeWithTheComposedExpansion() throws Exception {
+    var composed = "{\"values\":[" + branchOperand(null) + "," + classOperand("other") + "],\"exclude\":["
+        + classOperand("b") + "]}";
+    for (var version : List.of("old", "next")) {
+      var all = run(composed, version);
+      assertEquals("complete", all.status(), all.diagnostics().toString());
+      assertFalse(all.members().containsKey("b"));
+      assertTrue(all.members().containsKey("a"));
+      assertTrue(all.members().containsKey("other"));
+      all.checks().forEach((iri, check) -> assertEquals(all.members().containsKey(iri) ? "passed" : "failed",
+          check.verification().status(), version + " " + iri));
+      for (var batch : List.of(List.of("root", "a", "b"), List.of("c", "other", "absent"))) {
+        var projected = engine.project(JSON.readTree(composed), Map.of("EX", version), batch);
+        assertEquals("complete", projected.status());
+        var expected = new HashSet<>(all.members().keySet());
+        expected.retainAll(batch);
+        assertEquals(expected, projected.included());
+      }
+    }
+  }
+
+  @Test void aComposedOperandKeepsItsPinAndAnUnpinnedOneTakesTheScenarioRelease() throws Exception {
+    var floating = run("{\"values\":[" + branchOperand(null) + "]}", "next");
+    assertTrue(floating.members().containsKey("other"), "the next release puts other below root");
+    var pinned = run("{\"values\":[" + branchOperand("old") + "]}", "next");
+    assertEquals("complete", pinned.status());
+    assertFalse(pinned.members().containsKey("other"), "the old release does not");
+    assertEquals("old", pinned.sources().get(0).resolved());
+  }
+
+  @Test void aComposedRuleThatCannotBeEvaluatedSaysWhyAndReportsNoMember() throws Exception {
+    var cases = Map.of(
+        "{\"values\":[{\"type\":\"union\",\"of\":[]}]}", "unsupported-operator",
+        "{\"ontologies\":[{\"acronym\":\"EX\"}],\"values\":[" + branchOperand(null) + "]}", "malformed-snapshot",
+        "{\"values\":[" + branchOperand(null) + "],\"exclude\":[{\"type\":\"reference\",\"id\":"
+            + "\"https://repo.metadatacenter.org/value-constraints/x\",\"version\":\"1.0.0\"}]}",
+        "Unresolved reference: https://repo.metadatacenter.org/value-constraints/x@1.0.0",
+        "{\"values\":[" + branchOperand(null) + "],\"exclude\":[" + classOperand("a").replace("\"EX\"", "\"UNKNOWN\"")
+            + "]}", "No explicit simulation release for UNKNOWN",
+        "{\"values\":[{\"type\":\"intersection\",\"of\":[" + branchOperand(null) + ","
+            + branchOperand(null).replace("\"root\",\"termBaseLabel", "\"missing\",\"termBaseLabel") + "]}]}",
+        "Missing target: missing");
+    for (var entry : cases.entrySet()) {
+      var expansion = run(entry.getKey(), "old");
+      assertEquals("unavailable", expansion.status(), entry.getKey());
+      assertTrue(expansion.members().isEmpty());
+      assertTrue(expansion.diagnostics().stream().anyMatch(d -> d.contains(entry.getValue())),
+          () -> entry.getValue() + " in " + expansion.diagnostics());
+      expansion.checks().values().forEach(check -> assertEquals("unresolved", check.decision()));
+      var projection = engine.project(JSON.readTree(entry.getKey()), Map.of("EX", "old"), List.of("a"));
+      assertEquals("unresolved", projection.status());
+      assertNull(projection.included());
+    }
+  }
+
+  @Test void aComposedExpansionBeyondTheLimitIsNotComplete() throws Exception {
+    var small = new ConstraintEvaluator(provider, 2);
+    var expansion = small.evaluate(JSON.readTree("{\"values\":[{\"type\":\"ontology\",\"sourceAcronym\":\"EX\","
+        + "\"sourceName\":\"Example\"}]}"), Map.of("EX", "old"), List.of(), null);
+    assertNotEquals("complete", expansion.status());
+    assertTrue(expansion.diagnostics().contains("Expansion limit reached"));
+  }
 }

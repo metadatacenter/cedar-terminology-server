@@ -55,6 +55,12 @@ public class RoutingTerminologyService implements ITerminologyService {
     T apply(ITerminologyService service) throws IOException;
   }
 
+  /** A composed search or retrieval, already bound to the backend that answers it. */
+  @FunctionalInterface
+  private interface ComposedCall {
+    PagedResults<SearchResult> run() throws IOException;
+  }
+
   /** A call whose answer may be null, such as a lookup of a term the backend does not hold. */
   @FunctionalInterface
   private interface NullableCall<T> {
@@ -246,6 +252,10 @@ public class RoutingTerminologyService implements ITerminologyService {
   @Override
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints, int page,
                                                      int pageSize, String apiKey, @Nullable String lang) throws IOException {
+    if (valueConstraints != null && valueConstraints.isComposed()) {
+      ITerminologyService composed = composedBackend(valueConstraints);
+      return composedCall(() -> composed.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang));
+    }
     ITerminologyService local = this.local;
     if (local != null && integratedSearchServedLocally(valueConstraints)) {
       if (localOnly) {
@@ -281,6 +291,45 @@ public class RoutingTerminologyService implements ITerminologyService {
       return emptyResults();
     }
     return remote.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang);
+  }
+
+  /**
+   * The backend that answers a composed rule: the local store, when it serves every source the rule names at any
+   * depth.
+   *
+   * <p>BioPortal has no query for an intersection, an exclusion or a reference, and its adapter reads only grouped
+   * entries, which a composed rule leaves empty. Answering from it would return terms the rule excludes, or none
+   * at all, without saying so. A composed rule is therefore never routed to it and never falls back to it.
+   */
+  private ITerminologyService composedBackend(ValueConstraints constraints) {
+    ITerminologyService local = this.local;
+    if (local == null) {
+      throw new UnsupportedConstraintException("A composed value constraint is evaluated only against locally "
+          + "served snapshots, and this server serves none.");
+    }
+    for (var atom : ComposedRule.of(constraints).sources()) {
+      String acronym = ComposedRule.acronym(atom);
+      if (!availability.isLocal(ComposedRule.sourceSystem(atom), acronym)) {
+        String version = ComposedRule.version(atom);
+        if (isVersionPin(version)) {
+          throw new PinnedVersionUnavailableException("Pinned version not served locally: " + acronym + "@" + version);
+        }
+        throw new UnsupportedConstraintException("The vocabulary " + acronym + " is not served locally. A composed "
+            + "value constraint is evaluated only against locally served snapshots, so it cannot be answered.");
+      }
+    }
+    return local;
+  }
+
+  /** A composed call, whose every refusal reaches the caller: the local store's coverage gap is not a fallback. */
+  private static PagedResults<SearchResult> composedCall(ComposedCall call) throws IOException {
+    try {
+      return call.run();
+    } catch (UnsupportedConstraintException refused) {
+      throw refused;
+    } catch (UnsupportedOperationException notServed) {
+      throw new UnsupportedConstraintException(String.valueOf(notServed.getMessage()));
+    }
   }
 
   /** Whether any ontology / branch / value-set constraint names a source system other than BioPortal (a
@@ -490,6 +539,10 @@ public class RoutingTerminologyService implements ITerminologyService {
   @Override
   public PagedResults<SearchResult> integratedRetrieve(ValueConstraints valueConstraints, int page, int pageSize,
                                                        String apiKey) throws IOException {
+    if (valueConstraints.isComposed()) {
+      ITerminologyService composed = composedBackend(valueConstraints);
+      return composedCall(() -> composed.integratedRetrieve(valueConstraints, page, pageSize, apiKey));
+    }
     if (RetrievalSources.restricted(valueConstraints) && ResultActions.present(valueConstraints))
       throw Util.badRequest("Retrieval does not support result actions.");
     // BioPortal cannot list a branch's leaves, so a leaf branch the snapshot serves is read from it.

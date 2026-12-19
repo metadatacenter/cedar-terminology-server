@@ -1,9 +1,13 @@
 package org.metadatacenter.cedar.terminology.validation.integratedsearch;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import com.fasterxml.jackson.databind.util.StdConverter;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import jakarta.validation.Valid;
@@ -11,22 +15,53 @@ import jakarta.validation.constraints.NotNull;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
+/**
+ * A controlled-term field's value constraints, as a caller posts its {@code _valueConstraints}.
+ *
+ * <p>A field states its rule in one of two forms. The grouped form lists ontologies, branches, value sets and
+ * classes, each admitting its terms, with optional result actions. A bound field's snapshot of a composed rule
+ * states {@code values}, whose union it admits, less every term {@code exclude} admits; each operand is a class,
+ * branch, ontology, reference or one-level intersection. The two forms never share one object: a composed rule
+ * holds no grouped entry and no action, and reading either form alone would drop the other's terms.
+ */
+@JsonDeserialize(converter = ValueConstraints.Completion.class)
 public class ValueConstraints extends RejectUnknownFields {
 
   @Valid
   @NotNull
+  @ArraySchema(arraySchema = @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, description = "Required in a "
+      + "grouped rule. A composed rule, which states values, leaves it out or states it empty."))
   private List<OntologyValueConstraint> ontologies;
   @Valid
   @NotNull
+  @ArraySchema(arraySchema = @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, description = "Required in a "
+      + "grouped rule. A composed rule, which states values, leaves it out or states it empty."))
   private List<BranchValueConstraint> branches;
   @Valid
   @NotNull
+  @ArraySchema(arraySchema = @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, description = "Required in a "
+      + "grouped rule. A composed rule, which states values, leaves it out or states it empty."))
   private List<ValueSetValueConstraint> valueSets;
   @Valid
   @NotNull
+  @ArraySchema(arraySchema = @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, description = "Required in a "
+      + "grouped rule. A composed rule, which states values, leaves it out or states it empty."))
   private List<ClassValueConstraint> classes;
   @Valid
   private @Nullable List<Action> actions;
+  /** The operands whose union a composed rule admits, or null for a grouped rule. */
+  @Valid
+  @ArraySchema(minItems = 1, schema = @Schema(implementation = CodedOperand.class),
+      arraySchema = @Schema(description = "The operands whose union a composed rule admits. A composed rule "
+          + "states no grouped ontologies, branches, valueSets, classes or actions. Stating both is refused with 400."))
+  private @Nullable List<CodedOperand> values;
+  /** The operands whose terms a composed rule removes from the union of {@link #values}, or null. */
+  @Valid
+  @ArraySchema(minItems = 1, schema = @Schema(implementation = CodedOperand.class),
+      arraySchema = @Schema(description = "The operands whose terms a composed rule removes from the union of "
+          + "values. An operand that cannot be evaluated is never skipped. The request fails, or verification answers "
+          + "unavailable."))
+  private @Nullable List<CodedOperand> exclude;
   /**
    * The field's default value, kept as a tree because this server never reads it.
    *
@@ -76,17 +111,34 @@ public class ValueConstraints extends RejectUnknownFields {
     return part;
   }
 
+  /** The grouped ontology entries; empty for a composed rule. */
   public List<OntologyValueConstraint> getOntologies() {
-    return ontologies;
+    return orEmpty(ontologies);
   }
 
+  /** The grouped branch entries; empty for a composed rule. */
   public List<BranchValueConstraint> getBranches() {
-    return branches;
+    return orEmpty(branches);
   }
 
-  public List<ValueSetValueConstraint> getValueSets() { return valueSets; }
+  /** The grouped value-set entries; empty for a composed rule. */
+  public List<ValueSetValueConstraint> getValueSets() { return orEmpty(valueSets); }
 
-  public List<ClassValueConstraint> getClasses() { return classes; }
+  /** The grouped class entries; empty for a composed rule. */
+  public List<ClassValueConstraint> getClasses() { return orEmpty(classes); }
+
+  /** The operands whose union a composed rule admits; empty for a grouped rule. */
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  public List<CodedOperand> getValues() { return orEmpty(values); }
+
+  /** The operands whose terms a composed rule removes; empty when it removes none, and for a grouped rule. */
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  public List<CodedOperand> getExclude() { return orEmpty(exclude); }
+
+  /** Whether the field states a composed rule rather than grouped entries. */
+  @JsonIgnore
+  public boolean isComposed() { return values != null; }
+
 
   public @Nullable List<Action> getActions() { return actions; }
 
@@ -114,5 +166,46 @@ public class ValueConstraints extends RejectUnknownFields {
       throw new IllegalArgumentException("includeInactive must be a Boolean");
     }
     includeInactive = value.booleanValue();
+  }
+
+  @JsonSetter(value = "values", nulls = Nulls.FAIL)
+  private void readValues(List<CodedOperand> operands) {
+    values = Composition.operands(operands, "values");
+  }
+
+  @JsonSetter(value = "exclude", nulls = Nulls.FAIL)
+  private void readExclude(List<CodedOperand> operands) {
+    exclude = Composition.operands(operands, "exclude");
+  }
+
+  /** Whether the field states any grouped entry or action, which a composed rule may not. */
+  private boolean grouped() {
+    return !orEmpty(ontologies).isEmpty() || !orEmpty(branches).isEmpty() || !orEmpty(valueSets).isEmpty()
+        || !orEmpty(classes).isEmpty() || !orEmpty(actions).isEmpty();
+  }
+
+  private static <T> List<T> orEmpty(@Nullable List<T> list) {
+    return list == null ? List.of() : list;
+  }
+
+  /**
+   * Checks the whole object once Jackson has read every key, which no single key's setter can do: keys arrive in
+   * any order, so only the complete object shows whether composed operands sit beside grouped entries.
+   *
+   * <p>A grouped rule names all four grouped lists, empty or not, and bean validation tells a caller which one it
+   * left out. A composed rule states none of them, so they are read as empty.
+   */
+  public static final class Completion extends StdConverter<ValueConstraints, ValueConstraints> {
+    @Override
+    public ValueConstraints convert(ValueConstraints constraints) {
+      Composition.check(constraints.values, constraints.exclude, constraints.grouped());
+      if (constraints.values != null) {
+        constraints.ontologies = constraints.getOntologies();
+        constraints.branches = constraints.getBranches();
+        constraints.valueSets = constraints.getValueSets();
+        constraints.classes = constraints.getClasses();
+      }
+      return constraints;
+    }
   }
 }

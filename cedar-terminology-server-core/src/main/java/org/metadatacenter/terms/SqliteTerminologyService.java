@@ -775,6 +775,9 @@ public class SqliteTerminologyService implements ITerminologyService {
     if (valueConstraints == null) {
       throw unsupported("integratedSearch (no value constraints)");
     }
+    if (valueConstraints.isComposed()) {
+      return composedResults(q, valueConstraints, page, pageSize, apiKey, lang);
+    }
     List<OntologyValueConstraint> ontologies = valueConstraints.getOntologies();
     List<BranchValueConstraint> branches = valueConstraints.getBranches();
     List<ValueSetValueConstraint> valueSets = valueConstraints.getValueSets();
@@ -926,6 +929,143 @@ public class SqliteTerminologyService implements ITerminologyService {
     return results;
   }
 
+  /**
+   * The terms a composed rule admits that match the typed text, from locally served snapshots.
+   *
+   * <p>Every operand is checked first: an unresolved reference, an unserved source or release, or an absent branch
+   * base term refuses the request, so an exclusion or an intersection operand is never skipped because it could not
+   * be read. Candidates then come from the positive operands only, each searched by the typed text and read up to
+   * the window integrated search reads. An intersection contributes the candidates of its narrowest operand, and a
+   * resolved reference those of its own positive operands. Each distinct candidate is then decided exactly for the
+   * whole rule, intersections, exclusions and every level's {@code includeInactive} included, by the membership
+   * check verification uses, so search, retrieval and verification admit the same terms.
+   *
+   * <p>The answer lists each term once, exact identifier matches first, then active before inactive terms, then the
+   * closest match to the text, or by label for a browse. When any operand holds more candidates than the window, the
+   * answer says its count is capped.
+   */
+  private PagedResults<SearchResult> composedResults(Optional<String> q, ValueConstraints constraints, int page,
+                                                     int pageSize, String apiKey, @Nullable String lang)
+      throws IOException {
+    TermMembershipVerifier verifier = new TermMembershipVerifier(provider, null);
+    verifier.requireLocal(constraints);
+    String query = normalizeSearchText(q.orElse(""));
+    List<IntegratedSearchWindow.Source> sources = new ArrayList<>();
+    candidateSources(ComposedRule.of(constraints), query, apiKey, lang, sources);
+    IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(sources);
+    Map<String, SearchResult> admitted = new LinkedHashMap<>();
+    java.util.Set<String> refused = new java.util.HashSet<>();
+    for (SearchResult candidate : window.results()) {
+      String iri = candidate.getLdId() != null ? candidate.getLdId() : candidate.getId();
+      if (iri == null || refused.contains(iri)) {
+        continue;
+      }
+      SearchResult known = admitted.get(iri);
+      if (known != null) {
+        if (known.isObsolete() && !candidate.isObsolete()) {
+          admitted.put(iri, candidate);
+        }
+        continue;
+      }
+      TermVerification verdict = verifier.verify(iri, constraints, apiKey);
+      switch (verdict.status()) {
+        case "passed" -> admitted.put(iri, candidate);
+        case "failed" -> refused.add(iri);
+        default -> throw new UnsupportedConstraintException(verdict.message());
+      }
+    }
+    List<SearchResult> ordered = new ArrayList<>(admitted.values());
+    if (query.isEmpty()) {
+      ordered.sort(Comparator.comparing(r -> r.getPrefLabel() == null ? "" : r.getPrefLabel(),
+          String.CASE_INSENSITIVE_ORDER));
+    } else {
+      Util.sortByClosestMatch(query, ordered);
+    }
+    var iris = TermIdentifiers.exactIris(query);
+    ordered.sort(Comparator.comparing((SearchResult r) -> r.getLdId() == null || !iris.contains(r.getLdId()))
+        .thenComparing(SearchResult::isObsolete));
+    PagedResults<SearchResult> results = Util.generatePaginatedResults(ordered, page, pageSize, Optional.empty());
+    if (window.truncated()) {
+      results.setCountCapped(true);
+    }
+    return results;
+  }
+
+  /** The candidate sources of a rule's positive operands; its exclusions remove terms and offer none. */
+  private void candidateSources(ComposedRule rule, String query, String apiKey, @Nullable String lang,
+                                List<IntegratedSearchWindow.Source> sources) {
+    for (org.metadatacenter.cedar.terminology.validation.integratedsearch.CodedOperand operand : rule.values()) {
+      candidateSource(narrowest(operand.atoms()), query, apiKey, lang, sources);
+    }
+  }
+
+  /**
+   * The operand whose candidates an intersection reads: every member of the intersection is a member of each
+   * operand, so the one likely to hold fewest terms does: a class, then a branch, then a reference, then an
+   * ontology.
+   */
+  private static org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCodedOperand narrowest(
+      List<org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCodedOperand> atoms) {
+    org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCodedOperand best = atoms.get(0);
+    for (var atom : atoms) {
+      if (breadth(atom) < breadth(best)) {
+        best = atom;
+      }
+    }
+    return best;
+  }
+
+  private static int breadth(org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCodedOperand atom) {
+    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand) return 0;
+    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchOperand) return 1;
+    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand) return 2;
+    return 3;
+  }
+
+  private void candidateSource(org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCodedOperand atom,
+                               String query, String apiKey, @Nullable String lang,
+                               List<IntegratedSearchWindow.Source> sources) {
+    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand reference) {
+      ComposedRule nested = ComposedRule.resolved(reference);
+      if (nested == null) {
+        throw new UnresolvedReferenceException(reference);
+      }
+      candidateSources(nested, query, apiKey, lang, sources);
+    } else if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand term) {
+      sources.add((p, size) -> p == 1 ? classCandidate(term, query) : new PagedResults<>(0, false, List.of()));
+    } else {
+      // Inactive terms are read too: a referenced rule may admit them, and the exact check decides.
+      ValueConstraints part = ComposedRule.part(atom, true);
+      Optional<String> text = query.isEmpty() ? Optional.empty() : Optional.of(query);
+      sources.add((p, size) -> integratedSearch(text, part, p, size, apiKey, lang));
+    }
+  }
+
+  /** A named term, read from its release so that its label and activity are the release's, when the text matches. */
+  private PagedResults<SearchResult> classCandidate(
+      org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand term, String query)
+      throws IOException {
+    try {
+      String sys = SourceKey.normalizeSystem(term.getSourceSystem());
+      String acronym = term.getSourceAcronym();
+      SnapshotStore st = retrievalStore(sys, acronym, ComposedRule.version(term));
+      Optional<SnapshotStore.Concept> concept = st.get(term.getTermIri());
+      String lower = query.toLowerCase(Locale.ROOT);
+      boolean matches = query.isEmpty() || query.equals(term.getTermIri())
+          || term.getTermLabel().toLowerCase(Locale.ROOT).contains(lower)
+          || concept.map(c -> c.prefLabel() != null && c.prefLabel().toLowerCase(Locale.ROOT).contains(lower)).orElse(false);
+      if (concept.isEmpty() || !matches) {
+        return new PagedResults<>(0, false, List.of());
+      }
+      SearchResult result = ObjectConverter.toSearchResult(toClass(st, concept.get(), acronym, null));
+      result.setSourceSystem(sys);
+      result.setObsolete(concept.get().obsolete());
+      return new PagedResults<>(1, false, List.of(result));
+    } catch (SQLException e) {
+      throw new IOException(e);
+    }
+  }
+
   private static <T> List<T> listOf(List<T> list) {
     return list == null ? List.of() : list;
   }
@@ -1026,6 +1166,10 @@ public class SqliteTerminologyService implements ITerminologyService {
   @Override
   public PagedResults<SearchResult> integratedRetrieve(ValueConstraints valueConstraints, int page, int pageSize,
                                                        String apiKey) throws IOException {
+    if (valueConstraints.isComposed()) {
+      // A composed rule admits a set, so retrieval lists it as a browse lists it: once each, ordered by label.
+      return composedResults(Optional.empty(), valueConstraints, page, pageSize, apiKey, null);
+    }
     List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
     for (ValueConstraints part : RetrievalSources.parts(valueConstraints)) {
       sources.add((p, size) -> retrievePart(part, p, size));

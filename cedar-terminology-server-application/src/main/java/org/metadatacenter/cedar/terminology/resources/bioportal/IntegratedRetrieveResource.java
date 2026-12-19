@@ -68,17 +68,25 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
           "terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since " +
           "BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; " +
           "an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every " +
-          "release since it was introduced in 2024.", tags = {"Classes", "Value sets", "Values"})
+          "release since it was introduced in 2024. " +
+          "<br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, " +
+          "branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An " +
+          "intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it " +
+          "carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An " +
+          "operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules " +
+          "returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason " +
+          "unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason " +
+          "malformed-snapshot.", tags = {"Classes", "Value sets", "Values"})
   @RequestBody(description = "The `valueConstraints` object is based on a controlled-term field's " +
           "`_valueConstraints`. See [Controlled Terms in the CEDAR JSON Schema Specification]" +
           "(https://metadatacenter.readthedocs.io/en/latest/json-schema-spec/controlled-terms/).",
       required = true, content = @Content(schema = @Schema(implementation = org.metadatacenter.cedar.terminology.resources.bioportal.swaggermodel.IntegratedRetrieveRequestBody.class)))
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of results" + PAGED_POST_ENVELOPE, content = @Content(schema = @Schema(implementation = IntegratedRetrieveResults.class))),
-      @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
+      @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request, including a composed rule that cannot be read"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "The request Content-Type is not application/json"),
-      @ApiResponse(responseCode = "422", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A pinned release cannot be served, or a descendant-leaf branch's ontology is not served locally"),
+      @ApiResponse(responseCode = "422", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A pinned release cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
   @AnonymousAccess
@@ -99,6 +107,12 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
     } catch (org.metadatacenter.terms.PinnedVersionUnavailableException e) {
       return org.metadatacenter.util.http.CedarResponse.status(org.metadatacenter.http.CedarResponseStatus.UNPROCESSABLE_ENTITY)
           .errorKey(org.metadatacenter.error.CedarErrorKey.PINNED_VERSION_UNAVAILABLE).message(e.getMessage()).build();
+    } catch (org.metadatacenter.terms.UnresolvedReferenceException e) {
+      // A referenced revision whose rules the request does not carry cannot be evaluated, so nothing is answered.
+      return CedarResponse.status(org.metadatacenter.http.CedarResponseStatus.UNPROCESSABLE_ENTITY)
+          .errorReasonKey(org.metadatacenter.error.CedarErrorReasonKey.UNRESOLVED_REFERENCE)
+          .message(e.getMessage())
+          .build();
     } catch (org.metadatacenter.terms.UnsupportedConstraintException e) {
       // The request is well formed and names a real source, but no backend serving it can apply it.
       return org.metadatacenter.util.http.CedarResponse.status(org.metadatacenter.http.CedarResponseStatus.UNPROCESSABLE_ENTITY)

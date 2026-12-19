@@ -43,6 +43,23 @@ public class OntologyValueConstraint extends RejectUnknownFields {
 
   public OntologyValueConstraint() { }
 
+  /** An ontology entry built from a composed ontology operand's keys. It excludes no term. */
+  static OntologyValueConstraint of(@Nullable String uri, String acronym, @Nullable String name,
+                                    @Nullable Integer numTerms, @Nullable String iri, @Nullable VersionSpec version,
+                                    @Nullable String sourceSystem,
+                                    org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
+    OntologyValueConstraint entry = new OntologyValueConstraint();
+    entry.uri = uri;
+    entry.acronym = acronym;
+    entry.name = name;
+    entry.numTerms = numTerms;
+    entry.iri = iri;
+    entry.version = version;
+    entry.sourceSystem = sourceSystem;
+    entry.links = links;
+    return entry;
+  }
+
   public @Nullable String getVersion() {
     return version == null ? null : version.id();
   }
