@@ -3,30 +3,24 @@ package org.metadatacenter.cedar.terminology.resources.bioportal;
 import org.jspecify.annotations.Nullable;
 import org.metadatacenter.cedar.util.dw.AnonymousAccess;
 import com.codahale.metrics.annotation.Timed;
-import com.fasterxml.jackson.databind.*;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.parameters.RequestBody;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
-import jakarta.validation.Validation;
-import jakarta.validation.Validator;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
-import org.metadatacenter.cedar.terminology.CodedCompositionRefusalMapper;
 import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerResource;
-import org.metadatacenter.cedar.terminology.validation.integratedsearch.CodedCompositionException;
+import org.metadatacenter.cedar.terminology.resources.ValueConstraintsInput;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
 import org.metadatacenter.config.CedarConfig;
 import org.metadatacenter.model.validation.IriReference;
 import org.metadatacenter.terms.TermVerification;
-import org.metadatacenter.terms.store.BranchOperator;
-import org.metadatacenter.util.http.CedarResponse;
+import org.metadatacenter.terms.evaluation.ValueConstraintEvaluationService;
 import org.metadatacenter.util.http.CedarError;
-import org.metadatacenter.util.json.JsonMapper;
 
 import java.util.Set;
 
@@ -34,19 +28,43 @@ import java.util.Set;
 @Path("/bioportal/validate-term")
 @Produces(MediaType.APPLICATION_JSON)
 public class TermVerificationResource extends AbstractTerminologyServerResource {
-  @Schema(name = "TermVerificationRequest", additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
-  public record VerificationRequest(String termIri, ValueConstraints valueConstraints) {}
-  private static final ObjectMapper MAPPER = JsonMapper.STRICT_MAPPER.copy()
-      .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
-      .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
-  private static final Validator VALIDATOR = Validation.buildDefaultValidatorFactory().getValidator();
-  private static final Set<String> ARRAYS = Set.of("ontologies", "branches", "classes", "valueSets");
+  @Schema(name = "TermVerificationRequest", additionalProperties = Schema.AdditionalPropertiesValue.FALSE,
+      description = "The term to check, identified either by termIri or by system and code, and the field's value "
+          + "constraints. A request that sends termIri together with system or code is refused.")
+  public record VerificationRequest(
+      @Schema(description = "The exact identifier of the term to check: an absolute IRI.", nullable = true)
+      @Nullable String termIri,
+      @Schema(description = "The code system that code belongs to: a canonical code system URI such as "
+          + "http://purl.obolibrary.org/obo/hp.owl, which may carry an inline |version, or the acronym of a locally "
+          + "served vocabulary. Sent with code.", nullable = true)
+      @Nullable String system,
+      @Schema(description = "A code of system, such as HP:0000118. It is looked up among the notations the release "
+          + "declares, then as the identifier the code system derives from it. Sent with system.", nullable = true)
+      @Nullable String code,
+      @Schema(description = "The release of system to read: a release identifier, tag or release date. Without it "
+          + "the latest release held is read. Sent only with system and code.", nullable = true)
+      @Nullable String version,
+      @Schema(requiredMode = Schema.RequiredMode.REQUIRED) ValueConstraints valueConstraints) {}
+
+  private static final Set<String> KEYS = Set.of("termIri", "system", "code", "version", "valueConstraints");
+  private static final String SHAPE = "Expected an object containing termIri (string), or system and code (strings) "
+      + "with an optional version, and valueConstraints (object).";
+  private static final String MALFORMED = "The term verification request is malformed.";
+
+  // Resolves a (system, code) pair to the term it names. Null when no local catalog is configured, so that a code
+  // can be resolved by no release and every such request is unavailable.
+  private static volatile @Nullable ValueConstraintEvaluationService evaluationService;
 
   public TermVerificationResource(CedarConfig config) { super(config); }
 
+  public static void injectEvaluationService(@Nullable ValueConstraintEvaluationService value) {
+    evaluationService = value;
+  }
+
   @AnonymousAccess
   @POST @Timed @Consumes(MediaType.APPLICATION_JSON)
-  @Operation(summary = "Verify an exact term identifier against complete field value constraints",
+  @Operation(summary = "Verify an exact term identifier, or a code of a code system, against complete field value "
+      + "constraints",
       description = "Returns passed, failed, notChecked or unavailable independently of save policy. "
           + "An unavailable release, incomplete lookup or outage is never a failed membership check. "
           + "No constraints means notChecked, not proof of existence. Identifier spelling is preserved. "
@@ -56,78 +74,77 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
           + "constraint. A descendant-leaf branch only BioPortal can answer is unavailable. A composed rule, which states "
           + "values and, optionally, exclude, is checked exactly: the identifier must be admitted by one value and by no "
           + "exclusion, and by every operand of an intersection. Any operand that cannot be read, such as a reference "
-          + "without resolved rules or a release that is not served, makes the answer unavailable.")
+          + "without resolved rules or a release that is not served, makes the answer unavailable. "
+          + "A term may instead be identified by system and code. The code is resolved in a locally held release of "
+          + "that code system, and the term it names is checked as termIri would be and reported as iri. A code the "
+          + "release does not hold fails with controlledTermCodeNotFound and no iri. A code system this server does "
+          + "not know, hold or serve is unavailable.")
   @RequestBody(required = true, content = @Content(schema = @Schema(implementation = VerificationRequest.class)))
   @ApiResponse(responseCode = "200", description = "Semantic verification facts", content = @Content(schema = @Schema(implementation = TermVerification.class)))
-  @ApiResponse(responseCode = "400", description = "Malformed identifier or value-constraint shape. A composed rule "
+  @ApiResponse(responseCode = "400", description = "Malformed identifier or value-constraint shape, a request that "
+      + "sends termIri together with system or code, or one that sends only one of system and code. A composed rule "
       + "the server cannot read names its reason, such as unsupported-operator for an unknown operand type.", content = @Content(schema = @Schema(implementation = CedarError.class)))
   @ApiResponse(responseCode = "415", description = "Unsupported media type", content = @Content(schema = @Schema(implementation = CedarError.class)))
   public Response verify(@Parameter(hidden = true) @Nullable JsonNode body) {
     try {
-      if (body == null || !body.isObject() || body.size() != 2 || !body.has("termIri")
-          || !body.path("termIri").isTextual() || !body.path("valueConstraints").isObject()) {
-        return invalid("Expected an object containing termIri (string) and valueConstraints (object).");
+      if (body == null || !body.isObject() || !body.path("valueConstraints").isObject()) {
+        throw ValueConstraintsInput.refused(SHAPE);
       }
-      String iri = body.path("termIri").textValue();
-      if (!IriReference.toUri(iri).isAbsolute()) return invalid("termIri must be an absolute IRI.");
-      ObjectNode input = body.path("valueConstraints").deepCopy();
-      for (String array : ARRAYS) {
-        if (!input.has(array)) input.putArray(array);
-        if (!input.path(array).isArray() || input.path(array).size() > 1000) return invalid(array + " must be an array of at most 1000 constraints.");
-        for (JsonNode entry : input.path(array)) {
-          if (!entry.isObject()) return invalid("Each constraint must be an object.");
-          for (String key : Set.of("uri", "iri")) {
-            if (entry.has(key) && (!entry.path(key).isTextual() || !IriReference.toUri(entry.path(key).textValue()).isAbsolute())) return invalid("Constraint identifiers must be absolute IRIs.");
-          }
-          if ("classes".equals(array) && !Set.of("OntologyClass", "Value").contains(entry.path("type").asText())) return invalid("A class constraint must name an OntologyClass or Value.");
+      for (var names = body.fieldNames(); names.hasNext(); ) {
+        if (!KEYS.contains(names.next())) throw ValueConstraintsInput.refused(SHAPE);
+      }
+      if (body.has("termIri")) {
+        if (body.has("system") || body.has("code") || body.has("version")) {
+          throw ValueConstraintsInput.refused("Send either termIri, or system and code, not both.");
         }
+        return verifyIri(body);
       }
-      if (input.has("actions")) {
-        if (!input.path("actions").isArray() || input.path("actions").size() > 1000) return invalid("actions must be an array of at most 1000 actions.");
-        for (JsonNode action : input.path("actions")) {
-          if (!action.isObject()) return invalid("Each action must be an object.");
-          if (!action.path("termUri").isTextual() || !IriReference.toUri(action.path("termUri").textValue()).isAbsolute()) return invalid("Action termUri must be an absolute IRI.");
-          if (!Set.of("OntologyClass", "Value").contains(action.path("type").asText())) return invalid("An action must name an OntologyClass or Value.");
-          if ("move".equals(action.path("action").asText()) && (!action.path("to").isIntegralNumber()
-              || !action.path("to").canConvertToInt() || action.path("to").intValue() < 0)) return invalid("A move action requires a nonnegative integer position.");
-        }
+      if (!body.has("system") || !body.has("code")) {
+        throw ValueConstraintsInput.refused("A code is identified by both system and code.");
       }
-      for (JsonNode branch : input.path("branches")) {
-        if (branch.has("maxDepth") && (!branch.path("maxDepth").isIntegralNumber()
-            || !branch.path("maxDepth").canConvertToInt() || branch.path("maxDepth").intValue() < 0)) return invalid("maxDepth must be a nonnegative integer.");
-        if (branch.has("operator") && BranchOperator.fromText(branch.path("operator").textValue()).isEmpty())
-          return invalid("A branch operator must be one of is-a, descendant-of or descendant-leaf.");
-      }
-      if (input.has("includeInactive") && !input.path("includeInactive").isBoolean())
-        return invalid("includeInactive must be a Boolean.");
-      if (!absoluteOperands(input.path("values")) || !absoluteOperands(input.path("exclude")))
-        return invalid("Constraint identifiers must be absolute IRIs.");
-      ValueConstraints constraints = MAPPER.treeToValue(input, ValueConstraints.class);
-      if (!VALIDATOR.validate(constraints).isEmpty()) return invalid("The value constraints are incomplete or malformed.");
-      if (terminologyService == null) return Response.ok(TermVerification.unavailable(iri, "Terminology verification is not configured.")).build();
-      return Response.ok(terminologyService().verifyTerm(iri, constraints, apiKey)).build();
-    } catch (java.io.IOException | java.net.URISyntaxException | IllegalArgumentException e) {
-      CodedCompositionException refusal = CodedCompositionException.find(e);
-      if (refusal != null) return CodedCompositionRefusalMapper.refusal(refusal);
-      return invalid("The term verification request is malformed.");
+      return verifyCode(body);
+    } catch (ValueConstraintsInput.Refused refused) {
+      return refused.response();
     }
   }
 
-  /** The terms a composed rule names, at any depth, must be identified by absolute IRIs, as grouped ones must. */
-  private static boolean absoluteOperands(JsonNode operands) throws java.net.URISyntaxException {
-    // A shape the reader refuses is reported by the reader, with its reason.
-    if (!operands.isArray()) return true;
-    for (JsonNode operand : operands) {
-      for (String key : Set.of("termIri", "termBaseIri")) {
-        JsonNode identifier = operand.path(key);
-        if (identifier.isTextual() && !IriReference.toUri(identifier.textValue()).isAbsolute()) return false;
-      }
-      JsonNode resolved = operand.path("resolved");
-      if (!absoluteOperands(operand.path("of")) || !absoluteOperands(resolved.path("values"))
-          || !absoluteOperands(resolved.path("exclude"))) return false;
+  private Response verifyIri(JsonNode body) throws ValueConstraintsInput.Refused {
+    if (!body.path("termIri").isTextual()) throw ValueConstraintsInput.refused(SHAPE);
+    String iri = body.path("termIri").textValue();
+    try {
+      if (!IriReference.toUri(iri).isAbsolute()) throw ValueConstraintsInput.refused("termIri must be an absolute IRI.");
+    } catch (java.net.URISyntaxException | IllegalArgumentException e) {
+      throw ValueConstraintsInput.refusal(e, MALFORMED);
     }
-    return true;
+    ValueConstraints constraints = ValueConstraintsInput.read(body.path("valueConstraints"), MALFORMED);
+    if (terminologyService == null) return Response.ok(TermVerification.unavailable(iri, "Terminology verification is not configured.")).build();
+    return Response.ok(terminologyService().verifyTerm(iri, constraints, apiKey)).build();
   }
 
-  private static Response invalid(String message) { return CedarResponse.badRequest().message(message).build(); }
+  private Response verifyCode(JsonNode body) throws ValueConstraintsInput.Refused {
+    String system = text(body, "system");
+    String code = text(body, "code");
+    String version = body.has("version") ? text(body, "version") : null;
+    ValueConstraints constraints = ValueConstraintsInput.read(body.path("valueConstraints"), MALFORMED);
+    ValueConstraintEvaluationService service = evaluationService;
+    if (service == null || terminologyService == null) {
+      return Response.ok(TermVerification.unavailable(null, "Code verification needs a local terminology store, and "
+          + "none is configured.")).build();
+    }
+    try {
+      return Response.ok(service.verifyCode(system, version, code, constraints,
+          (iri, field) -> terminologyService().verifyTerm(iri, field, apiKey))).build();
+    } catch (IllegalArgumentException e) {
+      String reason = e.getMessage();
+      throw ValueConstraintsInput.refused(reason == null ? MALFORMED : reason);
+    }
+  }
+
+  private static String text(JsonNode body, String key) throws ValueConstraintsInput.Refused {
+    JsonNode value = body.path(key);
+    if (!value.isTextual() || value.textValue().isBlank()) {
+      throw ValueConstraintsInput.refused(key + " must be a nonblank string.");
+    }
+    return value.textValue();
+  }
 }

@@ -1742,7 +1742,11 @@ paths:
         \ must be admitted by one value and by no exclusion, and by every operand\
         \ of an intersection. Any operand that cannot be read, such as a reference\
         \ without resolved rules or a release that is not served, makes the answer\
-        \ unavailable."
+        \ unavailable. A term may instead be identified by system and code. The code\
+        \ is resolved in a locally held release of that code system, and the term\
+        \ it names is checked as termIri would be and reported as iri. A code the\
+        \ release does not hold fails with controlledTermCodeNotFound and no iri.\
+        \ A code system this server does not know, hold or serve is unavailable."
       operationId: verify
       requestBody:
         content:
@@ -1762,16 +1766,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CedarError"
-          description: "Malformed identifier or value-constraint shape. A composed\
-            \ rule the server cannot read names its reason, such as unsupported-operator\
-            \ for an unknown operand type."
+          description: "Malformed identifier or value-constraint shape, a request\
+            \ that sends termIri together with system or code, or one that sends only\
+            \ one of system and code. A composed rule the server cannot read names\
+            \ its reason, such as unsupported-operator for an unknown operand type."
         "415":
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/CedarError"
           description: Unsupported media type
-      summary: Verify an exact term identifier against complete field value constraints
+      summary: "Verify an exact term identifier, or a code of a code system, against\
+        \ complete field value constraints"
   /bioportal/value-sets:
     get:
       description: Find all value sets.
@@ -3520,6 +3526,95 @@ paths:
         source
       tags:
       - Terminology report
+  /value-constraints/diff:
+    post:
+      description: "Expands before and after in full from local terminology snapshots\
+        \ alone, as the expand route does, and reports the terms after admits that\
+        \ before does not (added), those before admits that after does not (removed),\
+        \ and, among the terms both admit, those that became obsolete, whose display\
+        \ label changed, whose path to the base of their branch changed, or whose\
+        \ obsolete flag or replacement changed. Each list holds at most 5,000 entries;\
+        \ its count counts every entry, and truncated reports a cut. A side that cannot\
+        \ be read locally, or that holds more than the expansion ceiling of 50,000\
+        \ terms, makes the diff unavailable, with diagnostics that say why."
+      operationId: diffValueConstraints
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ValueConstraintDiffRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValueConstraintDiffResponse"
+          description: "The difference between the two expansions, or why it is unavailable"
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: "A malformed body or value-constraint shape, an unknown key\
+            \ or a malformed lang. A composed rule the server cannot read names its\
+            \ reason, such as unsupported-operator for an unknown operand type."
+        "415":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: The request Content-Type is not application/json
+      summary: Compare the terms two value constraints admit
+      tags:
+      - ValueConstraints
+  /value-constraints/expand:
+    post:
+      description: "Expands grouped value constraints (ontologies, branches, classes,\
+        \ valueSets and actions) and composed ones (values, exclude, intersection\
+        \ and resolved references) from local terminology snapshots alone. Each source\
+        \ is read at the release it pins, or at the latest release held when it pins\
+        \ none. A branch admits what its operator and maxDepth state, and a term its\
+        \ source marks obsolete is admitted only where includeInactive is true. Nothing\
+        \ is ever asked of BioPortal: a source this server does not hold and serve,\
+        \ a pinned release it does not hold, or a reference without resolved rules\
+        \ makes the answer unavailable, with no members and diagnostics that say why.\
+        \ Members are ordered active before inactive, then by display label ignoring\
+        \ case, then by IRI, and a page is a slice of that order. An expansion stops\
+        \ at a ceiling of 50,000 terms and then reports totalCapped."
+      operationId: expandValueConstraints
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ValueConstraintExpansionRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValueConstraintExpansionResponse"
+          description: "The page of the expansion, or why it is unavailable"
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: "A malformed body or value-constraint shape, an unknown key,\
+            \ limit or count outside 1 to 200, limit and count with different values,\
+            \ a negative offset or a malformed lang. A composed rule the server cannot\
+            \ read names its reason, such as unsupported-operator for an unknown operand\
+            \ type."
+        "415":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: The request Content-Type is not application/json
+      summary: List the terms a field's value constraints admit
+      tags:
+      - ValueConstraints
   /versions/current:
     get:
       description: "Supply exactly one of source_acronym (ontology), term_iri (its\
@@ -4624,6 +4719,69 @@ components:
           type: string
         versionId:
           type: string
+    DiffMember:
+      type: object
+      description: "A term one side of a semantic diff admits, as that side's release\
+        \ holds it: the after side for an added or newly obsolete term, the before\
+        \ side for a removed one."
+      properties:
+        code:
+          type: string
+          description: "The notation the release declares for the term, else the code\
+            \ its code system derives from its IRI."
+        display:
+          type: string
+          description: "The term's label in the requested language when the release\
+            \ holds one, else its preferred label."
+        inactive:
+          type: boolean
+          description: Whether the release marks the term obsolete or retired.
+        iri:
+          type: string
+          description: The term's IRI.
+        system:
+          type: string
+          description: "The canonical URI of the term's code system, else the vocabulary's\
+            \ acronym."
+        version:
+          type: string
+          description: The identifier of the release the term was read from.
+      required:
+      - inactive
+      - iri
+    ExpandedMember:
+      type: object
+      description: "One term a value constraint admits, as the local release it was\
+        \ read from holds it."
+      properties:
+        code:
+          type: string
+          description: "The notation the release declares for the term (skos:notation,\
+            \ else oboInOwl:id), else the code the term's code system derives from\
+            \ its IRI."
+        display:
+          type: string
+          description: "The term's label in the requested language when the release\
+            \ holds one, else its preferred label."
+        inactive:
+          type: boolean
+          description: Whether the release marks the term obsolete or retired.
+        iri:
+          type: string
+          description: The term's IRI.
+        sourceAcronym:
+          type: string
+          description: The acronym of the vocabulary the term was read from.
+        system:
+          type: string
+          description: "The canonical URI of the term's code system, else the vocabulary's\
+            \ acronym."
+        version:
+          type: string
+          description: The identifier of the release the term was read from.
+      required:
+      - inactive
+      - iri
     FhirToCedarRequest:
       type: object
       additionalProperties: false
@@ -5258,6 +5416,29 @@ components:
           items:
             $ref: "#/components/schemas/CodedOperand"
           minItems: 1
+    LabelChange:
+      type: object
+      description: A term both sides of a semantic diff admit whose label differs
+        between them.
+      properties:
+        afterDisplay:
+          type: string
+          description: The term's label on the after side.
+        beforeDisplay:
+          type: string
+          description: The term's label on the before side.
+        code:
+          type: string
+          description: The term's code on the after side.
+        iri:
+          type: string
+          description: The term's IRI.
+        system:
+          type: string
+          description: "The canonical URI of the term's code system, else the vocabulary's\
+            \ acronym."
+      required:
+      - iri
     Literal:
       type: object
       properties:
@@ -5274,6 +5455,40 @@ components:
           type: string
         language:
           type: string
+    MetadataChange:
+      type: object
+      description: A term both sides of a semantic diff admit whose obsolete flag
+        or replacement differs between them.
+      properties:
+        afterInactive:
+          type: boolean
+          description: Whether the after release marks the term obsolete.
+        afterReplacedBy:
+          type: string
+          description: The term the after release names as its replacement.
+        beforeInactive:
+          type: boolean
+          description: Whether the before release marks the term obsolete.
+        beforeReplacedBy:
+          type: string
+          description: The term the before release names as its replacement.
+        code:
+          type: string
+          description: The term's code on the after side.
+        display:
+          type: string
+          description: The term's label on the after side.
+        iri:
+          type: string
+          description: The term's IRI.
+        system:
+          type: string
+          description: "The canonical URI of the term's code system, else the vocabulary's\
+            \ acronym."
+      required:
+      - afterInactive
+      - beforeInactive
+      - iri
     Ontology:
       type: object
       properties:
@@ -6016,6 +6231,9 @@ components:
           type: string
         iri:
           type: string
+          description: "The term that was checked: the termIri as sent, or the term\
+            \ a system and code resolved to. Null when the code resolved to no term."
+          nullable: true
         message:
           type: string
         status:
@@ -6023,11 +6241,37 @@ components:
     TermVerificationRequest:
       type: object
       additionalProperties: false
+      description: "The term to check, identified either by termIri or by system and\
+        \ code, and the field's value constraints. A request that sends termIri together\
+        \ with system or code is refused."
       properties:
+        code:
+          type: string
+          description: "A code of system, such as HP:0000118. It is looked up among\
+            \ the notations the release declares, then as the identifier the code\
+            \ system derives from it. Sent with system."
+          nullable: true
+        system:
+          type: string
+          description: "The code system that code belongs to: a canonical code system\
+            \ URI such as http://purl.obolibrary.org/obo/hp.owl, which may carry an\
+            \ inline |version, or the acronym of a locally served vocabulary. Sent\
+            \ with code."
+          nullable: true
         termIri:
           type: string
+          description: "The exact identifier of the term to check: an absolute IRI."
+          nullable: true
         valueConstraints:
           $ref: "#/components/schemas/ValueConstraints"
+        version:
+          type: string
+          description: "The release of system to read: a release identifier, tag or\
+            \ release date. Without it the latest release held is read. Sent only\
+            \ with system and code."
+          nullable: true
+      required:
+      - valueConstraints
     TerminologyAttempt:
       type: object
       properties:
@@ -6318,6 +6562,245 @@ components:
           type: string
         vsId:
           type: string
+    ValueConstraintDiffRequest:
+      type: object
+      additionalProperties: false
+      description: "Two value constraints to compare, typically one field's constraints\
+        \ before and after an edit or a release upgrade."
+      properties:
+        after:
+          $ref: "#/components/schemas/ValueConstraints"
+        before:
+          $ref: "#/components/schemas/ValueConstraints"
+        lang:
+          type: string
+          description: "A BCP-47 language tag, such as fr. Labels are compared, and\
+            \ reported, in that language where the release holds one."
+          nullable: true
+      required:
+      - after
+      - before
+    ValueConstraintDiffResponse:
+      type: object
+      description: "How the terms the after value constraints admit differ from those\
+        \ the before value constraints admit, each read from local snapshots alone.\
+        \ The counts are exact. Each list holds at most 5,000 entries, and truncated\
+        \ says one was cut."
+      properties:
+        added:
+          type: array
+          description: The terms only the after side admits.
+          items:
+            $ref: "#/components/schemas/DiffMember"
+        addedCount:
+          type: integer
+          format: int32
+          description: How many terms only the after side admits.
+        afterTotal:
+          type: integer
+          format: int32
+          description: How many terms the after side admits.
+        beforeTotal:
+          type: integer
+          format: int32
+          description: How many terms the before side admits.
+        diagnostics:
+          type: array
+          description: "Why the diff is unavailable, each reason prefixed with the\
+            \ side it concerns, and anything noticed while reading either side."
+          items:
+            type: string
+        labelsChanged:
+          type: array
+          description: The terms both sides admit whose label changed.
+          items:
+            $ref: "#/components/schemas/LabelChange"
+        labelsChangedCount:
+          type: integer
+          format: int32
+          description: How many terms both sides admit whose label changed.
+        metadataChanged:
+          type: array
+          description: The terms both sides admit whose obsolete flag or replacement
+            changed.
+          items:
+            $ref: "#/components/schemas/MetadataChange"
+        metadataChangedCount:
+          type: integer
+          format: int32
+          description: How many terms both sides admit whose obsolete flag or replacement
+            changed.
+        newlyObsolete:
+          type: array
+          description: The terms both sides admit that are active before and obsolete
+            after. Each also appears in metadataChanged.
+          items:
+            $ref: "#/components/schemas/DiffMember"
+        newlyObsoleteCount:
+          type: integer
+          format: int32
+          description: How many terms both sides admit that are active before and
+            obsolete after.
+        pathsChanged:
+          type: array
+          description: The IRIs of the terms both sides admit through a different
+            hierarchy path or source.
+          items:
+            type: string
+        pathsChangedCount:
+          type: integer
+          format: int32
+          description: How many terms both sides admit through a different hierarchy
+            path or source.
+        removed:
+          type: array
+          description: The terms only the before side admits.
+          items:
+            $ref: "#/components/schemas/DiffMember"
+        removedCount:
+          type: integer
+          format: int32
+          description: How many terms only the before side admits.
+        sharedCount:
+          type: integer
+          format: int32
+          description: How many terms both sides admit.
+        status:
+          type: string
+          description: complete when both sides were expanded completely. unavailable
+            when either side cannot be read locally or exceeds the expansion ceiling;
+            the lists are then empty and diagnostics says why.
+          enum:
+          - complete
+          - unavailable
+        totalCapped:
+          type: boolean
+          description: "Whether a side holds more terms than the expansion ceiling\
+            \ of 50,000. A diff of a capped expansion would report terms as added\
+            \ or removed that are not, so it is unavailable."
+        truncated:
+          type: boolean
+          description: "Whether any list was cut at 5,000 entries. The counts still\
+            \ count every entry."
+      required:
+      - added
+      - addedCount
+      - afterTotal
+      - beforeTotal
+      - diagnostics
+      - labelsChanged
+      - labelsChangedCount
+      - metadataChanged
+      - metadataChangedCount
+      - newlyObsolete
+      - newlyObsoleteCount
+      - pathsChanged
+      - pathsChangedCount
+      - removed
+      - removedCount
+      - sharedCount
+      - status
+      - totalCapped
+      - truncated
+    ValueConstraintExpansionRequest:
+      type: object
+      additionalProperties: false
+      description: A field's value constraints and the page of the terms they admit
+        to return.
+      properties:
+        activeOnly:
+          type: boolean
+          description: "Leaves out every term its source marks obsolete. It can only\
+            \ narrow what the value constraints admit, never widen it. Defaults to\
+            \ false."
+          nullable: true
+        count:
+          type: integer
+          format: int32
+          description: "Another name for limit, from 1 to 200. A request that sends\
+            \ both must give them the same value."
+          maximum: 200
+          minimum: 1
+          nullable: true
+        filter:
+          type: string
+          description: "Keeps only the terms whose displayed label, IRI or code contains\
+            \ this text, ignoring case."
+          nullable: true
+        lang:
+          type: string
+          description: "A BCP-47 language tag, such as fr. Each member displays its\
+            \ label in that language when its release holds one, and its preferred\
+            \ label otherwise. The filter reads the label displayed."
+          nullable: true
+        limit:
+          type: integer
+          format: int32
+          description: "The most members to return, from 1 to 200. Defaults to 50."
+          maximum: 200
+          minimum: 1
+          nullable: true
+        offset:
+          type: integer
+          format: int32
+          description: How many members of the ordered expansion to skip. Defaults
+            to 0.
+          minimum: 0
+          nullable: true
+        valueConstraints:
+          $ref: "#/components/schemas/ValueConstraints"
+      required:
+      - valueConstraints
+    ValueConstraintExpansionResponse:
+      type: object
+      description: "One page of the terms a value constraint admits, read from local\
+        \ snapshots alone."
+      properties:
+        diagnostics:
+          type: array
+          description: "Why the expansion is unavailable or capped, and anything noticed\
+            \ while reading it, such as a cycle in a hierarchy."
+          items:
+            type: string
+        limit:
+          type: integer
+          format: int32
+          description: The most members one page returns.
+        members:
+          type: array
+          description: "The page. Members are ordered active before inactive, then\
+            \ by display label ignoring case, then by IRI."
+          items:
+            $ref: "#/components/schemas/ExpandedMember"
+        offset:
+          type: integer
+          format: int32
+          description: The position of the first member returned.
+        status:
+          type: string
+          description: "complete when every source was read locally. unavailable when\
+            \ a source, release or reference cannot be read locally; members is then\
+            \ empty and diagnostics says why."
+          enum:
+          - complete
+          - unavailable
+        total:
+          type: integer
+          format: int32
+          description: "How many terms match after the filter and activeOnly, counting\
+            \ at most the ceiling of 50,000. 0 when the expansion is unavailable."
+        totalCapped:
+          type: boolean
+          description: "Whether the expansion stopped at the ceiling, so that more\
+            \ terms may match than total counts."
+      required:
+      - diagnostics
+      - limit
+      - members
+      - offset
+      - status
+      - total
+      - totalCapped
     ValueConstraints:
       type: object
       properties:

@@ -31,7 +31,14 @@ import java.util.*;
  * only when it admits inactive terms itself. A reference without resolved rules, like any operand that cannot be
  * read, leaves the whole expansion unavailable: no exclusion or intersection operand is ever skipped. A projection
  * of a composed rule asks the exact membership check about each requested identifier, so no operand is enumerated
- * to answer it. */
+ * to answer it.
+ *
+ * <p>A production expansion, {@link #expand(JsonNode, Lens)}, reads a rule whose every source already names its exact
+ * release. A {@link Lens} chooses the label recorded for each term and which terms of the rule's union are kept, and
+ * a bounded evaluator stops each operand whose terms the rule admits at its cap. Stopping such an operand early can
+ * only leave members out, so the expansion stays exact for the members it reports and says it was capped. An
+ * operand whose terms the rule removes is never stopped early: it is read completely or the expansion is
+ * unavailable. */
 public final class ConstraintEvaluator {
   /**
    * How a branch that states no operator is read. {@link #DECLARED} reads it as the default,
@@ -46,19 +53,32 @@ public final class ConstraintEvaluator {
     }
   }
   /** One operand. {@code operator} is the reading a branch applies; a value set reads its direct
-   * children, and every other kind has none. */
+   * children, and every other kind has none. {@code sourceSystem} is the system the vocabulary comes from, null for
+   * BioPortal. */
   public record Source(String kind, int ordinal, String acronym, @Nullable String declared, @Nullable String resolved,
-                       String target, int maxDepth, @Nullable BranchOperator operator) {
+                       String target, int maxDepth, @Nullable BranchOperator operator, @Nullable String sourceSystem) {
+    public Source(String kind, int ordinal, String acronym, @Nullable String declared, @Nullable String resolved,
+                  String target, int maxDepth, @Nullable BranchOperator operator) {
+      this(kind, ordinal, acronym, declared, resolved, target, maxDepth, operator, null);
+    }
+
     public Source(String kind, int ordinal, String acronym, @Nullable String declared, @Nullable String resolved,
                   String target, int maxDepth) {
-      this(kind, ordinal, acronym, declared, resolved, target, maxDepth, null);
+      this(kind, ordinal, acronym, declared, resolved, target, maxDepth, null, null);
     }
   }
   public record Evidence(Source source, List<String> path, @Nullable String label, boolean obsolete, @Nullable String replacedBy) {}
   public record Check(String decision, String reason, TermVerification verification) {}
   public record Coverage(Map<String,Integer> records, Map<String,Integer> occurrences) {}
+  /** {@code capped} says a bounded evaluator stopped an operand at its cap, so more terms may belong to the rule. */
   public record Expansion(String status, List<Source> sources, Map<String,List<Evidence>> members,
-                          List<String> diagnostics, Map<String,Check> checks, @Nullable Coverage coverage) {
+                          List<String> diagnostics, Map<String,Check> checks, @Nullable Coverage coverage,
+                          boolean capped) {
+    public Expansion(String status, List<Source> sources, Map<String,List<Evidence>> members,
+                     List<String> diagnostics, Map<String,Check> checks, @Nullable Coverage coverage) {
+      this(status, sources, members, diagnostics, checks, coverage, false);
+    }
+
     public String decision(@Nullable String iri) {
       if (iri == null || iri.isBlank()) return "missing";
       if (!status.equals("complete")) return "unresolved";
@@ -117,17 +137,67 @@ public final class ConstraintEvaluator {
     return List.of(e.source.kind, e.source.acronym, e.path);
   }
 
+  /**
+   * How an evaluation reads each term a rule admits. The default records the preferred label and keeps every term.
+   *
+   * <p>{@link #keeps} is asked only about a term of the rule's union, never about a term an exclusion removes, so a
+   * lens can narrow what the rule reports but never what it removes.
+   */
+  public interface Lens {
+    /** Records each term's preferred label and keeps every term. */
+    Lens PLAIN = new Lens() {};
+
+    /** The label to record for a term, given its preferred label in the snapshot. */
+    default @Nullable String label(SnapshotStore store, String iri, @Nullable String preferred) throws SQLException {
+      return preferred;
+    }
+
+    /** Whether to keep a term the rule's union admits, given the label recorded for it. */
+    default boolean keeps(SnapshotStore store, Source source, String iri, @Nullable String label, boolean obsolete)
+        throws SQLException {
+      return true;
+    }
+  }
+
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final List<String> KINDS = List.of("branches", "classes", "valueSets", "ontologies");
   private final SnapshotProvider provider;
   private final TermMembershipVerifier verifier;
   private final int limit;
+  private final int cap;
+  private final boolean bounded;
 
   public ConstraintEvaluator(SnapshotProvider provider, int limit) {
-    if (!provider.supportsVersionPins() || limit < 1) throw new IllegalArgumentException("Require pins and a positive limit");
+    this(provider, limit, Integer.MAX_VALUE, false);
+  }
+
+  /**
+   * A bounded evaluator. Each operand whose terms the rule admits stops at {@code cap} members, and all of them
+   * together at {@code limit}; the expansion then reports itself capped. An operand whose terms the rule removes
+   * must fit within {@code limit} or the expansion is unavailable.
+   */
+  public ConstraintEvaluator(SnapshotProvider provider, int limit, int cap) {
+    this(provider, limit, cap, true);
+  }
+
+  private ConstraintEvaluator(SnapshotProvider provider, int limit, int cap, boolean bounded) {
+    if (!provider.supportsVersionPins() || limit < 1 || cap < 1) {
+      throw new IllegalArgumentException("Require pins, a positive limit and a positive cap");
+    }
     this.provider = provider;
     this.verifier = new TermMembershipVerifier(provider, null);
     this.limit = limit;
+    this.cap = cap;
+    this.bounded = bounded;
+  }
+
+  /**
+   * Expands a rule whose every source names the exact release to read. Nothing is assigned a release here, and no
+   * source is read at its latest release: a source without an exact release leaves the expansion unavailable.
+   * Every branch is read as it states its operator.
+   */
+  public Expansion expand(JsonNode definition, Lens lens) throws SQLException {
+    return evaluateInternal(definition, Map.of(), RootPolicy.DECLARED, List.of(), null, null, null, lens);
   }
 
   /** Assign a scenario release only where a source has no fixed pin. Never mutate the input. */
@@ -158,7 +228,8 @@ public final class ConstraintEvaluator {
     if (identifiers.size() > limit || identifiers.stream().anyMatch(iri -> iri == null || iri.isBlank()))
       throw new IllegalArgumentException("Provide a bounded batch of nonblank IRIs");
     var requested = new TreeSet<>(identifiers);
-    var result = evaluateInternal(definition, versions, policy, List.of(), null, null, new HashSet<>(requested));
+    var result = evaluateInternal(definition, versions, policy, List.of(), null, null, new HashSet<>(requested),
+        Lens.PLAIN);
     if (!result.status.equals("complete")) return new Projection("unresolved", result.diagnostics, null);
     requested.retainAll(result.members.keySet());
     return new Projection("complete", result.diagnostics, requested);
@@ -167,12 +238,13 @@ public final class ConstraintEvaluator {
   Expansion evaluate(JsonNode definition, Map<String,String> versions, RootPolicy policy,
                      Collection<String> probes, @Nullable List<List<String>> observations,
                      @Nullable PinUpgrade upgrade) throws SQLException {
-    return evaluateInternal(definition, versions, policy, probes, observations, upgrade, null);
+    return evaluateInternal(definition, versions, policy, probes, observations, upgrade, null, Lens.PLAIN);
   }
 
   private Expansion evaluateInternal(JsonNode definition, Map<String,String> versions, RootPolicy policy,
                                     Collection<String> probes, @Nullable List<List<String>> observations,
-                                    @Nullable PinUpgrade upgrade, @Nullable Set<String> projection) throws SQLException {
+                                    @Nullable PinUpgrade upgrade, @Nullable Set<String> projection, Lens lens)
+      throws SQLException {
     Objects.requireNonNull(policy);
     if (upgrade != null) {
       String candidate = versions.get(upgrade.acronym);
@@ -181,7 +253,7 @@ public final class ConstraintEvaluator {
           || candidate.equals(upgrade.baseline))
         throw new IllegalArgumentException("Specify distinct, fixed baseline and candidate IDs");
     }
-    State state = new State();
+    State state = new State(lens);
     ValueConstraints constraints;
     try {
       if (!(definition instanceof ObjectNode object)) throw new IllegalArgumentException();
@@ -223,8 +295,15 @@ public final class ConstraintEvaluator {
             default -> null;
           };
           Source source = new Source(kind, i, name, declared, resolved, target,
-              kind.equals("valueSets") ? 1 : depth.asInt(0), operator);
+              kind.equals("valueSets") ? 1 : depth.asInt(0), operator, entry.path("sourceSystem").textValue());
           state.sources.add(source);
+          // An ontology or value set can name terms it leaves out, as the membership check reads them.
+          JsonNode exclusions = entry.path("exclusions");
+          if (exclusions.isArray() && !exclusions.isEmpty()) {
+            Set<String> excluded = new HashSet<>();
+            exclusions.forEach(term -> { if (term.isTextual()) excluded.add(term.textValue()); });
+            state.excluded.put(source, excluded);
+          }
         }
       }
       CompositeRule composed = null;
@@ -251,7 +330,7 @@ public final class ConstraintEvaluator {
         if (store == null) continue;
         state.stores.add(store);
         if (source.kind.equals("ontologies")) {
-          if (projection == null) state.ontology(store, source);
+          if (projection == null) state.readOperand(true, () -> state.ontology(store, source));
           else {
             // No paths or labels leave the projection. Keep keys for union and action semantics only.
             for (String iri : projection) {
@@ -265,9 +344,9 @@ public final class ConstraintEvaluator {
           // This exact release already contributes every concept. The target must still resolve.
           continue;
         } else if (source.kind.equals("classes")) {
-          if (state.admitted(store, source.target)) state.add(store, source, List.of(source.target));
+          if (state.admitted(store, source.target)) state.readOperand(true, () -> state.add(store, source, List.of(source.target)));
         } else {
-          state.walk(store, source);
+          state.readOperand(true, () -> state.walk(store, source));
         }
       }
       state.actions(constraints);
@@ -284,7 +363,7 @@ public final class ConstraintEvaluator {
     String status = state.problems.isEmpty() ? "complete" : state.members.isEmpty() ? "unavailable" : "partial";
     state.warnings.addAll(state.problems);
     Map<String,Check> checks = new TreeMap<>();
-    Expansion result = new Expansion(status, state.sources, state.members, state.warnings, checks, null);
+    Expansion result = new Expansion(status, state.sources, state.members, state.warnings, checks, null, state.capped);
     for (String iri : probes) {
       String decision = result.decision(iri);
       // An unassigned scenario must never reach the provider's implicit latest lookup.
@@ -312,7 +391,8 @@ public final class ConstraintEvaluator {
         if (!found) unknown.add(iri);
       }
     }
-    return new Expansion(status, state.sources, state.members, state.warnings, checks, result.measure(observations, unknown));
+    return new Expansion(status, state.sources, state.members, state.warnings, checks, result.measure(observations, unknown),
+        state.capped);
   }
 
   private static String required(JsonNode entry, String key) {
@@ -321,26 +401,42 @@ public final class ConstraintEvaluator {
     return value;
   }
 
+  /**
+   * The snapshot a source names, read at its exact release from the system it names. A composed operand states its
+   * vocabulary's identity as {@code sourceIri} and a grouped entry as {@code iri}; when stated it must match the
+   * release's identity. A source outside BioPortal must state it, as the membership check requires.
+   */
   private @Nullable SnapshotStore resolve(Source source, JsonNode entry, State state) throws SQLException {
     String version = Objects.requireNonNull(source.resolved);
-    String iri = entry.path(entry.has("type") ? "sourceIri" : "iri").textValue();
-    String system = entry.path("sourceSystem").asText("");
+    String iri = entry.path(entry.has("sourceAcronym") ? "sourceIri" : "iri").textValue();
+    String system = system(source.sourceSystem());
     if (provider instanceof CatalogSnapshotProvider catalog) {
-      var info = catalog.snapshotInfo(source.acronym, version);
+      var info = catalog.snapshotInfo(system, source.acronym, version);
       if (info.isEmpty() || !info.get().versionId().equals(source.resolved)) {
         state.unavailable("Unknown or non-exact release: " + source.acronym + "@" + source.resolved);
         return null;
       }
     }
     if (iri != null ? !(provider instanceof CatalogSnapshotProvider catalog)
-        || catalog.sourceIdentity(source.acronym, version).filter(id -> iri.equals(id.iri())).isEmpty()
-        : !system.isBlank() && !system.equalsIgnoreCase("bioportal")) {
+        || catalog.sourceIdentity(system, source.acronym, version).filter(id -> iri.equals(id.iri())).isEmpty()
+        : system != null) {
       state.unavailable("Unverified source identity: " + source.acronym);
       return null;
     }
-    var selected = provider.forOntology(source.acronym, source.resolved);
+    var selected = open(system, source.acronym, version);
     if (selected.isEmpty()) state.unavailable("Unavailable snapshot: " + source.acronym + "@" + source.resolved);
     return selected.orElse(null);
+  }
+
+  /** A source's snapshot at one release, asking a BioPortal source's provider as it always has been asked. */
+  private Optional<SnapshotStore> open(@Nullable String system, String acronym, String version) {
+    return system == null ? provider.forOntology(acronym, version) : provider.forOntology(system, acronym, version);
+  }
+
+  /** A source system, or null for BioPortal, whichever way it is spelled. */
+  private static @Nullable String system(@Nullable String sourceSystem) {
+    return sourceSystem == null || sourceSystem.isBlank() || sourceSystem.equalsIgnoreCase("bioportal")
+        ? null : sourceSystem;
   }
 
   /** A composed rule with each operand bound to its release. */
@@ -369,6 +465,11 @@ public final class ConstraintEvaluator {
 
   private static final class LimitReached extends RuntimeException {}
 
+  /** A bounded evaluation stopping the operand it is reading, keeping what the operand has added. */
+  private static final class OperandFull extends RuntimeException {}
+
+  @FunctionalInterface private interface Read { void run() throws SQLException; }
+
   private final class State {
     final Map<String,List<Evidence>> members = new TreeMap<>();
     final List<String> warnings = new ArrayList<>(), problems = new ArrayList<>();
@@ -376,15 +477,76 @@ public final class ConstraintEvaluator {
     final Map<String,String> actions = new HashMap<>();
     final Set<SnapshotStore> stores = new LinkedHashSet<>();
     final Set<String> roots = new HashSet<>();
+    // The terms an ontology or value set entry names as left out of it.
+    final Map<Source,Set<String>> excluded = new HashMap<>();
+    final Lens lens;
     boolean unresolved;
     // Whether an obsolete term can be a member, as the field states; absent is false.
     boolean includeInactive;
     int count;
     long pathEntries;
+    // Above zero while an operand whose terms the rule removes is read: such an operand is read completely.
+    int removing;
+    // While an operand of the rule's own union is read, the lens decides which of its terms to keep.
+    boolean filtering;
+    // What the operand being read has added, and what every operand of the union has added, in a bounded evaluation.
+    int operandCount;
+    long unionCount, unionPathEntries;
+    boolean capped;
+
+    State(Lens lens) {
+      this.lens = lens;
+    }
 
     void unavailable(String message) {
       unresolved = true;
       problems.add(message);
+    }
+
+    /** Whether reading may stop early here: in a bounded evaluation, outside every operand whose terms are removed. */
+    boolean truncating() {
+      return bounded && removing == 0;
+    }
+
+    /**
+     * Reads one operand. {@code filter} says the operand belongs to the rule's own union, so the lens decides which
+     * of its terms are kept. A bounded evaluation stops the operand at its cap and keeps what it has read.
+     */
+    void readOperand(boolean filter, Read read) throws SQLException {
+      boolean outer = filtering;
+      filtering = filter;
+      operandCount = 0;
+      try {
+        read.run();
+      } catch (OperandFull full) {
+        capped = true;
+      } finally {
+        filtering = outer;
+      }
+    }
+
+    /**
+     * Accounts for one more member with a path of {@code length} terms. A bounded evaluation stops the operand of
+     * the union at its cap, and every operand of the union once all of them reach the limit; anything else past the
+     * limit fails the evaluation.
+     */
+    void charge(int length) {
+      if (truncating()) {
+        if (operandCount >= cap || unionCount >= limit || unionPathEntries + length > 64L * limit) {
+          throw new OperandFull();
+        }
+        operandCount++;
+        unionCount++;
+        unionPathEntries += length;
+        return;
+      }
+      pathEntries += length;
+      if (++count > limit || pathEntries > 64L * limit) throw new LimitReached();
+    }
+
+    /** The label recorded for a term: the lens chooses one for a term the rule may report. */
+    @Nullable String label(SnapshotStore store, String iri, @Nullable String preferred) throws SQLException {
+      return removing == 0 ? lens.label(store, iri, preferred) : preferred;
     }
 
     /** Whether the snapshot holds the term, and holds it active unless obsolete terms are admitted. */
@@ -403,17 +565,25 @@ public final class ConstraintEvaluator {
 
     void ontology(SnapshotStore store, Source source, Map<String,List<Evidence>> into, boolean inactive)
         throws SQLException {
-      if (store.conceptCount() > limit - count) throw new LimitReached();
+      // Every term counts toward an unbounded evaluation's limit, so a whole ontology too large for it is refused
+      // before a page is read.
+      if (!truncating() && store.conceptCount() > limit - count) throw new LimitReached();
+      Set<String> skipped = excluded.getOrDefault(source, Set.of());
       String cursor = null;
       while (true) {
         var page = store.conceptStatesAfter(cursor, 512);
         for (var term : page) {
           cursor = term.iri();
-          if (!inactive && term.obsolete()) continue;
-          count++;
-          pathEntries++;
+          if ((!inactive && term.obsolete()) || skipped.contains(cursor)) continue;
+          String label = label(store, cursor, term.prefLabel());
+          if (filtering && !lens.keeps(store, source, cursor, label, term.obsolete())) continue;
+          if (truncating()) charge(1);
+          else {
+            count++;
+            pathEntries++;
+          }
           into.computeIfAbsent(cursor, ignored -> new ArrayList<>()).add(
-              new Evidence(source, List.of(cursor), term.prefLabel(), term.obsolete(), term.replacedBy()));
+              new Evidence(source, List.of(cursor), label, term.obsolete(), term.replacedBy()));
         }
         if (page.size() < 512) break;
       }
@@ -425,12 +595,14 @@ public final class ConstraintEvaluator {
 
     void add(SnapshotStore store, Source source, List<String> path, Map<String,List<Evidence>> into)
         throws SQLException {
-      pathEntries += path.size();
-      if (++count > limit || pathEntries > 64L * limit) throw new LimitReached();
       String iri = path.get(path.size() - 1);
+      if (excluded.getOrDefault(source, Set.of()).contains(iri)) return;
       var meta = store.conceptMeta(iri).orElseThrow();
+      String label = label(store, iri, store.prefLabel(iri).orElse(null));
+      if (filtering && !lens.keeps(store, source, iri, label, meta.obsolete())) return;
+      charge(path.size());
       into.computeIfAbsent(iri, ignored -> new ArrayList<>()).add(
-          new Evidence(source, path, store.prefLabel(iri).orElse(null), meta.obsolete(), meta.replacedBy()));
+          new Evidence(source, path, label, meta.obsolete(), meta.replacedBy()));
     }
 
     // Breadth first, preserving one deterministic shortest explanation per source and member. An
@@ -529,7 +701,7 @@ public final class ConstraintEvaluator {
           ? BranchOperator.fromText(object.path("operator").textValue()).orElseThrow(IllegalArgumentException::new)
           : policy.unstated() : null;
       Source source = new Source(kind, sources.size(), name, declared, resolved, target,
-          object.path("termMaxDepth").asInt(0), operator);
+          object.path("termMaxDepth").asInt(0), operator, object.path("sourceSystem").textValue());
       sources.add(source);
       return new Atom(source, object);
     }
@@ -561,7 +733,7 @@ public final class ConstraintEvaluator {
           else if (!verdict.status().equals("failed")) unavailable(verdict.message());
         }
       } else {
-        expand(rule, selected).forEach((iri, hit) -> members.put(iri, hit.evidence()));
+        expand(rule, selected, true).forEach((iri, hit) -> members.put(iri, hit.evidence()));
       }
       if (!problems.isEmpty()) members.clear();
     }
@@ -584,51 +756,86 @@ public final class ConstraintEvaluator {
       }
     }
 
-    private Map<String,Hit> expand(CompositeRule rule, Map<Source,SnapshotStore> selected) throws SQLException {
+    /**
+     * {@code (⋃ values) \ (⋃ exclude)}. {@code own} says the rule is the field's own, whose union the lens narrows. A
+     * referenced rule's union is narrowed where the field's rule takes it in, and every exclusion is read whole.
+     */
+    private Map<String,Hit> expand(CompositeRule rule, Map<Source,SnapshotStore> selected, boolean own)
+        throws SQLException {
       Map<String,Hit> admitted = new TreeMap<>();
-      for (Operand operand : rule.values()) union(admitted, operand(operand, rule.includeInactive(), selected));
+      for (Operand operand : rule.values()) union(admitted, operand(operand, rule.includeInactive(), selected, own));
       Set<String> removed = new HashSet<>();
-      for (Operand operand : rule.exclude()) removed.addAll(operand(operand, rule.includeInactive(), selected).keySet());
+      removing++;
+      try {
+        for (Operand operand : rule.exclude()) {
+          removed.addAll(operand(operand, rule.includeInactive(), selected, false).keySet());
+        }
+      } finally {
+        removing--;
+      }
       admitted.keySet().removeAll(removed);
       return admitted;
     }
 
-    private Map<String,Hit> operand(Operand operand, boolean inactive, Map<Source,SnapshotStore> selected)
+    /**
+     * The terms one operand admits. {@code own} says the operand belongs to the field's own union: an atom is then
+     * narrowed by the lens as it is read, and an intersection or a reference once it is complete, since the lens
+     * judges a term by all the evidence for it.
+     */
+    private Map<String,Hit> operand(Operand operand, boolean inactive, Map<Source,SnapshotStore> selected, boolean own)
         throws SQLException {
       if (operand instanceof Both both) {
         Map<String,Hit> common = null;
         for (Operand part : both.of()) {
-          Map<String,Hit> next = operand(part, inactive, selected);
+          Map<String,Hit> next = operand(part, inactive, selected, false);
           if (common == null) common = new TreeMap<>(next);
           else {
             common.keySet().retainAll(next.keySet());
             for (var entry : common.entrySet()) entry.setValue(entry.getValue().and(Objects.requireNonNull(next.get(entry.getKey()))));
           }
         }
-        return common == null ? Map.of() : common;
+        return common == null ? Map.of() : own ? kept(common, selected) : common;
       }
       if (operand instanceof Referenced referenced) {
         CompositeRule nested = referenced.rule();
         if (nested == null) return Map.of();
-        Map<String,Hit> held = expand(nested, selected);
+        Map<String,Hit> held = expand(nested, selected, false);
         // The referenced rule kept its own flag; this rule now applies its own.
         if (!inactive) held.values().removeIf(hit -> !hit.active());
-        return held;
+        return own ? kept(held, selected) : held;
       }
       Atom atom = (Atom) operand;
-      SnapshotStore store = Objects.requireNonNull(selected.get(atom.source()));
+      Source source = atom.source();
+      SnapshotStore store = Objects.requireNonNull(selected.get(source));
       Map<String,List<Evidence>> found = new TreeMap<>();
-      switch (atom.source().kind) {
-        case "ontologies" -> ontology(store, atom.source(), found, true);
-        case "classes" -> { if (admitted(store, atom.source().target, true)) add(store, atom.source(), List.of(atom.source().target), found); }
-        default -> walk(store, atom.source(), found, true);
-      }
+      readOperand(own, () -> {
+        switch (source.kind) {
+          case "ontologies" -> ontology(store, source, found, true);
+          case "classes" -> { if (admitted(store, source.target, true)) add(store, source, List.of(source.target), found); }
+          default -> walk(store, source, found, true);
+        }
+      });
       Map<String,Hit> held = new TreeMap<>();
       found.forEach((iri, evidence) -> {
         boolean active = evidence.stream().anyMatch(e -> !e.obsolete());
         if (inactive || active) held.put(iri, new Hit(active, evidence));
       });
       return held;
+    }
+
+    /** The terms the lens keeps, each with the evidence it keeps them by. */
+    private Map<String,Hit> kept(Map<String,Hit> held, Map<Source,SnapshotStore> selected) throws SQLException {
+      if (lens == Lens.PLAIN) return held;
+      Map<String,Hit> out = new TreeMap<>();
+      for (var entry : held.entrySet()) {
+        List<Evidence> evidence = new ArrayList<>();
+        for (Evidence e : entry.getValue().evidence()) {
+          SnapshotStore store = selected.get(e.source());
+          if (store != null && lens.keeps(store, e.source(), entry.getKey(), e.label(), e.obsolete())) evidence.add(e);
+        }
+        if (!evidence.isEmpty()) out.put(entry.getKey(), new Hit(entry.getValue().active(), evidence));
+      }
+      return out;
     }
 
     private void union(Map<String,Hit> into, Map<String,Hit> more) {
@@ -645,15 +852,22 @@ public final class ConstraintEvaluator {
         }
         if ("move".equals(actions.put(iri, "move")) || members.containsKey(iri)) continue;
         String name = action.getSource().substring(action.getSource().lastIndexOf('/') + 1);
-        var releases = sources.stream().filter(s -> s.acronym.equals(name)).map(Source::resolved).distinct().toList();
-        if (releases.size() != 1 || releases.get(0) == null || unresolved) {
+        var named = sources.stream().filter(s -> s.acronym.equals(name)).toList();
+        // One release of one vocabulary: the same acronym read from two systems is as ambiguous as two releases.
+        var releases = named.stream().map(s -> Arrays.asList(system(s.sourceSystem()), s.resolved())).distinct().toList();
+        String release = named.isEmpty() ? null : named.get(0).resolved();
+        if (releases.size() != 1 || release == null || unresolved) {
           unavailable("Ambiguous or missing move source: " + name);
           continue;
         }
-        Source moved = new Source("move", constraints.getActions().indexOf(action), name, null, releases.get(0), iri, 0);
-        var store = provider.forOntology(name, moved.resolved);
-        if (store.isPresent() && admitted(store.get(), iri)) add(store.get(), moved, List.of(iri));
-        else warnings.add("Moved identifier absent: " + iri);
+        String system = system(named.get(0).sourceSystem());
+        Source moved = new Source("move", constraints.getActions().indexOf(action), name, null, release, iri, 0, null,
+            system);
+        var store = open(system, name, release);
+        if (store.isPresent() && admitted(store.get(), iri)) {
+          SnapshotStore held = store.get();
+          readOperand(true, () -> add(held, moved, List.of(iri)));
+        } else warnings.add("Moved identifier absent: " + iri);
       }
       actions.forEach((iri, action) -> { if (action.equals("delete")) members.remove(iri); });
     }

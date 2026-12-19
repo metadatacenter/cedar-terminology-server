@@ -475,6 +475,21 @@ public final class CodeSystemRegistry {
    * Lookup helpers
    * ------------------------------------------------------------------------------------------- */
 
+  /**
+   * The CodeSystem a CEDAR source belongs to: the curated row for {@code (sourceSystem, acronym)} or for its
+   * vocabulary IRI, else a catalog-backed entry for an ingested source with a known IRI, else the generic OBO
+   * Foundry rule. Empty when none applies. Nothing is opened, so this is cheap enough to ask once per source.
+   */
+  public Optional<CodeSystemEntry> entryFor(@Nullable String sourceSystem, @Nullable String acronym,
+                                            @Nullable String sourceIri) throws SQLException {
+    String named = blankToNull(acronym);
+    String identity = blankToNull(sourceIri);
+    if (named == null && identity == null) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(lookupByCedar(SourceKey.normalizeSystem(sourceSystem), named, identity));
+  }
+
   private List<CodeSystemEntry> lookupBySystemUri(String systemUri) throws SQLException {
     List<CodeSystemEntry> out = new ArrayList<>();
     Map<SourceKey, Boolean> seen = new LinkedHashMap<>();

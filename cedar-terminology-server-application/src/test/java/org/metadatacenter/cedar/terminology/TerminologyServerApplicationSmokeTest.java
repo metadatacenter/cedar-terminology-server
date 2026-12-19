@@ -235,8 +235,9 @@ public class TerminologyServerApplicationSmokeTest {
    * which call them from the browser with no credential. The class descendants route was opened for
    * CEDAR's public metadata viewer in 2019. Integrated retrieve has answered anonymous callers since it
    * was written, although the one CEDAR client that calls it sends a key. Exact term verification is
-   * also public for the embeddable components. The other class routes and
-   * {@code property-search} all assert {@code LoggedIn}.
+   * also public for the embeddable components, and so are value-constraint expansion and diff, which
+   * read only the local store. The other class routes and {@code property-search} all assert
+   * {@code LoggedIn}.
    *
    * <p>{@code LocalStoreResourceTest} calls the local routes without a credential, and
    * {@code AnonymousBioPortalRoutesTest} sends each of the four BioPortal routes an anonymous request
@@ -258,6 +259,8 @@ public class TerminologyServerApplicationSmokeTest {
       "POST /bioportal/integrated-search",
       "POST /bioportal/integrated-retrieve",
       "POST /bioportal/validate-term",
+      "POST /value-constraints/expand",
+      "POST /value-constraints/diff",
       "GET /bioportal/search",
       "GET /bioportal/ontologies/{acronym}/classes/{id}/descendants");
 

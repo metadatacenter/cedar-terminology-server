@@ -7,6 +7,7 @@ import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerR
 import org.metadatacenter.cedar.terminology.resources.CodeSystemResource;
 import org.metadatacenter.cedar.terminology.resources.VersionAwareSearchResource;
 import org.metadatacenter.cedar.terminology.resources.ResourceDescriptionResource;
+import org.metadatacenter.cedar.terminology.resources.ValueConstraintEvaluationResource;
 import org.metadatacenter.cedar.terminology.resources.VersionedPropertyResource;
 import org.metadatacenter.cedar.terminology.resources.bioportal.*;
 import org.metadatacenter.cedar.terminology.utils.logging.LogResponseFilter;
@@ -23,6 +24,7 @@ import org.metadatacenter.terms.SqliteTerminologyService;
 import org.metadatacenter.terms.TerminologyService;
 import org.metadatacenter.terms.TerminologyMonitor;
 import org.metadatacenter.terms.codesystem.CodeSystemRegistry;
+import org.metadatacenter.terms.evaluation.ValueConstraintEvaluationService;
 import org.metadatacenter.terms.refresh.RefreshManager;
 import org.metadatacenter.cedar.terminology.resources.TerminologyReportResource;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
@@ -148,6 +150,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     VersionedPropertyResource.injectService(null);
     ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(null));
     CodeSystemResource.injectRegistry(CodeSystemRegistry.loadDefault());
+    ValueConstraintEvaluationResource.injectService(null);
+    TermVerificationResource.injectEvaluationService(null);
     Set<String> localOntologies = parseAllowlist(firstNonBlank(System.getProperty(PROP_LOCAL_ONTOLOGIES),
         localStore == null ? null : localStore.getLocalOntologies()));
     if (catalogPath == null || catalogPath.isBlank() || localOntologies.isEmpty()) {
@@ -193,7 +197,13 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       pickerTelemetryWriter = openPickerTelemetry(catalogPath);
       VersionAwareSearchResource.injectTelemetryWriter(pickerTelemetryWriter);
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));
-      CodeSystemResource.injectRegistry(CodeSystemRegistry.withProvider(provider));
+      CodeSystemRegistry registry = CodeSystemRegistry.withProvider(provider);
+      CodeSystemResource.injectRegistry(registry);
+      // Expansion, diff and code verification read the served snapshots alone, so they share the provider's
+      // allowlist and the registry that maps a code system to the vocabulary that holds it.
+      ValueConstraintEvaluationService evaluation = new ValueConstraintEvaluationService(provider, registry);
+      ValueConstraintEvaluationResource.injectService(evaluation);
+      TermVerificationResource.injectEvaluationService(evaluation);
       VersionedPropertyResource.injectService(new org.metadatacenter.terms.search.VersionedPropertyService(provider, index));
       boolean localOnly = Boolean.parseBoolean(System.getProperty(PROP_LOCAL_ONLY, "false"));
       RoutingTerminologyService.LocalAvailability search = localAvailability(localOntologies, local);
@@ -367,6 +377,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.ResourceIconResource());
     environment.jersey().register(new IntegratedSearchResource(cedarConfig));
     environment.jersey().register(new TermVerificationResource(cedarConfig));
+    environment.jersey().register(new ValueConstraintEvaluationResource());
     environment.jersey().register(new IntegratedRetrieveResource(cedarConfig));
     environment.jersey().register(new ClassResource(cedarConfig));
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.CurrentVersionResource(cedarConfig));
