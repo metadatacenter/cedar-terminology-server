@@ -1074,10 +1074,13 @@ public class SnapshotStore implements AutoCloseable {
    *       {@link SnapshotProperties#updateHash}. A snapshot extracted before properties were kept has
    *       none, and hashes as it always did.</li>
    * </ul>
-   * Edges, relations and properties are always included; {@code includeLabels} is the one open knob
-   * (§4.3) — structure-only identity vs identity that also moves when a display label changes. Section
-   * tags (C/E/R) and the properties' own length-prefixed encoding prevent cross-section collisions;
-   * the binary default collation makes the SQL ordering deterministic.
+   * Edges, relations and properties are always included; {@code includeLabels=true} is the settled
+   * production identity rule (§4.3) — hashing the single English-first {@code pref_label} and
+   * {@code replaced_by} while keeping auxiliary {@code label}, {@code definition} and
+   * {@code notation} tables outside {@code version_id} so backfills never churn pins.
+   * {@link #HASH_ALL_NAMES} is restricted to opt-in sources complete at ingest and never backfilled.
+   * Section tags (C/E/R) and the properties' own length-prefixed encoding prevent cross-section
+   * collisions; the binary default collation makes the SQL ordering deterministic.
    */
   public String normalizedContentHash(boolean includeLabels) throws SQLException {
     java.security.MessageDigest md;

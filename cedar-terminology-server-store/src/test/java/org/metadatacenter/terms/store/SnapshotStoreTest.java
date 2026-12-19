@@ -307,6 +307,28 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void normalizedContentHash_ignoresAuxiliaryLabelsDefinitionsAndNotations() throws Exception {
+    try (SnapshotStore a = SnapshotStore.openInMemory()) {
+      a.initSchema();
+      a.addConcept("http://ex/a", "Ant");
+      a.materialize();
+      String structBefore = a.normalizedContentHash(false);
+      String fullBefore = a.normalizedContentHash(true);
+
+      a.addLabels(List.of(
+          new SnapshotStore.LabelRow("http://ex/a", "skos:prefLabel", "fr", "Fourmi"),
+          new SnapshotStore.LabelRow("http://ex/a", "skos:altLabel", "en", "Emmet")));
+      a.addDefinitions(List.of(
+          new SnapshotStore.DefinitionRow("http://ex/a", "IAO:0000115", "en", "A social insect.")));
+      a.addNotations(List.of(
+          new SnapshotStore.NotationRow("http://ex/a", "skos:notation", "ANT-001")));
+
+      assertEquals(structBefore, a.normalizedContentHash(false));
+      assertEquals(fullBefore, a.normalizedContentHash(true));
+    }
+  }
+
+  @Test
   public void normalizedContentHash_withAllNamesTellsNamesApartByWhereEachEnds() throws Exception {
     String first;
     String second;
