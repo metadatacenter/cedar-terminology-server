@@ -28,6 +28,8 @@ import org.metadatacenter.util.json.JsonMapper;
 
 import java.sql.SQLException;
 
+import static org.metadatacenter.constant.CedarQueryParameters.QP_INCLUDE_CATALOG;
+
 /**
  * Authoritative CodeSystem registry translating between canonical FHIR {@code (system, version,
  * code)} triples and CEDAR terminology identities.
@@ -60,7 +62,7 @@ public class CodeSystemResource {
   })
   public Response list(
       @Parameter(description = "Include locally ingested catalog CodeSystems in addition to the curated table.")
-      @QueryParam("include_catalog") @DefaultValue("false") boolean includeCatalog) {
+      @QueryParam(QP_INCLUDE_CATALOG) @DefaultValue("false") boolean includeCatalog) {
     try {
       return Response.ok(JsonMapper.STRICT_MAPPER.valueToTree(registry.list(includeCatalog))).build();
     } catch (SQLException e) {
