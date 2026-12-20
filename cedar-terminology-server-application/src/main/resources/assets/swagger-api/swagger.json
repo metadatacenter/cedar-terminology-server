@@ -122,7 +122,7 @@
     },
     "/bioportal/integrated-retrieve" : {
       "post" : {
-        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Branch maxDepth limits descendants before counting and paging; omitted or zero depth is unlimited. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
+        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Branch maxDepth limits descendants before counting and paging; omitted or zero depth is unlimited. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024. <br /> <br />Each result identifies the system its vocabulary is addressed in as sourceSystem, and the vocabulary's canonical IRI as sourceIri where the server's catalog records one. A result read from a local snapshot also carries version, the release of that snapshot: its content hash as id, its release date as effectiveDate and the version its source declares as declaredVersion. The last two are present only when known. A result proxied from BioPortal carries no version, since BioPortal identifies no release. notation is null when the term has none. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
         "operationId" : "cedarIntegratedRetrieve",
         "requestBody" : {
           "content" : {
@@ -206,7 +206,7 @@
     },
     "/bioportal/integrated-search" : {
       "post" : {
-        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Moved terms looked up outside the matching results use their source constraint's release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
+        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Moved terms looked up outside the matching results use their source constraint's release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send. <br /> <br />Each result identifies the system its vocabulary is addressed in as sourceSystem, and the vocabulary's canonical IRI as sourceIri where the server's catalog records one. A result read from a local snapshot also carries version, the release of that snapshot: its content hash as id, its release date as effectiveDate and the version its source declares as declaredVersion. The last two are present only when known. A result proxied from BioPortal carries no version, since BioPortal identifies no release. notation is null when the term has none. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
         "operationId" : "cedarIntegratedSearch",
         "parameters" : [ {
           "description" : "Optional BCP-47 language for result labels (e.g. fr). Honored for locally-served, single-source constraints; ignored for BioPortal-proxied ones.",
@@ -6447,9 +6447,20 @@
             "type" : "string",
             "description" : "Preferred label of the result."
           },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "The canonical IRI of the result's vocabulary. Absent when the server's catalog does not record one."
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the result's vocabulary is addressed in, in lower case, such as bioportal. Absent when unknown."
+          },
           "type" : {
             "type" : "string",
             "description" : "Type of the result."
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/TermVersion"
           }
         },
         "required" : [ "@id", "@type", "definition", "id", "notation", "prefLabel", "type" ]
@@ -6719,9 +6730,20 @@
             "type" : "string",
             "description" : "Preferred label of the result."
           },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "The canonical IRI of the result's vocabulary. Absent when the server's catalog does not record one."
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the result's vocabulary is addressed in, in lower case, such as bioportal. Absent when unknown."
+          },
           "type" : {
             "type" : "string",
             "description" : "Type of the result."
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/TermVersion"
           }
         },
         "required" : [ "@id", "@type", "definition", "id", "notation", "prefLabel", "type" ]
@@ -7726,12 +7748,18 @@
           "source" : {
             "type" : "string"
           },
+          "sourceIri" : {
+            "type" : "string"
+          },
           "sourceSystem" : {
             "type" : "string",
             "nullable" : true
           },
           "type" : {
             "type" : "string"
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/TermVersion"
           }
         }
       },
@@ -7973,6 +8001,25 @@
           }
         },
         "required" : [ "valueConstraints" ]
+      },
+      "TermVersion" : {
+        "type" : "object",
+        "description" : "The release of the snapshot that answered: its content hash, its release date and the version its source declares. Only a hit served from a local snapshot carries one.",
+        "properties" : {
+          "declaredVersion" : {
+            "type" : "string",
+            "description" : "The version the source declares. Absent when it declares none."
+          },
+          "effectiveDate" : {
+            "type" : "string",
+            "description" : "The snapshot's release date, YYYY-MM-DD. Absent when unknown."
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "The content hash of the snapshot."
+          }
+        },
+        "required" : [ "id" ]
       },
       "TerminologyAttempt" : {
         "type" : "object",

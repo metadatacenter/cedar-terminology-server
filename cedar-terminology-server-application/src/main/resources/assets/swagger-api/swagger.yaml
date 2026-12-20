@@ -107,16 +107,24 @@ paths:
         \ their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable\
         \ and never falls back to latest. <br /> <br />A credential is optional. The\
         \ route has served anonymous callers in every release since it was introduced\
-        \ in 2024. <br /> <br />A composed rule states values and, optionally, exclude\
-        \ in place of the grouped ontologies, branches, classes and valueSets, and\
-        \ admits the union of its values minus the union of its exclusions. An intersection\
-        \ admits what each of its operands admits. A reference is evaluated from the\
-        \ resolved rules it carries, under its own includeInactive. A composed rule\
-        \ is answered only from locally served snapshots. An operand naming an unserved\
-        \ vocabulary or release returns 422, and a reference without resolved rules\
-        \ returns 422 with the reason unresolved-reference. An unknown operand type\
-        \ returns 400 with the reason unsupported-operator. Values or exclude beside\
-        \ a non-empty grouped list return 400 with the reason malformed-snapshot."
+        \ in 2024. <br /> <br />Each result identifies the system its vocabulary is\
+        \ addressed in as sourceSystem, and the vocabulary's canonical IRI as sourceIri\
+        \ where the server's catalog records one. A result read from a local snapshot\
+        \ also carries version, the release of that snapshot: its content hash as\
+        \ id, its release date as effectiveDate and the version its source declares\
+        \ as declaredVersion. The last two are present only when known. A result proxied\
+        \ from BioPortal carries no version, since BioPortal identifies no release.\
+        \ notation is null when the term has none. <br /> <br />A composed rule states\
+        \ values and, optionally, exclude in place of the grouped ontologies, branches,\
+        \ classes and valueSets, and admits the union of its values minus the union\
+        \ of its exclusions. An intersection admits what each of its operands admits.\
+        \ A reference is evaluated from the resolved rules it carries, under its own\
+        \ includeInactive. A composed rule is answered only from locally served snapshots.\
+        \ An operand naming an unserved vocabulary or release returns 422, and a reference\
+        \ without resolved rules returns 422 with the reason unresolved-reference.\
+        \ An unknown operand type returns 400 with the reason unsupported-operator.\
+        \ Values or exclude beside a non-empty grouped list return 400 with the reason\
+        \ malformed-snapshot."
       operationId: cedarIntegratedRetrieve
       requestBody:
         content:
@@ -204,16 +212,24 @@ paths:
         \ offset, sent in the body. <br /> <br />A credential is optional. The route\
         \ serves anonymous callers because the CEDAR Embeddable Editor calls it from\
         \ the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential\
-        \ to send. <br /> <br />A composed rule states values and, optionally, exclude\
-        \ in place of the grouped ontologies, branches, classes and valueSets, and\
-        \ admits the union of its values minus the union of its exclusions. An intersection\
-        \ admits what each of its operands admits. A reference is evaluated from the\
-        \ resolved rules it carries, under its own includeInactive. A composed rule\
-        \ is answered only from locally served snapshots. An operand naming an unserved\
-        \ vocabulary or release returns 422, and a reference without resolved rules\
-        \ returns 422 with the reason unresolved-reference. An unknown operand type\
-        \ returns 400 with the reason unsupported-operator. Values or exclude beside\
-        \ a non-empty grouped list return 400 with the reason malformed-snapshot."
+        \ to send. <br /> <br />Each result identifies the system its vocabulary is\
+        \ addressed in as sourceSystem, and the vocabulary's canonical IRI as sourceIri\
+        \ where the server's catalog records one. A result read from a local snapshot\
+        \ also carries version, the release of that snapshot: its content hash as\
+        \ id, its release date as effectiveDate and the version its source declares\
+        \ as declaredVersion. The last two are present only when known. A result proxied\
+        \ from BioPortal carries no version, since BioPortal identifies no release.\
+        \ notation is null when the term has none. <br /> <br />A composed rule states\
+        \ values and, optionally, exclude in place of the grouped ontologies, branches,\
+        \ classes and valueSets, and admits the union of its values minus the union\
+        \ of its exclusions. An intersection admits what each of its operands admits.\
+        \ A reference is evaluated from the resolved rules it carries, under its own\
+        \ includeInactive. A composed rule is answered only from locally served snapshots.\
+        \ An operand naming an unserved vocabulary or release returns 422, and a reference\
+        \ without resolved rules returns 422 with the reason unresolved-reference.\
+        \ An unknown operand type returns 400 with the reason unsupported-operator.\
+        \ Values or exclude beside a non-empty grouped list return 400 with the reason\
+        \ malformed-snapshot."
       operationId: cedarIntegratedSearch
       parameters:
       - description: "Optional BCP-47 language for result labels (e.g. fr). Honored\
@@ -5064,9 +5080,19 @@ components:
         prefLabel:
           type: string
           description: Preferred label of the result.
+        sourceIri:
+          type: string
+          description: The canonical IRI of the result's vocabulary. Absent when the
+            server's catalog does not record one.
+        sourceSystem:
+          type: string
+          description: "The system the result's vocabulary is addressed in, in lower\
+            \ case, such as bioportal. Absent when unknown."
         type:
           type: string
           description: Type of the result.
+        version:
+          $ref: "#/components/schemas/TermVersion"
       required:
       - '@id'
       - '@type'
@@ -5317,9 +5343,19 @@ components:
         prefLabel:
           type: string
           description: Preferred label of the result.
+        sourceIri:
+          type: string
+          description: The canonical IRI of the result's vocabulary. Absent when the
+            server's catalog does not record one.
+        sourceSystem:
+          type: string
+          description: "The system the result's vocabulary is addressed in, in lower\
+            \ case, such as bioportal. Absent when unknown."
         type:
           type: string
           description: Type of the result.
+        version:
+          $ref: "#/components/schemas/TermVersion"
       required:
       - '@id'
       - '@type'
@@ -6068,11 +6104,15 @@ components:
           type: string
         source:
           type: string
+        sourceIri:
+          type: string
         sourceSystem:
           type: string
           nullable: true
         type:
           type: string
+        version:
+          $ref: "#/components/schemas/TermVersion"
     SelectionEventRequest:
       type: object
       additionalProperties: false
@@ -6272,6 +6312,23 @@ components:
           nullable: true
       required:
       - valueConstraints
+    TermVersion:
+      type: object
+      description: "The release of the snapshot that answered: its content hash, its\
+        \ release date and the version its source declares. Only a hit served from\
+        \ a local snapshot carries one."
+      properties:
+        declaredVersion:
+          type: string
+          description: The version the source declares. Absent when it declares none.
+        effectiveDate:
+          type: string
+          description: "The snapshot's release date, YYYY-MM-DD. Absent when unknown."
+        id:
+          type: string
+          description: The content hash of the snapshot.
+      required:
+      - id
     TerminologyAttempt:
       type: object
       properties:

@@ -7,6 +7,7 @@ import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueCon
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueSetValueConstraint;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.*;
+import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.util.Util;
 import org.metadatacenter.terms.util.ValueSetIds;
 
@@ -287,7 +288,44 @@ public class RoutingTerminologyService implements ITerminologyService {
     if (hasNonBioPortalSource(valueConstraints)) {
       return emptyResults();
     }
-    return remote.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang);
+    return proxied(remote.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang), valueConstraints);
+  }
+
+  /**
+   * Records on each hit the remote backend answered which source it came from.
+   *
+   * <p>BioPortal answers for BioPortal sources alone, since a constraint naming another system is never proxied,
+   * so a hit's system is BioPortal unless it is an enumerated class whose constraint names another. Its source's
+   * canonical IRI is recorded where the local catalog knows the source, whether or not it serves it. No release is
+   * recorded: BioPortal serves whatever it currently holds, and nothing in its answer identifies that content.
+   */
+  private PagedResults<SearchResult> proxied(PagedResults<SearchResult> page, @Nullable ValueConstraints constraints) {
+    java.util.Map<String, String> classSystems = new java.util.HashMap<>();
+    if (constraints != null && constraints.getClasses() != null) {
+      for (ClassValueConstraint c : constraints.getClasses()) {
+        if (c.getUri() != null) {
+          classSystems.putIfAbsent(c.getUri(), SourceKey.normalizeSystem(c.getSourceSystem()));
+        }
+      }
+    }
+    SqliteTerminologyService.SnapshotProvider provider = local instanceof SqliteTerminologyService sqlite
+        ? sqlite.snapshotProvider() : null;
+    java.util.Map<SourceKey, Optional<String>> iris = new java.util.HashMap<>();
+    for (SearchResult hit : page.getCollection()) {
+      String system = hit.getSourceSystem();
+      if (system == null) {
+        String ldId = hit.getLdId();
+        system = ldId == null ? SourceKey.DEFAULT_SYSTEM : classSystems.getOrDefault(ldId, SourceKey.DEFAULT_SYSTEM);
+        hit.setSourceSystem(system);
+      }
+      String source = hit.getSource();
+      if (provider != null && hit.getSourceIri() == null && source != null && !source.isBlank()) {
+        SourceKey key = SourceKey.of(system, Util.getShortIdentifier(source));
+        hit.setSourceIri(iris.computeIfAbsent(key, k -> provider.sourceIri(k.sourceSystem(), k.acronym()))
+            .orElse(null));
+      }
+    }
+    return page;
   }
 
   /**
@@ -495,7 +533,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     // BioPortal cannot list a branch's leaves, so a leaf branch the snapshot serves is read from it.
     if (!RetrievalSources.pinned(valueConstraints) && !RetrievalSources.restricted(valueConstraints)
         && !ConstraintSemantics.needsLeaves(valueConstraints))
-      return remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey);
+      return proxied(remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey), valueConstraints);
     List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
     for (ValueConstraints part : RetrievalSources.parts(valueConstraints)) {
       if ((RetrievalSources.restricted(part) || ConstraintSemantics.needsLeaves(part))
@@ -512,7 +550,7 @@ public class RoutingTerminologyService implements ITerminologyService {
           }
         });
       } else {
-        sources.add((p, size) -> remote.integratedRetrieve(part, p, size, apiKey));
+        sources.add((p, size) -> proxied(remote.integratedRetrieve(part, p, size, apiKey), part));
       }
     }
     return RetrievalSources.page(sources, page, pageSize);

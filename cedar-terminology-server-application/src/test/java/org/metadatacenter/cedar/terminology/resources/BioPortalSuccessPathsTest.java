@@ -246,6 +246,31 @@ public class BioPortalSuccessPathsTest {
     assertEquals(List.of("Yes", "No"), labels(integrated("integrated-retrieve", null, constraints("valueSets", valueSet))));
   }
 
+  /**
+   * A hit proxied from BioPortal names BioPortal as its system and carries no release, since BioPortal identifies
+   * none. Its older keys keep their order, and no catalog records either source, so no source IRI is known.
+   */
+  @Test
+  void aProxiedHitNamesBioPortalAndNoRelease() {
+    ObjectNode ontology = JSON.createObjectNode().put("acronym", ONTOLOGY).put("uri", BIOPORTAL.base() + "ontologies/" + ONTOLOGY)
+        .put("name", "Test Ontology");
+    ObjectNode valueSet = JSON.createObjectNode().put("vsCollection", VS_COLLECTION).put("uri", VALUE_SET).put("name", "Yes No");
+    List<JsonNode> hits = new ArrayList<>();
+    integrated("integrated-search", "heart", constraints("ontologies", ontology)).forEach(hits::add);
+    integrated("integrated-search", "yes", constraints("valueSets", valueSet)).forEach(hits::add);
+    integrated("integrated-retrieve", null, constraints("valueSets", valueSet)).forEach(hits::add);
+    assertFalse(hits.isEmpty());
+    for (JsonNode hit : hits) {
+      List<String> keys = new ArrayList<>();
+      hit.fieldNames().forEachRemaining(keys::add);
+      assertEquals(List.of("id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source",
+          "sourceSystem"), keys.subList(0, 9), hit.toString());
+      assertEquals("bioportal", hit.get("sourceSystem").asText(), hit.toString());
+      assertFalse(hit.has("version"), hit.toString());
+      assertFalse(hit.has("sourceIri"), hit.toString());
+    }
+  }
+
   /** A term is checked against a field's constraints: passed when a constraint holds it, failed when none does. */
   @Test
   void aTermIsVerifiedAgainstTheFieldsConstraints() {

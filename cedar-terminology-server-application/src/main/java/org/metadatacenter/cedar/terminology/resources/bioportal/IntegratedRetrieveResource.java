@@ -69,6 +69,12 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
           "BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; " +
           "an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every " +
           "release since it was introduced in 2024. " +
+          "<br /> <br />Each result identifies the system its vocabulary is addressed in as sourceSystem, and the " +
+          "vocabulary's canonical IRI as sourceIri where the server's catalog records one. A result read from a " +
+          "local snapshot also carries version, the release of that snapshot: its content hash as id, its release " +
+          "date as effectiveDate and the version its source declares as declaredVersion. The last two are present " +
+          "only when known. A result proxied from BioPortal carries no version, since BioPortal identifies no " +
+          "release. notation is null when the term has none. " +
           "<br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, " +
           "branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An " +
           "intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it " +

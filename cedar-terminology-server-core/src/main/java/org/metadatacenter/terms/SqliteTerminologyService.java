@@ -72,6 +72,23 @@ public class SqliteTerminologyService implements ITerminologyService {
       return SourceKey.DEFAULT_SYSTEM.equals(sys) ? forOntology(ontology, version) : Optional.empty();
     }
 
+    /**
+     * As {@link #forOntology(String, String, String)}, with the source and release the snapshot holds. A provider
+     * that keeps no catalog knows neither, and returns the snapshot unattributed.
+     */
+    default Optional<ServedSnapshot> serve(@Nullable String sourceSystem, @Nullable String ontology,
+                                           @Nullable String version) {
+      return forOntology(sourceSystem, ontology, version).map(ServedSnapshot::unattributed);
+    }
+
+    /**
+     * The canonical IRI the catalog records for a source, whether or not it is served. Empty by default, and for a
+     * source the catalog does not know.
+     */
+    default Optional<String> sourceIri(@Nullable String sourceSystem, @Nullable String ontology) {
+      return Optional.empty();
+    }
+
     /** Exact verification must not trust a legacy provider that ignores the requested release. */
     default boolean supportsVersionPins() { return false; }
 
@@ -241,11 +258,34 @@ public class SqliteTerminologyService implements ITerminologyService {
     if (snapshot.isPresent()) {
       return snapshot.get();
     }
+    throw notServed(sourceSystem, ontology, version);
+  }
+
+  /**
+   * As {@link #store(String, String, String)}, with the source and release the snapshot holds, so that a hit
+   * read from it can say where it came from.
+   */
+  private ServedSnapshot served(@Nullable String sourceSystem, @Nullable String ontology, @Nullable String version) {
+    Optional<ServedSnapshot> snapshot = provider.serve(sourceSystem, ontology, version);
+    if (snapshot.isPresent()) {
+      return snapshot.get();
+    }
+    throw notServed(sourceSystem, ontology, version);
+  }
+
+  private static RuntimeException notServed(@Nullable String sourceSystem, @Nullable String ontology,
+                                            @Nullable String version) {
     String label = ontology == null ? "null" : SourceKey.of(sourceSystem, ontology).format();
     if (isExplicitPin(version)) {
-      throw new PinnedVersionUnavailableException("Pinned version not served locally: " + label + "@" + version);
+      return new PinnedVersionUnavailableException("Pinned version not served locally: " + label + "@" + version);
     }
-    throw new UnsupportedOperationException("Ontology not served locally: " + label);
+    return new UnsupportedOperationException("Ontology not served locally: " + label);
+  }
+
+  /** A page of hits read from one snapshot, each recording the source and release that snapshot holds. */
+  private static PagedResults<SearchResult> attributed(PagedResults<SearchResult> page, ServedSnapshot snapshot) {
+    snapshot.attribute(page.getCollection());
+    return page;
   }
 
   /** A version request is an explicit pin unless it is null, blank, or the "latest" sentinel. */
@@ -335,9 +375,17 @@ public class SqliteTerminologyService implements ITerminologyService {
     }
     // The index pages and counts every match, obsolete ones included, and cannot leave them out. A field
     // that admits no inactive term is answered from the index only when the snapshot has none to leave out.
-    if (!includeInactive && store(sourceSystem, acronym, null).hasObsoleteConcepts()) {
+    Optional<ServedSnapshot> served = provider.serve(sourceSystem, acronym, null);
+    if (!includeInactive && (served.isPresent() ? served.get().store() : store(sourceSystem, acronym, null))
+        .hasObsoleteConcepts()) {
       return null;
     }
+    // The index holds the release the catalog serves, checked above. A snapshot resolved since then that holds
+    // another release says nothing about these hits, so they are credited only with its source.
+    String indexedVersion = indexed.get();
+    Optional<ServedSnapshot> credited = served.map(snapshot -> snapshot.version() != null
+        && indexedVersion.equals(snapshot.version().id())
+        ? snapshot : new ServedSnapshot(snapshot.store(), snapshot.sourceIri(), null));
     int size = pageSize <= 0 ? DEFAULT_PAGE_SIZE : pageSize;
     int offset = Math.max(page - 1, 0) * size;
     List<SearchResult> slice = new ArrayList<>();
@@ -355,6 +403,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       result.setNotation(t.notation());
       result.setMatchedSynonyms(hit.matched().stream().map(SearchIndexStore.IndexedName::value)
           .filter(name -> !name.equalsIgnoreCase(t.prefLabel())).distinct().toList());
+      credited.ifPresent(snapshot -> snapshot.attribute(result));
       slice.add(result);
     }
     int total = index.matchCountByKey(query, List.of(key), false, false, INDEX_ROUTING_CAP);
@@ -796,7 +845,8 @@ public class SqliteTerminologyService implements ITerminologyService {
       String acronym = vsCollectionAcronym(vs.getVsCollection());
       String sys = SourceKey.normalizeSystem(vs.getSourceSystem());
       try {
-        SnapshotStore st = store(sys, acronym, vs.getVersion());
+        ServedSnapshot served = served(sys, acronym, vs.getVersion());
+        SnapshotStore st = served.store();
         requireRoot(st, acronym, decodeIri(vs.getUri()));
         String query = normalizeSearchText(q.orElse(""));
         List<SnapshotStore.Concept> values = new ArrayList<>(query.isEmpty()
@@ -808,7 +858,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         values.sort(Comparator.comparing((SnapshotStore.Concept c) -> !iris.contains(c.iri()))
             .thenComparing(SnapshotStore.Concept::obsolete)
             .thenComparing(c -> c.prefLabel() == null ? "" : c.prefLabel(), String.CASE_INSENSITIVE_ORDER));
-        return pagedSearchResults(values, sys, acronym, page, pageSize, st, lang, query);
+        return attributed(pagedSearchResults(values, sys, acronym, page, pageSize, st, lang, query), served);
       } catch (SQLException e) {
         throw new IOException(e);
       }
@@ -833,7 +883,8 @@ public class SqliteTerminologyService implements ITerminologyService {
         if (fromIndex != null) {
           return fromIndex;
         }
-        SnapshotStore st = store(sys, ont.getAcronym(), ont.getVersion());
+        ServedSnapshot served = served(sys, ont.getAcronym(), ont.getVersion());
+        SnapshotStore st = served.store();
         List<SnapshotStore.Concept> rows;
         if (query.isEmpty()) {
           rows = new ArrayList<>(st.allConceptsDetailed(includeInactive));
@@ -841,7 +892,8 @@ public class SqliteTerminologyService implements ITerminologyService {
         } else {
           rows = st.searchByLabel(query, false, 0, includeInactive);
         }
-        return pagedSearchResults(included(rows, ont.getExclusions()), sys, ont.getAcronym(), page, pageSize, st, lang, query);
+        return attributed(pagedSearchResults(included(rows, ont.getExclusions()), sys, ont.getAcronym(), page,
+            pageSize, st, lang, query), served);
       } catch (SQLException e) {
         throw new IOException(e);
       }
@@ -855,12 +907,13 @@ public class SqliteTerminologyService implements ITerminologyService {
       String sys = SourceKey.normalizeSystem(branch.getSourceSystem());
       String query = normalizeSearchText(q.orElse(""));
       try {
-        SnapshotStore st = store(sys, branch.getAcronym(), branch.getVersion());
+        ServedSnapshot served = served(sys, branch.getAcronym(), branch.getVersion());
+        SnapshotStore st = served.store();
         requireRoot(st, branch.getAcronym(), decodeIri(branch.getUri()));
         List<SnapshotStore.Concept> rows = st.searchBranchByLabel(decodeIri(branch.getUri()), query, false, 0,
             ConstraintSemantics.maxDepth(branch), ConstraintSemantics.operator(branch),
             valueConstraints.isIncludeInactive());
-        return pagedSearchResults(rows, sys, branch.getAcronym(), page, pageSize, st, lang, query);
+        return attributed(pagedSearchResults(rows, sys, branch.getAcronym(), page, pageSize, st, lang, query), served);
       } catch (SQLException e) {
         throw new IOException(e);
       }
@@ -1048,7 +1101,8 @@ public class SqliteTerminologyService implements ITerminologyService {
     try {
       String sys = SourceKey.normalizeSystem(term.getSourceSystem());
       String acronym = term.getSourceAcronym();
-      SnapshotStore st = retrievalStore(sys, acronym, ComposedRule.version(term));
+      ServedSnapshot served = retrievalServed(sys, acronym, ComposedRule.version(term));
+      SnapshotStore st = served.store();
       Optional<SnapshotStore.Concept> concept = st.get(term.getTermIri());
       String lower = query.toLowerCase(Locale.ROOT);
       boolean matches = query.isEmpty() || query.equals(term.getTermIri())
@@ -1060,6 +1114,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       SearchResult result = ObjectConverter.toSearchResult(toClass(st, concept.get(), acronym, null));
       result.setSourceSystem(sys);
       result.setObsolete(concept.get().obsolete());
+      served.attribute(result);
       return new PagedResults<>(1, false, List.of(result));
     } catch (SQLException e) {
       throw new IOException(e);
@@ -1113,17 +1168,62 @@ public class SqliteTerminologyService implements ITerminologyService {
    */
   private PagedResults<SearchResult> integratedSearchEnumeratedClasses(Optional<String> q,
                                                                        List<ClassValueConstraint> classes,
-                                                                       int page, int pageSize) {
+                                                                       int page, int pageSize) throws IOException {
     String identifier = normalizeSearchText(q.orElse(""));
     String query = identifier.toLowerCase(Locale.ROOT);
-    List<SearchResult> all = new ArrayList<>();
-    classes.stream()
+    List<ClassValueConstraint> offered = classes.stream()
         .filter(c -> c.getPrefLabel() != null && (identifier.equals(c.getUri())
             || c.getPrefLabel().toLowerCase(Locale.ROOT).contains(query)))
         .sorted(Comparator.comparing((ClassValueConstraint c) -> !identifier.equals(c.getUri()))
             .thenComparing(ClassValueConstraint::getPrefLabel, String.CASE_INSENSITIVE_ORDER))
-        .forEach(c -> all.add(ObjectConverter.toSearchResult(c, bpApiBase)));
-    return pageOf(all, page, pageSize);
+        .toList();
+    List<SearchResult> all = new ArrayList<>(offered.size());
+    for (ClassValueConstraint c : offered) {
+      all.add(ObjectConverter.toSearchResult(c, bpApiBase));
+    }
+    PagedResults<SearchResult> results = pageOf(all, page, pageSize);
+    // Only the page is attributed, since each class costs a snapshot lookup. The page is a sublist of the
+    // offered classes in order, so its first hit is the offered class at the page's start.
+    int from = pageSize <= 0 ? 0 : Math.max(0, (page - 1) * pageSize);
+    List<SearchResult> slice = results.getCollection();
+    for (int i = 0; i < slice.size(); i++) {
+      ClassValueConstraint named = offered.get(from + i);
+      SearchResult hit = slice.get(i);
+      hit.setSourceSystem(SourceKey.normalizeSystem(named.getSourceSystem()));
+      attributeEnumerated(hit, named);
+    }
+    return results;
+  }
+
+  /**
+   * Records where an enumerated class comes from, when the snapshot of the release it names holds it.
+   *
+   * <p>The hit is the constraint's own copy of the class, so nothing has been read. A snapshot that holds the class
+   * supplies the release and the class's notation, and one that does not leaves the hit as it was, since the
+   * constraint alone does not say which release its copy was taken from.
+   */
+  private void attributeEnumerated(SearchResult hit, ClassValueConstraint c) throws IOException {
+    String acronym = c.getSource() == null ? null : Util.getShortIdentifier(c.getSource());
+    if (acronym == null || c.getUri() == null) {
+      return;
+    }
+    Optional<ServedSnapshot> snapshot = provider.serve(SourceKey.normalizeSystem(c.getSourceSystem()), acronym,
+        c.getVersion());
+    if (snapshot.isEmpty()) {
+      return;
+    }
+    try {
+      String iri = decodeIri(c.getUri());
+      if (snapshot.get().store().conceptMeta(iri).isEmpty()) {
+        return;
+      }
+      if (hit.getNotation() == null) {
+        hit.setNotation(SnapshotStore.servedNotation(snapshot.get().store().notations(iri)));
+      }
+      snapshot.get().attribute(hit);
+    } catch (SQLException e) {
+      throw new IOException(e);
+    }
   }
 
   /**
@@ -1191,6 +1291,14 @@ public class SqliteTerminologyService implements ITerminologyService {
     return store(sourceSystem, acronym, version);
   }
 
+  /** As {@link #retrievalStore(String, String, String)}, with the source and release the snapshot holds. */
+  private ServedSnapshot retrievalServed(@Nullable String sourceSystem, @Nullable String acronym,
+                                         @Nullable String version) {
+    if (RetrievalSources.pinned(version) && !provider.supportsVersionPins())
+      throw new PinnedVersionUnavailableException("The snapshot provider cannot honor a version pin.");
+    return served(sourceSystem, acronym, version);
+  }
+
   private PagedResults<SearchResult> retrievePart(ValueConstraints part, int page, int pageSize) throws IOException {
     try {
       boolean includeInactive = part.isIncludeInactive();
@@ -1204,20 +1312,24 @@ public class SqliteTerminologyService implements ITerminologyService {
             }
             SearchResult sr = ObjectConverter.toSearchResult(c, bpApiBase);
             sr.setSourceSystem(sys);
+            attributeEnumerated(sr, c);
             classes.add(sr);
           } else {
             String acronym = Util.getShortIdentifier(c.getSource());
-            SnapshotStore st = retrievalStore(sys, acronym, c.getVersion());
+            ServedSnapshot served = retrievalServed(sys, acronym, c.getVersion());
+            SnapshotStore st = served.store();
             var concept = st.get(decodeIri(c.getUri()));
             if (concept.isPresent() && (includeInactive || !concept.get().obsolete())) {
               SearchResult sr = ObjectConverter.toSearchResult(toClass(st, concept.get(), acronym, null));
               sr.setSourceSystem(sys);
+              served.attribute(sr);
               classes.add(sr);
             }
           }
         }
         return pageOf(classes, page, pageSize);
       }
+      ServedSnapshot served;
       SnapshotStore st;
       String sys;
       String acronym;
@@ -1225,26 +1337,29 @@ public class SqliteTerminologyService implements ITerminologyService {
       if (!listOf(part.getOntologies()).isEmpty()) {
         var c = part.getOntologies().get(0); acronym = c.getAcronym();
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
-        st = retrievalStore(sys, acronym, c.getVersion());
+        served = retrievalServed(sys, acronym, c.getVersion());
+        st = served.store();
         rows = included(st.allConceptsDetailed(includeInactive), c.getExclusions());
       } else if (!listOf(part.getBranches()).isEmpty()) {
         var c = part.getBranches().get(0); acronym = c.getAcronym();
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
-        st = retrievalStore(sys, acronym, c.getVersion());
+        served = retrievalServed(sys, acronym, c.getVersion());
+        st = served.store();
         String root = decodeIri(c.getUri());
         requireRoot(st, acronym, root);
         rows = st.branchMembers(root, ConstraintSemantics.maxDepth(c), ConstraintSemantics.operator(c), includeInactive);
       } else {
         var c = part.getValueSets().get(0); acronym = vsCollectionAcronym(c.getVsCollection());
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
-        st = retrievalStore(sys, acronym, c.getVersion());
+        served = retrievalServed(sys, acronym, c.getVersion());
+        st = served.store();
         requireRoot(st, acronym, decodeIri(c.getUri()));
         rows = included(st.childrenDetailed(decodeIri(c.getUri())), c.getExclusions());
         if (!includeInactive) {
           rows = rows.stream().filter(term -> !term.obsolete()).toList();
         }
       }
-      return pagedSearchResults(rows, sys, acronym, page, pageSize, st, null, "");
+      return attributed(pagedSearchResults(rows, sys, acronym, page, pageSize, st, null, ""), served);
     } catch (SQLException e) { throw new IOException(e); }
   }
 

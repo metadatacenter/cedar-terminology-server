@@ -541,6 +541,68 @@ public class LocalStoreResourceTest {
     Assertions.assertEquals(1, count);
   }
 
+  /**
+   * A hit read from a local snapshot records, over the real HTTP stack, its system, its vocabulary's canonical IRI
+   * and the release that answered, after every older key and with a term that has no notation still carrying a
+   * null one.
+   */
+  @Test
+  public void integratedHitsRecordTheirSourceAndTheReleaseThatAnswered() {
+    String ontology = "{\"ontologies\":[{\"acronym\":\"" + ONT + "\"%s}],\"branches\":[],\"valueSets\":[],"
+        + "\"classes\":[]}";
+    JsonNode latest = integratedHit("integrated-search", ontology.formatted(""), BASE + "melanoma");
+    List<String> keys = new java.util.ArrayList<>();
+    latest.fieldNames().forEachRemaining(keys::add);
+    Assertions.assertEquals(List.of("id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source",
+        "sourceSystem", "matchType", "matchedSynonyms", "sourceIri", "version"), keys);
+    Assertions.assertTrue(latest.get("notation").isNull());
+    Assertions.assertEquals("bioportal", latest.get("sourceSystem").asText());
+    Assertions.assertEquals(BASE, latest.get("sourceIri").asText());
+    Assertions.assertEquals(tree("{\"id\":\"v2\",\"effectiveDate\":\"2025-06-01\",\"declaredVersion\":\"2.0\"}"),
+        latest.get("version"));
+
+    JsonNode pinned = integratedHit("integrated-search", ontology.formatted(",\"version\":{\"id\":\"v1\"}"),
+        BASE + "melanoma");
+    Assertions.assertEquals(tree("{\"id\":\"v1\",\"effectiveDate\":\"2025-01-01\",\"declaredVersion\":\"1.0\"}"),
+        pinned.get("version"));
+
+    JsonNode retrieved = integratedHit("integrated-retrieve", ontology.formatted(",\"version\":\"v1\""),
+        BASE + "melanoma");
+    Assertions.assertEquals("v1", retrieved.at("/version/id").asText());
+
+    // The collection records no canonical IRI, so the hit carries none.
+    JsonNode member = integratedHit("integrated-search", "{\"ontologies\":[],\"branches\":[],\"valueSets\":[{"
+        + "\"vsCollection\":\"" + VS + "\",\"uri\":\"" + BASE + "disease\",\"version\":{\"id\":\"vs2\"}}],"
+        + "\"classes\":[]}", BASE + "infection");
+    Assertions.assertFalse(member.has("sourceIri"), member.toString());
+    Assertions.assertEquals(tree("{\"id\":\"vs2\",\"effectiveDate\":\"2024-11-01\","
+        + "\"declaredVersion\":\"2024-11-01\"}"), member.get("version"));
+  }
+
+  /** The hit for one term from an integrated route, as raw JSON. */
+  private static JsonNode integratedHit(String route, String valueConstraintsJson, String iri) {
+    String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/" + route;
+    String body = "{\"valueConstraints\":" + valueConstraintsJson + ",\"limit\":50}";
+    try (Response response = clientBuilder.build().target(url).request().post(Entity.json(body))) {
+      Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
+      JsonNode collection = response.readEntity(JsonNode.class).get("collection");
+      for (JsonNode hit : collection) {
+        if (iri.equals(hit.path("@id").asText())) {
+          return hit;
+        }
+      }
+      throw new AssertionError(iri + " not in " + collection);
+    }
+  }
+
+  private static JsonNode tree(String json) {
+    try {
+      return org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER.readTree(json);
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+  }
+
   /** POST integrated-search with an explicit valueConstraints object (inner JSON) and return the total. */
   private static int integratedSearchCount(String valueConstraintsJson) {
     String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/integrated-search";

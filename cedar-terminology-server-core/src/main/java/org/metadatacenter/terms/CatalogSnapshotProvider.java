@@ -2,6 +2,7 @@ package org.metadatacenter.terms;
 
 import org.metadatacenter.terms.domainObjects.Ontology;
 import org.metadatacenter.terms.domainObjects.OntologyVersion;
+import org.metadatacenter.terms.domainObjects.TermVersion;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -81,7 +82,72 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     return openForOntology(sys, ontology, version);
   }
 
+  @Override
+  public Optional<ServedSnapshot> serve(@Nullable String sourceSystem, @Nullable String ontology,
+                                        @Nullable String version) {
+    return opened(SourceKey.normalizeSystem(sourceSystem), ontology, version)
+        .map(opened -> new ServedSnapshot(opened.store(), sourceIriOf(opened.info()),
+            TermVersion.of(toTriple(opened.info()))));
+  }
+
+  @Override
+  public Optional<String> sourceIri(@Nullable String sourceSystem, @Nullable String ontology) {
+    if (ontology == null || ontology.isBlank()) {
+      return Optional.empty();
+    }
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    try {
+      return catalog.ontologyIri(sys, ontology).filter(iri -> !iri.isBlank());
+    } catch (SQLException e) {
+      log.warn("Catalog iri lookup failed for {}", SourceKey.of(sys, ontology), e);
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * The canonical IRI of the vocabulary a snapshot holds: the identity recorded for that release, which differs
+   * from the current one where an acronym has named different ontologies, else the source's.
+   */
+  private @Nullable String sourceIriOf(CatalogStore.SnapshotInfo info) {
+    Release key = new Release(info.sourceKey(), info.versionId());
+    String known = sourceIris.get(key);
+    if (known != null) {
+      return known;
+    }
+    String iri;
+    try {
+      iri = catalog.snapshotIdentity(info.sourceSystem(), info.acronym(), info.versionId())
+          .map(CatalogStore.SnapshotIdentity::iri)
+          .filter(value -> value != null && !value.isBlank())
+          .orElse(null);
+    } catch (SQLException e) {
+      log.warn("Catalog identity lookup failed for {}@{}", info.sourceKey(), info.versionId(), e);
+      return null;
+    }
+    if (iri != null) {
+      sourceIris.put(key, iri);
+    }
+    return iri;
+  }
+
+  /**
+   * The canonical IRI of each release already asked for. A release's identity is fixed once recorded, and the map
+   * holds at most one entry for each snapshot. A release with none is asked about again, since a backfill can
+   * record one while the server runs.
+   */
+  private final ConcurrentHashMap<Release, String> sourceIris = new ConcurrentHashMap<>();
+
+  /** One release of one source. */
+  private record Release(SourceKey source, String versionId) {}
+
+  /** An open snapshot and the catalog row it was resolved from. */
+  private record Opened(SnapshotStore store, CatalogStore.SnapshotInfo info) {}
+
   private Optional<SnapshotStore> openForOntology(String sys, @Nullable String ontology, @Nullable String version) {
+    return opened(sys, ontology, version).map(Opened::store);
+  }
+
+  private Optional<Opened> opened(String sys, @Nullable String ontology, @Nullable String version) {
     if (ontology == null || ontology.isBlank() || !serves(sys, ontology)) {
       return Optional.empty();
     }
@@ -102,7 +168,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
         return served;
       });
       closeStoresGoneQuiet(file);
-      return Optional.ofNullable(store);
+      return store == null ? Optional.empty() : Optional.of(new Opened(store, info.get()));
     } catch (SQLException e) {
       log.warn("Catalog lookup failed for {} version {}; falling back to remote",
           SourceKey.of(sys, ontology), version, e);

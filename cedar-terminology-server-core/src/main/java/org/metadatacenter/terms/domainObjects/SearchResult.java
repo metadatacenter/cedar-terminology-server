@@ -9,7 +9,8 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
-@JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source", "sourceSystem"})
+@JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source", "sourceSystem",
+    "matchType", "matchedSynonyms", "sourceIri", "version"})
 public class SearchResult {
   private @Nullable String id;
   @JsonProperty("@id")
@@ -29,6 +30,15 @@ public class SearchResult {
   @Schema(nullable = true)
   private @Nullable String matchType;
   private @Nullable List<String> matchedSynonyms;
+  /**
+   * The canonical IRI of the vocabulary the hit came from. Written after every older key, and only when known, so
+   * a caller that reads the older keys sees the document it always saw.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private @Nullable String sourceIri;
+  /** The release of the local snapshot that answered. A hit proxied from BioPortal has none. */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private @Nullable TermVersion version;
 
   // Local ordering metadata for merging constrained searches. Keep the legacy response unchanged.
   @JsonIgnore
@@ -139,4 +149,12 @@ public class SearchResult {
   public @Nullable List<String> getMatchedSynonyms() { return matchedSynonyms; }
 
   public void setMatchedSynonyms(List<String> matchedSynonyms) { this.matchedSynonyms = matchedSynonyms; }
+
+  public @Nullable String getSourceIri() { return sourceIri; }
+
+  public void setSourceIri(@Nullable String sourceIri) { this.sourceIri = sourceIri; }
+
+  public @Nullable TermVersion getVersion() { return version; }
+
+  public void setVersion(@Nullable TermVersion version) { this.version = version; }
 }
