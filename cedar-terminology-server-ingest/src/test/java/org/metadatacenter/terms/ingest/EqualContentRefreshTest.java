@@ -87,6 +87,43 @@ class EqualContentRefreshTest {
     refreshWith(new Enrichment("C-100", "hound", "A domesticated canid.", false, "Another authority"));
   }
 
+  @Test
+  void refreshActivationIsIsolatedBySourceSystemWhenTwoAuthoritiesShareAcronymAndBaseId() throws Exception {
+    Path live = tempDir.resolve("catalog.sqlite");
+    Path search = tempDir.resolve("index.sqlite");
+    Path work = Files.createDirectory(tempDir.resolve("staging"));
+    Path snaps = tempDir.resolve("snapshots");
+    current = SERVED;
+    writeOntology(sourceOwl, SERVED);
+    String base;
+    try (var catalog = CatalogStore.openFile(live.toString());
+         var index = SearchIndexStore.openFile(search.toString())) {
+      catalog.initSchema();
+      index.initSchema();
+      base = new IngestJob(source()).ingestLatest(catalog, "EX", snaps).versionId();
+      String agroBase = new IngestJob(source()).withSourceSystem("agroportal").ingestLatest(catalog, "EX", snaps).versionId();
+      assertEquals(base, agroBase, "both authorities share identical base content hash");
+      new SearchIndexJob(catalog, index).indexOntology(org.metadatacenter.terms.store.SourceKey.bioPortal("EX"), true, 0);
+      new SearchIndexJob(catalog, index).indexOntology(org.metadatacenter.terms.store.SourceKey.of("agroportal", "EX"), true, 0);
+    }
+
+    // 1. Equal-content refresh of bioportal:EX must succeed and never touch agroportal:EX
+    current = new Enrichment("C-200", "hound", "A domesticated canid.", false, "Example");
+    writeOntology(sourceOwl, current);
+    var staged = RefreshCandidate.stage(live, work, "EX", base, source(), new Submission(8, "v8", "2025-01-02", "OWL"), "2");
+    assertEquals("Ready", staged.status(), staged.detail());
+    RefreshCandidate.activate(live, search, work, "EX", base, staged.approval());
+
+    try (var catalog = CatalogStore.openForRead(live.toString());
+         var index = SearchIndexStore.openForRead(search.toString())) {
+      assertEquals(base, catalog.resolveLatest("bioportal", "EX").orElseThrow().versionId());
+      assertEquals(base, catalog.resolveLatest("agroportal", "EX").orElseThrow().versionId());
+      assertEquals(2, catalog.ingestHistory("bioportal", "EX").size());
+      assertEquals(1, catalog.ingestHistory("agroportal", "EX").size());
+      assertEquals("C-100", index.term("EX", DOG).orElseThrow().notation());
+    }
+  }
+
   private void refreshWith(Enrichment candidate) throws Exception {
     Path live = tempDir.resolve("catalog.sqlite");
     Path search = tempDir.resolve("index.sqlite");

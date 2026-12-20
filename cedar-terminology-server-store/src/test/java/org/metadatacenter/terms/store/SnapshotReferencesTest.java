@@ -76,6 +76,40 @@ public class SnapshotReferencesTest {
     }
   }
 
+  @Test
+  public void aRoutineRefreshDirectoryIsIgnoredWithoutDisablingCatalogProtection(@TempDir Path temp) throws Exception {
+    Path dir = temp.toRealPath();
+    Path v1 = touch(dir.resolve("snapshots/A/v1.sqlite"));
+    historicalCatalog(dir.resolve("catalog-backup.bak"), "snapshots/A/v1.sqlite");
+    // Routine refresh staging directory beside catalog.sqlite (created by RefreshManager).
+    Path refreshDir = Files.createDirectories(dir.resolve("catalog.sqlite.refresh/candidates/abcd"));
+    otherDatabase(dir.resolve("catalog.sqlite.refresh/state.sqlite"));
+    historicalCatalog(refreshDir.resolve("catalog.sqlite"), "snapshots/A/v2.sqlite");
+
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString());
+         SnapshotReferences refs = new SnapshotReferences()) {
+      catalog.initSchema();
+      refs.collect(catalog, dir.resolve("snapshots"), List.of(), false);
+      assertEquals(1, refs.otherCatalogs(), "backup catalog is still discovered and protected");
+      assertTrue(refs.shared(v1));
+      refs.checkCatalogsUnchanged();
+    }
+
+    // Passing a directory explicitly via --protect-catalog still fails closed.
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString());
+         SnapshotReferences refs = new SnapshotReferences()) {
+      assertThrows(IOException.class, () -> refs.collect(catalog, dir.resolve("snapshots"),
+          List.of(dir.resolve("catalog.sqlite.refresh")), false));
+    }
+
+    // An unexpected non-.refresh directory bearing a catalog filename still fails closed.
+    Files.createDirectories(dir.resolve("catalog-bogus.sqlite"));
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString());
+         SnapshotReferences refs = new SnapshotReferences()) {
+      assertThrows(IOException.class, () -> refs.collect(catalog, dir.resolve("snapshots"), List.of(), false));
+    }
+  }
+
   private static Path touch(Path file) throws IOException {
     Files.createDirectories(file.getParent());
     return Files.createFile(file);

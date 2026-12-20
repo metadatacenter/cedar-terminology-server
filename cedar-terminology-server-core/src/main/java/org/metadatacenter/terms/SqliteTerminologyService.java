@@ -296,7 +296,17 @@ public class SqliteTerminologyService implements ITerminologyService {
     if (snapshot.isPresent()) {
       return snapshot.get();
     }
-    throw notServed(sourceSystem, ontology, release.requestText());
+    throw notServed(sourceSystem, ontology, release);
+  }
+
+  private static RuntimeException notServed(@Nullable String sourceSystem, @Nullable String ontology,
+                                            ReleaseSelector release) {
+    String label = ontology == null ? "null" : SourceKey.of(sourceSystem, ontology).format();
+    if (!(release instanceof ReleaseSelector.Latest)) {
+      return new PinnedVersionUnavailableException("Pinned version not served locally: " + label + "@"
+          + release.requestText());
+    }
+    return new UnsupportedOperationException("Ontology not served locally: " + label);
   }
 
   private static RuntimeException notServed(@Nullable String sourceSystem, @Nullable String ontology,
@@ -377,7 +387,7 @@ public class SqliteTerminologyService implements ITerminologyService {
                                                 int page, int pageSize, @Nullable String lang,
                                                 boolean includeInactive)
       throws SQLException {
-    if (index == null || query.isEmpty() || isPinned(ont.getVersion())
+    if (index == null || query.isEmpty() || !(ConstraintReleases.of(ont) instanceof ReleaseSelector.Latest)
         || query.contains(":") || query.matches("[A-Za-z]+[_]?[0-9]+")) {
       return null;
     }

@@ -6,6 +6,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Comparator;
 
 /**
  * The length-prefixed field encoding CEDAR digests use where a value may hold any character.
@@ -18,6 +19,28 @@ import java.security.NoSuchAlgorithmException;
 public final class CanonicalFrames {
 
   private static final byte[] NULL_FIELD = ByteBuffer.allocate(4).putInt(-1).array();
+
+  /**
+   * Unicode scalar / code-point order (identical to unsigned UTF-8 byte order and SQLite {@code BINARY} collation),
+   * avoiding Java's UTF-16 code-unit inversion between BMP {@code U+E000..U+FFFF} and astral {@code U+10000..U+10FFFF}.
+   */
+  public static final Comparator<String> CODE_POINT_ORDER = (left, right) -> {
+    if (left == right) return 0;
+    if (left == null) return -1;
+    if (right == null) return 1;
+    int i = 0, j = 0;
+    int n1 = left.length(), n2 = right.length();
+    while (i < n1 && j < n2) {
+      int cp1 = left.codePointAt(i);
+      int cp2 = right.codePointAt(j);
+      if (cp1 != cp2) {
+        return Integer.compare(cp1, cp2);
+      }
+      i += Character.charCount(cp1);
+      j += Character.charCount(cp2);
+    }
+    return Integer.compare(n1 - i, n2 - j);
+  };
 
   private CanonicalFrames() { }
 

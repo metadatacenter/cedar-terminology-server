@@ -56,6 +56,8 @@ public final class SnapshotReferences implements AutoCloseable {
           for (Path path : entries) {
             String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
             if (name.matches(".*-(wal|shm|journal)")) continue;
+            // RefreshManager keeps its staging workspace beside the catalog as <catalog>.refresh/.
+            if (name.matches(".*\\.(sqlite3?|db)\\.refresh") && Files.isDirectory(path)) continue;
             if (name.matches(".*\\.(sqlite3?|db)([.-].*)?") || (name.startsWith("catalog") && name.endsWith(".bak"))) {
               files.add(path.toRealPath());
             }

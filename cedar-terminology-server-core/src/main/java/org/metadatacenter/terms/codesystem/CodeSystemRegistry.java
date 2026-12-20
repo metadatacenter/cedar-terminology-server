@@ -349,28 +349,70 @@ public final class CodeSystemRegistry {
           "unknownCodeSystem", "No authoritative mapping or catalog source found for " + systemUri + ".");
     }
 
-    // Pick the best candidate: when multiple authorities hold the same canonical IRI (e.g.
-    // bioportal:DCM + fhir:dicom-dcim), prefer one that satisfies the requested version pin,
-    // otherwise prefer a locally held candidate (Tier 1 first, then Tier 2).
-    CodeSystemEntry chosen = candidates.get(0);
-    CodeSystemVersionResolver.VersionResolution chosenRes = null;
+    // Pick the best candidate: evaluate every candidate whose resolved release's frozen identity matches systemUri.
+    // A curated Tier 1 entry has authority precedence; otherwise prefer fhir sources over non-fhir catalog sources,
+    // and report explicit ambiguity when multiple peer sources in the same authority satisfy the request.
+    record CandidateMatch(CodeSystemEntry entry, CodeSystemVersionResolver.VersionResolution res) {}
+    List<CandidateMatch> resolvedMatches = new ArrayList<>();
+    CodeSystemEntry fallbackEntry = candidates.get(0);
+    CodeSystemVersionResolver.VersionResolution fallbackRes = null;
     for (CodeSystemEntry candidate : candidates) {
       var res = CodeSystemVersionResolver.resolve(
           catalog, candidate.sourceKey(), candidate.canonicalSystem(), candidate.versionStyle(), requestedVersion);
-      if (chosenRes == null) {
-        chosen = candidate;
-        chosenRes = res;
+      if (res instanceof CodeSystemVersionResolver.Resolved r
+          && !releaseMatchesSystemUri(candidate, r.version().id(), systemUri)) {
+        res = new CodeSystemVersionResolver.Unheld(
+            systemUri,
+            requestedVersion,
+            List.of(),
+            "versionNotHeld",
+            "Release '" + r.version().id() + "' of " + candidate.sourceKey().format()
+                + " is frozen under a different canonical URI than '" + systemUri + "'.");
+      } else if (res instanceof CodeSystemVersionResolver.Latest l
+          && !releaseMatchesSystemUri(candidate, l.version().id(), systemUri)) {
+        res = new CodeSystemVersionResolver.Unheld(
+            systemUri,
+            requestedVersion,
+            List.of(),
+            "versionNotHeld",
+            "The latest release of " + candidate.sourceKey().format()
+                + " is frozen under a different canonical URI than '" + systemUri + "'.");
+      }
+      if (fallbackRes == null) {
+        fallbackEntry = candidate;
+        fallbackRes = res;
       }
       if (res instanceof CodeSystemVersionResolver.Resolved || res instanceof CodeSystemVersionResolver.Latest) {
-        chosen = candidate;
-        chosenRes = res;
-        break;
-      }
-      if (chosenRes instanceof CodeSystemVersionResolver.Unheld u1 && u1.heldVersions().isEmpty()
+        resolvedMatches.add(new CandidateMatch(candidate, res));
+      } else if (fallbackRes instanceof CodeSystemVersionResolver.Unheld u1 && u1.heldVersions().isEmpty()
           && res instanceof CodeSystemVersionResolver.Unheld u2 && !u2.heldVersions().isEmpty()) {
-        chosen = candidate;
-        chosenRes = res;
+        fallbackEntry = candidate;
+        fallbackRes = res;
       }
+    }
+    CodeSystemEntry chosen = fallbackEntry;
+    CodeSystemVersionResolver.VersionResolution chosenRes = fallbackRes;
+    if (!resolvedMatches.isEmpty()) {
+      List<CandidateMatch> curatedHits = resolvedMatches.stream()
+          .filter(m -> CodeSystemEntry.TIER_CURATED.equals(m.entry().tier())).toList();
+      List<CandidateMatch> fhirHits = resolvedMatches.stream()
+          .filter(m -> "fhir".equals(m.entry().sourceSystem())).toList();
+      List<CandidateMatch> selectedPool = !curatedHits.isEmpty() ? curatedHits
+          : (!fhirHits.isEmpty() ? fhirHits : resolvedMatches);
+      if (selectedPool.size() > 1) {
+        String competing = selectedPool.stream().map(m -> m.entry().sourceKey().format()).sorted()
+            .collect(java.util.stream.Collectors.joining(", "));
+        return new FhirToCedarResult(
+            "ambiguous", systemUri, requestedVersion, code,
+            null, null, systemUri, null, true,
+            null, null, null, null,
+            null, null, null, null,
+            "ambiguousSourceIri",
+            "Multiple catalog sources match canonical URI '" + systemUri + "' (" + competing
+                + "); specify sourceSystem and sourceAcronym explicitly.");
+      }
+      chosen = selectedPool.get(0).entry();
+      chosenRes = selectedPool.get(0).res();
     }
     CodeSystemVersionResolver.VersionResolution resolved = java.util.Objects.requireNonNull(chosenRes);
     if (resolved instanceof CodeSystemVersionResolver.Unheld unheld) {
@@ -389,15 +431,26 @@ public final class CodeSystemRegistry {
     VersionTriple version;
     Boolean ambiguous;
     String matchKind;
+    String observedNotationDigest = null;
     if (resolved instanceof CodeSystemVersionResolver.Resolved r) {
       version = r.version();
       ambiguous = r.ambiguous() ? Boolean.TRUE : Boolean.FALSE;
       matchKind = r.matchKind();
+      observedNotationDigest = r.notationMapDigest();
     } else {
       version = ((CodeSystemVersionResolver.Latest) resolved).version();
       ambiguous = Boolean.FALSE;
       matchKind = "latest";
     }
+
+    String frozenIri = frozenIdentityIri(chosen.sourceKey(), version.id());
+    CodeSystemEntry effectiveEntry = chosen;
+    if (frozenIri != null && CodeSystemEntry.TIER_CATALOG.equals(chosen.tier())
+        && !frozenIri.equals(chosen.canonicalSystem())) {
+      effectiveEntry = CodeSystemEntry.fromCatalog(frozenIri, chosen.sourceSystem(), chosen.sourceAcronym(),
+          chosen.name());
+    }
+    String effectiveSourceIri = frozenIri != null ? frozenIri : effectiveEntry.sourceIri();
 
     // Resolve code -> termIri (preferring local snapshot notation lookup!)
     String termIri = null;
@@ -411,7 +464,7 @@ public final class CodeSystemRegistry {
     String matchedBy = null;
     CodeMapping codeMapping = null;
     if (code != null) {
-      TermMatch match = resolveCodeInSnapshot(chosen, version.id(), code, mapping);
+      TermMatch match = resolveCodeInSnapshot(effectiveEntry, version.id(), code, observedNotationDigest, mapping);
       termIri = match.termIri();
       termLabel = match.termLabel();
       notation = match.notation();
@@ -424,18 +477,40 @@ public final class CodeSystemRegistry {
         reason = "codeAmbiguousInRelease";
         detail = match.message();
       } else if (match.outcome() == CodeResolver.Outcome.UNAVAILABLE) {
+        status = "unavailable";
+        termIri = null;
+        termVerified = Boolean.FALSE;
         reason = match.mapping() == null && match.message().startsWith("Release") ? "snapshotUnavailable"
             : "codeMappingUnavailable";
         detail = match.message();
       } else if (!match.verified()) {
         reason = "codeNotFoundInRelease";
-        detail = "Code '" + code + "' was not found in release " + version.id() + " of " + chosen.sourceKey().format() + ".";
+        detail = "Code '" + code + "' was not found in release " + version.id() + " of "
+            + effectiveEntry.sourceKey().format() + ".";
+      }
+    } else if (mapping != null) {
+      try (OpenedSnapshot opened = openSnapshot(effectiveEntry.sourceKey(), version.id())) {
+        if (opened == null) {
+          status = "unavailable";
+          reason = "snapshotUnavailable";
+          detail = "Release " + version.id() + " of " + effectiveEntry.sourceKey().format() + " could not be opened.";
+        } else {
+          CodeResolver.Match probe = CodeResolver.resolve(opened.store(), version.id(), effectiveEntry, "",
+              observedNotationDigest, mapping);
+          if (probe.outcome() == CodeResolver.Outcome.UNAVAILABLE) {
+            status = "unavailable";
+            reason = "codeMappingUnavailable";
+            detail = probe.message();
+          } else {
+            codeMapping = probe.mapping();
+          }
+        }
       }
     }
 
     return new FhirToCedarResult(
-        status, chosen.canonicalSystem(), requestedVersion, code,
-        chosen.sourceSystem(), chosen.sourceAcronym(), chosen.sourceIri(), chosen.tier(),
+        status, effectiveEntry.canonicalSystem(), requestedVersion, code,
+        effectiveEntry.sourceSystem(), effectiveEntry.sourceAcronym(), effectiveSourceIri, effectiveEntry.tier(),
         true, version, ambiguous, matchKind, null,
         termIri, termLabel, notation, termVerified, reason, detail, termCandidates, matchedBy, codeMapping);
   }
@@ -449,6 +524,7 @@ public final class CodeSystemRegistry {
    * not evidence that the code is absent.
    */
   private TermMatch resolveCodeInSnapshot(CodeSystemEntry entry, String versionId, String code,
+                                          @Nullable String observedNotationDigest,
                                           CodeMapping.@Nullable Requested mapping) throws SQLException {
     try (OpenedSnapshot opened = openSnapshot(entry.sourceKey(), versionId)) {
       if (opened == null) {
@@ -456,11 +532,13 @@ public final class CodeSystemRegistry {
             "Release " + versionId + " of " + entry.sourceKey().format() + " could not be opened.");
       }
       SnapshotStore store = opened.store();
-      CodeResolver.Match match = CodeResolver.resolve(store, versionId, entry, code, mapping);
+      CodeResolver.Match match = CodeResolver.resolve(store, versionId, entry, code, observedNotationDigest, mapping);
       if (match.outcome() == CodeResolver.Outcome.RESOLVED && match.iri() != null) {
         String iri = match.iri();
         Optional<SnapshotStore.Concept> hit = store.get(iri);
-        String served = CodeResolver.codeFor(store, versionId, entry, iri);
+        String served = match.mapping() != null
+            ? CodeResolver.codeFor(store, match.mapping(), entry, iri)
+            : CodeResolver.codeFor(store, versionId, entry, iri);
         return new TermMatch(match.outcome(), iri, hit.map(SnapshotStore.Concept::prefLabel).orElse(null),
             served != null ? served : code.trim(), true, List.of(), match.matchedBy(), match.mapping(),
             match.message());
@@ -486,61 +564,96 @@ public final class CodeSystemRegistry {
       return new CedarToFhirResult("invalid", request.sourceSystem(), null, null, null, null, null, null, null, null,
           "missingSource", "Supply sourceAcronym or sourceIri.");
     }
+    boolean explicitSystem = blankToNull(request.sourceSystem()) != null;
     String sys = SourceKey.normalizeSystem(request.sourceSystem());
     String versionId = blankToNull(request.versionId());
     String termIri = blankToNull(request.termIri());
 
-    CodeSystemEntry entry = lookupByCedar(sys, acronym, sourceIri);
+    CedarLookup lookedUp = lookupByCedarChecked(sys, explicitSystem, acronym, sourceIri, versionId);
+    if (lookedUp.ambiguousSources() != null) {
+      return new CedarToFhirResult("ambiguous", sys, null, sourceIri, null, null, null, null, null, null,
+          "ambiguousSourceIri", "Multiple catalog sources match sourceIri '" + sourceIri + "' ("
+              + String.join(", ", lookedUp.ambiguousSources()) + "); supply sourceAcronym to disambiguate.");
+    }
+    CodeSystemEntry entry = lookedUp.entry();
     if (entry == null) {
       return new CedarToFhirResult("unmapped", sys, acronym, sourceIri, null, null, null, null, null, null,
           "unknownSource", "No canonical FHIR CodeSystem mapping found for "
               + (acronym != null ? SourceKey.of(sys, acronym).format() : sourceIri) + ".");
     }
 
-    // Resolve version string if locally held
+    // Resolve version string if locally held; an explicit pin must resolve exactly and never fall through.
     String fhirVersion = null;
-    String resolvedVersionId = versionId;
-    if (catalog != null) {
-      Optional<CatalogStore.SnapshotInfo> snap = versionId != null
-          ? catalog.resolveVersion(entry.sourceSystem(), entry.sourceAcronym(), versionId)
-          : catalog.resolveLatest(entry.sourceSystem(), entry.sourceAcronym());
-      if (snap.isPresent()) {
-        resolvedVersionId = snap.get().versionId();
-        fhirVersion = CodeSystemVersionResolver.toFhirVersion(entry.versionStyle(), snap.get().declaredVersion());
-      } else {
-        // A release that is not held is not read; no other release stands in for it.
-        resolvedVersionId = null;
+    Optional<CatalogStore.SnapshotInfo> snap = Optional.empty();
+    if (versionId != null) {
+      if (catalog == null) {
+        return new CedarToFhirResult("unheld", entry.sourceSystem(), entry.sourceAcronym(), entry.sourceIri(),
+            entry.canonicalSystem(), null, null, null, entry.tier(), null,
+            "versionNotHeld", "Release '" + versionId + "' of " + entry.sourceKey().format() + " is not held locally.");
       }
+      snap = catalog.resolveVersion(entry.sourceSystem(), entry.sourceAcronym(), versionId);
+      if (snap.isEmpty()) {
+        return new CedarToFhirResult("unheld", entry.sourceSystem(), entry.sourceAcronym(),
+            sourceIri != null ? sourceIri : entry.sourceIri(),
+            sourceIri != null && CodeSystemEntry.TIER_CATALOG.equals(entry.tier()) ? sourceIri : entry.canonicalSystem(),
+            null, null, null, entry.tier(), null,
+            "versionNotHeld", "Release '" + versionId + "' of " + entry.sourceKey().format() + " is not held locally.");
+      }
+    } else if (catalog != null) {
+      snap = catalog.resolveLatest(entry.sourceSystem(), entry.sourceAcronym());
     }
 
-    // Resolve code + display (preferring local snapshot notation + prefLabel)
+    String resolvedVersionId = snap.map(CatalogStore.SnapshotInfo::versionId).orElse(null);
+    String frozenIri = resolvedVersionId != null ? frozenIdentityIri(entry.sourceKey(), resolvedVersionId) : null;
+    CodeSystemEntry effectiveEntry = entry;
+    if (frozenIri != null && CodeSystemEntry.TIER_CATALOG.equals(entry.tier())
+        && !frozenIri.equals(entry.canonicalSystem())) {
+      effectiveEntry = CodeSystemEntry.fromCatalog(frozenIri, entry.sourceSystem(), entry.sourceAcronym(),
+          entry.name());
+    }
+    String effectiveSourceIri = frozenIri != null ? frozenIri : effectiveEntry.sourceIri();
+
+    // Verify sourceSystem, acronym, and frozen/current IRI together whenever sourceIri is supplied.
+    if (sourceIri != null && !matchesCedarSourceIri(effectiveEntry, frozenIri, sourceIri)) {
+      return new CedarToFhirResult("invalid", effectiveEntry.sourceSystem(), effectiveEntry.sourceAcronym(), sourceIri,
+          null, null, null, null, null, null, "sourceIdentityConflict",
+          "Supplied sourceIri '" + sourceIri + "' does not match " + effectiveEntry.sourceKey().format()
+              + (resolvedVersionId != null ? "@" + resolvedVersionId : "") + ".");
+    }
+
+    if (snap.isPresent()) {
+      fhirVersion = CodeSystemVersionResolver.toFhirVersion(effectiveEntry.versionStyle(), snap.get().declaredVersion());
+    }
+
+    // Resolve code + display (preferring local snapshot notation + prefLabel).
+    // When a catalog release was resolved, the snapshot MUST open; never fall back to derived codes on absent files.
     String code = null;
     String display = null;
     Boolean fromNotation = null;
-    boolean readRelease = false;
     if (termIri != null) {
       if (resolvedVersionId != null) {
-        try (OpenedSnapshot opened = openSnapshot(entry.sourceKey(), resolvedVersionId)) {
-          if (opened != null) {
-            readRelease = true;
-            SnapshotStore store = opened.store();
-            Optional<SnapshotStore.Concept> concept = store.get(termIri);
-            if (concept.isPresent()) {
-              display = concept.get().prefLabel();
-            }
-            // Only a code that resolves back to this term is offered; a code shared with another term is not.
-            String served = CodeResolver.codeFor(store, resolvedVersionId, entry, termIri);
-            if (served != null && !served.isBlank()) {
-              code = served;
-              fromNotation = store.notations(termIri).stream().anyMatch(n -> n.value().equals(served));
-            }
+        try (OpenedSnapshot opened = openSnapshot(effectiveEntry.sourceKey(), resolvedVersionId)) {
+          if (opened == null) {
+            return new CedarToFhirResult("unavailable", effectiveEntry.sourceSystem(), effectiveEntry.sourceAcronym(),
+                effectiveSourceIri, effectiveEntry.canonicalSystem(), fhirVersion, null, null, effectiveEntry.tier(),
+                null, "snapshotUnavailable",
+                "Release " + resolvedVersionId + " of " + effectiveEntry.sourceKey().format() + " could not be opened.");
+          }
+          SnapshotStore store = opened.store();
+          Optional<SnapshotStore.Concept> concept = store.get(termIri);
+          if (concept.isPresent()) {
+            display = concept.get().prefLabel();
+          }
+          // Only a code that resolves back to this term is offered; a code shared with another term is not.
+          String served = CodeResolver.codeFor(store, resolvedVersionId, effectiveEntry, termIri);
+          if (served != null && !served.isBlank()) {
+            code = served;
+            fromNotation = store.notations(termIri).stream().anyMatch(n -> n.value().equals(served));
           }
         }
-      }
-      // Without a release to read, the code system's rule is the only evidence. With one, a code the release does
-      // not resolve back to the term is not offered.
-      if (code == null && !readRelease) {
-        code = entry.iriToCode(termIri);
+      } else {
+        // Unpinned and unheld: the code system's rule is the only evidence.
+        code = effectiveEntry.iriToCode(termIri);
         if (code != null) {
           fromNotation = Boolean.FALSE;
         }
@@ -548,8 +661,8 @@ public final class CodeSystemRegistry {
     }
 
     return new CedarToFhirResult(
-        "resolved", entry.sourceSystem(), entry.sourceAcronym(), entry.sourceIri(),
-        entry.canonicalSystem(), fhirVersion, code, display, entry.tier(), fromNotation, null, null);
+        "resolved", effectiveEntry.sourceSystem(), effectiveEntry.sourceAcronym(), effectiveSourceIri,
+        effectiveEntry.canonicalSystem(), fhirVersion, code, display, effectiveEntry.tier(), fromNotation, null, null);
   }
 
   /* ----------------------------------------------------------------------------------------------
@@ -568,7 +681,61 @@ public final class CodeSystemRegistry {
     if (named == null && identity == null) {
       return Optional.empty();
     }
-    return Optional.ofNullable(lookupByCedar(SourceKey.normalizeSystem(sourceSystem), named, identity));
+    return Optional.ofNullable(lookupByCedar(SourceKey.normalizeSystem(sourceSystem),
+        blankToNull(sourceSystem) != null, named, identity, null));
+  }
+
+  private @Nullable String frozenIdentityIri(SourceKey key, String versionId) throws SQLException {
+    if (catalog == null) {
+      return null;
+    }
+    return catalog.snapshotIdentity(key.sourceSystem(), key.acronym(), versionId)
+        .map(CatalogStore.SnapshotIdentity::iri)
+        .filter(v -> v != null && !v.isBlank())
+        .orElse(null);
+  }
+
+  private boolean releaseMatchesSystemUri(CodeSystemEntry candidate, String versionId, String systemUri)
+      throws SQLException {
+    if (catalog == null) {
+      return true;
+    }
+    String frozen = frozenIdentityIri(candidate.sourceKey(), versionId);
+    if (CodeSystemEntry.TIER_CATALOG.equals(candidate.tier())) {
+      String authoritative = frozen != null ? frozen
+          : catalog.ontologyIri(candidate.sourceSystem(), candidate.sourceAcronym())
+              .filter(v -> !v.isBlank()).orElse(candidate.sourceIri());
+      return systemUri.equals(authoritative);
+    }
+    if (frozen == null) {
+      return true;
+    }
+    return frozen.equals(systemUri)
+        || frozen.equals(candidate.canonicalSystem())
+        || frozen.equals(candidate.sourceIri())
+        || candidate.aliases().contains(frozen);
+  }
+
+  private static boolean matchesCedarSourceIri(CodeSystemEntry entry, @Nullable String frozenIri, String suppliedIri) {
+    if (CodeSystemEntry.TIER_CATALOG.equals(entry.tier())) {
+      String expected = frozenIri != null ? frozenIri
+          : (entry.sourceIri() != null ? entry.sourceIri() : entry.canonicalSystem());
+      return suppliedIri.equals(expected);
+    }
+    if (frozenIri != null) {
+      if (suppliedIri.equals(frozenIri)) {
+        return true;
+      }
+      boolean frozenIsCurated = frozenIri.equals(entry.canonicalSystem())
+          || frozenIri.equals(entry.sourceIri())
+          || entry.aliases().contains(frozenIri);
+      if (!frozenIsCurated) {
+        return false;
+      }
+    }
+    return suppliedIri.equals(entry.canonicalSystem())
+        || suppliedIri.equals(entry.sourceIri())
+        || entry.aliases().contains(suppliedIri);
   }
 
   private List<CodeSystemEntry> lookupBySystemUri(String systemUri) throws SQLException {
@@ -582,22 +749,22 @@ public final class CodeSystemRegistry {
       seen.put(curated.sourceKey(), Boolean.TRUE);
     }
 
-    // 2. Tier 2 catalog lookup by ontology.iri (preferring source_system = "fhir" first!)
+    // 2. Tier 2 catalog lookup by current ontology_source.iri and historical frozen snapshot_identity.iri
     if (catalog != null) {
-      List<CatalogStore.OntologyInfo> catalogMatches = catalog.listSourcesByIri(systemUri);
+      List<CatalogStore.OntologyInfo> catalogMatches = new ArrayList<>(catalog.listSourcesByIri(systemUri));
       if (catalogMatches.isEmpty() && curated != null && curated.sourceIri() != null
           && !curated.sourceIri().equals(systemUri)) {
-        catalogMatches = catalog.listSourcesByIri(curated.sourceIri());
+        catalogMatches.addAll(catalog.listSourcesByIri(curated.sourceIri()));
       }
+      catalogMatches.addAll(catalog.listSourcesByHistoricalIri(systemUri));
       // Prefer fhir sources before other non-curated catalog sources
-      List<CatalogStore.OntologyInfo> sorted = new ArrayList<>(catalogMatches);
-      sorted.sort((a, b) -> {
+      catalogMatches.sort((a, b) -> {
         int ra = "fhir".equals(a.sourceSystem()) ? 0 : 1;
         int rb = "fhir".equals(b.sourceSystem()) ? 0 : 1;
         int cmp = Integer.compare(ra, rb);
         return cmp != 0 ? cmp : a.key().compareTo(b.key());
       });
-      for (CatalogStore.OntologyInfo info : sorted) {
+      for (CatalogStore.OntologyInfo info : catalogMatches) {
         if (!seen.containsKey(info.key())) {
           out.add(CodeSystemEntry.fromCatalog(systemUri, info.sourceSystem(), info.acronym(), info.name()));
           seen.put(info.key(), Boolean.TRUE);
@@ -616,45 +783,113 @@ public final class CodeSystemRegistry {
     return out;
   }
 
+  private record CedarLookup(@Nullable CodeSystemEntry entry, @Nullable List<String> ambiguousSources) {
+    static CedarLookup single(@Nullable CodeSystemEntry entry) { return new CedarLookup(entry, null); }
+    static CedarLookup ambiguous(List<String> sources) { return new CedarLookup(null, sources); }
+  }
+
   private @Nullable CodeSystemEntry lookupByCedar(
-      String sourceSystem, @Nullable String acronym, @Nullable String sourceIri) throws SQLException {
-    // 1. Exact Tier 1 match by (sourceSystem, acronym)
+      String sourceSystem, boolean explicitSystem, @Nullable String acronym, @Nullable String sourceIri,
+      @Nullable String versionId) throws SQLException {
+    return lookupByCedarChecked(sourceSystem, explicitSystem, acronym, sourceIri, versionId).entry();
+  }
+
+  private CedarLookup lookupByCedarChecked(
+      String sourceSystem, boolean explicitSystem, @Nullable String acronym, @Nullable String sourceIri,
+      @Nullable String versionId) throws SQLException {
     if (acronym != null) {
+      // 1. Exact Tier 1 match by (sourceSystem, acronym)
       CodeSystemEntry byKey = data.bySourceKey().get(SourceKey.of(sourceSystem, acronym));
       if (byKey != null) {
-        return byKey;
+        return CedarLookup.single(byKey);
       }
+      // 2. Tier 2 catalog lookup by (sourceSystem, acronym), honoring frozen release identity if pinned
+      if (catalog != null) {
+        String frozen = versionId != null ? frozenIdentityIri(SourceKey.of(sourceSystem, acronym), versionId) : null;
+        String iri = frozen != null ? frozen
+            : catalog.ontologyIri(sourceSystem, acronym).filter(v -> !v.isBlank()).orElse(null);
+        if (iri != null) {
+          CodeSystemEntry curated = data.bySystemUri().get(iri);
+          if (curated != null && curated.sourceKey().equals(SourceKey.of(sourceSystem, acronym))) {
+            return CedarLookup.single(curated);
+          }
+          String name = catalog.ontologyName(sourceSystem, acronym);
+          return CedarLookup.single(CodeSystemEntry.fromCatalog(iri, sourceSystem, acronym, name));
+        }
+      }
+      // 3. Do not cross authorities when acronym was explicitly supplied, unless a Tier 1/OBO fallback matches the same sourceSystem+acronym.
+      if (sourceIri != null) {
+        CodeSystemEntry byIri = data.bySourceIri().get(sourceIri);
+        if (byIri == null) {
+          byIri = data.bySystemUri().get(sourceIri);
+        }
+        if (byIri != null && byIri.sourceKey().equals(SourceKey.of(sourceSystem, acronym))) {
+          return CedarLookup.single(byIri);
+        }
+        CodeSystemEntry obo = genericOboEntry(sourceIri);
+        if (obo != null && obo.sourceKey().equals(SourceKey.of(sourceSystem, acronym))) {
+          return CedarLookup.single(obo);
+        }
+      }
+      return CedarLookup.single(null);
     }
-    // 2. Tier 1 match by sourceIri or canonical system URI
+
+    // No acronym supplied — look up by sourceIri scoped to sourceSystem (if explicitly given).
     if (sourceIri != null) {
       CodeSystemEntry byIri = data.bySourceIri().get(sourceIri);
-      if (byIri != null) {
-        return byIri;
+      if (byIri != null && (!explicitSystem || byIri.sourceSystem().equals(sourceSystem))) {
+        return CedarLookup.single(byIri);
       }
       CodeSystemEntry bySys = data.bySystemUri().get(sourceIri);
-      if (bySys != null) {
-        return bySys;
+      if (bySys != null && (!explicitSystem || bySys.sourceSystem().equals(sourceSystem))) {
+        return CedarLookup.single(bySys);
       }
-    }
-    // 3. Tier 2 catalog lookup by (sourceSystem, acronym) -> ontology.iri
-    if (catalog != null && acronym != null) {
-      Optional<String> iri = catalog.ontologyIri(sourceSystem, acronym);
-      if (iri.isPresent() && !iri.get().isBlank()) {
-        // If catalog IRI maps to a Tier 1 canonical system (e.g. bioportal:DCM or an OBO ontology),
-        // prefer the canonical URI while preserving this source's (sourceSystem, acronym).
-        CodeSystemEntry curated = data.bySystemUri().get(iri.get());
-        if (curated != null && curated.sourceKey().equals(SourceKey.of(sourceSystem, acronym))) {
-          return curated;
+      if (catalog != null) {
+        List<CatalogStore.OntologyInfo> matches = new ArrayList<>();
+        for (CatalogStore.OntologyInfo info : catalog.listSourcesByIri(sourceIri)) {
+          if (!explicitSystem || info.sourceSystem().equals(sourceSystem)) {
+            matches.add(info);
+          }
         }
-        String name = catalog.ontologyName(sourceSystem, acronym);
-        return CodeSystemEntry.fromCatalog(iri.get(), sourceSystem, acronym, name);
+        for (CatalogStore.OntologyInfo info : catalog.listSourcesByHistoricalIri(sourceIri)) {
+          if ((!explicitSystem || info.sourceSystem().equals(sourceSystem))
+              && matches.stream().noneMatch(m -> m.key().equals(info.key()))) {
+            matches.add(info);
+          }
+        }
+        if (versionId != null) {
+          List<CatalogStore.OntologyInfo> holding = new ArrayList<>();
+          for (CatalogStore.OntologyInfo info : matches) {
+            if (catalog.resolveVersion(info.sourceSystem(), info.acronym(), versionId).isPresent()) {
+              String frozen = frozenIdentityIri(info.key(), versionId);
+              if (frozen == null || frozen.equals(sourceIri)) {
+                holding.add(info);
+              }
+            }
+          }
+          if (holding.size() > 1) {
+            return CedarLookup.ambiguous(holding.stream().map(o -> o.key().format()).sorted().toList());
+          }
+          if (holding.size() == 1) {
+            CatalogStore.OntologyInfo hit = holding.get(0);
+            return CedarLookup.single(CodeSystemEntry.fromCatalog(sourceIri, hit.sourceSystem(), hit.acronym(),
+                hit.name()));
+          }
+        }
+        if (matches.size() > 1) {
+          return CedarLookup.ambiguous(matches.stream().map(o -> o.key().format()).sorted().toList());
+        }
+        if (matches.size() == 1) {
+          CatalogStore.OntologyInfo first = matches.get(0);
+          return CedarLookup.single(CodeSystemEntry.fromCatalog(sourceIri, first.sourceSystem(), first.acronym(),
+              first.name()));
+        }
+      }
+      if (!explicitSystem || SourceKey.DEFAULT_SYSTEM.equals(sourceSystem)) {
+        return CedarLookup.single(genericOboEntry(sourceIri));
       }
     }
-    // 4. Generic OBO rule on sourceIri
-    if (sourceIri != null) {
-      return genericOboEntry(sourceIri);
-    }
-    return null;
+    return CedarLookup.single(null);
   }
 
   private static @Nullable CodeSystemEntry genericOboEntry(String uri) {

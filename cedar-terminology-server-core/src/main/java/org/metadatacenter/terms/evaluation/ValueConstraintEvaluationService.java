@@ -470,6 +470,9 @@ public final class ValueConstraintEvaluationService {
         yield new CodeResolution(CodeResolution.Outcome.NOT_FOUND, null, "The code " + wanted + " is not in " + held
             + " of " + canonical + ".", List.of(), evidence);
       }
+      case "unavailable" -> new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null,
+          result.detail() == null ? "The code mapping or snapshot for " + canonical + " is unavailable." : result.detail(),
+          List.of(), evidence);
       case "unheld", "resolvedUnheld" -> new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, release == null
           ? "No release of the code system " + canonical + " is held locally."
           : "Release " + release + " of the code system " + canonical + " is not held locally.");
@@ -496,7 +499,7 @@ public final class ValueConstraintEvaluationService {
     CatalogStore.SnapshotInfo info = opened.get().info();
     Optional<CodeSystemEntry> entry = registry.entryFor(key.sourceSystem(), key.acronym(), null);
     CodeResolver.Match match = CodeResolver.resolve(opened.get().store(), info.versionId(), entry.orElse(null), code,
-        codeMapping);
+        opened.get().notationMapDigest(), codeMapping);
     VersionTriple triple = new VersionTriple(info.versionId(), info.effectiveDate(), info.declaredVersion());
     CodeEvidence evidence = new CodeEvidence(system, code, triple, match.matchedBy(), match.mapping());
     return switch (match.outcome()) {

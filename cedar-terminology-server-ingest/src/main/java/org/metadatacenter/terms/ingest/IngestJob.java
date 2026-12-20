@@ -236,6 +236,10 @@ public class IngestJob {
     HierarchyExtractor.Result extracted;
     String versionId;
     String ownNamespace; // this snapshot's dominant own ID-space, for the canonical iri
+    List<SnapshotStore.NotationRow> observedNotations = List.of();
+    boolean observedCaptured = false;
+    Boolean observedCaseSensitive = null;
+    String observedNotationDigest = null;
     try (SnapshotStore store = SnapshotStore.openFile(tempFile.toString());
          ExtractionContext context = captureContext(sourceSystem, acronym, sub, prep)) {
       store.initSchema();
@@ -268,6 +272,10 @@ public class IngestJob {
         store.buildLabelIndex();
       }
       ownNamespace = ex.ownNamespace();
+      observedNotations = store.allNotations();
+      observedCaptured = store.notationsCaptured();
+      observedCaseSensitive = store.codeCaseSensitive();
+      observedNotationDigest = store.notationMapDigest();
     } catch (Throwable e) {
       Files.deleteIfExists(tempFile);
       throw new IOException("Extraction failed for " + SourceKey.of(sourceSystem, acronym)
@@ -286,6 +294,10 @@ public class IngestJob {
     // excludes orphan cleanup and competing ingests during the existence check and publication.
     Path[] publishedFile = {snapshotFile};
     String ownNamespaceFinal = ownNamespace; // effectively-final copy for the transaction lambda
+    List<SnapshotStore.NotationRow> observedNotationsFinal = observedNotations;
+    boolean observedCapturedFinal = observedCaptured;
+    Boolean observedCaseSensitiveFinal = observedCaseSensitive;
+    String observedNotationDigestFinal = observedNotationDigest;
     String displayName = access.name() != null && !access.name().isBlank() ? access.name()
         : OntologyHeaderTitle.fromFile(prep.loadable()).filter(t -> !t.isBlank()).orElse(acronym);
     try {
@@ -318,6 +330,20 @@ public class IngestJob {
           if (!Files.isRegularFile(publishedFile[0]))
             throw new IOException("Existing snapshot file is missing; restore it before ingesting "
                 + SourceKey.of(sourceSystem, acronym));
+          if (observedNotationDigestFinal != null) {
+            boolean needsArchive;
+            try (SnapshotStore heldRead = SnapshotStore.openForRead(publishedFile[0].toString())) {
+              needsArchive = !observedNotationDigestFinal.equals(heldRead.notationMapDigest())
+                  && heldRead.notationMap(observedNotationDigestFinal).isEmpty();
+            }
+            if (needsArchive) {
+              try (SnapshotStore heldWrite = SnapshotStore.openFile(publishedFile[0].toString())) {
+                heldWrite.archiveNotationMap(observedNotationsFinal, observedCapturedFinal,
+                    observedCaseSensitiveFinal, "extract:" + NOTATION_REVISION + ":" + rawHash,
+                    Instant.now().toString());
+              }
+            }
+          }
         } else {
           // A different catalog (or a case alias on a case-insensitive volume) can own the
           // default path. The content hash does not cover every annotation or source metadata.
@@ -365,6 +391,9 @@ public class IngestJob {
         }
         catalog.recordIngestEvent(attempt.event(catalog, sourceSystem, acronym, sub, source().backendId(), versionId,
             "succeeded", null));
+        if (observedNotationDigestFinal != null) {
+          catalog.recordEventNotationMap(attempt.id, observedNotationDigestFinal);
+        }
       });
       attempt.recorded = true;
     } finally {
@@ -817,13 +846,22 @@ public class IngestJob {
   }
 
   /**
-   * What one enrichment writes into an existing snapshot, inside the transaction that also records its marker.
-   * Returns the number of rows the snapshot holds afterwards.
+   * Prepared enrichment computed completely read-only (after archive verification, extraction and import-closure
+   * checks) before the target snapshot is opened for writing.
+   */
+  @FunctionalInterface
+  private interface EnrichmentWriter {
+    long apply(SnapshotStore existing) throws Exception;
+  }
+
+  /**
+   * Extracts enrichment rows for one snapshot strictly read-only, returning the transactional writer to run only
+   * after preflight, archive verification and import-closure verification have all succeeded.
    */
   @FunctionalInterface
   private interface Enrichment {
-    long write(MaintenanceTarget target, VerifiedArchive archive, @Nullable String archiveRoot,
-               ExtractionContext context, SnapshotStore existing) throws Exception;
+    EnrichmentWriter prepare(MaintenanceTarget target, VerifiedArchive archive, @Nullable String archiveRoot,
+                             ExtractionContext context, SnapshotStore existingReadOnly) throws Exception;
   }
 
   /** The tally of one raw-file backfill, by snapshot. */
@@ -864,16 +902,26 @@ public class IngestJob {
       String current = revision + ":" + snap.fileHash();
       Path file = target.file();
       try {
-        if (file == null) {
-          throw new IOException("the catalog records no file for this snapshot");
+        if (file == null || !Files.isRegularFile(file)) {
+          throw new IOException("the snapshot file is missing: " + file);
         }
         boolean hadRows;
-        try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
-          existing.initSchema();
+        String archiveRoot;
+        // Phase A1: strict read-only preflight before any write open. Missing, corrupt, empty or hash-mismatched
+        // targets are refused untouched; already-current and HASH_ALL_NAMES snapshots are skipped byte-identical.
+        try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
           if (labels && "true".equals(existing.getMeta(SnapshotStore.HASH_ALL_NAMES).orElse(null))) {
             // Every name is part of this release's identity: adding one in place would change what the pin means.
             tally.identityLabels++;
             continue;
+          }
+          if (!existing.isNonEmptyRelease()) {
+            throw new IOException("the snapshot holds no concepts or properties");
+          }
+          String actualId = existing.normalizedContentHash(true);
+          if (!actualId.equals(snap.versionId())) {
+            throw new IOException("the snapshot hashes to " + actualId + ", not to its catalog version_id "
+                + snap.versionId());
           }
           String recorded = existing.getMeta(marker).orElse(null);
           if (current.equals(recorded)) {
@@ -881,6 +929,7 @@ public class IngestJob {
             continue;
           }
           hadRows = recorded != null || rowCount(kind, existing) > 0;
+          archiveRoot = existing.getMeta("archive_master_file").orElse(null);
         }
         Path raw = findRawByHash(target.rawDir(), snap.fileHash());
         if (raw == null) {
@@ -888,10 +937,6 @@ public class IngestJob {
           log.warn("[{}/{}] {} {}: no retained download matches file_hash {}", idx, targets.size(),
               target.source().format(), snap.versionId(), snap.fileHash());
           continue;
-        }
-        String archiveRoot;
-        try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
-          archiveRoot = existing.getMeta("archive_master_file").orElse(null);
         }
         VerifiedArchive archive;
         try {
@@ -910,15 +955,21 @@ public class IngestJob {
           archive = verifyRetainedArchive(byContent, snap.fileHash(), archiveRoot);
         }
         VerifiedArchive verified = archive;
+        // Phase A2: extract and verify import closure strictly read-only before opening the target for writing.
+        EnrichmentWriter writer;
+        try (SnapshotStore existingRead = SnapshotStore.openForRead(file.toString());
+             ExtractionContext context = replayContext(existingRead, target.source(), snap.fileHash(),
+                 target.rawDir(), legacyLiveImports)) {
+          writer = enrichment.prepare(target, verified, archiveRoot, context, existingRead);
+        }
+        // Phase B: open target for writing only after preflight, archive verification and extraction succeeded.
         long[] written = new long[1];
-        try (SnapshotStore existing = SnapshotStore.openFile(file.toString());
-             ExtractionContext context = replayContext(existing, target.source(), snap.fileHash(), target.rawDir(),
-                 legacyLiveImports)) {
+        try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
           existing.setBusyTimeoutMillis(60_000); // wait out the live server's brief read locks
           existing.initSchema();
           existing.inTransaction(() -> {
             try {
-              written[0] = enrichment.write(target, verified, archiveRoot, context, existing);
+              written[0] = writer.apply(existing);
             } catch (SQLException e) {
               throw e;
             } catch (Exception e) {
@@ -1023,8 +1074,10 @@ public class IngestJob {
             log.info("{}: extractor drift (recomputed {} vs stored {}); labels still authentic (raw verified)",
                 target.source().format(), recomputed, target.snapshot().versionId());
           }
-          existing.addLabels(rows);
-          return existing.labelCount();
+          return writable -> {
+            writable.addLabels(rows);
+            return writable.labelCount();
+          };
         });
     // mismatched carries the count whose recomputed identity drifted; they were filled all the same.
     tally.drifted = drifted[0];
@@ -1073,12 +1126,14 @@ public class IngestJob {
           } finally {
             Files.deleteIfExists(tempFile);
           }
-          existing.replaceDefinitions(definitions);
-          long written = existing.definitionCount();
-          if (written == 0 && !definitions.isEmpty()) {
-            throw new IOException("No extracted definition matched a stored concept IRI");
-          }
-          return written;
+          return writable -> {
+            writable.replaceDefinitions(definitions);
+            long written = writable.definitionCount();
+            if (written == 0 && !definitions.isEmpty()) {
+              throw new IOException("No extracted definition matched a stored concept IRI");
+            }
+            return written;
+          };
         });
     // noSubmission carries no-matching-raw; mismatched carries the count that legitimately have none.
     return tally.summary(tally.none);
@@ -1119,22 +1174,27 @@ public class IngestJob {
           List<SnapshotStore.NotationRow> notations;
           if (EpaPfasSource.FORMAT.equals(snap.format())) {
             notations = List.of();
-          } else if (archiveRoot == null && !unpackedArchive && !NotationProperties.mayContainNotation(loadable)) {
+          } else if (archiveRoot == null && !unpackedArchive
+              && ImportSession.recordedManifest(existing) == null
+              && !NotationProperties.mayContainNotationOrImports(loadable)) {
             notations = List.of();
           } else {
             notations = NotationProperties.extractFromFile(loadable, context);
             refuseUnarchived(context);
           }
-          existing.replaceNotations(notations, "backfill:" + NOTATION_REVISION + ":" + snap.fileHash(),
-              existing.codeCaseSensitive(), recordedAt);
-          long written = existing.notationCount();
-          if (written == 0 && !notations.isEmpty()) {
-            // Notation-only extraction reads every IRI subject (including headers/properties),
-            // so non-zero extracted rows can legitimately match zero stored concept IRIs.
-            log.warn("{} {}: {} extracted notations matched no stored concept IRI", target.source().format(),
-                snap.versionId(), notations.size());
-          }
-          return written;
+          List<SnapshotStore.NotationRow> extractedNotations = notations;
+          return writable -> {
+            writable.replaceNotations(extractedNotations, "backfill:" + NOTATION_REVISION + ":" + snap.fileHash(),
+                writable.codeCaseSensitive(), recordedAt);
+            long written = writable.notationCount();
+            if (written == 0 && !extractedNotations.isEmpty()) {
+              // Notation-only extraction reads every IRI subject (including headers/properties),
+              // so non-zero extracted rows can legitimately match zero stored concept IRIs.
+              log.warn("{} {}: {} extracted notations matched no stored concept IRI", target.source().format(),
+                  snap.versionId(), extractedNotations.size());
+            }
+            return written;
+          };
         });
     return tally.summary(tally.none);
   }
@@ -2025,6 +2085,7 @@ public class IngestJob {
                 + "%d no-submission, %d hash-mismatch, %d failed%n",
             sum.filled(), sum.labelsAdded(), sum.alreadyLabeled(), sum.otherBackend(),
             sum.noSubmission(), sum.mismatched(), sum.failed());
+        if (sum.failed() > 0) throw new IOException("Label backfill incomplete");
         return;
       }
       if (backfillLabelsFromRaw) {
@@ -2037,6 +2098,7 @@ public class IngestJob {
             sum.sources(), sum.filled(), sum.labelsAdded(), sum.mismatched(), sum.reprocessed(),
             sum.alreadyLabeled(), sum.identityLabels(), sum.noSubmission(), sum.failed(), sum.rejectedArchive(),
             sum.unarchivedImports());
+        if (sum.failed() > 0) throw new IOException("Label backfill incomplete");
         return;
       }
       if (backfillDefinitionsFromRaw) {
@@ -2069,6 +2131,7 @@ public class IngestJob {
                 + "%d other-backend, %d no-submission, %d source moved on, %d failed%n",
             sum.filled(), sum.labelsAdded(), sum.alreadyLabeled(), sum.otherBackend(),
             sum.noSubmission(), sum.mismatched(), sum.failed());
+        if (sum.failed() > 0) throw new IOException("Definition refetch incomplete");
         return;
       }
       if (retainRawByHash) {
@@ -2076,6 +2139,7 @@ public class IngestJob {
         System.out.printf("retain-raw-by-hash: %d renamed, %d already named, %d failed; %.1f GB -> %.1f GB%n",
             sum.renamed(), sum.alreadyNamed(), sum.failed(),
             sum.bytesBefore() / 1073741824.0, sum.bytesAfter() / 1073741824.0);
+        if (sum.failed() > 0) throw new IOException("Raw retention incomplete");
         return;
       }
       if (verify) {

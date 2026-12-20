@@ -102,10 +102,21 @@ class ReleaseResolutionTest {
   }
 
   @Test
-  void aPinOfAnyFormIsExactAndLatestIsNotAPin() {
+  void aPinOfAnyFormIsExactAndLatestIsNotAPin() throws Exception {
     assertInstanceOf(ReleaseSelector.Exact.class, ReleaseSelector.pin("historic"));
-    assertInstanceOf(ReleaseSelector.Latest.class, ReleaseSelector.pin(" latest "));
+    assertInstanceOf(ReleaseSelector.Exact.class, ReleaseSelector.pin("latest"));
+    assertInstanceOf(ReleaseSelector.Exact.class, ReleaseSelector.pin("LATEST"));
+    assertInstanceOf(ReleaseSelector.Exact.class, ReleaseSelector.pin(" latest "));
+    assertEquals(" " + HELD + " ", assertInstanceOf(ReleaseSelector.Exact.class,
+        ReleaseSelector.pin(" " + HELD + " ")).versionId());
+    assertTrue(catalog.resolveRelease("bioportal", "ONT", ReleaseSelector.pin("latest")).isEmpty());
+    assertTrue(catalog.resolveRelease("bioportal", "ONT", ReleaseSelector.pin("LATEST")).isEmpty());
+    assertTrue(catalog.resolveRelease("bioportal", "ONT", ReleaseSelector.pin(" " + HELD + " ")).isEmpty());
+    assertThrows(IllegalArgumentException.class, () -> ReleaseSelector.pin(""));
+    assertThrows(IllegalArgumentException.class, () -> ReleaseSelector.pin("   "));
     assertInstanceOf(ReleaseSelector.Latest.class, ReleaseSelector.pin(null));
+    assertInstanceOf(ReleaseSelector.Latest.class, ReleaseSelector.parse("latest"));
+    assertInstanceOf(ReleaseSelector.Latest.class, ReleaseSelector.parse(" latest "));
     assertInstanceOf(ReleaseSelector.Discovery.class, ReleaseSelector.parse("historic"));
     assertFalse(ReleaseSelector.isContentHash(HELD.substring(1)));
     assertFalse(ReleaseSelector.isContentHash(HELD.substring(1) + "g"));

@@ -346,7 +346,7 @@ public class RoutingTerminologyService implements ITerminologyService {
       String acronym = ComposedRule.acronym(atom);
       if (!availability.isLocal(ComposedRule.sourceSystem(atom), acronym)) {
         String version = ComposedRule.version(atom);
-        if (isVersionPin(version)) {
+        if (!(ConstraintReleases.of(atom) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
           throw new PinnedVersionUnavailableException("Pinned version not served locally: " + acronym + "@" + version);
         }
         throw new UnsupportedConstraintException("The vocabulary " + acronym + " is not served locally. A composed "
@@ -406,38 +406,33 @@ public class RoutingTerminologyService implements ITerminologyService {
     return new PagedResults<>(0, false, java.util.List.of());
   }
 
-  /** Whether any ontology / branch / value-set constraint carries an explicit version pin (a value that
-   *  is not null, blank, or the "latest" sentinel). Enumerated classes cannot be pinned. */
+  /** Whether any ontology / branch / value-set constraint carries an explicit version pin. */
   private static boolean hasExplicitVersionPin(ValueConstraints vc) {
     if (vc == null) {
       return false;
     }
     if (vc.getOntologies() != null) {
       for (OntologyValueConstraint o : vc.getOntologies()) {
-        if (isVersionPin(o.getVersion())) {
+        if (!(ConstraintReleases.of(o) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
           return true;
         }
       }
     }
     if (vc.getBranches() != null) {
       for (BranchValueConstraint b : vc.getBranches()) {
-        if (isVersionPin(b.getVersion())) {
+        if (!(ConstraintReleases.of(b) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
           return true;
         }
       }
     }
     if (vc.getValueSets() != null) {
       for (ValueSetValueConstraint v : vc.getValueSets()) {
-        if (isVersionPin(v.getVersion())) {
+        if (!(ConstraintReleases.of(v) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
           return true;
         }
       }
     }
     return false;
-  }
-
-  private static boolean isVersionPin(@Nullable String version) {
-    return version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version);
   }
 
   /**

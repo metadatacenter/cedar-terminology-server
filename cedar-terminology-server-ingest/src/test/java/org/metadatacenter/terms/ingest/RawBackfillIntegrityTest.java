@@ -406,4 +406,85 @@ public class RawBackfillIntegrityTest {
     }
     return String.join("\n", out).getBytes(StandardCharsets.UTF_8).length + "\n" + String.join("\n", out);
   }
+
+  @Test
+  void missingOrDamagedTargetIsNeverRecreatedOrMutatedAndIncompleteLabelCliFails() throws Exception {
+    // 1. Missing snapshot file: none of the three raw backfills recreates it, and all report failed=1.
+    IngestJob.IngestResult ingested = ingest(null, "MISS");
+    Path snapFile = ingested.snapshotFile();
+    Path moved = tempDir.resolve("moved.sqlite");
+    Files.move(snapFile, moved);
+    assertTrue(!Files.exists(snapFile));
+
+    for (IngestJob.BackfillSummary run : List.of(
+        job().backfillLabelsFromRaw(catalog, snapshotDir, Set.of("MISS")),
+        job().backfillDefinitionsFromRaw(catalog, snapshotDir, Set.of("MISS")),
+        job().backfillNotationsFromRaw(catalog, snapshotDir, Set.of("MISS")))) {
+      assertEquals(1, run.failed(), run.toString());
+      assertEquals(0, run.filled(), run.toString());
+      assertEquals(0, run.alreadyLabeled(), run.toString());
+      assertTrue(!Files.exists(snapFile), "missing target must NEVER be recreated: " + run);
+    }
+
+    // 2. Damaged (hash-mismatched) snapshot file: exact file bytes stay identical across all three backfills.
+    Files.move(moved, snapFile);
+    forgetMarkers(snapFile);
+    try (SnapshotStore s = SnapshotStore.openFile(snapFile.toString())) {
+      s.addConcept(BASE + "corrupt", "Corrupt");
+      s.materialize();
+    }
+    byte[] damagedBytes = Files.readAllBytes(snapFile);
+    for (IngestJob.BackfillSummary run : List.of(
+        job().backfillLabelsFromRaw(catalog, snapshotDir, Set.of("MISS")),
+        job().backfillDefinitionsFromRaw(catalog, snapshotDir, Set.of("MISS")),
+        job().backfillNotationsFromRaw(catalog, snapshotDir, Set.of("MISS")))) {
+      assertEquals(1, run.failed(), run.toString());
+      assertEquals(0, run.filled(), run.toString());
+      org.junit.jupiter.api.Assertions.assertArrayEquals(damagedBytes, Files.readAllBytes(snapFile),
+          "damaged target bytes must not be mutated: " + run);
+    }
+
+    // 3. Missing raw download separates missing input (noSubmission=1) from completed work, with zero file writes.
+    IngestJob.IngestResult noRaw = ingest(null, "NORAW");
+    forgetMarkers(noRaw.snapshotFile());
+    Path rawDir = snapshotDir.resolve("NORAW").resolve("raw");
+    try (var files = Files.list(rawDir)) {
+      for (Path p : files.toList()) Files.deleteIfExists(p);
+    }
+    byte[] beforeNoRaw = Files.readAllBytes(noRaw.snapshotFile());
+    IngestJob.BackfillSummary missingInput = job().backfillLabelsFromRaw(catalog, snapshotDir, Set.of("NORAW"));
+    assertEquals(1, missingInput.noSubmission(), missingInput.toString());
+    assertEquals(0, missingInput.filled(), missingInput.toString());
+    assertEquals(0, missingInput.alreadyLabeled(), missingInput.toString());
+    assertEquals(0, missingInput.failed(), missingInput.toString());
+    org.junit.jupiter.api.Assertions.assertArrayEquals(beforeNoRaw, Files.readAllBytes(noRaw.snapshotFile()));
+
+    // 4. CLI --backfill-labels-from-raw fails (throws IOException -> non-zero exit) when an archive is rejected.
+    Path cliCat = tempDir.resolve("cli-catalog.sqlite");
+    Path cliSnaps = tempDir.resolve("cli-snaps");
+    try (CatalogStore c = CatalogStore.openFile(cliCat.toString())) {
+      c.initSchema();
+      IngestJob.IngestResult cliIngest = new IngestJob(new SubmissionSource() {
+        @Override public OntologyAccess accessInfo(String a) { return new OntologyAccess("public", null); }
+        @Override public List<Submission> listSubmissions(String a) { return List.of(latestSubmission(a)); }
+        @Override public Submission latestSubmission(String a) { return new Submission(1, "v1", "2026-01-01", "OWL"); }
+        @Override public Path download(String a, int id, Path d) throws IOException {
+          Files.createDirectories(d);
+          Path dest = d.resolve("src.owl");
+          Files.copy(sourceOwl, dest, StandardCopyOption.REPLACE_EXISTING);
+          return dest;
+        }
+      }).ingestLatest(c, "CLI", cliSnaps);
+      forgetMarkers(cliIngest.snapshotFile());
+      String fh = c.resolveLatest("CLI").orElseThrow().fileHash();
+      Path cliRaw = cliSnaps.resolve("CLI").resolve("raw");
+      try (var files = Files.list(cliRaw)) {
+        for (Path p : files.toList()) Files.deleteIfExists(p);
+      }
+      Files.writeString(cliRaw.resolve(fh + ".raw"), "wrong archive bytes");
+    }
+    assertThrows(IOException.class, () -> IngestJob.main(new String[]{
+        cliCat.toString(), cliSnaps.toString(), "--backfill-labels-from-raw"
+    }));
+  }
 }

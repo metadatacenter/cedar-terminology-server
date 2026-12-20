@@ -69,6 +69,15 @@ public final class ContentFormatCutover {
   /** The metadata key a cutover copy records the version it was copied from under. */
   static final String META_FROM = "content_format_cutover_from";
 
+  /** The metadata key a cutover copy records its separate conversion timestamp under. */
+  static final String META_CUTOVER_AT = "content_format_cutover_at";
+
+  /** Rewrite policy for format-equivalent v1 -> v2 cutover pairs eligible for automated pin rewrite. */
+  public static final String POLICY_FORMAT_EQUIVALENT = "format_equivalent";
+
+  /** Rewrite policy for pairs whose concept IRIs or re-extracted content require explicit migration review. */
+  public static final String POLICY_REVIEW_REQUIRED = "review_required";
+
   /**
    * The kind of the ingest event a cutover records. The catalog admits {@code ingest}, {@code reextract} and
    * {@code legacy}; a cutover copy is a new snapshot derived from a held release, as a property enrichment is, and
@@ -76,9 +85,16 @@ public final class ContentFormatCutover {
    */
   static final String EVENT_KIND = "reextract";
 
-  /** One release's identities in the two forms. */
+  /** One release's identities in the two forms, with explicit rewrite safety classification. */
   public record Entry(String sourceSystem, String acronym, String oldVersionId, String newVersionId, String fileHash,
-                      @Nullable String declaredVersion) {}
+                      @Nullable String declaredVersion, String rewritePolicy, @Nullable String reviewReason,
+                      long workstationFileIris, @Nullable String reingestedVersionId) {
+    public Entry(String sourceSystem, String acronym, String oldVersionId, String newVersionId, String fileHash,
+                 @Nullable String declaredVersion) {
+      this(sourceSystem, acronym, oldVersionId, newVersionId, fileHash, declaredVersion,
+          POLICY_FORMAT_EQUIVALENT, null, 0L, null);
+    }
+  }
 
   /**
    * What a run did. {@code considered} counts the selected snapshot rows; {@code alreadyCurrent} those minted in the
@@ -127,44 +143,89 @@ public final class ContentFormatCutover {
         }
         String format;
         String copiedFrom;
+        long origConcepts;
+        long origProperties;
+        long workstationFileIris;
+        String origNotationDigest;
+        boolean origNotationsCaptured;
+        Boolean origCodeCaseSensitive;
+        String current = null;
         try (SnapshotStore store = SnapshotStore.openForRead(file.toString())) {
+          if (!store.isNonEmptyRelease()) {
+            throw new IOException("the snapshot holds no concepts or properties");
+          }
+          if (!store.damagedNotationMaps().isEmpty()) {
+            throw new IOException("the snapshot holds notation maps that no longer give their digest");
+          }
           format = store.contentFormat();
           copiedFrom = store.getMeta(META_FROM).orElse(null);
+          origConcepts = store.conceptCount();
+          origProperties = store.properties().count();
+          workstationFileIris = workstationFileIriCount(store);
+          origNotationDigest = store.notationMapDigest();
+          origNotationsCaptured = store.notationsCaptured();
+          origCodeCaseSensitive = store.codeCaseSensitive();
+          if (SnapshotStore.CONTENT_FORMAT_V2.equals(format)) {
+            String recomputed = store.normalizedContentHash(true);
+            if (!recomputed.equals(snap.versionId())) {
+              throw new IOException("the snapshot hashes to " + recomputed + " in the current form, not to its version id");
+            }
+            if (copiedFrom != null) {
+              String originHash = store.normalizedContentHashV1(true);
+              if (!originHash.equals(copiedFrom)) {
+                throw new IOException("the snapshot hashes to " + originHash + " in the original form, not to its origin " + copiedFrom);
+              }
+            }
+          } else {
+            String original = store.normalizedContentHashV1(true);
+            if (!original.equals(snap.versionId())) {
+              throw new IOException("the snapshot hashes to " + original + " in the original form, not to its version id");
+            }
+            current = store.normalizedContentHashV2(true);
+          }
         }
         if (SnapshotStore.CONTENT_FORMAT_V2.equals(format)) {
           if (copiedFrom == null) {
             alreadyCurrent++;
           } else {
-            // A copy an earlier run registered; it maps the release it was copied from.
-            put(mapping, new Entry(key.sourceSystem(), key.acronym(), copiedFrom, snap.versionId(), snap.fileHash(),
-                snap.declaredVersion()));
-            moved[0] += apply ? moveLatest(key, copiedFrom, snap.versionId()) : 0;
+            // A verified copy an earlier run registered; it maps the release it was copied from.
+            Entry entry = classifyEntry(key, copiedFrom, snap.versionId(), snap.fileHash(), snap.declaredVersion(),
+                workstationFileIris, false);
+            put(mapping, entry);
+            if (apply) {
+              if (catalog.contentCutoverTarget(key.sourceSystem(), key.acronym(), copiedFrom).isEmpty()) {
+                catalog.recordContentCutover(key.sourceSystem(), key.acronym(), copiedFrom, snap.versionId(),
+                    Instant.now().toString());
+              }
+              moved[0] += moveLatest(key, copiedFrom, snap.versionId());
+            }
             reused++;
           }
           continue;
         }
-        String current;
-        try (SnapshotStore store = SnapshotStore.openForRead(file.toString())) {
-          String original = store.normalizedContentHashV1(true);
-          if (!original.equals(snap.versionId())) {
-            throw new IOException("the snapshot hashes to " + original + " in the original form, not to its version id");
-          }
-          current = store.normalizedContentHashV2(true);
-        }
-        Entry entry = new Entry(key.sourceSystem(), key.acronym(), snap.versionId(), current, snap.fileHash(),
-            snap.declaredVersion());
         Optional<CatalogStore.SnapshotInfo> registered = catalog.resolveVersion(key.sourceSystem(), key.acronym(),
             current);
         if (registered.isPresent()) {
-          verifyCopy(registered.get(), snap.versionId(), current, false);
+          boolean reusedDiffers = verifyRegisteredCopy(key, snap, registered.get(), origNotationDigest,
+              origNotationsCaptured, origCodeCaseSensitive, snap.versionId(), current, origConcepts, origProperties);
+          Entry entry = classifyEntry(key, snap.versionId(), current, snap.fileHash(), snap.declaredVersion(),
+              workstationFileIris, reusedDiffers);
           put(mapping, entry);
-          moved[0] += apply ? moveLatest(key, snap.versionId(), current) : 0;
+          if (apply) {
+            if (catalog.contentCutoverTarget(key.sourceSystem(), key.acronym(), snap.versionId()).isEmpty()) {
+              catalog.recordContentCutover(key.sourceSystem(), key.acronym(), snap.versionId(), current,
+                  Instant.now().toString());
+            }
+            moved[0] += moveLatest(key, snap.versionId(), current);
+          }
           reused++;
           continue;
         }
+        Entry entry = classifyEntry(key, snap.versionId(), current, snap.fileHash(), snap.declaredVersion(),
+            workstationFileIris, false);
         if (apply) {
-          CatalogStore.SnapshotInfo copy = register(key, snap, file, current, moved);
-          verifyCopy(copy, snap.versionId(), current, true);
+          CatalogStore.SnapshotInfo copy = register(key, snap, file, current, origConcepts, origProperties, moved);
+          verifyFile(baseDir.resolve(copy.requireFilePath()), snap.versionId(), current, origConcepts, origProperties, true);
         }
         put(mapping, entry);
         converted++;
@@ -187,33 +248,35 @@ public final class ContentFormatCutover {
   }
 
   /**
-   * Copies {@code file}, names the current form in the copy and registers it, with the original row's facts, under
-   * {@code current}. Returns the registered row.
+   * Copies {@code file}, names the current form in the copy, deeply verifies the candidate before opening any catalog
+   * transaction, and registers it with the original row's facts under {@code current}. Returns the registered row.
    */
   private CatalogStore.SnapshotInfo register(SourceKey key, CatalogStore.SnapshotInfo snap, Path file, String current,
-                                             int[] moved) throws Exception {
+                                             long origConcepts, long origProperties, int[] moved) throws Exception {
     Path parent = file.toAbsolutePath().getParent();
     if (parent == null) {
       throw new IOException("the snapshot file has no directory");
     }
     Path target = parent.resolve(current + ".sqlite");
     Path temp = Files.createTempFile(parent, ".cutover-", ".sqlite.tmp");
+    String cutoverAt = Instant.now().toString();
     try {
       Files.copy(file, temp, StandardCopyOption.REPLACE_EXISTING);
       try (SnapshotStore copy = SnapshotStore.openFile(temp.toString())) {
         copy.selectContentFormat(SnapshotStore.CONTENT_FORMAT_V2);
         copy.setMeta(META_FROM, snap.versionId());
-        String recomputed = copy.normalizedContentHash(true);
-        if (!recomputed.equals(current)) {
-          throw new IOException("the copy hashes to " + recomputed + ", not " + current);
-        }
+        copy.setMeta(META_CUTOVER_AT, cutoverAt);
       }
       force(temp);
-      String startedAt = Instant.now().toString();
+      // Verify the prepared candidate completely before entering the catalog transaction or moving latest.
+      verifyFile(temp, snap.versionId(), current, origConcepts, origProperties, true);
       CatalogStore.SnapshotProvenance provenance = catalog.snapshotProvenance(snap.versionId(), key.sourceSystem(),
           key.acronym()).orElse(new CatalogStore.SnapshotProvenance(null, null, null));
+      // Preserve snap.ingestedAt() verbatim so historical as-of-date tie-breaking and undated effective dates
+      // never shift with conversion time; conversion time lives separately in META_CUTOVER_AT, snapshot_content_cutover
+      // and ingest_event.completed_at.
       CatalogStore.SnapshotInfo row = new CatalogStore.SnapshotInfo(current, snap.acronym(), snap.declaredVersion(),
-          snap.releasedAt(), Instant.now().toString(), snap.format(), snap.hierarchyStatus(), snap.classCount(),
+          snap.releasedAt(), snap.ingestedAt(), snap.format(), snap.hierarchyStatus(), snap.classCount(),
           snap.edgeCount(), baseDir.relativize(target.toAbsolutePath()).toString(), snap.fileHash(), snap.licenseTier(),
           key.sourceSystem());
       boolean[] published = new boolean[1];
@@ -225,8 +288,8 @@ public final class ContentFormatCutover {
               throw new IOException("another writer registered " + current + " first");
             }
             if (Files.exists(target)) {
-              // A file an interrupted run published without registering it. It is used only if it is that copy.
-              verifyFile(target, snap.versionId(), current);
+              // A file an interrupted run published without registering it. It is used only if it passes full verification.
+              verifyFile(target, snap.versionId(), current, origConcepts, origProperties, true);
             } else {
               move(temp, target);
               published[0] = true;
@@ -235,9 +298,10 @@ public final class ContentFormatCutover {
               throw new SQLException("the catalog refused " + current);
             }
             catalog.copySnapshotIdentity(key.sourceSystem(), key.acronym(), snap.versionId(), current);
+            catalog.recordContentCutover(key.sourceSystem(), key.acronym(), snap.versionId(), current, cutoverAt);
             catalog.recordIngestEvent(new CatalogStore.IngestEvent(UUID.randomUUID().toString(), key.acronym(),
                 current, EVENT_KIND, "succeeded", provenance.backend(), provenance.submissionId(),
-                snap.declaredVersion(), snap.releasedAt(), provenance.sourceDate(), startedAt, null,
+                snap.declaredVersion(), snap.releasedAt(), provenance.sourceDate(), cutoverAt, null,
                 Instant.now().toString(), null, snap.fileHash(), null, key.sourceSystem()));
             movedHere[0] = moveLatest(key, snap.versionId(), current);
           } catch (SQLException | IOException e) {
@@ -271,41 +335,63 @@ public final class ContentFormatCutover {
   }
 
   /**
-   * Verifies a registered copy. A deep check recomputes its identity and compares its concept count with the
-   * original's; a shallow one, for a copy an earlier run verified, reads only its metadata.
+   * Deeply verifies a destination snapshot already registered under {@code current}, whether created by an earlier
+   * cutover run or minted directly in the current canonical form by an ingest of identical content.
+   * Returns {@code true} when a non-cutover destination differs in file hash, notation-map state, or frozen source IRI.
    */
-  private void verifyCopy(CatalogStore.SnapshotInfo copy, String from, String current, boolean deep)
+  private boolean verifyRegisteredCopy(SourceKey key, CatalogStore.SnapshotInfo original,
+                                       CatalogStore.SnapshotInfo copy, String origNotationDigest,
+                                       boolean origNotationsCaptured, @Nullable Boolean origCodeCaseSensitive,
+                                       String from, String current, long expectedConcepts, long expectedProperties)
       throws IOException, SQLException {
     Path file = baseDir.resolve(copy.requireFilePath());
-    if (deep) {
-      verifyFile(file, from, current);
-    } else {
-      try (SnapshotStore store = SnapshotStore.openForRead(file.toString())) {
-        if (!SnapshotStore.CONTENT_FORMAT_V2.equals(store.contentFormat())) {
-          throw new IOException(current + " is registered but does not name the current canonical form");
-        }
-        if (from.equals(store.getMeta(META_FROM).orElse(null))) {
-          return;
-        }
-        // An ingest after the release can mint the same content in the current form, as a re-ingest of an
-        // unchanged download does. That snapshot is the release's identity in the current form only if its content
-        // hashes, in each form, to the two identities the mapping pairs.
-        if (!from.equals(store.normalizedContentHashV1(true)) || !current.equals(store.normalizedContentHash(true))) {
-          throw new IOException(current + " is registered but is neither the cutover copy of " + from
-              + " nor the same content");
-        }
+    verifyFile(file, from, current, expectedConcepts, expectedProperties, false);
+    try (SnapshotStore dest = SnapshotStore.openForRead(file.toString())) {
+      if (from.equals(dest.getMeta(META_FROM).orElse(null))) {
+        return false;
       }
+      if (!java.util.Objects.equals(original.fileHash(), copy.fileHash())) {
+        return true;
+      }
+      if (!java.util.Objects.equals(origNotationDigest, dest.notationMapDigest())
+          || origNotationsCaptured != dest.notationsCaptured()
+          || !java.util.Objects.equals(origCodeCaseSensitive, dest.codeCaseSensitive())) {
+        return true;
+      }
+      String origIri = catalog.snapshotIdentity(key.sourceSystem(), key.acronym(), from)
+          .map(CatalogStore.SnapshotIdentity::iri).orElse(null);
+      String destIri = catalog.snapshotIdentity(key.sourceSystem(), key.acronym(), current)
+          .map(CatalogStore.SnapshotIdentity::iri).orElse(null);
+      return !java.util.Objects.equals(origIri, destIri);
     }
   }
 
-  /** Verifies that {@code file} is the cutover copy of {@code from} and hashes to {@code current}. */
-  private static void verifyFile(Path file, String from, String current) throws IOException, SQLException {
+  /**
+   * Deeply verifies {@code file} read-only: readability, non-empty content, current canonical form, both v1 and v2
+   * hashes, notation-map digests, concept/property counts, and cutover-origin metadata when required or present.
+   */
+  private static void verifyFile(Path file, String from, String current, long expectedConcepts,
+                                 long expectedProperties, boolean requireOriginMeta) throws IOException, SQLException {
+    if (!Files.isRegularFile(file)) {
+      throw new IOException(file.getFileName() + " is missing");
+    }
     try (SnapshotStore store = SnapshotStore.openForRead(file.toString())) {
+      if (!store.isNonEmptyRelease()) {
+        throw new IOException(file.getFileName() + " holds no concepts or properties");
+      }
       if (!SnapshotStore.CONTENT_FORMAT_V2.equals(store.contentFormat())) {
         throw new IOException(file.getFileName() + " does not name the current canonical form");
       }
-      if (!from.equals(store.getMeta(META_FROM).orElse(null))) {
+      String origin = store.getMeta(META_FROM).orElse(null);
+      if (requireOriginMeta && !from.equals(origin)) {
         throw new IOException(file.getFileName() + " is not the cutover copy of " + from);
+      }
+      if (origin != null && !from.equals(origin)) {
+        throw new IOException(file.getFileName() + " names cutover origin " + origin + ", not " + from);
+      }
+      String v1 = store.normalizedContentHashV1(true);
+      if (!from.equals(v1)) {
+        throw new IOException(file.getFileName() + " hashes to " + v1 + " in the original form, not " + from);
       }
       String recomputed = store.normalizedContentHash(true);
       if (!recomputed.equals(current)) {
@@ -313,6 +399,10 @@ public final class ContentFormatCutover {
       }
       if (!store.damagedNotationMaps().isEmpty()) {
         throw new IOException(file.getFileName() + " holds notation maps that no longer give their digest");
+      }
+      if (store.conceptCount() != expectedConcepts || store.properties().count() != expectedProperties) {
+        throw new IOException(file.getFileName() + " concept/property counts (" + store.conceptCount() + "/"
+            + store.properties().count() + ") do not match original (" + expectedConcepts + "/" + expectedProperties + ")");
       }
     }
   }
@@ -329,6 +419,72 @@ public final class ContentFormatCutover {
     } catch (AtomicMoveNotSupportedException e) {
       Files.move(temp, target);
     }
+  }
+
+  private static long workstationFileIriCount(SnapshotStore store) throws SQLException {
+    long allFile = store.countConceptsWithIriPrefix("file:");
+    if (allFile == 0) {
+      return 0;
+    }
+    long repoFile = store.countConceptsWithIriPrefix("file:/srv/ncbo/repository/");
+    return Math.max(0L, allFile - repoFile);
+  }
+
+  private Entry classifyEntry(SourceKey key, String oldVersionId, String newVersionId, String fileHash,
+                              @Nullable String declaredVersion, long workstationFileIris, boolean reusedDiffers)
+      throws SQLException {
+    String reingested = findFreshReingestedV2(key, oldVersionId, newVersionId, fileHash);
+    List<String> reasons = new ArrayList<>();
+    if (workstationFileIris > 0) {
+      reasons.add("workstation_file_iris");
+    }
+    if (reingested != null) {
+      reasons.add(workstationFileIris > 0 ? "reingested_release" : "reingested_same_file_hash");
+    }
+    if (reusedDiffers) {
+      reasons.add("reused_destination_differs");
+    }
+    if (!reasons.isEmpty()) {
+      return new Entry(key.sourceSystem(), key.acronym(), oldVersionId, newVersionId, fileHash, declaredVersion,
+          POLICY_REVIEW_REQUIRED, String.join("_and_", reasons), workstationFileIris, reingested);
+    }
+    return new Entry(key.sourceSystem(), key.acronym(), oldVersionId, newVersionId, fileHash, declaredVersion,
+        POLICY_FORMAT_EQUIVALENT, null, 0L, null);
+  }
+
+  /**
+   * Returns the version_id of a freshly extracted v2 release for the same source and {@code fileHash} whose content
+   * differs from {@code newVersionId} (excluding cutover copies and property-enrichment descendants), or null.
+   */
+  private @Nullable String findFreshReingestedV2(SourceKey key, String oldVersionId, String newVersionId,
+                                                 String fileHash) throws SQLException {
+    if (fileHash == null || fileHash.isBlank()) {
+      return null;
+    }
+    String enriched = catalog.propertyEnrichment(key.sourceSystem(), key.acronym(), oldVersionId).orElse(null);
+    List<CatalogStore.SnapshotInfo> candidates = new ArrayList<>();
+    for (CatalogStore.SnapshotInfo other : catalog.listSnapshots(key.sourceSystem(), key.acronym())) {
+      if (!fileHash.equals(other.fileHash())) continue;
+      if (other.versionId().equals(oldVersionId) || other.versionId().equals(newVersionId)) continue;
+      if (other.versionId().equals(enriched)) continue;
+      String p = other.filePath();
+      if (p == null) continue;
+      Path f = baseDir.resolve(p);
+      if (!Files.isRegularFile(f)) continue;
+      try (SnapshotStore s = SnapshotStore.openForRead(f.toString())) {
+        if (SnapshotStore.CONTENT_FORMAT_V2.equals(s.contentFormat()) && s.getMeta(META_FROM).isEmpty()) {
+          candidates.add(other);
+        }
+      } catch (SQLException ignored) {
+        // Ignore unreadable unrelated rows during advisory classification.
+      }
+    }
+    if (candidates.isEmpty()) {
+      return null;
+    }
+    candidates.sort(Comparator.comparing(CatalogStore.SnapshotInfo::ingestedAt,
+        Comparator.nullsFirst(Comparator.<String>naturalOrder())).thenComparing(CatalogStore.SnapshotInfo::versionId).reversed());
+    return candidates.get(0).versionId();
   }
 
   /** Writes the mapping atomically, entries in key order, with no time in it. */
@@ -362,6 +518,18 @@ public final class ContentFormatCutover {
             json.writeNullField("declaredVersion");
           } else {
             json.writeStringField("declaredVersion", e.declaredVersion());
+          }
+          json.writeStringField("rewritePolicy", e.rewritePolicy());
+          if (e.reviewReason() == null) {
+            json.writeNullField("reviewReason");
+          } else {
+            json.writeStringField("reviewReason", e.reviewReason());
+          }
+          json.writeNumberField("workstationFileIris", e.workstationFileIris());
+          if (e.reingestedVersionId() == null) {
+            json.writeNullField("reingestedVersionId");
+          } else {
+            json.writeStringField("reingestedVersionId", e.reingestedVersionId());
           }
           json.writeEndObject();
         }

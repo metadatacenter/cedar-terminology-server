@@ -697,8 +697,9 @@ public class SnapshotStore implements AutoCloseable {
    */
   public static String digestNotationMap(boolean captured, @Nullable Boolean caseSensitive, List<NotationRow> rows) {
     List<NotationRow> sorted = new ArrayList<>(rows);
-    sorted.sort(java.util.Comparator.comparing(NotationRow::conceptIri).thenComparing(NotationRow::property)
-        .thenComparing(NotationRow::value));
+    sorted.sort(java.util.Comparator.comparing(NotationRow::conceptIri, CanonicalFrames.CODE_POINT_ORDER)
+        .thenComparing(NotationRow::property, CanonicalFrames.CODE_POINT_ORDER)
+        .thenComparing(NotationRow::value, CanonicalFrames.CODE_POINT_ORDER));
     java.security.MessageDigest md = CanonicalFrames.sha256();
     CanonicalFrames.field(md, NOTATION_MAP_FORMAT);
     CanonicalFrames.field(md, captured ? "captured" : "uncaptured");
@@ -897,6 +898,67 @@ public class SnapshotStore implements AutoCloseable {
     } finally {
       connection().setAutoCommit(autoCommit);
     }
+  }
+
+  /**
+   * Archives an observed notation map (such as a second publisher release with identical normalized content
+   * but different {@code caseSensitive} policy or declared codes) without mutating the snapshot's current
+   * {@code notation} table or content identity. Returns the digest of the archived (or already current) map.
+   */
+  public String archiveNotationMap(List<NotationRow> rows, boolean captured, @Nullable Boolean caseSensitive,
+                                   String capture, String recordedAt) throws SQLException {
+    java.util.LinkedHashMap<String, NotationRow> filtered = new java.util.LinkedHashMap<>();
+    try (PreparedStatement exists = connection().prepareStatement("SELECT 1 FROM concept WHERE iri = ?")) {
+      for (NotationRow r : rows) {
+        if (r.value() == null || r.value().isBlank()) continue;
+        String trimmed = r.value().trim();
+        exists.setString(1, r.conceptIri());
+        try (ResultSet rs = exists.executeQuery()) {
+          if (!rs.next()) continue;
+        }
+        String key = r.conceptIri() + "\u0000" + r.property() + "\u0000" + trimmed;
+        filtered.putIfAbsent(key, new NotationRow(r.conceptIri(), r.property(), trimmed));
+      }
+    }
+    List<NotationRow> kept = new ArrayList<>(filtered.values());
+    String digest = digestNotationMap(captured, caseSensitive, kept);
+    if (digest.equals(notationMapDigest())) {
+      return digest;
+    }
+    inTransaction(() -> {
+      try (Statement s = connection().createStatement()) {
+        s.executeUpdate("""
+            CREATE TABLE IF NOT EXISTS notation_map (
+              digest TEXT PRIMARY KEY NOT NULL, captured INTEGER NOT NULL, case_sensitive TEXT,
+              entries INTEGER NOT NULL, capture TEXT, recorded_at TEXT NOT NULL)""");
+        s.executeUpdate("""
+            CREATE TABLE IF NOT EXISTS notation_map_entry (
+              digest TEXT NOT NULL, concept_iri TEXT NOT NULL, property TEXT NOT NULL, value TEXT NOT NULL,
+              PRIMARY KEY (digest, concept_iri, property, value)) WITHOUT ROWID""");
+      }
+      try (PreparedStatement map = connection().prepareStatement(
+               "INSERT OR IGNORE INTO notation_map (digest, captured, case_sensitive, entries, capture, recorded_at) "
+                   + "VALUES (?, ?, ?, ?, ?, ?)");
+           PreparedStatement entry = connection().prepareStatement(
+               "INSERT OR IGNORE INTO notation_map_entry (digest, concept_iri, property, value) VALUES (?, ?, ?, ?)")) {
+        map.setString(1, digest);
+        map.setInt(2, captured ? 1 : 0);
+        map.setString(3, caseSensitive == null ? null : caseSensitive.toString());
+        map.setInt(4, kept.size());
+        map.setString(5, capture);
+        map.setString(6, recordedAt);
+        map.executeUpdate();
+        for (NotationRow row : kept) {
+          entry.setString(1, digest);
+          entry.setString(2, row.conceptIri());
+          entry.setString(3, row.property());
+          entry.setString(4, row.value());
+          entry.addBatch();
+        }
+        entry.executeBatch();
+      }
+    });
+    return digest;
   }
 
   /** Work against this snapshot that may throw a SQL exception. */
@@ -1327,6 +1389,9 @@ public class SnapshotStore implements AutoCloseable {
   /** Total captured name literals. Zero means labels have not been captured for this snapshot yet
    *  (the backfill skip check). */
   public int labelCount() throws SQLException {
+    if (!hasTable("label")) {
+      return 0;
+    }
     try (Statement s = connection().createStatement();
          ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM label")) {
       return rs.next() ? rs.getInt(1) : 0;
@@ -1409,6 +1474,9 @@ public class SnapshotStore implements AutoCloseable {
 
   /** A snapshot-level provenance value, or empty if unset. */
   public java.util.Optional<String> getMeta(String key) throws SQLException {
+    if (!hasTable("meta")) {
+      return java.util.Optional.empty();
+    }
     try (PreparedStatement ps = connection().prepareStatement("SELECT value FROM meta WHERE key = ?")) {
       ps.setString(1, key);
       try (ResultSet rs = ps.executeQuery()) {

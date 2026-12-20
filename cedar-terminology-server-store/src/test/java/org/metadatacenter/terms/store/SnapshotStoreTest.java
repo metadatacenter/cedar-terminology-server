@@ -1514,4 +1514,23 @@ public class SnapshotStoreTest {
       assertEquals(0, store.notationCount());
     }
   }
+
+  @Test
+  void digestNotationMapUsesUnicodeCodePointOrderNotUtf16Order() {
+    String bmpHigh = Character.toString(0xE000);       // UTF-16: 0xE000; UTF-8: EE 80 80; code point 57344
+    String astral = Character.toString(0x10000);       // UTF-16: 0xD800 0xDC00; UTF-8: F0 90 80 80; code point 65536
+    var rows = List.of(
+        new SnapshotStore.NotationRow("urn:t", "skos:notation", astral),
+        new SnapshotStore.NotationRow("urn:t", "skos:notation", bmpHigh));
+    var md = CanonicalFrames.sha256();
+    for (String f : java.util.Arrays.asList(
+        SnapshotStore.NOTATION_MAP_FORMAT, "captured", null, "2",
+        "urn:t", "skos:notation", bmpHigh,
+        "urn:t", "skos:notation", astral)) {
+      CanonicalFrames.field(md, f);
+    }
+    String expectedCodePointDigest = CanonicalFrames.hex(md.digest());
+    assertEquals(expectedCodePointDigest, SnapshotStore.digestNotationMap(true, null, rows),
+        "notation map digest must order rows by Unicode code-point (UTF-8 byte) order, not UTF-16 code-unit order");
+  }
 }

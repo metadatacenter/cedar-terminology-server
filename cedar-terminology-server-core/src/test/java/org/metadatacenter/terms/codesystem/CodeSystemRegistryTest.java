@@ -605,4 +605,261 @@ class CodeSystemRegistryTest {
       assertEquals(1, java.util.Objects.requireNonNull(unheldMulti.heldVersions()).size());
     }
   }
+
+  @Test
+  void honorsPinsFrozenIdentityRenameConflictsAndAbsentFilesInBothDirections(@TempDir Path dir) throws Exception {
+    String oldUri = "https://vocab.example.org/test";
+    String nextUri = "https://next.example.org/test";
+    String slug = "ext-vocab.example.org-test";
+    String absent = "a".repeat(64);
+    String id1 = "1".repeat(64);
+    String id2 = "2".repeat(64);
+
+    Path snap1 = dir.resolve("snap1.sqlite");
+    try (SnapshotStore s = SnapshotStore.openFile(snap1.toString())) {
+      s.initSchema();
+      s.addConcept(oldUri + "#ABC", "Alpha");
+      s.replaceNotations(List.of(new SnapshotStore.NotationRow(oldUri + "#ABC", "skos:notation", "ABC")),
+          "captured", true, "2025");
+      s.materialize();
+    }
+    Path snap2 = dir.resolve("snap2.sqlite");
+    try (SnapshotStore s = SnapshotStore.openFile(snap2.toString())) {
+      s.initSchema();
+      s.addConcept(nextUri + "#ABC", "Alpha Renamed");
+      s.replaceNotations(List.of(new SnapshotStore.NotationRow(nextUri + "#ABC", "skos:notation", "ABC")),
+          "captured", true, "2026");
+      s.materialize();
+    }
+
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      catalog.initSchema();
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("fhir", slug, "Test CS", oldUri, "FHIR-JSON"));
+      catalog.setOntologyIri("fhir", slug, oldUri, null);
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo(id1, slug, "one", "2025-01-01",
+          "2025-01-02T00:00:00Z", "FHIR-JSON", "flat", 1, 0, snap1.toString(), "h1", "open", "fhir"));
+      catalog.recordSnapshotIdentity("fhir", slug, id1, new CatalogStore.SnapshotIdentity("Test CS", oldUri, null));
+      catalog.setTag("fhir", slug, CatalogStore.TAG_LATEST, id1);
+
+      CodeSystemRegistry registry = CodeSystemRegistry.withCatalog(catalog);
+
+      // 1. Missing explicit release in cedarToFhir fails closed (never derives a code)
+      var missingReverse = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+          "fhir", slug, oldUri, absent, oldUri + "#ABC"));
+      assertEquals("unheld", missingReverse.status());
+      assertEquals("versionNotHeld", missingReverse.reason());
+      assertNull(missingReverse.code());
+      assertNull(missingReverse.display());
+      assertNull(missingReverse.codeFromNotation());
+
+      // 2. Missing explicit codeMapping in fhirToCedar returns status=unavailable (not resolved)
+      var missingMap = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+          oldUri, id1, "ABC", new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(absent)));
+      assertEquals("unavailable", missingMap.status());
+      assertEquals("codeMappingUnavailable", missingMap.reason());
+      assertNull(missingMap.termIri());
+      assertEquals(Boolean.FALSE, missingMap.termVerified());
+
+      // 3. Conflicting sourceIri with matching (sourceSystem, acronym) is rejected
+      var wrongSource = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+          "fhir", slug, "https://other.example.org/", id1, oldUri + "#ABC"));
+      assertEquals("invalid", wrongSource.status());
+      assertEquals("sourceIdentityConflict", wrongSource.reason());
+      assertNull(wrongSource.code());
+
+      // 4. Rename canonical IRI on the source while id1 stays frozen under oldUri
+      catalog.setOntologyIri("fhir", slug, nextUri, null);
+
+      // Reverse with frozen oldUri succeeds and reports frozen oldUri (NOT nextUri)
+      var reverseAfterRename = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+          "fhir", slug, oldUri, id1, oldUri + "#ABC"));
+      assertEquals("resolved", reverseAfterRename.status());
+      assertEquals(oldUri, reverseAfterRename.sourceIri());
+      assertEquals(oldUri, reverseAfterRename.canonicalSystem());
+      assertEquals("ABC", reverseAfterRename.code());
+      assertEquals("Alpha", reverseAfterRename.display());
+
+      // Reverse with no sourceIri also reports frozen oldUri for pinned id1
+      var reverseNoIri = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+          "fhir", slug, null, id1, oldUri + "#ABC"));
+      assertEquals("resolved", reverseNoIri.status());
+      assertEquals(oldUri, reverseNoIri.canonicalSystem());
+
+      // Reverse with renamed nextUri for old pinned id1 conflicts with id1's frozen identity
+      var reverseWithNewIri = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+          "fhir", slug, nextUri, id1, oldUri + "#ABC"));
+      assertEquals("invalid", reverseWithNewIri.status());
+      assertEquals("sourceIdentityConflict", reverseWithNewIri.reason());
+
+      // Forward historical URI lookup resolves pinned id1 after rename
+      var forwardAfterRename = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(oldUri, id1, "ABC"));
+      assertEquals("resolved", forwardAfterRename.status());
+      assertEquals(oldUri, forwardAfterRename.sourceIri());
+      assertEquals(id1, java.util.Objects.requireNonNull(forwardAfterRename.version()).id());
+      assertEquals(oldUri + "#ABC", forwardAfterRename.termIri());
+      assertEquals(Boolean.TRUE, forwardAfterRename.termVerified());
+
+      // Forward lookup with nextUri for old id1 must NOT resolve id1 under nextUri
+      var forwardMismatch = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(nextUri, id1, "ABC"));
+      assertNotEquals("resolved", forwardMismatch.status());
+
+      // Register id2 under nextUri; historical oldUri must NOT resolve id2
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo(id2, slug, "two", "2026-01-01",
+          "2026-01-02T00:00:00Z", "FHIR-JSON", "flat", 1, 0, snap2.toString(), "h2", "open", "fhir"));
+      catalog.recordSnapshotIdentity("fhir", slug, id2, new CatalogStore.SnapshotIdentity("Test CS", nextUri, null));
+      catalog.setTag("fhir", slug, CatalogStore.TAG_LATEST, id2);
+
+      assertNotEquals("resolved",
+          registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(oldUri, id2, "ABC")).status());
+      assertEquals("resolved",
+          registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(oldUri, id1, "ABC")).status());
+      assertEquals("resolved",
+          registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(nextUri, id2, "ABC")).status());
+
+      // 5. Absent snapshot file on disk fails closed in both directions without derived codes
+      java.nio.file.Files.delete(snap1);
+      var absentForward = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(oldUri, id1, "ABC"));
+      assertEquals("unavailable", absentForward.status());
+      assertEquals("snapshotUnavailable", absentForward.reason());
+      assertNull(absentForward.termIri());
+      assertEquals(Boolean.FALSE, absentForward.termVerified());
+
+      var absentReverse = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+          "fhir", slug, oldUri, id1, oldUri + "#ABC"));
+      assertEquals("unavailable", absentReverse.status());
+      assertEquals("snapshotUnavailable", absentReverse.reason());
+      assertNull(absentReverse.code());
+      assertNull(absentReverse.display());
+    }
+  }
+
+  @Test
+  void unifiesEventAliasResolutionAcrossSnomedLoincOboAndGeneric(@TempDir Path dir) throws Exception {
+    Path loincSnap = dir.resolve("loinc.sqlite");
+    try (SnapshotStore s = SnapshotStore.openFile(loincSnap.toString())) {
+      s.initSchema();
+      s.addConcept("http://purl.bioontology.org/ontology/LNC/29463-7", "Body weight");
+      s.replaceNotations(List.of(new SnapshotStore.NotationRow(
+          "http://purl.bioontology.org/ontology/LNC/29463-7", "skos:notation", "29463-7")), "captured", true, "2025");
+      s.materialize();
+    }
+    Path snomedSnap = dir.resolve("snomed.sqlite");
+    try (SnapshotStore s = SnapshotStore.openFile(snomedSnap.toString())) {
+      s.initSchema();
+      s.addConcept("http://purl.bioontology.org/ontology/SNOMEDCT/73211009", "Diabetes mellitus");
+      s.replaceNotations(List.of(new SnapshotStore.NotationRow(
+          "http://purl.bioontology.org/ontology/SNOMEDCT/73211009", "skos:notation", "73211009")), "captured", true, "2025");
+      s.materialize();
+    }
+    Path hpSnap = dir.resolve("hp.sqlite");
+    try (SnapshotStore s = SnapshotStore.openFile(hpSnap.toString())) {
+      s.initSchema();
+      s.addConcept("http://purl.obolibrary.org/obo/HP_0001250", "Seizure");
+      s.replaceNotations(List.of(new SnapshotStore.NotationRow(
+          "http://purl.obolibrary.org/obo/HP_0001250", "oboInOwl:id", "HP:0001250")), "captured", true, "2025");
+      s.materialize();
+    }
+
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      catalog.initSchema();
+
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "LOINC", "LOINC", null, "UMLS"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("loinc-v", "LOINC", "281", "2025-08-01",
+          "2025-08-02T00:00:00Z", "UMLS", "flat", 1, 0, loincSnap.toString(), "f1", "open", "bioportal"));
+      catalog.setTag("bioportal", "LOINC", CatalogStore.TAG_LATEST, "loinc-v");
+      catalog.recordIngestEvent(new CatalogStore.IngestEvent("e-loinc-2", "LOINC", "loinc-v", "ingest", "succeeded",
+          "bioportal", 2, "282", "2025-09-01", "2025-09-01", "2025-09-02T00:00:00Z", null,
+          "2025-09-02T00:00:00Z", null, "f1b", null, "bioportal"));
+
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "SNOMEDCT", "SNOMED CT", null, "UMLS"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("sct-v", "SNOMEDCT", "20250901", "2025-09-01",
+          "2025-09-02T00:00:00Z", "UMLS", "flat", 1, 0, snomedSnap.toString(), "f2", "open", "bioportal"));
+      catalog.setTag("bioportal", "SNOMEDCT", CatalogStore.TAG_LATEST, "sct-v");
+      catalog.recordIngestEvent(new CatalogStore.IngestEvent("e-sct-2", "SNOMEDCT", "sct-v", "ingest", "succeeded",
+          "bioportal", 2, "20251001", "2025-10-01", "2025-10-01", "2025-10-02T00:00:00Z", null,
+          "2025-10-02T00:00:00Z", null, "f2b", null, "bioportal"));
+
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "HP", "HPO", null, "OWL"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("hp-v", "HP", "releases/2025-05-06", "2025-05-06",
+          "2025-05-07T00:00:00Z", "OWL", "flat", 1, 0, hpSnap.toString(), "f3", "open", "bioportal"));
+      catalog.setTag("bioportal", "HP", CatalogStore.TAG_LATEST, "hp-v");
+      catalog.recordIngestEvent(new CatalogStore.IngestEvent("e-hp-2", "HP", "hp-v", "ingest", "succeeded",
+          "bioportal", 2, "releases/2025-06-01", "2025-06-01", "2025-06-01", "2025-06-02T00:00:00Z", null,
+          "2025-06-02T00:00:00Z", null, "f3b", null, "bioportal"));
+
+      CodeSystemRegistry registry = CodeSystemRegistry.withCatalog(catalog);
+
+      // LOINC normalized alias on event ("282" -> "2.82")
+      var loincAlias = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest("http://loinc.org|2.82", null, "29463-7"));
+      assertEquals("resolved", loincAlias.status());
+      assertEquals("loinc-v", java.util.Objects.requireNonNull(loincAlias.version()).id());
+      assertEquals(Boolean.TRUE, loincAlias.termVerified());
+
+      // SNOMED International edition alias on event ("20251001")
+      var sctAlias = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+          "http://snomed.info/sct", "http://snomed.info/sct/900000000000207008/version/20251001", "73211009"));
+      assertEquals("resolved", sctAlias.status());
+      assertEquals("sct-v", java.util.Objects.requireNonNull(sctAlias.version()).id());
+      assertEquals(Boolean.TRUE, sctAlias.termVerified());
+
+      // OBO date alias on event ("releases/2025-06-01" -> "2025-06-01")
+      var hpAlias = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+          "http://purl.obolibrary.org/obo/hp.owl", "2025-06-01", "HP:0001250"));
+      assertEquals("resolved", hpAlias.status());
+      assertEquals("hp-v", java.util.Objects.requireNonNull(hpAlias.version()).id());
+      assertEquals(Boolean.TRUE, hpAlias.termVerified());
+    }
+  }
+
+  @Test
+  void ambiguousSharedIriAcrossSameAuthoritySourcesReturnsAmbiguousInsteadOfPickingFirst(@TempDir Path dir)
+      throws Exception {
+    String sharedIri = "https://example.org/shared-cs";
+    String v1 = "9".repeat(64);
+    Path snapA = dir.resolve("a.sqlite");
+    Path snapB = dir.resolve("b.sqlite");
+    for (Path p : List.of(snapA, snapB)) {
+      try (SnapshotStore s = SnapshotStore.openFile(p.toString())) {
+        s.initSchema();
+        s.addConcept(sharedIri + "#C1", "Shared Term");
+        s.replaceNotations(List.of(new SnapshotStore.NotationRow(sharedIri + "#C1", "skos:notation", "C1")),
+            "captured", true, "2025");
+        s.materialize();
+      }
+    }
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      catalog.initSchema();
+      for (var pair : List.of(List.of("DUP-A", snapA.toString()), List.of("DUP-B", snapB.toString()))) {
+        String acr = pair.get(0);
+        catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", acr, acr, sharedIri, "OWL"));
+        catalog.setOntologyIri("bioportal", acr, sharedIri, null);
+        catalog.addSnapshot(new CatalogStore.SnapshotInfo(v1, acr, "1.0", "2025-01-01",
+            "2025-01-02T00:00:00Z", "OWL", "flat", 1, 0, pair.get(1), "h-" + acr, "open", "bioportal"));
+        catalog.recordSnapshotIdentity("bioportal", acr, v1, new CatalogStore.SnapshotIdentity(acr, sharedIri, null));
+        catalog.setTag("bioportal", acr, CatalogStore.TAG_LATEST, v1);
+      }
+
+      CodeSystemRegistry registry = CodeSystemRegistry.withCatalog(catalog);
+
+      // IRI-only cedarToFhir across two same-authority sources is explicitly ambiguous.
+      var c2fAmb = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+          "bioportal", null, sharedIri, v1, sharedIri + "#C1"));
+      assertEquals("ambiguous", c2fAmb.status());
+      assertEquals("ambiguousSourceIri", c2fAmb.reason());
+      assertNull(c2fAmb.code());
+
+      // Supplying sourceAcronym disambiguates cleanly.
+      var c2fScoped = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+          "bioportal", "DUP-B", sharedIri, v1, sharedIri + "#C1"));
+      assertEquals("resolved", c2fScoped.status());
+      assertEquals("DUP-B", c2fScoped.sourceAcronym());
+      assertEquals("C1", c2fScoped.code());
+
+      // fhirToCedar when two same-authority catalog sources both resolve the shared URI is explicitly ambiguous.
+      var f2cAmb = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(sharedIri, v1, "C1"));
+      assertEquals("ambiguous", f2cAmb.status());
+      assertEquals("ambiguousSourceIri", f2cAmb.reason());
+      assertNull(f2cAmb.termIri());
+    }
+  }
 }

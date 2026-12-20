@@ -69,6 +69,16 @@ public final class PropertyBackfillJob {
     Path original = base.resolve(old.filePath());
     if (!Files.isRegularFile(original))
       throw new IllegalArgumentException("Snapshot file missing: " + original);
+    try (SnapshotStore preflight = SnapshotStore.openForRead(original.toString())) {
+      if (!preflight.isNonEmptyRelease()) {
+        throw new IllegalArgumentException("Snapshot holds no concepts or properties: " + original);
+      }
+      String actual = preflight.normalizedContentHash(true);
+      if (!actual.equals(old.versionId())) {
+        throw new IllegalArgumentException("Snapshot hashes to " + actual + ", not to catalog version_id "
+            + old.versionId());
+      }
+    }
     Path temp = Files.createTempFile(original.getParent(), "property-enrichment-", ".sqlite.tmp");
     try {
       Files.copy(original, temp, StandardCopyOption.REPLACE_EXISTING);

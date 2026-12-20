@@ -439,6 +439,154 @@ class FhirPackageCodeSystemIngestorTest {
     }
   }
 
+  @Test
+  void identicalContentWithDifferentCaseSensitivePolicyHonorsObservedMappingInBothOrders(@TempDir Path dir)
+      throws Exception {
+    String uri = "https://vocab.example.org/test";
+    String oneJson = """
+        {
+          "resourceType": "CodeSystem",
+          "url": "https://vocab.example.org/test",
+          "version": "one",
+          "caseSensitive": false,
+          "content": "complete",
+          "concept": [{ "code": "ABC", "display": "Alpha" }]
+        }""";
+    String twoJson = """
+        {
+          "resourceType": "CodeSystem",
+          "url": "https://vocab.example.org/test",
+          "version": "two",
+          "caseSensitive": true,
+          "content": "complete",
+          "concept": [{ "code": "ABC", "display": "Alpha" }]
+        }""";
+
+    Path oneTgz = dir.resolve("one.tgz");
+    Path twoTgz = dir.resolve("two.tgz");
+    writeTgz(oneTgz, Map.of("package/CodeSystem-test.json", oneJson));
+    writeTgz(twoTgz, Map.of("package/CodeSystem-test.json", twoJson));
+
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    for (List<Path> order : List.of(List.of(oneTgz, twoTgz), List.of(twoTgz, oneTgz))) {
+      String label = order.get(0).getFileName().toString();
+      Path sub = Files.createTempDirectory(dir, "order-");
+      try (CatalogStore catalog = CatalogStore.openFile(sub.resolve("catalog.sqlite").toString())) {
+        catalog.initSchema();
+        Path snapDir = sub.resolve("snapshots");
+        var ingestor = new FhirPackageCodeSystemIngestor(catalog, snapDir, false, true);
+        var first = ingestor.ingestPackage(order.get(0));
+        var second = ingestor.ingestPackage(order.get(1));
+        assertEquals(1, first.ingested(), label);
+        assertEquals(1, second.reused(), label);
+
+        String slug = FhirCodeSystemExtractor.deriveSlug(uri);
+        String versionId = catalog.resolveLatest("fhir", slug).orElseThrow().versionId();
+        var reg = CodeSystemRegistry.withCatalog(catalog);
+
+        // Version "one" (caseSensitive=false) resolves lowercase "abc"
+        var rOne = reg.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(uri, "one", "abc"));
+        assertEquals("resolved", rOne.status(), label);
+        assertEquals(Boolean.TRUE, rOne.termVerified(), label + " one should match case-insensitively");
+        assertEquals(uri + "#ABC", rOne.termIri(), label);
+        assertEquals("one", java.util.Objects.requireNonNull(rOne.version()).declaredVersion(), label);
+        var mapOne = java.util.Objects.requireNonNull(rOne.codeMapping(), label);
+        assertEquals(Boolean.FALSE, mapOne.caseSensitive(), label);
+
+        // Version "two" (caseSensitive=true) refuses lowercase "abc" and accepts exact "ABC"
+        var rTwoLower = reg.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(uri, "two", "abc"));
+        assertEquals("resolved", rTwoLower.status(), label);
+        assertEquals(Boolean.FALSE, rTwoLower.termVerified(), label + " two must enforce caseSensitive=true");
+        assertEquals("codeNotFoundInRelease", rTwoLower.reason(), label);
+        assertEquals("two", java.util.Objects.requireNonNull(rTwoLower.version()).declaredVersion(), label);
+        var mapTwo = java.util.Objects.requireNonNull(rTwoLower.codeMapping(), label);
+        assertEquals(Boolean.TRUE, mapTwo.caseSensitive(), label);
+        assertNotEquals(mapOne.id(), mapTwo.id(), label);
+
+        var rTwoExact = reg.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(uri, "two", "ABC"));
+        assertEquals(Boolean.TRUE, rTwoExact.termVerified(), label);
+
+        // Replay both old and new mappings under the exact content-hash version_id
+        var replayOne = reg.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+            uri, versionId, "abc", mapper.valueToTree(mapOne.id())));
+        assertEquals("resolved", replayOne.status(), label);
+        assertEquals(Boolean.TRUE, replayOne.termVerified(), label + " replay one");
+
+        var replayTwo = reg.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+            uri, versionId, "abc", mapper.valueToTree(mapTwo.id())));
+        assertEquals("resolved", replayTwo.status(), label);
+        assertEquals(Boolean.FALSE, replayTwo.termVerified(), label + " replay two");
+
+        // Stored snapshot and all archived notation maps pass integrity verification
+        String snapFile = catalog.resolveVersion("fhir", slug, versionId).orElseThrow().requireFilePath();
+        try (SnapshotStore s = SnapshotStore.openForRead(snapFile)) {
+          assertEquals(versionId, s.normalizedContentHash(true), label);
+          assertTrue(s.damagedNotationMaps().isEmpty(), label + " damaged maps");
+        }
+      }
+    }
+  }
+
+  @Test
+  void identicalContentOwlWithDifferentNotationsHonorsObservedMappingInBothOrders(@TempDir Path dir)
+      throws Exception {
+    String prefix = """
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+        @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+        <http://example.org/own> a owl:Ontology .
+        <http://purl.obolibrary.org/obo/EX_1> a owl:Class ; rdfs:label "Alpha"@en ;
+        """;
+    String ttl1 = prefix + "  skos:notation \"X-9\" .\n";
+    String ttl2 = prefix + "  skos:notation \"X-10\" .\n";
+    record SubDef(int id, String ver, String body) {}
+    SubDef s1 = new SubDef(1, "v1", ttl1);
+    SubDef s2 = new SubDef(2, "v2", ttl2);
+
+    for (List<SubDef> order : List.of(List.of(s1, s2), List.of(s2, s1))) {
+      Path sub = Files.createTempDirectory(dir, "owl-order-");
+      try (CatalogStore catalog = CatalogStore.openFile(sub.resolve("catalog.sqlite").toString())) {
+        catalog.initSchema();
+        Path snapDir = sub.resolve("snapshots");
+        for (SubDef def : order) {
+          SubmissionSource src = new SubmissionSource() {
+            @Override public OntologyAccess accessInfo(String a) { return new OntologyAccess("public", null); }
+            @Override public List<Submission> listSubmissions(String a) { return List.of(latestSubmission(a)); }
+            @Override public Submission latestSubmission(String a) {
+              return new Submission(def.id(), def.ver(), "2025-01-0" + def.id(), "OWL");
+            }
+            @Override public Path download(String a, int id, Path p) throws IOException {
+              Files.createDirectories(p);
+              return Files.writeString(p.resolve("ex.ttl"), def.body());
+            }
+          };
+          new IngestJob(src).ingestLatest(catalog, "EX", snapDir);
+        }
+        try (CatalogSnapshotProvider provider = new CatalogSnapshotProvider(catalog, Set.of("EX"))) {
+          var eval = new org.metadatacenter.terms.evaluation.ValueConstraintEvaluationService(
+              provider, CodeSystemRegistry.withProvider(provider));
+          // v1 resolves X-9 and not X-10; v2 resolves X-10 and not X-9, regardless of arrival order!
+          assertEquals(org.metadatacenter.terms.evaluation.ValueConstraintEvaluationService.CodeResolution.Outcome.RESOLVED,
+              eval.resolveCode("EX", "v1", "X-9").outcome(), order.get(0).ver());
+          assertEquals(org.metadatacenter.terms.evaluation.ValueConstraintEvaluationService.CodeResolution.Outcome.NOT_FOUND,
+              eval.resolveCode("EX", "v1", "X-10").outcome(), order.get(0).ver());
+          assertEquals(org.metadatacenter.terms.evaluation.ValueConstraintEvaluationService.CodeResolution.Outcome.RESOLVED,
+              eval.resolveCode("EX", "v2", "X-10").outcome(), order.get(0).ver());
+          assertEquals(org.metadatacenter.terms.evaluation.ValueConstraintEvaluationService.CodeResolution.Outcome.NOT_FOUND,
+              eval.resolveCode("EX", "v2", "X-9").outcome(), order.get(0).ver());
+        }
+      }
+    }
+  }
+
+  @Test
+  void conceptIriRespectsBareTrailingSlashAndTrailingHashCanonicalUrls() {
+    assertEquals("https://example.org/sys#A", FhirCodeSystemExtractor.conceptIri("https://example.org/sys", "A"));
+    assertEquals("https://example.org/sys/A", FhirCodeSystemExtractor.conceptIri("https://example.org/sys/", "A"));
+    assertEquals("https://example.org/sys#A", FhirCodeSystemExtractor.conceptIri("https://example.org/sys#", "A"));
+    assertEquals("https://example.org/sys/a%20b", FhirCodeSystemExtractor.conceptIri("https://example.org/sys/", "a b"));
+  }
+
   private static void writeTarEntry(
       ByteArrayOutputStream tar, String name, byte[] content, byte typeFlag, boolean base256Size) throws IOException {
     byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);

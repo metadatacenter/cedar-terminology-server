@@ -79,9 +79,36 @@ public final class CodeResolver {
    */
   public static Match resolve(SnapshotStore store, String release, @Nullable CodeSystemEntry entry, String code,
                               CodeMapping.@Nullable Requested requested) throws SQLException {
+    return resolve(store, release, entry, code, null, requested);
+  }
+
+  /**
+   * As {@link #resolve(SnapshotStore, String, CodeSystemEntry, String, CodeMapping.Requested)}, binding to an
+   * observed publisher release's {@code observedNotationDigest} when the caller did not specify an explicit
+   * {@code requested} code mapping.
+   */
+  public static Match resolve(SnapshotStore store, String release, @Nullable CodeSystemEntry entry, String code,
+                              @Nullable String observedNotationDigest,
+                              CodeMapping.@Nullable Requested requested) throws SQLException {
     String wanted = code.trim();
     CodeMapping current = currentMapping(store, release, entry);
-    if (requested == null || requested.id().equals(current.id())) {
+    if (requested == null) {
+      if (observedNotationDigest == null || observedNotationDigest.equals(current.notations())) {
+        return resolveCurrent(store, entry, wanted, current);
+      }
+      CodeMapping observed = archivedByNotationDigest(store, release, entry, observedNotationDigest);
+      if (observed == null) {
+        return unavailable("The observed notation map " + observedNotationDigest + " of release " + release
+            + " is not held, so the code cannot be resolved under that publisher release.");
+      }
+      Optional<List<SnapshotStore.NotationRow>> rows = store.notationMap(observed.notations());
+      if (rows.isEmpty()) {
+        return unavailable("The notation map " + observed.notations() + " of release " + release
+            + " is not held, so the code cannot be resolved under that mapping.");
+      }
+      return decide(store, new RowLookup(rows.get()), entry, wanted, observed);
+    }
+    if (requested.id().equals(current.id())) {
       return resolveCurrent(store, entry, wanted, current);
     }
     CodeMapping full = requested.full();
@@ -107,6 +134,57 @@ public final class CodeResolver {
     CodeSystemEntry derivation = rule == null ? null : derivationEntry(rule);
     Lookup lookup = new RowLookup(rows.get());
     return decide(store, lookup, derivation, wanted, mapping);
+  }
+
+  /** The archived mapping of this release whose notation-map digest equals {@code digest}, or null if absent. */
+  private static @Nullable CodeMapping archivedByNotationDigest(SnapshotStore store, String release,
+                                                                @Nullable CodeSystemEntry entry, String digest)
+      throws SQLException {
+    for (SnapshotStore.NotationMapRecord map : store.notationMaps()) {
+      if (map.digest().equals(digest)) {
+        return CodeMapping.of(release, map.digest(), map.captured(), map.caseSensitive(), POLICY, derivationOf(entry));
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The code that names {@code iri} under {@code mapping} (supporting archived notation maps as well as the current
+   * map). Returns null when no code names the term unambiguously under that mapping.
+   */
+  public static @Nullable String codeFor(SnapshotStore store, CodeMapping mapping, @Nullable CodeSystemEntry entry,
+                                         String iri) throws SQLException {
+    CodeMapping current = currentMapping(store, mapping.release(), entry);
+    if (mapping.id().equals(current.id())) {
+      return codeFor(store, mapping.release(), entry, iri);
+    }
+    Optional<List<SnapshotStore.NotationRow>> rows = store.notationMap(mapping.notations());
+    if (rows.isEmpty()) {
+      return null;
+    }
+    Lookup lookup = new RowLookup(rows.get());
+    List<SnapshotStore.NotationEntry> declared = new ArrayList<>();
+    for (SnapshotStore.NotationRow r : rows.get()) {
+      if (iri.equals(r.conceptIri())) {
+        declared.add(new SnapshotStore.NotationEntry(r.property(), r.value()));
+      }
+    }
+    declared.sort(Comparator.comparingInt((SnapshotStore.NotationEntry e) -> propertyRank(e.property()))
+        .thenComparing(SnapshotStore.NotationEntry::value));
+    for (SnapshotStore.NotationEntry candidate : declared) {
+      Match match = decide(store, lookup, entry, candidate.value(), mapping);
+      if (match.outcome() == Outcome.RESOLVED && iri.equals(match.iri())) {
+        return candidate.value();
+      }
+    }
+    String derived = entry == null ? null : entry.iriToCode(iri);
+    if (derived != null) {
+      Match match = decide(store, lookup, entry, derived, mapping);
+      if (match.outcome() == Outcome.RESOLVED && iri.equals(match.iri())) {
+        return derived;
+      }
+    }
+    return null;
   }
 
   /**

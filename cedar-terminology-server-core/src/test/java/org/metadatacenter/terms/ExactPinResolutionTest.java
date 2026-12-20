@@ -147,12 +147,46 @@ class ExactPinResolutionTest {
   void codeSystemTranslationDoesNotReadAnotherReleaseForAMissingPin() throws Exception {
     CodeSystemRegistry registry = CodeSystemRegistry.withProvider(provider);
     var toCedar = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest("http://ex.org/ex", MISSING, "2"));
-    assertNotEquals("resolved", toCedar.status());
+    assertEquals("unheld", toCedar.status());
     assertFalse(Boolean.TRUE.equals(toCedar.termVerified()));
     var toFhir = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(null, "EX", null, MISSING, BASE + "2"));
+    assertEquals("unheld", toFhir.status(), "missing explicit release pin must fail closed in cedarToFhir");
+    assertEquals("versionNotHeld", toFhir.reason());
+    assertEquals(null, toFhir.code(), "must not derive a code for a missing explicit release");
     assertEquals(null, toFhir.display(), "the held release's label is not read for a missing pin");
     var control = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(null, "EX", null, HELD, BASE + "2"));
+    assertEquals("resolved", control.status());
     assertEquals("Melanoma", control.display());
+  }
+
+  @Test
+  void storedObjectPinLatestAndWhitespaceFailClosedAcrossConsumers() throws Exception {
+    SqliteTerminologyService local = new SqliteTerminologyService(provider, null);
+    TermMembershipVerifier verifier = new TermMembershipVerifier(provider, null);
+    var evaluation = new ValueConstraintEvaluationService(provider, CodeSystemRegistry.withProvider(provider));
+    ExpansionOptions options = new ExpansionOptions(null, 10, 0, false, null);
+
+    for (String badId : List.of("latest", "LATEST", " " + HELD + " ", "v1")) {
+      String groupedJson = ontology(mapping(badId));
+      ValueConstraints groupedVc = constraints(groupedJson);
+      assertThrows(PinnedVersionUnavailableException.class,
+          () -> local.integratedSearch(Optional.of("Melanoma"), groupedVc, 1, 10, "unused", null), badId);
+      assertThrows(PinnedVersionUnavailableException.class,
+          () -> local.integratedRetrieve(groupedVc, 1, 10, "unused"), badId);
+      assertEquals("unavailable", verifier.verify(BASE + "2", groupedVc, "").status(), badId);
+      assertEquals("unavailable", evaluation.expand(JSON.readTree(groupedJson), options).status(), badId);
+
+      String composedJson = "{\"values\":[{\"type\":\"ontology\",\"sourceAcronym\":\"EX\",\"sourceName\":\"EX\","
+          + "\"version\":{\"id\":\"" + badId + "\"}}]}";
+      ValueConstraints composedVc = constraints(composedJson);
+      assertEquals("unavailable", verifier.verify(BASE + "2", composedVc, "").status(), "composed:" + badId);
+      assertEquals("unavailable", evaluation.expand(JSON.readTree(composedJson), options).status(), "composed:" + badId);
+    }
+
+    // Discovery bare string "latest" stays distinct from a stored object pin.
+    String discoveryLatest = ontology(text("latest"));
+    assertEquals("complete", evaluation.expand(JSON.readTree(discoveryLatest), options).status());
+    assertEquals("passed", verifier.verify(BASE + "2", constraints(discoveryLatest), "").status());
   }
 
   @Test

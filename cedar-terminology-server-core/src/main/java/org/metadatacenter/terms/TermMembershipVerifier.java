@@ -273,11 +273,11 @@ public final class TermMembershipVerifier {
       } catch (SQLException e) {
         throw new IOException(e);
       } catch (UnsupportedOperationException e) {
-        if (pinned(scope.version())) throw new PinnedVersionUnavailableException(String.valueOf(e.getMessage()));
+        if (pinned(scope.release())) throw new PinnedVersionUnavailableException(String.valueOf(e.getMessage()));
         throw new UnsupportedConstraintException(String.valueOf(e.getMessage()));
       }
       if (store.isEmpty()) {
-        if (pinned(scope.version())) {
+        if (pinned(scope.release())) {
           throw new PinnedVersionUnavailableException("Pinned version not served locally: " + scope.acronym() + "@"
               + scope.version());
         }
@@ -309,7 +309,7 @@ public final class TermMembershipVerifier {
 
   private Optional<SnapshotStore> snapshot(Scope scope) throws SQLException {
     if (provider == null || !localAvailability.test(scope.sourceSystem(), scope.acronym())) return Optional.empty();
-    if (pinned(scope.version()) && !provider.supportsVersionPins()) {
+    if (pinned(scope.release()) && !provider.supportsVersionPins()) {
       throw new UnsupportedOperationException("The configured terminology store cannot verify a pinned release.");
     }
     if (provider instanceof CatalogSnapshotProvider catalog) {
@@ -342,7 +342,7 @@ public final class TermMembershipVerifier {
 
   /** The remote service, when it may verify this scope; otherwise the reason it may not. */
   private ITerminologyService requireRemote(Scope scope) {
-    if (pinned(scope.version())) throw new UnsupportedOperationException("The pinned vocabulary release is unavailable: " + scope.acronym() + "@" + scope.version());
+    if (pinned(scope.release())) throw new UnsupportedOperationException("The pinned vocabulary release is unavailable: " + scope.acronym() + "@" + scope.version());
     if (scope.iri() != null || nonBioPortal(scope.sourceSystem())) {
       throw new UnsupportedOperationException("The requested vocabulary identity cannot be verified by the remote service.");
     }
@@ -484,7 +484,7 @@ public final class TermMembershipVerifier {
     int slash = source.lastIndexOf('/');
     return slash < 0 ? source : source.substring(slash + 1);
   }
-  private static boolean pinned(@Nullable String version) { return version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version); }
+  private static boolean pinned(ReleaseSelector release) { return !(release instanceof ReleaseSelector.Latest); }
   private static boolean nonBioPortal(@Nullable String system) { return system != null && !system.isBlank() && !"bioportal".equalsIgnoreCase(system); }
   private static <T> List<T> list(@Nullable List<T> value) { return value == null ? List.of() : value; }
 }

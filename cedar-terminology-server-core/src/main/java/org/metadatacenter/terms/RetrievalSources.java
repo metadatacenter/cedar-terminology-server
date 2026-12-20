@@ -34,10 +34,10 @@ final class RetrievalSources {
   }
 
   static boolean pinned(ValueConstraints constraints) {
-    return list(constraints.getClasses()).stream().anyMatch(c -> pinned(c.getVersion()))
-        || list(constraints.getOntologies()).stream().anyMatch(c -> pinned(c.getVersion()))
-        || list(constraints.getBranches()).stream().anyMatch(c -> pinned(c.getVersion()))
-        || list(constraints.getValueSets()).stream().anyMatch(c -> pinned(c.getVersion()));
+    return list(constraints.getClasses()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest))
+        || list(constraints.getOntologies()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest))
+        || list(constraints.getBranches()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest))
+        || list(constraints.getValueSets()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest));
   }
 
   static boolean pinned(@Nullable String version) {

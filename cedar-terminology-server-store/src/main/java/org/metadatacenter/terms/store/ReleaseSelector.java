@@ -62,14 +62,18 @@ public sealed interface ReleaseSelector {
   }
 
   /**
-   * The selector for a stored pin's {@code version.id}. An absent id or the word {@code latest} selects the latest
-   * release, as an unpinned constraint does. Every other value is exact, whatever its form.
+   * The selector for a stored pin's {@code version.id}. Only an absent ({@code null}) id selects the latest
+   * release, as an unpinned constraint does. Any non-null value is an exact content-identity pin compared literally,
+   * never trimmed and never interpreted as the movable {@code latest} tag; a blank string is rejected as invalid.
    */
   static ReleaseSelector pin(@Nullable String versionId) {
-    if (versionId == null || versionId.isBlank() || CatalogStore.TAG_LATEST.equalsIgnoreCase(versionId.trim())) {
+    if (versionId == null) {
       return LATEST;
     }
-    return new Exact(versionId.trim());
+    if (versionId.isBlank()) {
+      throw new IllegalArgumentException("An exact release pin id must not be blank");
+    }
+    return new Exact(versionId);
   }
 
   /**

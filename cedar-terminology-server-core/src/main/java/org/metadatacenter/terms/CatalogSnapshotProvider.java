@@ -141,8 +141,8 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   /** One release of one source. */
   private record Release(SourceKey source, String versionId) {}
 
-  /** An open snapshot and the catalog row it was resolved from. */
-  private record Opened(SnapshotStore store, CatalogStore.SnapshotInfo info) {}
+  /** An open snapshot, the catalog row it was resolved from, and any observed notation-map digest. */
+  private record Opened(SnapshotStore store, CatalogStore.SnapshotInfo info, @Nullable String notationMapDigest) {}
 
   private Optional<SnapshotStore> openForOntology(String sys, @Nullable String ontology, @Nullable String version) {
     return opened(sys, ontology, version).map(Opened::store);
@@ -157,11 +157,19 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
       return Optional.empty();
     }
     try {
-      Optional<CatalogStore.SnapshotInfo> info = resolveInfo(sys, ontology, selector);
-      if (info.isEmpty()) {
+      Optional<CatalogStore.ResolvedRelease> resolved = catalog.resolveRelease(sys, ontology, selector);
+      if (resolved.isEmpty()) {
         return Optional.empty();
       }
-      String file = info.get().filePath();
+      if (resolved.get().ambiguous()) {
+        CatalogStore.SnapshotInfo chosen = resolved.get().snapshot();
+        log.warn("{} of {} is ambiguous: {} releases match; serving the newest ({}, released {}). "
+                + "Pin a content hash for a reproducible reference.",
+            selector.describe(), SourceKey.of(sys, ontology), resolved.get().candidates(),
+            chosen.versionId(), chosen.releasedAt());
+      }
+      CatalogStore.SnapshotInfo info = resolved.get().snapshot();
+      String file = info.filePath();
       // Handing out a store and recording its use happen as one step, under the same lock the
       // closing below takes for that file. Done apart, a store could be closed between the two and
       // handed out closed.
@@ -173,7 +181,8 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
         return served;
       });
       closeStoresGoneQuiet(file);
-      return store == null ? Optional.empty() : Optional.of(new Opened(store, info.get()));
+      return store == null ? Optional.empty()
+          : Optional.of(new Opened(store, info, resolved.get().notationMapDigest()));
     } catch (SQLException e) {
       log.warn("Catalog lookup failed for {} at {}; falling back to remote",
           SourceKey.of(sys, ontology), selector.describe(), e);
@@ -331,11 +340,16 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   public Optional<OpenedRelease> openRelease(@Nullable String sourceSystem, @Nullable String ontology,
                                              ReleaseSelector selector) {
     return opened(SourceKey.normalizeSystem(sourceSystem), ontology, selector)
-        .map(opened -> new OpenedRelease(opened.store(), opened.info()));
+        .map(opened -> new OpenedRelease(opened.store(), opened.info(), opened.notationMapDigest()));
   }
 
-  /** An open snapshot and the catalog row it was resolved from. */
-  public record OpenedRelease(SnapshotStore store, CatalogStore.SnapshotInfo info) {}
+  /** An open snapshot, the catalog row it was resolved from, and any observed notation-map digest. */
+  public record OpenedRelease(SnapshotStore store, CatalogStore.SnapshotInfo info,
+                              @Nullable String notationMapDigest) {
+    public OpenedRelease(SnapshotStore store, CatalogStore.SnapshotInfo info) {
+      this(store, info, null);
+    }
+  }
 
   /** Selector counterpart of {@link #sourceIdentity(String, String, String)}. */
   public Optional<CatalogStore.SnapshotIdentity> releaseIdentity(@Nullable String sourceSystem, String ontology,

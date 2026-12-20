@@ -139,9 +139,19 @@ public final class FhirPackageCodeSystemIngestor {
     Path tempFile = Files.createTempFile("fhir-cs-", ".sqlite");
     try {
       Optional<FhirCodeSystemExtractor.Extracted> extractedOpt;
+      List<SnapshotStore.NotationRow> observedNotations = List.of();
+      boolean observedCaptured = false;
+      Boolean observedCaseSensitive = null;
+      String observedNotationDigest = null;
       try (SnapshotStore store = SnapshotStore.openFile(tempFile.toString())) {
         store.initSchema();
         extractedOpt = FhirCodeSystemExtractor.extract(payload, store, includeExamples);
+        if (extractedOpt.isPresent()) {
+          observedNotations = store.allNotations();
+          observedCaptured = store.notationsCaptured();
+          observedCaseSensitive = store.codeCaseSensitive();
+          observedNotationDigest = store.notationMapDigest();
+        }
       }
       if (extractedOpt.isEmpty()) {
         return null;
@@ -150,9 +160,12 @@ public final class FhirPackageCodeSystemIngestor {
       Path targetDir = snapshotDir.resolve(FhirCodeSystemExtractor.SOURCE_SYSTEM).resolve(ex.slug());
       Files.createDirectories(targetDir);
       Path finalPath = targetDir.resolve(ex.versionId() + ".sqlite");
-      // A release already held keeps the file first published for it. A CodeSystem with the same content can
-      // differ in displays, definitions and designations, which content identity leaves out, so the held file is
-      // never replaced: search, pinned lookups and code resolution all read the file the catalog records.
+      String now = Instant.now().toString();
+      String rawHash = sha256Hex(payload);
+      // A release already held keeps the file first published for it so its base content, current notation table
+      // and indexed terms remain stable. When a subsequent publisher release with identical normalized content
+      // carries a different caseSensitive policy or notation map, archive that map inside the held snapshot and
+      // bind the release event to its digest so both observations resolve under their actual code policies.
       Optional<CatalogStore.SnapshotInfo> held = catalog.resolveVersion(
           FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId());
       boolean alreadyHeld = held.isPresent();
@@ -161,6 +174,18 @@ public final class FhirPackageCodeSystemIngestor {
         Path heldFile = catalog.baseDir().map(b -> b.resolve(heldPath)).orElse(Path.of(heldPath));
         if (!Files.isRegularFile(heldFile)) {
           throw new IOException("Held snapshot file is missing; restore it before ingesting " + ex.slug());
+        }
+        boolean needsArchive;
+        try (SnapshotStore heldRead = SnapshotStore.openForRead(heldFile.toString())) {
+          needsArchive = observedNotationDigest != null
+              && !observedNotationDigest.equals(heldRead.notationMapDigest())
+              && heldRead.notationMap(observedNotationDigest).isEmpty();
+        }
+        if (needsArchive) {
+          try (SnapshotStore heldWrite = SnapshotStore.openFile(heldFile.toString())) {
+            observedNotationDigest = heldWrite.archiveNotationMap(
+                observedNotations, observedCaptured, observedCaseSensitive, "fhir-extract:" + rawHash, now);
+          }
         }
       } else {
         try {
@@ -173,8 +198,6 @@ public final class FhirPackageCodeSystemIngestor {
         }
       }
 
-      String now = Instant.now().toString();
-      String rawHash = sha256Hex(payload);
       catalog.upsertOntology(new CatalogStore.OntologyInfo(
           FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.name(), ex.canonicalUrl(),
           FhirCodeSystemExtractor.FORMAT));
@@ -197,8 +220,9 @@ public final class FhirPackageCodeSystemIngestor {
       String sourceRef = packageVersion == null
           ? "fhir-package:" + packageName + "/" + entryName
           : "fhir-package:" + packageName + "@" + packageVersion + "/" + entryName;
+      String eventId = java.util.UUID.randomUUID().toString();
       catalog.recordIngestEvent(new CatalogStore.IngestEvent(
-          java.util.UUID.randomUUID().toString(),
+          eventId,
           ex.slug(),
           ex.versionId(),
           "ingest",
@@ -215,6 +239,9 @@ public final class FhirPackageCodeSystemIngestor {
           rawHash,
           null,
           FhirCodeSystemExtractor.SOURCE_SYSTEM));
+      if (observedNotationDigest != null) {
+        catalog.recordEventNotationMap(eventId, observedNotationDigest);
+      }
 
       return new IngestOneResult(ex.slug(), ex.versionId(), alreadyHeld);
     } finally {

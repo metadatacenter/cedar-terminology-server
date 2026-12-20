@@ -27,8 +27,11 @@ import java.util.Set;
  *   <li><b>Does raw-byte identity over-split?</b> Distinct downloads that share a normalized hash are byte-different
  *       but content-identical, such as a re-serialization from OBO to OWL. Raw identity would count them as two
  *       releases; content identity counts one.</li>
- *   <li><b>How much do labels move on their own?</b> The gap between the count of distinct structure-only hashes
- *       and distinct full hashes is the number of states that differ only in labels.</li>
+ *   <li><b>How much do labels and replacement pointers move on their own?</b> The gap between the count of distinct
+ *       structure-only hashes ({@code normalizedContentHashV2(false)}) and distinct full hashes
+ *       ({@code normalizedContentHashV2(true)}) is the number of states that differ only in the fields excluded by
+ *       structure-only mode: preferred labels ({@code pref_label}), replacement pointers ({@code replaced_by}), and
+ *       for {@code content_hash_all_names} snapshots, auxiliary names in the {@code label} table.</li>
  * </ul>
  * It also counts snapshots whose recomputed full hash differs from the stored version id.
  *
@@ -113,9 +116,9 @@ public final class ContentHashReport {
           + "merges; %d recomputed hashes that differ from the stored version id.%n", totVers, sources.size(),
           totOverSplit, totDrift);
       System.out.println("Columns: raw=distinct downloads, by file_hash and ingest raw_file_hash; stored=distinct "
-          + "version_ids, struct=distinct "
-          + "structure-only hashes, full=distinct structure+label hashes. full-struct = states differing only in "
-          + "labels.");
+          + "version_ids; struct=distinct structure-only hashes (omitting pref_label, replaced_by, and "
+          + "content_hash_all_names auxiliary names); full=distinct full normalized content hashes. "
+          + "full-struct = states differing only in preferred labels, replacement pointers, or opted-in auxiliary names.");
     }
   }
 

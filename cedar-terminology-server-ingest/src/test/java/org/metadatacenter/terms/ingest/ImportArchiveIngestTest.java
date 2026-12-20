@@ -412,4 +412,117 @@ class ImportArchiveIngestTest {
     }
     assertEquals(content(result.snapshotFile()), replayed(result.versionId()));
   }
+
+  private static String skosNotation(String name, String code) {
+    return "<" + EX + name + "> <http://www.w3.org/2004/02/skos/core#notation> \"" + code + "\" .\n";
+  }
+
+  @Test
+  void notationBackfillNeverCertifiesEmptyMapFromRootOnlyTextWhenImportsExist() throws Exception {
+    // 1. Transitive archived import (root -> a -> b): neither root nor a mentions notation; only b carries skos:notation.
+    server.serve("b.ttl", ontology("http://example.org/b", List.of(),
+        labelledClass("B", "Beta") + skosNotation("B", "TR-9")));
+    server.serve("a.ttl", ontology("http://example.org/a", List.of(server.url("b.ttl")),
+        labelledClass("A", "Alpha") + subclass("A", "B")));
+    root(ontology("http://example.org/root", List.of(server.url("a.ttl")),
+        labelledClass("R", "Root") + subclass("R", "A")));
+    IngestJob.IngestResult transitive = ingest();
+    // Wipe notations & marker to trigger raw backfill without network.
+    try (SnapshotStore s = SnapshotStore.openFile(transitive.snapshotFile().toString())) {
+      s.replaceNotations(List.of(), "cleared", null, "2026-01-01");
+      s.deleteMeta("notationsBackfilled");
+    }
+    int requestsBefore = server.requests();
+    IngestJob.BackfillSummary sumTrans = job().backfillNotationsFromRaw(catalog, snapshots, Set.of("IMP"));
+    assertEquals(0, sumTrans.failed(), sumTrans.toString());
+    assertEquals(1, sumTrans.filled(), sumTrans.toString());
+    assertEquals(requestsBefore, server.requests(), "must read archived imports offline");
+    try (SnapshotStore s = SnapshotStore.openForRead(transitive.snapshotFile().toString())) {
+      assertEquals(List.of("TR-9"),
+          s.notations(EX + "B").stream().map(SnapshotStore.NotationEntry::value).toList(),
+          "imported transitive notation must be captured even when root has no notation marker");
+    }
+
+    // 2. Bundled ZIP archive: root has no notation text, bundled sibling has skos:notation.
+    Path zip = dir.resolve("source").resolve("bundle.zip");
+    try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip))) {
+      zos.putNextEntry(new ZipEntry("main.ttl"));
+      zos.write(ontology("http://example.org/bundle-root", List.of("http://example.org/bundle-imp"),
+          labelledClass("R", "Root")).getBytes(StandardCharsets.UTF_8));
+      zos.closeEntry();
+      zos.putNextEntry(new ZipEntry("imp.ttl"));
+      zos.write(ontology("http://example.org/bundle-imp", List.of(),
+          labelledClass("I", "Imported") + skosNotation("I", "BND-7")).getBytes(StandardCharsets.UTF_8));
+      zos.closeEntry();
+    }
+    download = zip;
+    downloadName = "bundle.zip";
+    submission = new Submission(2, "2", "2026-12-02", "OWL", "main.ttl");
+    IngestJob.IngestResult bundled = job().ingestLatest(catalog, "BND", snapshots);
+    try (SnapshotStore s = SnapshotStore.openFile(bundled.snapshotFile().toString())) {
+      s.replaceNotations(List.of(), "cleared", null, "2026-01-01");
+      s.deleteMeta("notationsBackfilled");
+    }
+    IngestJob.BackfillSummary sumBnd = job().backfillNotationsFromRaw(catalog, snapshots, Set.of("BND"));
+    assertEquals(0, sumBnd.failed(), sumBnd.toString());
+    assertEquals(1, sumBnd.filled(), sumBnd.toString());
+    try (SnapshotStore s = SnapshotStore.openForRead(bundled.snapshotFile().toString())) {
+      assertEquals(List.of("BND-7"),
+          s.notations(EX + "I").stream().map(SnapshotStore.NotationEntry::value).toList());
+    }
+
+    // 3. Pre-manifest legacy download with unarchived owl:imports and NO notation text in root (Extra.java).
+    // Must refuse replay without clearing existing notation HAD-1 or marking capture complete!
+    Path legDir = Files.createDirectories(snapshots.resolve("LEG").resolve("raw"));
+    Path legSnap = snapshots.resolve("LEG").resolve("old.sqlite");
+    String legTtl = ontology("http://example.org/leg", List.of("https://example.org/unarchived.owl"),
+        labelledClass("L", "Legacy"));
+    byte[] legBytes = legTtl.getBytes(StandardCharsets.UTF_8);
+    String legHash = java.util.HexFormat.of().formatHex(
+        java.security.MessageDigest.getInstance("SHA-256").digest(legBytes));
+    try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(legDir.resolve(legHash + ".gz")))) {
+      out.write(legBytes);
+    }
+    String legId;
+    String beforeDigest;
+    try (SnapshotStore s = SnapshotStore.openFile(legSnap.toString())) {
+      s.initSchema();
+      s.addConcept(EX + "L", "Legacy");
+      s.materialize();
+      beforeDigest = s.replaceNotations(List.of(new SnapshotStore.NotationRow(EX + "L", "skos:notation", "HAD-1")),
+          "older", null, "2025");
+      legId = s.normalizedContentHash(true);
+    }
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("LEG", "Legacy", "http://example.org/leg", "OWL"));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo(legId, "LEG", "1", null, "2025-01-01",
+        "OWL", "flat", 1, 0, dir.relativize(legSnap).toString(), legHash, "open"));
+    catalog.setTag("LEG", CatalogStore.TAG_LATEST, legId);
+
+    IngestJob.BackfillSummary sumLeg = new IngestJob(null).backfillNotationsFromRaw(catalog, snapshots, Set.of("LEG"));
+    assertEquals(1, sumLeg.failed(), "unarchived import must be refused: " + sumLeg);
+    assertEquals(0, sumLeg.filled(), sumLeg.toString());
+    try (SnapshotStore s = SnapshotStore.openForRead(legSnap.toString())) {
+      assertEquals(List.of("HAD-1"),
+          s.notations(EX + "L").stream().map(SnapshotStore.NotationEntry::value).toList(),
+          "existing notation must remain untouched after refusal");
+      assertEquals(beforeDigest, s.notationMapDigest());
+      assertTrue(s.getMeta("notationsBackfilled").isEmpty(), "marker must not be written on refusal");
+    }
+
+    // 4. Control: genuinely import-free, notation-free file legitimately certifies an empty captured map.
+    root(ontology("http://example.org/plain", List.of(), labelledClass("P", "Plain")));
+    submission = new Submission(3, "3", "2026-12-03", "OWL");
+    IngestJob.IngestResult plain = job().ingestLatest(catalog, "PLN", snapshots);
+    try (SnapshotStore s = SnapshotStore.openFile(plain.snapshotFile().toString())) {
+      s.deleteMeta("notationsBackfilled");
+      s.deleteMeta(SnapshotStore.META_NOTATION_CAPTURE);
+    }
+    IngestJob.BackfillSummary sumPln = job().backfillNotationsFromRaw(catalog, snapshots, Set.of("PLN"));
+    assertEquals(0, sumPln.failed(), sumPln.toString());
+    try (SnapshotStore s = SnapshotStore.openForRead(plain.snapshotFile().toString())) {
+      assertTrue(s.notationsCaptured());
+      assertEquals(0, s.notationCount());
+      assertTrue(s.getMeta("notationsBackfilled").isPresent());
+    }
+  }
 }

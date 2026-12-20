@@ -41,6 +41,9 @@ final class NotationProperties {
       IRI.create(OBO_IN_OWL + "id"), "oboInOwl:id");
 
   private static final String[] MARKERS = {"notation", "oboinowl", "format-version:"};
+  private static final String[] IMPORT_OR_ESCAPE_MARKERS = {
+      "imports", "import(", "import (", "<import", "import:", "<!entity", "&#"
+  };
   private static final int OVERLAP = 32;
 
   private NotationProperties() {}
@@ -50,18 +53,51 @@ final class NotationProperties {
   }
 
   /**
-   * Fast ASCII streaming pre-scan so backfill skips OWLAPI entirely on files that cannot contain
-   * {@code skos:notation}, {@code oboInOwl:id}, or OBO flat-file {@code id:} declarations.
+   * Fast ASCII streaming pre-scan so backfill skips OWLAPI only on plain single-document files that cannot
+   * declare {@code skos:notation}, {@code oboInOwl:id}, or OBO flat-file {@code id:} statements.
    */
   static boolean mayContainNotation(Path file) throws IOException {
+    return scanMarkers(file, MARKERS, false);
+  }
+
+  /**
+   * Conservative pre-scan used before certifying an empty notation map without parsing: returns {@code true}
+   * whenever the document may declare notations, may declare imports (OWL/RDF, Functional, OWL/XML, Manchester,
+   * OBO), uses XML entities/character escapes that could obscure predicates or imports, or contains NUL bytes /
+   * UTF-16 encoding where ASCII scanning is not safe.
+   */
+  static boolean mayContainNotationOrImports(Path file) throws IOException {
+    String[] all = new String[MARKERS.length + IMPORT_OR_ESCAPE_MARKERS.length];
+    System.arraycopy(MARKERS, 0, all, 0, MARKERS.length);
+    System.arraycopy(IMPORT_OR_ESCAPE_MARKERS, 0, all, MARKERS.length, IMPORT_OR_ESCAPE_MARKERS.length);
+    return scanMarkers(file, all, true);
+  }
+
+  private static boolean scanMarkers(Path file, String[] markers, boolean rejectBinaryOrUtf16) throws IOException {
     byte[] buf = new byte[64 * 1024];
     String carry = "";
+    boolean firstChunk = true;
     try (InputStream in = Files.newInputStream(file)) {
       int n;
       while ((n = in.read(buf)) >= 0) {
         if (n == 0) continue;
+        if (rejectBinaryOrUtf16) {
+          if (firstChunk && n >= 2) {
+            int b0 = buf[0] & 0xFF;
+            int b1 = buf[1] & 0xFF;
+            if ((b0 == 0xFE && b1 == 0xFF) || (b0 == 0xFF && b1 == 0xFE)) {
+              return true;
+            }
+          }
+          for (int i = 0; i < n; i++) {
+            if (buf[i] == 0) {
+              return true;
+            }
+          }
+        }
+        firstChunk = false;
         String chunk = carry + new String(buf, 0, n, StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
-        for (String marker : MARKERS) {
+        for (String marker : markers) {
           if (chunk.indexOf(marker) >= 0) {
             return true;
           }
