@@ -35,16 +35,20 @@ public final class FhirCanonical {
     if (rawSystem == null || rawSystem.isBlank()) {
       return new Invalid("missingSystemUri", "CodeSystem URI is required.");
     }
+    if (explicitVersion != null && (explicitVersion.isBlank() || !explicitVersion.equals(explicitVersion.strip()))) {
+      return new Invalid("invalidVersion", "An explicit version cannot be blank or padded.");
+    }
     String trimmed = rawSystem.trim();
     String baseSystem = trimmed;
     String inlineVer = null;
     int pipe = trimmed.indexOf('|');
     if (pipe >= 0) {
       baseSystem = trimmed.substring(0, pipe).trim();
-      String suffix = trimmed.substring(pipe + 1).trim();
-      if (!suffix.isEmpty()) {
-        inlineVer = suffix;
+      String suffix = rawSystem.substring(rawSystem.indexOf('|') + 1);
+      if (suffix.isBlank() || !suffix.equals(suffix.strip())) {
+        return new Invalid("invalidVersion", "An inline version cannot be blank or padded.");
       }
+      inlineVer = suffix;
     }
     if (baseSystem.isEmpty()) {
       return new Invalid("missingSystemUri", "CodeSystem URI before '|' must not be blank.");
@@ -53,7 +57,7 @@ public final class FhirCanonical {
     if (uriFailure != null) {
       return uriFailure;
     }
-    String explicit = explicitVersion == null || explicitVersion.isBlank() ? null : explicitVersion.trim();
+    String explicit = explicitVersion;
     if (inlineVer != null && explicit != null && !inlineVer.equals(explicit)) {
       return new Invalid("conflictingVersion",
           "Inline canonical version '" + inlineVer + "' conflicts with explicit version '" + explicit + "'.");

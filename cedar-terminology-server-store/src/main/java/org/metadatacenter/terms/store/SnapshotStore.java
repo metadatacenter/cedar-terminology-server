@@ -1316,6 +1316,31 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  /** Compare literals outside the content identity, streaming in IRI order across different local row IDs. */
+  public boolean sameAuxiliaryContent(SnapshotStore other) throws SQLException {
+    for (String table : List.of("label", "definition")) {
+      if (!hasTable(table) || !other.hasTable(table)) {
+        if (table.equals("label") ? labelCount() != other.labelCount() : definitionCount() != other.definitionCount()) {
+          return false;
+        }
+        continue;
+      }
+      String sql = "SELECT c.iri, t.property, t.lang, t.value FROM " + table
+          + " t LEFT JOIN concept c ON c.id=t.concept_id ORDER BY 1,2,3,4";
+      try (Statement a = connection().createStatement(); Statement b = other.connection().createStatement();
+           ResultSet left = a.executeQuery(sql); ResultSet right = b.executeQuery(sql)) {
+        while (left.next()) {
+          if (!right.next()) return false;
+          for (int col = 1; col <= 4; col++) {
+            if (!java.util.Objects.equals(left.getString(col), right.getString(col))) return false;
+          }
+        }
+        if (right.next()) return false;
+      }
+    }
+    return true;
+  }
+
   /** Every captured name literal in the snapshot, as insertable rows (concept IRI carried). Used to
    *  copy a freshly-extracted snapshot's labels into an existing snapshot file during backfill. */
   public List<LabelRow> allLabels() throws SQLException {

@@ -294,4 +294,19 @@ class CodeResolutionPolicyTest {
       return CodeResolver.resolve(s, HELD, registry.entryFor("bioportal", "EX", null).orElseThrow(), code, null);
     }
   }
+
+  @Test
+  void codeSelectorsKeepTagDiscoverySeparateFromPublisherVersions() throws Exception {
+    catalog.setTag("EX", "moving", HELD);
+    for (String system : List.of("bioportal:EX", NS)) {
+      for (String tag : List.of("latest", "LATEST", "moving")) {
+        assertEquals("UNAVAILABLE", evaluation.resolveCode(system, tag, "ALPHA").outcome().name(), system);
+      }
+      for (String version : List.of("", " ", HELD + " ", " 1.0")) {
+        assertEquals("INVALID", evaluation.resolveCode(system, version, "ALPHA").outcome().name(), system);
+      }
+      assertEquals(A, evaluation.resolveCode(system, "1.0", "ALPHA").termIri());
+      assertEquals(A, evaluation.resolveCode(system, null, "ALPHA").termIri());
+    }
+  }
 }

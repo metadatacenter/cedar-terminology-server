@@ -344,6 +344,7 @@ class ContentFormatCutoverTest {
 
     // 1. Corrupt file sitting at the target path from a broken attempt must be refused without touching catalog.
     Files.writeString(targetFile, "not a sqlite database");
+    assertEquals(1, run(false, false, dir.resolve("corrupt-dry.json")).failed());
     ContentFormatCutover.Report bad = run(false, true, dir.resolve("bad-target.json"));
     assertEquals(1, bad.failed());
     assertEquals(0, bad.converted());
@@ -488,6 +489,10 @@ class ContentFormatCutoverTest {
     assertEquals("workstation_file_iris", cogatBefore.reviewReason());
     assertEquals(1L, cogatBefore.workstationFileIris());
 
+    run(true, true, dir.resolve("initial.json"));
+    assertEquals(1, verificationCount("COGAT"));
+    assertEquals(1, verificationCount("CLEAN"));
+
     // After re-ingest of COGAT sub 8 under deterministic BioPortal repository base (file:/srv/ncbo/repository/...):
     Path cogatReingestFile = cogatDir.resolve("cogat-reingest.sqlite");
     String cogatReingestV2;
@@ -503,8 +508,11 @@ class ContentFormatCutoverTest {
         "cogat-raw-hash", "public", "bioportal"));
     catalog.setTag("bioportal", "COGAT", CatalogStore.TAG_LATEST, cogatReingestV2);
 
+    assertEquals(0, verificationCount("COGAT"), "Re-ingest requires fresh classification");
+    assertEquals(1, verificationCount("CLEAN"));
     Path afterMap = dir.resolve("after.json");
     ContentFormatCutover.Report after = run(true, true, afterMap);
+    assertEquals(1, verificationCount("COGAT"));
     var cogatAfter = after.mapping().stream().filter(e -> "COGAT".equals(e.acronym())).findFirst().orElseThrow();
     assertEquals(ContentFormatCutover.POLICY_REVIEW_REQUIRED, cogatAfter.rewritePolicy());
     assertEquals("workstation_file_iris_and_reingested_release", cogatAfter.reviewReason());
@@ -545,6 +553,8 @@ class ContentFormatCutoverTest {
     assertEquals(v2, entry.newVersionId());
     assertEquals(ContentFormatCutover.POLICY_REVIEW_REQUIRED, entry.rewritePolicy());
     assertEquals("reused_destination_differs", entry.reviewReason());
+    assertEquals(0, report.latestMoved(), "a changed map needs review before tag promotion");
+    assertEquals(report.mapping(), run(false, true, dir.resolve("again.json")).mapping());
   }
 
   private String releaseIn(CatalogStore cat, Path baseDir, Path snapsRoot, String system, String acronym,
@@ -573,5 +583,76 @@ class ContentFormatCutoverTest {
       cat.setTag(system, acronym, CatalogStore.TAG_LATEST, versionId);
     }
     return versionId;
+  }
+
+  @Test
+  void aRegisteredCopyNeverOverridesFailureOfItsOrigin() throws Exception {
+    String old = release("bioportal", "PAIR", "Original", SnapshotStore.CONTENT_FORMAT_V1, true);
+    var converted = run(true, true, dir.resolve("first.json")).mapping().get(0);
+    var dest = catalog.resolveVersion("PAIR", converted.newVersionId()).orElseThrow();
+    try (var db = SnapshotStore.openFile(dest.requireFilePath())) {
+      db.replaceNotations(List.of(new SnapshotStore.NotationRow(EX + "tab", "skos:notation", "NEW")),
+          "captured", true, "2026");
+    }
+    assertEquals("review_required", run(false, false, dir.resolve("review.json")).mapping().get(0).rewritePolicy());
+    catalog.setTag("PAIR", "latest", old);
+    Files.writeString(Path.of(catalog.resolveVersion("PAIR", old).orElseThrow().requireFilePath()), "broken");
+    for (boolean apply : List.of(false, true)) {
+      var result = run(true, apply, dir.resolve("failed.json"));
+      assertTrue(result.failed() > 0);
+      assertTrue(result.mapping().isEmpty());
+      assertEquals(0, result.latestMoved());
+      assertEquals(old, catalog.resolveLatest("PAIR").orElseThrow().versionId());
+    }
+  }
+
+  @Test
+  void timestampTiesKeepTheOriginalWinnerForDateAndDeclaredSelectors() throws Exception {
+    for (int k = 0; k < 8; k++) {
+      releaseIn(catalog, dir, snapshots, "bioportal", "TIE", "Name " + k, "same",
+          "2023-01-01", "2025-01-01", "a".repeat(63) + k, SnapshotStore.CONTENT_FORMAT_V1, k == 0);
+    }
+    String winner = catalog.resolveAsOfDate("TIE", "2026-01-01").orElseThrow().versionId();
+    run(true, true, dir.resolve("tie.json"));
+    String mapped = catalog.contentCutoverTarget("bioportal", "TIE", winner).orElseThrow();
+    assertEquals(mapped, catalog.resolveAsOfDate("TIE", "2026-01-01").orElseThrow().versionId());
+    assertEquals(mapped, catalog.releasesDeclaredAs("bioportal", "TIE", "same").get(0).versionId());
+  }
+
+  @Test
+  void aValidButDifferentAuxiliaryLabelRequiresReview() throws Exception {
+    String old = release("bioportal", "AUX", "Original", SnapshotStore.CONTENT_FORMAT_V1, true);
+    var converted = run(true, true, dir.resolve("first.json")).mapping().get(0);
+    var dest = catalog.resolveVersion("AUX", converted.newVersionId()).orElseThrow();
+    try (var db = SnapshotStore.openFile(dest.requireFilePath())) {
+      db.addLabels(List.of(new SnapshotStore.LabelRow(EX + "root", "skos:altLabel", "en", "Other")));
+    }
+    catalog.setTag("AUX", "latest", old);
+    var reviewed = run(true, true, dir.resolve("review.json"));
+    assertEquals("review_required", reviewed.mapping().get(0).rewritePolicy());
+    assertEquals(0, reviewed.latestMoved());
+  }
+
+  private int verificationCount(String acronym) throws Exception {
+    try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("catalog.sqlite"));
+         var ps = conn.prepareStatement("SELECT count(*) FROM snapshot_cutover_verification WHERE acronym=?")) {
+      ps.setString(1, acronym);
+      try (var rows = ps.executeQuery()) {
+        return rows.getInt(1);
+      }
+    }
+  }
+
+  @Test
+  void convertingMultipleReleasesFromOneRawFileKeepsEveryReceipt() throws Exception {
+    release("bioportal", "EX", "first", SnapshotStore.CONTENT_FORMAT_V1, false);
+    release("bioportal", "EX", "second", SnapshotStore.CONTENT_FORMAT_V1, true);
+    try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("catalog.sqlite"));
+         var update = conn.createStatement()) {
+      update.executeUpdate("UPDATE snapshot SET file_hash='same-download' WHERE acronym='EX'");
+    }
+    var result = run(true, true, dir.resolve("shared.json"));
+    assertEquals(0, result.failed());
+    assertEquals(2, verificationCount("EX"));
   }
 }

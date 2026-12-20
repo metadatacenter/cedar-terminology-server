@@ -13,6 +13,7 @@ import org.metadatacenter.terms.TermMembershipVerifier;
 import org.metadatacenter.terms.TermVerification;
 import org.metadatacenter.terms.codesystem.CodeSystemEntry;
 import org.metadatacenter.terms.codesystem.CodeSystemRegistry;
+import org.metadatacenter.terms.codesystem.CodeSystemVersionResolver;
 import org.metadatacenter.terms.codesystem.FhirCanonical;
 import org.metadatacenter.terms.research.ConstraintEvaluator;
 import org.metadatacenter.terms.research.ConstraintEvaluator.Evidence;
@@ -405,10 +406,16 @@ public final class ValueConstraintEvaluationService {
     if (requested.isEmpty() || wanted.isEmpty()) {
       return new CodeResolution(CodeResolution.Outcome.INVALID, null, "system and code must not be blank.");
     }
-    String pinned = blankToNull(version);
+    if (version != null && (version.isBlank() || !version.equals(version.strip()))) {
+      return new CodeResolution(CodeResolution.Outcome.INVALID, null, "An explicit version cannot be blank or padded.");
+    }
+    String pinned = version;
     int pipe = requested.indexOf('|');
     String base = pipe < 0 ? requested : requested.substring(0, pipe).trim();
-    String inline = pipe < 0 ? null : blankToNull(requested.substring(pipe + 1));
+    String inline = pipe < 0 ? null : system.substring(system.indexOf('|') + 1);
+    if (inline != null && (inline.isBlank() || !inline.equals(inline.strip()))) {
+      return new CodeResolution(CodeResolution.Outcome.INVALID, null, "An inline version cannot be blank or padded.");
+    }
     if (inline != null && pinned != null && !inline.equals(pinned)) {
       return new CodeResolution(CodeResolution.Outcome.INVALID, null, "The inline version '" + inline
           + "' contradicts the version '" + pinned + "'.");
@@ -470,6 +477,9 @@ public final class ValueConstraintEvaluationService {
         yield new CodeResolution(CodeResolution.Outcome.NOT_FOUND, null, "The code " + wanted + " is not in " + held
             + " of " + canonical + ".", List.of(), evidence);
       }
+      case "unmapped" -> "codeNotFoundInRelease".equals(result.reason())
+          ? new CodeResolution(CodeResolution.Outcome.NOT_FOUND, null, String.valueOf(result.detail()), List.of(), evidence)
+          : new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, "Unknown code system " + canonical + ".");
       case "unavailable" -> new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null,
           result.detail() == null ? "The code mapping or snapshot for " + canonical + " is unavailable." : result.detail(),
           List.of(), evidence);
@@ -489,18 +499,34 @@ public final class ValueConstraintEvaluationService {
    */
   private CodeResolution inSource(SourceKey key, @Nullable String release, String code,
                                   CodeMapping.@Nullable Requested codeMapping, String system) throws SQLException {
+    // Code requests carry publisher versions or exact identities. Tag discovery belongs to search.
+    CodeSystemVersionResolver.Resolved observation = null;
+    if (release != null) {
+      var systemEntry = registry.entryFor(key.sourceSystem(), key.acronym(), null);
+      var selection = CodeSystemVersionResolver.resolve(provider.catalog(), key,
+          systemEntry.map(CodeSystemEntry::canonicalSystem).orElse(system),
+          systemEntry.map(CodeSystemEntry::versionStyle).orElse(CodeSystemEntry.VERSION_STYLE_EXACT), release);
+      if (!(selection instanceof CodeSystemVersionResolver.Resolved resolved)) {
+        return new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null,
+            "Release " + release + " of " + key.format() + " is not held locally.");
+      }
+      observation = resolved;
+    }
+    ReleaseSelector selector = observation == null ? ReleaseSelector.LATEST
+        : new ReleaseSelector.Exact(observation.version().id());
     Optional<CatalogSnapshotProvider.OpenedRelease> opened =
-        provider.openRelease(key.sourceSystem(), key.acronym(), ReleaseSelector.parse(release));
+        provider.openRelease(key.sourceSystem(), key.acronym(), selector);
     if (opened.isEmpty()) {
       return new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, release == null
           ? "No release of " + key.format() + " is held locally."
           : "Release " + release + " of " + key.format() + " is not held locally.");
     }
     CatalogStore.SnapshotInfo info = opened.get().info();
-    Optional<CodeSystemEntry> entry = registry.entryFor(key.sourceSystem(), key.acronym(), null);
+    Optional<CodeSystemEntry> entry = registry.entryForRelease(key, info.versionId());
     CodeResolver.Match match = CodeResolver.resolve(opened.get().store(), info.versionId(), entry.orElse(null), code,
-        opened.get().notationMapDigest(), codeMapping);
-    VersionTriple triple = new VersionTriple(info.versionId(), info.effectiveDate(), info.declaredVersion());
+        observation == null ? opened.get().notationMapDigest() : observation.notationMapDigest(), codeMapping);
+    VersionTriple triple = observation == null
+        ? new VersionTriple(info.versionId(), info.effectiveDate(), info.declaredVersion()) : observation.version();
     CodeEvidence evidence = new CodeEvidence(system, code, triple, match.matchedBy(), match.mapping());
     return switch (match.outcome()) {
       case RESOLVED -> new CodeResolution(CodeResolution.Outcome.RESOLVED, match.iri(), match.message(), List.of(),

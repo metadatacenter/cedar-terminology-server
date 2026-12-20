@@ -4,7 +4,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SourceKey;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -270,10 +272,8 @@ class CodeSystemRegistryTest {
     // Blank before '|', trailing '|' with blank version, whitespace/control chars, missing host, malformed URN, custom scheme
     assertEquals("missingSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse(null, null)).reason());
     assertEquals("missingSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("|2.1", null)).reason());
-    var trailingPipe = assertInstanceOf(FhirCanonical.Parsed.class, FhirCanonical.parse("http://loinc.org|  ", "2.81"));
-    assertEquals("http://loinc.org", trailingPipe.system());
-    assertEquals("2.81", trailingPipe.version());
-    assertFalse(trailingPipe.inlineVersion());
+    assertEquals("invalidVersion", assertInstanceOf(FhirCanonical.Invalid.class,
+        FhirCanonical.parse("http://loinc.org|  ", "2.81")).reason());
 
     assertEquals("invalidSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("http://loinc.org/\u0007bad", null)).reason());
     assertEquals("invalidSystemUri", assertInstanceOf(FhirCanonical.Invalid.class, FhirCanonical.parse("http://[bad-uri", null)).reason());
@@ -531,7 +531,8 @@ class CodeSystemRegistryTest {
       assertEquals(Boolean.TRUE, batch.fhirToCedar().get(2).termVerified());
       assertEquals("Melanoma", batch.fhirToCedar().get(2).termLabel());
       // C999999 not found in release -> verified=false with codeNotFoundInRelease
-      assertEquals("resolved", batch.fhirToCedar().get(3).status());
+      assertEquals("unmapped", batch.fhirToCedar().get(3).status());
+      assertNull(batch.fhirToCedar().get(3).termIri());
       assertEquals(Boolean.FALSE, batch.fhirToCedar().get(3).termVerified());
       assertEquals("codeNotFoundInRelease", batch.fhirToCedar().get(3).reason());
 
@@ -860,6 +861,44 @@ class CodeSystemRegistryTest {
       assertEquals("ambiguous", f2cAmb.status());
       assertEquals("ambiguousSourceIri", f2cAmb.reason());
       assertNull(f2cAmb.termIri());
+    }
+  }
+
+  @Test
+  void competingAliasesAndLegacyLabelsUseLogicalReleaseOrderAcrossStyles(@TempDir Path dir) throws Exception {
+    for (boolean aliasOnNewest : List.of(false, true)) {
+      for (boolean newestArrivesFirst : List.of(false, true)) {
+        var file = dir.resolve(aliasOnNewest + "-" + newestArrivesFirst + ".sqlite");
+        try (CatalogStore catalog = CatalogStore.openFile(file.toString())) {
+          catalog.initSchema();
+          catalog.upsertOntology(new CatalogStore.OntologyInfo("EX", "Test", null, "OWL"));
+          var key = SourceKey.of("bioportal", "EX");
+          for (boolean newest : List.of(newestArrivesFirst, !newestArrivesFirst)) {
+            String version = newest ? "new" : "old";
+            String declared = newest == aliasOnNewest ? "other" : "shared";
+            catalog.addSnapshot(new CatalogStore.SnapshotInfo(version, "EX", declared,
+                newest ? "2025-12-01" : "2025-01-01", "2025-12-02T00:00:00Z", "OWL", "flat",
+                1, 0, version + ".sqlite", version, "open"));
+          }
+          // The original label has no event row. The later alias has no historical map metadata.
+          catalog.recordIngestEvent(new CatalogStore.IngestEvent("event", "EX", aliasOnNewest ? "new" : "old",
+              "ingest", "succeeded", "bioportal", 3, "shared", null, null, "2026-01-01T00:00:00Z",
+              null, "2026-01-01T00:00:00Z", null, "third", null, "bioportal"));
+          var selected = catalog.resolveRelease("bioportal", "EX", new ReleaseSelector.Declared("shared"))
+              .orElseThrow();
+          assertEquals("new", selected.snapshot().versionId());
+          assertEquals(2, selected.candidates());
+          for (String style : List.of(CodeSystemEntry.VERSION_STYLE_SNOMED, CodeSystemEntry.VERSION_STYLE_LOINC,
+              CodeSystemEntry.VERSION_STYLE_OBO_DATE, CodeSystemEntry.VERSION_STYLE_FHIR)) {
+            var result = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+                CodeSystemVersionResolver.resolve(catalog, key, "https://example.org/ex", style, "shared"));
+            assertTrue(result.ambiguous(), style);
+            assertEquals("new", result.version().id(), style);
+            assertEquals("shared", result.version().declaredVersion(), style);
+            assertNull(result.notationMapDigest(), style);
+          }
+        }
+      }
     }
   }
 }

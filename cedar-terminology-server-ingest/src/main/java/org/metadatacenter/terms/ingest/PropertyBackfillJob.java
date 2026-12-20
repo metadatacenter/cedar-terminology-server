@@ -103,10 +103,21 @@ public final class PropertyBackfillJob {
       catalog.inSnapshotTransaction(
           () -> {
             var existing = catalog.resolveVersion(sys, old.acronym(), version);
-            if (existing.isPresent() && !Files.isRegularFile(base.resolve(existing.get().requireFilePath())))
-              throw new java.io.IOException("Existing enriched snapshot is missing; restore it first");
-            if (existing.isEmpty())
-              Files.move(temp, enriched, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            if (existing.isPresent()) {
+              Path held = base.resolve(existing.get().requireFilePath());
+              if (!Files.isRegularFile(held))
+                throw new java.io.IOException("Existing enriched snapshot is missing; restore it first");
+              try (SnapshotStore reused = SnapshotStore.openForRead(held.toString())) {
+                if (!reused.isNonEmptyRelease() || !version.equals(reused.normalizedContentHash(true))
+                    || !reused.damagedNotationMaps().isEmpty()) {
+                  throw new java.io.IOException("Invalid registered property destination " + held);
+                }
+              }
+            } else {
+              if (Files.exists(enriched))
+                throw new java.io.IOException("Unregistered property destination requires review: " + enriched);
+              Files.move(temp, enriched, StandardCopyOption.ATOMIC_MOVE);
+            }
             var provenance = catalog.snapshotProvenance(old.versionId(), sys, old.acronym())
                 .orElse(new CatalogStore.SnapshotProvenance(null, null, null));
             catalog.addSnapshot(
@@ -206,6 +217,6 @@ public final class PropertyBackfillJob {
     System.out.printf(
         "SUMMARY available=%d missing=%d stored=%d skipped=%d failed=%d%n",
         found, missing, done, skipped, failed);
-    if (failed > 0) System.exit(1);
+    if (failed > 0 || (apply && missing > 0)) System.exit(1);
   }
 }

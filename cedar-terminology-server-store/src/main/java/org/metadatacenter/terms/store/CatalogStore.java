@@ -1097,6 +1097,52 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
+  /** Bind the artifact rewriter to the exact files and policy checked by the cutover transaction. */
+  public void recordCutoverVerification(SourceKey key, String oldId, String newId, String policy,
+                                        String oldDigest, String newDigest, @Nullable String sourceIri)
+      throws SQLException {
+    try (Statement st = connection().createStatement()) {
+      st.execute("""
+          CREATE TABLE IF NOT EXISTS snapshot_cutover_verification(
+            source_system TEXT NOT NULL, acronym TEXT NOT NULL, old_version TEXT NOT NULL,
+            new_version TEXT NOT NULL, policy TEXT NOT NULL, original_sha256 TEXT NOT NULL,
+            destination_sha256 TEXT NOT NULL, source_iri TEXT,
+            PRIMARY KEY(source_system, acronym, old_version))""");
+      // A later extraction of the same raw input can change the classification even when
+      // neither file in the original pair has changed. Require a fresh cutover assessment.
+      st.execute("""
+          CREATE TRIGGER IF NOT EXISTS invalidate_cutover_on_reingest AFTER INSERT ON snapshot
+          WHEN NOT EXISTS (SELECT 1 FROM snapshot_content_cutover
+                            WHERE source_system=NEW.source_system AND acronym=NEW.acronym
+                              AND new_version=NEW.version_id)
+          BEGIN
+            DELETE FROM snapshot_cutover_verification
+             WHERE source_system=NEW.source_system AND acronym=NEW.acronym
+               AND old_version IN (SELECT version_id FROM snapshot
+                                    WHERE source_system=NEW.source_system AND acronym=NEW.acronym
+                                      AND file_hash=NEW.file_hash);
+          END""");
+    }
+    try (PreparedStatement ps = connection().prepareStatement("""
+        INSERT INTO snapshot_cutover_verification VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(source_system, acronym, old_version) DO UPDATE SET
+          new_version=excluded.new_version, policy=excluded.policy, original_sha256=excluded.original_sha256,
+          destination_sha256=excluded.destination_sha256, source_iri=excluded.source_iri
+        WHERE new_version<>excluded.new_version OR policy<>excluded.policy
+           OR original_sha256<>excluded.original_sha256 OR destination_sha256<>excluded.destination_sha256
+           OR source_iri IS NOT excluded.source_iri""")) {
+      ps.setString(1, key.sourceSystem());
+      ps.setString(2, key.acronym());
+      ps.setString(3, oldId);
+      ps.setString(4, newId);
+      ps.setString(5, policy);
+      ps.setString(6, oldDigest);
+      ps.setString(7, newDigest);
+      ps.setString(8, sourceIri);
+      ps.executeUpdate();
+    }
+  }
+
   /** The v2 version registered by cutover for {@code oldVersion}, or empty if none. */
   public Optional<String> contentCutoverTarget(@Nullable String sourceSystem, String acronym, String oldVersion)
       throws SQLException {
@@ -2470,14 +2516,16 @@ public class CatalogStore implements AutoCloseable {
     boolean hasCutover = tableExists("snapshot_content_cutover");
     String sql = hasCutover
         ? """
-          SELECT * FROM snapshot
-          WHERE source_system = ? AND acronym = ? AND released_at IS NOT NULL AND substr(released_at, 1, 10) <= ?
-          ORDER BY released_at DESC, ingested_at DESC,
-            CASE WHEN EXISTS (
-              SELECT 1 FROM snapshot_content_cutover c
-              WHERE c.source_system = snapshot.source_system AND c.acronym = snapshot.acronym
-                AND c.old_version = snapshot.version_id) THEN 1 ELSE 0 END ASC,
-            version_id DESC
+          SELECT s.* FROM snapshot s
+          LEFT JOIN snapshot_content_cutover c
+            ON c.source_system=s.source_system AND c.acronym=s.acronym AND c.new_version=s.version_id
+          LEFT JOIN snapshot orig
+            ON orig.source_system=s.source_system AND orig.acronym=s.acronym AND orig.version_id=c.old_version
+          WHERE s.source_system = ? AND s.acronym = ?
+            AND substr(CASE WHEN orig.version_id IS NULL THEN s.released_at ELSE orig.released_at END, 1, 10) <= ?
+          ORDER BY CASE WHEN orig.version_id IS NULL THEN s.released_at ELSE orig.released_at END DESC,
+            COALESCE(orig.ingested_at,s.ingested_at) DESC, COALESCE(orig.version_id,s.version_id) DESC,
+            (orig.version_id IS NOT NULL) DESC
           LIMIT 1"""
         : """
           SELECT * FROM snapshot
@@ -2612,10 +2660,11 @@ public class CatalogStore implements AutoCloseable {
     List<DeclaredObservation> out = new ArrayList<>();
     java.util.Set<String> covered = new java.util.HashSet<>();
     boolean hasMappings = tableExists("ingest_event_mapping");
+    var copies = new java.util.HashSet<>(cutover.values());
     if (tableExists("ingest_event") && hasSourceSystemSchema() && tableHasColumn("ingest_event", "source_system")) {
       String sql = hasMappings
           ? """
-            SELECT s.*, e.declared_version AS obs_declared, e.released_at AS obs_released,
+            SELECT s.*, e.kind AS obs_kind, e.declared_version AS obs_declared, e.released_at AS obs_released,
                    m.notation_map_digest AS obs_map, COALESCE(e.completed_at, e.started_at, s.ingested_at) AS obs_at
             FROM ingest_event e
             JOIN snapshot s ON s.source_system = e.source_system AND s.acronym = e.acronym AND s.version_id = e.version_id
@@ -2625,7 +2674,7 @@ public class CatalogStore implements AutoCloseable {
               AND e.status IN ('succeeded', 'unknown') AND e.version_id IS NOT NULL
             ORDER BY obs_at DESC, e.id DESC"""
           : """
-            SELECT s.*, e.declared_version AS obs_declared, e.released_at AS obs_released,
+            SELECT s.*, e.kind AS obs_kind, e.declared_version AS obs_declared, e.released_at AS obs_released,
                    NULL AS obs_map, COALESCE(e.completed_at, e.started_at, s.ingested_at) AS obs_at
             FROM ingest_event e
             JOIN snapshot s ON s.source_system = e.source_system AND s.acronym = e.acronym AND s.version_id = e.version_id
@@ -2639,6 +2688,8 @@ public class CatalogStore implements AutoCloseable {
         try (ResultSet rs = ps.executeQuery()) {
           while (rs.next()) {
             SnapshotInfo info = readSnapshot(rs);
+            // A copy's re-extraction event is internal bookkeeping, not a publisher observation.
+            if (copies.contains(info.versionId()) && "reextract".equals(rs.getString("obs_kind"))) continue;
             String targetId = cutover.get(info.versionId());
             if (targetId != null && byId.containsKey(targetId)) {
               info = byId.get(targetId);
@@ -2672,6 +2723,15 @@ public class CatalogStore implements AutoCloseable {
         out.add(new DeclaredObservation(info, info.declaredVersion(), info.releasedAt(), null, info.ingestedAt()));
       }
     }
+    // A content copy must never change which logical release wins a timestamp tie.
+    Map<String, SnapshotInfo> originals = new java.util.HashMap<>();
+    cutover.forEach((from, to) -> {
+      SnapshotInfo old = byId.get(from);
+      if (old != null) originals.put(to, old);
+    });
+    out.sort(Comparator.<DeclaredObservation, SnapshotInfo>comparing(
+        o -> originals.getOrDefault(o.snapshot().versionId(), o.snapshot()), NEWEST_FIRST)
+        .thenComparing(DeclaredObservation::observedAt, Comparator.reverseOrder()));
     return out;
   }
 
@@ -2754,67 +2814,28 @@ public class CatalogStore implements AutoCloseable {
   public List<SnapshotInfo> releasesDeclaredAs(@Nullable String sourceSystem, String acronym, String declaredVersion)
       throws SQLException {
     String sys = SourceKey.normalizeSystem(sourceSystem);
-    Map<String, String> cutover = contentCutoverMap(sys, acronym);
-    Map<String, SnapshotInfo> allById = new java.util.HashMap<>();
-    if (!cutover.isEmpty()) {
-      for (SnapshotInfo s : listSnapshots(sys, acronym)) {
-        allById.put(s.versionId(), s);
+    Map<String, SnapshotInfo> unique = new LinkedHashMap<>();
+    for (DeclaredObservation o : listDeclaredObservations(sys, acronym)) {
+      if (o.declaredVersion().equalsIgnoreCase(declaredVersion)) {
+        unique.putIfAbsent(o.snapshot().versionId(), o.snapshot());
       }
     }
-    Map<String, SnapshotInfo> byVersion = new LinkedHashMap<>();
-    for (SnapshotInfo info : resolveByDeclaredVersion(sys, acronym, declaredVersion)) {
-      String mapped = cutover.get(info.versionId());
-      SnapshotInfo canonical = mapped != null && allById.containsKey(mapped) ? allById.get(mapped) : info;
-      byVersion.putIfAbsent(canonical.versionId(), canonical);
-    }
-    if (hasSourceSystemSchema() && tableHasColumn("ingest_event", "source_system")) {
-      try (PreparedStatement ps = connection().prepareStatement("""
-          SELECT DISTINCT s.* FROM ingest_event e
-          JOIN snapshot s ON s.source_system = e.source_system AND s.acronym = e.acronym AND s.version_id = e.version_id
-          WHERE e.source_system = ? AND e.acronym = ? AND e.declared_version = ?
-            AND e.status IN ('succeeded', 'unknown') AND e.version_id IS NOT NULL""")) {
-        ps.setString(1, sys);
-        ps.setString(2, acronym);
-        ps.setString(3, declaredVersion);
-        try (ResultSet rs = ps.executeQuery()) {
-          while (rs.next()) {
-            SnapshotInfo info = readSnapshot(rs);
-            String mapped = cutover.get(info.versionId());
-            SnapshotInfo canonical = mapped != null && allById.containsKey(mapped) ? allById.get(mapped) : info;
-            byVersion.putIfAbsent(canonical.versionId(), canonical);
-          }
-        }
-      }
-    }
-    List<SnapshotInfo> out = new ArrayList<>(byVersion.values());
-    out.sort(NEWEST_FIRST);
-    return out;
+    return new ArrayList<>(unique.values());
   }
 
   private Optional<ResolvedRelease> resolveDeclared(String sys, String acronym, String declaredVersion)
       throws SQLException {
-    List<DeclaredObservation> obsMatches = listDeclaredObservations(sys, acronym).stream()
-        .filter(o -> o.declaredVersion().equals(declaredVersion))
-        .toList();
-    if (!obsMatches.isEmpty()) {
-      // Preserve newest-snapshot ordering across distinct snapshots, while picking the newest observation's mapping.
-      List<SnapshotInfo> snaps = releasesDeclaredAs(sys, acronym, declaredVersion);
-      SnapshotInfo chosenSnap = snaps.isEmpty() ? obsMatches.get(0).snapshot() : snaps.get(0);
-      String mapDigest = obsMatches.stream()
-          .filter(o -> o.snapshot().versionId().equals(chosenSnap.versionId()) && o.notationMapDigest() != null)
-          .map(DeclaredObservation::notationMapDigest)
-          .findFirst().orElse(null);
-      java.util.LinkedHashSet<String> distinct = new java.util.LinkedHashSet<>();
-      for (DeclaredObservation o : obsMatches) {
-        distinct.add(o.snapshot().versionId() + "\u0000" + (o.notationMapDigest() == null ? "" : o.notationMapDigest()));
-      }
-      int count = Math.max(snaps.size(), distinct.size());
-      return Optional.of(new ResolvedRelease(chosenSnap, "declaredVersion", count, mapDigest));
-    }
-    List<SnapshotInfo> matches = releasesDeclaredAs(sys, acronym, declaredVersion);
-    return matches.isEmpty()
-        ? Optional.empty()
-        : Optional.of(new ResolvedRelease(matches.get(0), "declaredVersion", matches.size()));
+    var matches = listDeclaredObservations(sys, acronym).stream()
+        .filter(o -> o.declaredVersion().equalsIgnoreCase(declaredVersion)).toList();
+    if (matches.isEmpty()) return Optional.empty();
+    var selected = matches.get(0);
+    var row = selected.snapshot();
+    // Surface the actual publisher label even when a later alias reused the first snapshot.
+    SnapshotInfo observed = new SnapshotInfo(row.versionId(), row.acronym(), selected.declaredVersion(),
+        row.releasedAt(), row.ingestedAt(), row.format(), row.hierarchyStatus(), row.classCount(),
+        row.edgeCount(), row.filePath(), row.fileHash(), row.licenseTier(), row.sourceSystem());
+    return Optional.of(new ResolvedRelease(observed, "declaredVersion", matches.size(),
+        selected.notationMapDigest()));
   }
 
   /** Newest first: release date, then ingestion date, then identity, each descending, undated releases last. */

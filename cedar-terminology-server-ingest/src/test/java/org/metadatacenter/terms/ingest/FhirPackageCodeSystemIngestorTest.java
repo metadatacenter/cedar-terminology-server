@@ -495,7 +495,8 @@ class FhirPackageCodeSystemIngestorTest {
 
         // Version "two" (caseSensitive=true) refuses lowercase "abc" and accepts exact "ABC"
         var rTwoLower = reg.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(uri, "two", "abc"));
-        assertEquals("resolved", rTwoLower.status(), label);
+        assertEquals("unmapped", rTwoLower.status(), label);
+        assertNull(rTwoLower.termIri(), label);
         assertEquals(Boolean.FALSE, rTwoLower.termVerified(), label + " two must enforce caseSensitive=true");
         assertEquals("codeNotFoundInRelease", rTwoLower.reason(), label);
         assertEquals("two", java.util.Objects.requireNonNull(rTwoLower.version()).declaredVersion(), label);
@@ -514,7 +515,8 @@ class FhirPackageCodeSystemIngestorTest {
 
         var replayTwo = reg.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
             uri, versionId, "abc", mapper.valueToTree(mapTwo.id())));
-        assertEquals("resolved", replayTwo.status(), label);
+        assertEquals("unmapped", replayTwo.status(), label);
+        assertNull(replayTwo.termIri(), label);
         assertEquals(Boolean.FALSE, replayTwo.termVerified(), label + " replay two");
 
         // Stored snapshot and all archived notation maps pass integrity verification
@@ -617,5 +619,43 @@ class FhirPackageCodeSystemIngestorTest {
     tar.write(content);
     int pad = (512 - (content.length % 512)) % 512;
     if (pad > 0) tar.write(new byte[pad]);
+  }
+
+  @Test
+  void aliasOnOlderContentAndSnapshotLabelHaveOneWinner(@TempDir Path dir) throws Exception {
+    String uri = "https://example.org/competition";
+    String slug = FhirCodeSystemExtractor.deriveSlug(uri);
+    try (var catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      catalog.initSchema();
+      var job = new FhirPackageCodeSystemIngestor(catalog, dir.resolve("snapshots"), false, true);
+      for (var row : List.of("a Alpha false", "b Beta false", "b Alpha true")) {
+        String[] v = row.split(" ");
+        var file = Files.createTempFile(dir, "release", ".tgz");
+        writeTgz(file, Map.of("package/CodeSystem-test.json", """
+            {"resourceType":"CodeSystem","url":"%s","version":"%s","caseSensitive":%s,
+             "content":"complete","concept":[{"code":"ABC","display":"%s"}]}
+            """.formatted(uri, v[0], v[2], v[1])));
+        job.ingestPackage(file);
+      }
+      var registry = CodeSystemRegistry.withCatalog(catalog);
+      var byUri = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(uri, "b", "abc"));
+      var named = catalog.resolveRelease("fhir", slug,
+          new org.metadatacenter.terms.store.ReleaseSelector.Declared("b")).orElseThrow();
+      assertEquals(named.snapshot().versionId(), byUri.version().id());
+      assertEquals(named.notationMapDigest(), byUri.codeMapping().notations());
+      String id = named.snapshot().versionId();
+      for (String bad : List.of("", " ", " " + id, id + " ")) {
+        var batch = registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(
+            List.of(new CodeSystemRegistry.FhirToCedarRequest(uri, bad, "ABC")),
+            List.of(new CodeSystemRegistry.CedarToFhirRequest("fhir", slug, uri, bad, uri + "#ABC"))));
+        assertEquals("invalid", batch.fhirToCedar().get(0).status());
+        assertEquals("invalid", batch.cedarToFhir().get(0).status());
+      }
+      var miss = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(uri, id, "XYZ"));
+      assertEquals("unmapped", miss.status());
+      assertNull(miss.termIri());
+      assertEquals("unmapped", registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+          "fhir", slug, uri, id, uri + "#XYZ")).status());
+    }
   }
 }

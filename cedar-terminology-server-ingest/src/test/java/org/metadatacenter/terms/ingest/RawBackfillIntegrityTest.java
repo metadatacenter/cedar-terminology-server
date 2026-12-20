@@ -487,4 +487,19 @@ public class RawBackfillIntegrityTest {
         cliCat.toString(), cliSnaps.toString(), "--backfill-labels-from-raw"
     }));
   }
+
+  @Test
+  void aWriteFailureAlsoRollsBackSchemaUpgrades() throws Exception {
+    Path file = ingest(null, "FAIL").snapshotFile();
+    forgetMarkers(file);
+    clear(file, "label");
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+         var stmt = db.createStatement()) {
+      stmt.executeUpdate("DROP TABLE definition");
+      stmt.executeUpdate("CREATE TRIGGER fail BEFORE INSERT ON label BEGIN SELECT RAISE(ABORT,'fault'); END");
+    }
+    byte[] before = Files.readAllBytes(file);
+    assertEquals(1, job().backfillLabelsFromRaw(catalog, snapshotDir, Set.of()).failed());
+    org.junit.jupiter.api.Assertions.assertArrayEquals(before, Files.readAllBytes(file));
+  }
 }

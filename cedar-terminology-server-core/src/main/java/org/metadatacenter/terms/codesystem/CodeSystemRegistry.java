@@ -418,7 +418,7 @@ public final class CodeSystemRegistry {
     if (resolved instanceof CodeSystemVersionResolver.Unheld unheld) {
       // Explicit pin unheld (or unpinned source not held): NEVER fabricate a VersionTriple.id or substitute latest.
       boolean sourceHeld = !unheld.heldVersions().isEmpty();
-      String termIri = code == null ? null : chosen.codeToIri(code);
+      String termIri = code == null || requestedVersion != null ? null : chosen.codeToIri(code);
       String status = requestedVersion != null ? "unheld" : "resolvedUnheld";
       return new FhirToCedarResult(
           status, chosen.canonicalSystem(), requestedVersion, code,
@@ -474,7 +474,7 @@ public final class CodeSystemRegistry {
       if (match.outcome() == CodeResolver.Outcome.AMBIGUOUS) {
         status = "ambiguous";
         termCandidates = match.candidates();
-        reason = "codeAmbiguousInRelease";
+        reason = "ambiguousCode";
         detail = match.message();
       } else if (match.outcome() == CodeResolver.Outcome.UNAVAILABLE) {
         status = "unavailable";
@@ -484,6 +484,7 @@ public final class CodeSystemRegistry {
             : "codeMappingUnavailable";
         detail = match.message();
       } else if (!match.verified()) {
+        status = "unmapped";
         reason = "codeNotFoundInRelease";
         detail = "Code '" + code + "' was not found in release " + version.id() + " of "
             + effectiveEntry.sourceKey().format() + ".";
@@ -543,8 +544,7 @@ public final class CodeSystemRegistry {
             served != null ? served : code.trim(), true, List.of(), match.matchedBy(), match.mapping(),
             match.message());
       }
-      String fallbackIri = match.outcome() == CodeResolver.Outcome.NOT_FOUND ? entry.codeToIri(code) : null;
-      return new TermMatch(match.outcome(), fallbackIri, null, null, false, match.candidates(), null, match.mapping(),
+      return new TermMatch(match.outcome(), null, null, null, false, match.candidates(), null, match.mapping(),
           match.message());
     }
   }
@@ -566,7 +566,11 @@ public final class CodeSystemRegistry {
     }
     boolean explicitSystem = blankToNull(request.sourceSystem()) != null;
     String sys = SourceKey.normalizeSystem(request.sourceSystem());
-    String versionId = blankToNull(request.versionId());
+    String versionId = request.versionId();
+    if (versionId != null && (versionId.isBlank() || !versionId.equals(versionId.strip()))) {
+      return new CedarToFhirResult("invalid", sys, acronym, sourceIri, null, null, null, null, null, null,
+          "invalidVersion", "An explicit release ID cannot be blank or padded.");
+    }
     String termIri = blankToNull(request.termIri());
 
     CedarLookup lookedUp = lookupByCedarChecked(sys, explicitSystem, acronym, sourceIri, versionId);
@@ -660,6 +664,11 @@ public final class CodeSystemRegistry {
       }
     }
 
+    if (termIri != null && code == null) {
+      return new CedarToFhirResult("unmapped", effectiveEntry.sourceSystem(), effectiveEntry.sourceAcronym(),
+          effectiveSourceIri, effectiveEntry.canonicalSystem(), fhirVersion, null, display, effectiveEntry.tier(),
+          null, "noVerifiedCode", "No unique code resolves back to the requested term.");
+    }
     return new CedarToFhirResult(
         "resolved", effectiveEntry.sourceSystem(), effectiveEntry.sourceAcronym(), effectiveSourceIri,
         effectiveEntry.canonicalSystem(), fhirVersion, code, display, effectiveEntry.tier(), fromNotation, null, null);
@@ -683,6 +692,17 @@ public final class CodeSystemRegistry {
     }
     return Optional.ofNullable(lookupByCedar(SourceKey.normalizeSystem(sourceSystem),
         blankToNull(sourceSystem) != null, named, identity, null));
+  }
+
+  /** Apply the release's historical derivation rule to a source-qualified code lookup too. */
+  public Optional<CodeSystemEntry> entryForRelease(SourceKey key, String versionId) throws SQLException {
+    String frozen = frozenIdentityIri(key, versionId);
+    var entry = entryFor(key.sourceSystem(), key.acronym(), frozen);
+    if (frozen != null && (entry.isEmpty() || CodeSystemEntry.TIER_CATALOG.equals(entry.get().tier()))) {
+      return Optional.of(CodeSystemEntry.fromCatalog(frozen, key.sourceSystem(), key.acronym(),
+          entry.map(CodeSystemEntry::name).orElse(key.acronym())));
+    }
+    return entry;
   }
 
   private @Nullable String frozenIdentityIri(SourceKey key, String versionId) throws SQLException {

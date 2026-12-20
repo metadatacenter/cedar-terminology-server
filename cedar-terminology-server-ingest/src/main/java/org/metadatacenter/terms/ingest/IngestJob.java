@@ -910,11 +910,6 @@ public class IngestJob {
         // Phase A1: strict read-only preflight before any write open. Missing, corrupt, empty or hash-mismatched
         // targets are refused untouched; already-current and HASH_ALL_NAMES snapshots are skipped byte-identical.
         try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
-          if (labels && "true".equals(existing.getMeta(SnapshotStore.HASH_ALL_NAMES).orElse(null))) {
-            // Every name is part of this release's identity: adding one in place would change what the pin means.
-            tally.identityLabels++;
-            continue;
-          }
           if (!existing.isNonEmptyRelease()) {
             throw new IOException("the snapshot holds no concepts or properties");
           }
@@ -922,6 +917,11 @@ public class IngestJob {
           if (!actualId.equals(snap.versionId())) {
             throw new IOException("the snapshot hashes to " + actualId + ", not to its catalog version_id "
                 + snap.versionId());
+          }
+          if (labels && "true".equals(existing.getMeta(SnapshotStore.HASH_ALL_NAMES).orElse(null))) {
+            // Every name is part of this release's identity: adding one in place would change what the pin means.
+            tally.identityLabels++;
+            continue;
           }
           String recorded = existing.getMeta(marker).orElse(null);
           if (current.equals(recorded)) {
@@ -966,8 +966,9 @@ public class IngestJob {
         long[] written = new long[1];
         try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
           existing.setBusyTimeoutMillis(60_000); // wait out the live server's brief read locks
-          existing.initSchema();
           existing.inTransaction(() -> {
+            // SQLite DDL is transactional too. Do not leave schema upgrades behind on a failed replay.
+            existing.initSchema();
             try {
               written[0] = writer.apply(existing);
             } catch (SQLException e) {
@@ -2098,7 +2099,8 @@ public class IngestJob {
             sum.sources(), sum.filled(), sum.labelsAdded(), sum.mismatched(), sum.reprocessed(),
             sum.alreadyLabeled(), sum.identityLabels(), sum.noSubmission(), sum.failed(), sum.rejectedArchive(),
             sum.unarchivedImports());
-        if (sum.failed() > 0) throw new IOException("Label backfill incomplete");
+        if (sum.failed() > 0 || sum.noSubmission() > 0)
+          throw new IOException("Label backfill incomplete, including missing retained inputs");
         return;
       }
       if (backfillDefinitionsFromRaw) {
@@ -2109,7 +2111,8 @@ public class IngestJob {
                 + "%d assert none, %d no-matching-raw, %d failed (%d rejected archive, %d unarchived imports)%n",
             sum.sources(), sum.filled(), sum.labelsAdded(), sum.reprocessed(), sum.alreadyLabeled(),
             sum.mismatched(), sum.noSubmission(), sum.failed(), sum.rejectedArchive(), sum.unarchivedImports());
-        if (sum.failed() > 0) throw new IOException("Definition backfill incomplete");
+        if (sum.failed() > 0 || sum.noSubmission() > 0)
+          throw new IOException("Definition backfill incomplete, including missing retained inputs");
         return;
       }
       if (backfillNotationsFromRaw) {
@@ -2120,7 +2123,8 @@ public class IngestJob {
                 + "%d assert none, %d no-matching-raw, %d failed (%d rejected archive, %d unarchived imports)%n",
             sum.sources(), sum.filled(), sum.labelsAdded(), sum.reprocessed(), sum.alreadyLabeled(),
             sum.mismatched(), sum.noSubmission(), sum.failed(), sum.rejectedArchive(), sum.unarchivedImports());
-        if (sum.failed() > 0) throw new IOException("Notation backfill incomplete");
+        if (sum.failed() > 0 || sum.noSubmission() > 0)
+          throw new IOException("Notation backfill incomplete, including missing retained inputs");
         return;
       }
       if (refetchDefinitions) {

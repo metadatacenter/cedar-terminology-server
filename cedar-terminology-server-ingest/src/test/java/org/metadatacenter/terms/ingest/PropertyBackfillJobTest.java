@@ -82,6 +82,10 @@ class PropertyBackfillJobTest {
       assertArrayEquals(enrichedBytes, Files.readAllBytes(Path.of(first.filePath())));
       assertEquals(2, c.ingestHistory("EX").size());
       assertTrue(c.ingestHistory("EX").stream().allMatch(e -> e.kind().equals("reextract") && e.retrievedAt() == null));
+      c.setTag("EX", "latest", oldHash);
+      Files.writeString(Path.of(first.filePath()), "corrupt");
+      assertThrows(Exception.class, () -> PropertyBackfillJob.enrich(c, old, raw));
+      assertEquals(oldHash, c.resolveLatest("EX").orElseThrow().versionId());
       Files.writeString(raw, "different bytes");
       assertThrows(IllegalArgumentException.class, () -> PropertyBackfillJob.enrich(c, old, raw));
     }

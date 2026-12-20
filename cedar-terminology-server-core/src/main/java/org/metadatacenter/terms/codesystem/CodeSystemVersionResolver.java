@@ -69,7 +69,11 @@ public final class CodeSystemVersionResolver {
       String canonicalSystem,
       String versionStyle,
       @Nullable String requestedVersion) throws SQLException {
-    String req = requestedVersion == null || requestedVersion.isBlank() ? null : requestedVersion.trim();
+    String req = requestedVersion;
+    if (req != null && (req.isBlank() || !req.equals(req.strip()))) {
+      return new Unheld(canonicalSystem, req, List.of(), "invalidVersion",
+          "An explicit version cannot be blank or padded.");
+    }
     if (catalog == null) {
       return new Unheld(canonicalSystem, req, List.of(), "sourceNotHeld",
           "No local terminology catalog is configured.");
