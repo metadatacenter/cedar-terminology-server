@@ -3,6 +3,7 @@ package org.metadatacenter.cedar.terminology.resources.bioportal.swaggermodel;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
+import org.metadatacenter.terms.domainObjects.TermVersion;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -85,6 +86,19 @@ public class IntegratedSearchResults {
     @Schema(description = "Definition of the result.", requiredMode = Schema.RequiredMode.REQUIRED)
     private @Nullable String definition;
 
+    @Schema(description = "The system the result's vocabulary is addressed in, in lower case, such as bioportal. "
+        + "Absent when unknown.")
+    private @Nullable String sourceSystem;
+
+    @Schema(description = "The canonical IRI of the result's vocabulary. Absent when the server's catalog does not "
+        + "record one.")
+    private @Nullable String sourceIri;
+
+    @Schema(description = "The release of the local snapshot that answered. Absent from a result proxied from "
+        + "BioPortal, which identifies no release, and from an enumerated class whose release no served snapshot "
+        + "holds.")
+    private @Nullable TermVersion version;
+
     public @Nullable String getId() {
       return id;
     }
@@ -139,6 +153,18 @@ public class IntegratedSearchResults {
 
     public void setDefinition(@Nullable String definition) {
       this.definition = definition;
+    }
+
+    public @Nullable String getSourceSystem() {
+      return sourceSystem;
+    }
+
+    public @Nullable String getSourceIri() {
+      return sourceIri;
+    }
+
+    public @Nullable TermVersion getVersion() {
+      return version;
     }
   }
 }

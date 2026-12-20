@@ -14,6 +14,28 @@ an unconstrained field produces `notChecked`. The other statuses are `passed` an
 Responses also carry `code`, `message` and the unchanged `iri`; malformed requests return 400.
 These are semantic facts: callers decide whether a finding blocks a template or is instance quality.
 
+The same route also accepts `{ "system": "...", "code": "...", "version": "...", "valueConstraints": { ... } }`,
+where `version` is optional. The code is resolved through the code system registry in a locally held release, and
+the term it names is checked as a `termIri` would be and reported as `iri`. A code the release does not hold fails
+with `controlledTermCodeNotFound` and no `iri`. A code system the server does not know, hold or serve is
+`unavailable`. A request that sends `termIri` together with `system` or `code`, or only one of `system` and `code`,
+returns 400.
+
+`POST /bioportal/integrated-search` and `POST /bioportal/integrated-retrieve` answer with the terms that may fill
+a controlled-term field. Each result identifies where it came from, so that an editor can record the source beside
+the value it fills. `sourceSystem` identifies the system the vocabulary is addressed in, such as `bioportal`, and
+`sourceIri` the vocabulary's canonical IRI where the catalog records one. A result read from a local snapshot also
+carries `version`, the release of that snapshot: its content hash as `id`, its release date as `effectiveDate` and
+the version its source declares as `declaredVersion`, the last two only when known. A result proxied from BioPortal
+carries no `version`, since BioPortal identifies no release. `notation` is `null` when the term has none. The three
+keys follow every older key and appear only when known.
+
+`POST /value-constraints/expand` lists the terms a field's value constraints admit, one page at a time, with each
+term's code, code system and release. `POST /value-constraints/diff` compares the terms two value constraints admit
+and reports the terms added, removed or newly obsolete and the terms whose label, path or metadata changed. Both
+read local snapshots alone and never ask BioPortal. A source that is not served locally makes the answer
+`unavailable` rather than partial. The OpenAPI document describes their parameters and limits.
+
 The reactor has five modules:
 
 - `cedar-terminology-server-common` — shared terminology records and utilities

@@ -2,14 +2,18 @@ package org.metadatacenter.terms;
 
 import org.metadatacenter.terms.domainObjects.Ontology;
 import org.metadatacenter.terms.domainObjects.OntologyVersion;
+import org.metadatacenter.terms.domainObjects.TermVersion;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SourceKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -17,26 +21,23 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Resolves an ontology acronym to the {@link SnapshotStore} that currently serves it, backed by a
- * {@link CatalogStore} and gated by an explicit allowlist.
+ * Resolves a terminology source {@code (sourceSystem, acronym)} to the {@link SnapshotStore} that
+ * serves it, backed by a {@link CatalogStore} and gated by an explicit allowlist.
  *
- * An ontology is served locally only when it is both on the allowlist AND has a {@code latest}
- * snapshot in the catalog. The allowlist decouples ingestion from cutover: ingesting an ontology
- * populates the catalog but does not make the server serve it locally until it is allowlisted.
- *
- * Opened snapshot stores are cached by snapshot file path, so the {@code latest} pointer can move (a new
- * ingest) and the next resolution opens the new file while the old one stays cached — until the
- * cache exceeds its ceiling and {@link #closeStoresGoneQuiet} closes the stores nobody has asked
- * for within the quiet window, oldest first. Reads go through SQLite in its default serialized
- * threading mode; each read creates and closes its own statement, so a cached store is safe to
- * share across request threads.
+ * <p>Allowlist tokens are either bare acronyms (defaulting to {@code bioportal}, e.g. {@code DOID}),
+ * explicit {@code sourceSystem:acronym} pairs (e.g. {@code agroportal:AGROVOC}, {@code epa:EPA-PFAS}),
+ * or whole-system wildcards ({@code fhir:*}).
  */
 public class CatalogSnapshotProvider implements SqliteTerminologyService.SnapshotProvider, AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(CatalogSnapshotProvider.class);
 
+  /** Source system for HL7/FHIR packaged CodeSystems, excluded from default unscoped corpus search. */
+  public static final String FHIR_SYSTEM = "fhir";
+
   private final CatalogStore catalog;
-  private final Set<String> allowed;
+  private final Set<SourceKey> allowedKeys;
+  private final Set<String> allowedSystems;
   // Cached open stores keyed by snapshot file path (unique per snapshot), not by version_id: two
   // ontologies can share a content-hash version_id (INCENTIVE / INCENTIVE-VARS) yet have distinct
   // files, so keying on version_id alone would hand back the wrong ontology's store.
@@ -44,12 +45,24 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
 
   public CatalogSnapshotProvider(CatalogStore catalog, Set<String> allowed) {
     this.catalog = catalog;
-    this.allowed = Set.copyOf(allowed);
+    Set<SourceKey> keys = new LinkedHashSet<>();
+    Set<String> systems = new LinkedHashSet<>();
+    for (String token : allowed) {
+      if (token == null || token.isBlank()) continue;
+      String trimmed = token.trim();
+      if (trimmed.endsWith(":*") && trimmed.length() > 2) {
+        systems.add(SourceKey.normalizeSystem(trimmed.substring(0, trimmed.length() - 2)));
+      } else {
+        keys.add(SourceKey.parse(trimmed));
+      }
+    }
+    this.allowedKeys = Set.copyOf(keys);
+    this.allowedSystems = Set.copyOf(systems);
   }
 
   @Override
   public Optional<SnapshotStore> forOntology(@Nullable String ontology) {
-    return forOntology(ontology, null);
+    return openForOntology(SourceKey.DEFAULT_SYSTEM, ontology, null);
   }
 
   @Override
@@ -57,15 +70,106 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
 
   @Override
   public Optional<SnapshotStore> forOntology(@Nullable String ontology, @Nullable String version) {
-    if (ontology == null || !allowed.contains(ontology)) {
+    return openForOntology(SourceKey.DEFAULT_SYSTEM, ontology, version);
+  }
+
+  @Override
+  public Optional<SnapshotStore> forOntology(@Nullable String sourceSystem, @Nullable String ontology,
+                                             @Nullable String version) {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (SourceKey.DEFAULT_SYSTEM.equals(sys)) {
+      return version == null ? forOntology(ontology) : forOntology(ontology, version);
+    }
+    return openForOntology(sys, ontology, version);
+  }
+
+  @Override
+  public Optional<ServedSnapshot> serve(@Nullable String sourceSystem, @Nullable String ontology,
+                                        @Nullable String version) {
+    return opened(SourceKey.normalizeSystem(sourceSystem), ontology, version)
+        .map(opened -> new ServedSnapshot(opened.store(), sourceIriOf(opened.info()),
+            TermVersion.of(toTriple(opened.info()))));
+  }
+
+  @Override
+  public Optional<String> sourceIri(@Nullable String sourceSystem, @Nullable String ontology) {
+    if (ontology == null || ontology.isBlank()) {
+      return Optional.empty();
+    }
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    try {
+      return catalog.ontologyIri(sys, ontology).filter(iri -> !iri.isBlank());
+    } catch (SQLException e) {
+      log.warn("Catalog iri lookup failed for {}", SourceKey.of(sys, ontology), e);
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * The canonical IRI of the vocabulary a snapshot holds: the identity recorded for that release, which differs
+   * from the current one where an acronym has named different ontologies, else the source's.
+   */
+  private @Nullable String sourceIriOf(CatalogStore.SnapshotInfo info) {
+    Release key = new Release(info.sourceKey(), info.versionId());
+    String known = sourceIris.get(key);
+    if (known != null) {
+      return known;
+    }
+    String iri;
+    try {
+      iri = catalog.snapshotIdentity(info.sourceSystem(), info.acronym(), info.versionId())
+          .map(CatalogStore.SnapshotIdentity::iri)
+          .filter(value -> value != null && !value.isBlank())
+          .orElse(null);
+    } catch (SQLException e) {
+      log.warn("Catalog identity lookup failed for {}@{}", info.sourceKey(), info.versionId(), e);
+      return null;
+    }
+    if (iri != null) {
+      sourceIris.put(key, iri);
+    }
+    return iri;
+  }
+
+  /**
+   * The canonical IRI of each release already asked for. A release's identity is fixed once recorded, and the map
+   * holds at most one entry for each snapshot. A release with none is asked about again, since a backfill can
+   * record one while the server runs.
+   */
+  private final ConcurrentHashMap<Release, String> sourceIris = new ConcurrentHashMap<>();
+
+  /** One release of one source. */
+  private record Release(SourceKey source, String versionId) {}
+
+  /** An open snapshot, the catalog row it was resolved from, and any observed notation-map digest. */
+  private record Opened(SnapshotStore store, CatalogStore.SnapshotInfo info, @Nullable String notationMapDigest) {}
+
+  private Optional<SnapshotStore> openForOntology(String sys, @Nullable String ontology, @Nullable String version) {
+    return opened(sys, ontology, version).map(Opened::store);
+  }
+
+  private Optional<Opened> opened(String sys, @Nullable String ontology, @Nullable String version) {
+    return opened(sys, ontology, ReleaseSelector.parse(version));
+  }
+
+  private Optional<Opened> opened(String sys, @Nullable String ontology, ReleaseSelector selector) {
+    if (ontology == null || ontology.isBlank() || !serves(sys, ontology)) {
       return Optional.empty();
     }
     try {
-      Optional<CatalogStore.SnapshotInfo> info = resolveInfo(ontology, version);
-      if (info.isEmpty()) {
+      Optional<CatalogStore.ResolvedRelease> resolved = catalog.resolveRelease(sys, ontology, selector);
+      if (resolved.isEmpty()) {
         return Optional.empty();
       }
-      String file = info.get().filePath();
+      if (resolved.get().ambiguous()) {
+        CatalogStore.SnapshotInfo chosen = resolved.get().snapshot();
+        log.warn("{} of {} is ambiguous: {} releases match; serving the newest ({}, released {}). "
+                + "Pin a content hash for a reproducible reference.",
+            selector.describe(), SourceKey.of(sys, ontology), resolved.get().candidates(),
+            chosen.versionId(), chosen.releasedAt());
+      }
+      CatalogStore.SnapshotInfo info = resolved.get().snapshot();
+      String file = info.filePath();
       // Handing out a store and recording its use happen as one step, under the same lock the
       // closing below takes for that file. Done apart, a store could be closed between the two and
       // handed out closed.
@@ -77,30 +181,70 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
         return served;
       });
       closeStoresGoneQuiet(file);
-      return Optional.ofNullable(store);
+      return store == null ? Optional.empty()
+          : Optional.of(new Opened(store, info, resolved.get().notationMapDigest()));
     } catch (SQLException e) {
-      log.warn("Catalog lookup failed for ontology {} version {}; falling back to remote", ontology, version, e);
+      log.warn("Catalog lookup failed for {} at {}; falling back to remote",
+          SourceKey.of(sys, ontology), selector.describe(), e);
       return Optional.empty();
     }
   }
 
-  /** Whether this provider is allowed to serve an ontology at all, before any version is resolved. */
+  /** Whether this provider is allowed to serve a BioPortal ontology at all, before any version is resolved. */
   public boolean serves(String ontology) {
-    return ontology != null && allowed.contains(ontology);
+    return ontology != null && !ontology.isBlank() && serves(SourceKey.bioPortal(ontology));
+  }
+
+  /** Whether this provider is allowed to serve {@code (sourceSystem, ontology)}. */
+  public boolean serves(@Nullable String sourceSystem, @Nullable String ontology) {
+    if (ontology == null || ontology.isBlank()) {
+      return false;
+    }
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (SourceKey.DEFAULT_SYSTEM.equals(sys)) {
+      return serves(ontology);
+    }
+    return serves(SourceKey.of(sys, ontology));
+  }
+
+  /** Whether this provider is allowed to serve {@code key}. */
+  public boolean serves(SourceKey key) {
+    return allowedKeys.contains(key) || allowedSystems.contains(key.sourceSystem());
+  }
+
+  /**
+   * Whether {@code key} participates in default un-scoped corpus-wide search.
+   * FHIR wire-protocol CodeSystems ({@code source_system = "fhir"}) are excluded from un-scoped
+   * corpus search so protocol codes do not pollute ontology picker hits, while remaining fully
+   * searchable when explicitly requested in {@code sources[]}.
+   */
+  public boolean servesForCorpusSearch(SourceKey key) {
+    return serves(key) && !FHIR_SYSTEM.equals(key.sourceSystem());
   }
 
   /**
    * The snapshot a version request resolves to, without opening it.
-   *
-   * {@link #forOntology} answers with a store and so cannot distinguish "not served" from "served,
-   * but not at that version" — both are an empty Optional. A caller that has to report which of the
-   * two happened needs the resolution itself, which is what this returns.
    */
   public Optional<CatalogStore.SnapshotInfo> snapshotInfo(String ontology, @Nullable String version) throws SQLException {
-    if (!serves(ontology)) {
+    return resolveSnapshotInfo(SourceKey.DEFAULT_SYSTEM, ontology, version);
+  }
+
+  /** Source-explicit counterpart of {@link #snapshotInfo(String, String)}. */
+  public Optional<CatalogStore.SnapshotInfo> snapshotInfo(@Nullable String sourceSystem, String ontology,
+                                                          @Nullable String version) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (SourceKey.DEFAULT_SYSTEM.equals(sys)) {
+      return snapshotInfo(ontology, version);
+    }
+    return resolveSnapshotInfo(sys, ontology, version);
+  }
+
+  private Optional<CatalogStore.SnapshotInfo> resolveSnapshotInfo(String sys, String ontology, @Nullable String version)
+      throws SQLException {
+    if (!serves(sys, ontology)) {
       return Optional.empty();
     }
-    return resolveInfo(ontology, version);
+    return resolveInfo(sys, ontology, version);
   }
 
   /** The catalog behind this provider, for metadata a snapshot does not carry. */
@@ -110,87 +254,131 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
 
   /** Identity of the resolved release, including historical uses of a reused acronym. */
   public Optional<CatalogStore.SnapshotIdentity> sourceIdentity(String ontology, @Nullable String version) throws SQLException {
-    var info = snapshotInfo(ontology, version);
-    return info.isEmpty() ? Optional.empty() : catalog.snapshotIdentity(ontology, info.get().versionId());
+    return resolveSourceIdentity(SourceKey.DEFAULT_SYSTEM, ontology, version);
+  }
+
+  /** Source-explicit counterpart of {@link #sourceIdentity(String, String)}. */
+  public Optional<CatalogStore.SnapshotIdentity> sourceIdentity(@Nullable String sourceSystem, String ontology,
+                                                                @Nullable String version) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (SourceKey.DEFAULT_SYSTEM.equals(sys)) {
+      return sourceIdentity(ontology, version);
+    }
+    return resolveSourceIdentity(sys, ontology, version);
+  }
+
+  private Optional<CatalogStore.SnapshotIdentity> resolveSourceIdentity(String sys, String ontology,
+                                                                        @Nullable String version) throws SQLException {
+    var info = snapshotInfo(sys, ontology, version);
+    return info.isEmpty() ? Optional.empty() : catalog.snapshotIdentity(sys, ontology, info.get().versionId());
+  }
+
+  private Optional<CatalogStore.SnapshotInfo> resolveInfo(String sourceSystem, String ontology, @Nullable String version)
+      throws SQLException {
+    return resolveInfo(sourceSystem, ontology, ReleaseSelector.parse(version));
   }
 
   /**
-   * Resolves the snapshot a version request names. Precedence: {@code null}/blank/{@code "latest"} →
-   * current; then, for a specific request, {@code content hash → tag → as-of date → declared
-   * version}. These are distinct namespaces (a hash is 64 hex chars, a tag a short name, a date
-   * ISO {@code YYYY-MM-DD}, a declared version a free-form label), and the first interpretation that
-   * matches wins.
-   *
-   * A request that matches none resolves to empty. The caller then distinguishes by whether a version
-   * was explicitly pinned: an unpinned (latest) miss may route to the remote adapter, but an explicit
-   * pin fails loud ({@link PinnedVersionUnavailableException}) rather than silently serving {@code
-   * latest} from remote — a pin that cannot be honored must not resolve to the wrong content. A
-   * date-shaped request that finds no snapshot on or before it falls
-   * through to the declared-version match, in case the string was a label that merely looks like a
-   * date; when the label is genuinely a date, the earlier as-of resolution has already answered.
+   * Resolves a selector within one source. Free text with the form of a content identity is exact and never falls
+   * through: a missing pin is unavailable even when a tag, a release date or a declared version reads the same.
+   * Other free text is a discovery request and may match several releases, in which case the newest is served and
+   * the ambiguity logged.
    */
-  private Optional<CatalogStore.SnapshotInfo> resolveInfo(String ontology, @Nullable String version) throws SQLException {
-    if (version == null || version.isBlank() || CatalogStore.TAG_LATEST.equalsIgnoreCase(version)) {
-      return catalog.resolveLatest(ontology);
+  private Optional<CatalogStore.SnapshotInfo> resolveInfo(String sourceSystem, String ontology,
+                                                          ReleaseSelector selector) throws SQLException {
+    Optional<CatalogStore.ResolvedRelease> resolved = catalog.resolveRelease(sourceSystem, ontology, selector);
+    if (resolved.isPresent() && resolved.get().ambiguous()) {
+      CatalogStore.SnapshotInfo chosen = resolved.get().snapshot();
+      log.warn("{} of {} is ambiguous: {} releases match; serving the newest ({}, released {}). "
+              + "Pin a content hash for a reproducible reference.",
+          selector.describe(), SourceKey.of(sourceSystem, ontology), resolved.get().candidates(),
+          chosen.versionId(), chosen.releasedAt());
     }
-    Optional<CatalogStore.SnapshotInfo> byHash = catalog.resolveVersion(ontology, version);
-    if (byHash.isPresent()) {
-      return byHash;
-    }
-    Optional<CatalogStore.SnapshotInfo> byTag = catalog.resolve(ontology, version);
-    if (byTag.isPresent()) {
-      return byTag;
-    }
-    Optional<String> asOf = asOfDate(version);
-    if (asOf.isPresent()) {
-      Optional<CatalogStore.SnapshotInfo> byDate = catalog.resolveAsOfDate(ontology, asOf.get());
-      if (byDate.isPresent()) {
-        return byDate;
-      }
-      // Fall through: nothing was published on or before this date, but the string may still be a
-      // declared-version label that happens to look like a date.
-    }
-    List<CatalogStore.SnapshotInfo> byDeclared = catalog.resolveByDeclaredVersion(ontology, version);
-    if (byDeclared.isEmpty()) {
+    return resolved.map(CatalogStore.ResolvedRelease::snapshot);
+  }
+
+  /** How {@code selector} resolves within one served source, with the match kind and candidate count. */
+  public Optional<CatalogStore.ResolvedRelease> resolveRelease(@Nullable String sourceSystem, String ontology,
+                                                               ReleaseSelector selector) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (!serves(sys, ontology)) {
       return Optional.empty();
     }
-    if (byDeclared.size() > 1) {
-      CatalogStore.SnapshotInfo chosen = byDeclared.get(0);
-      log.warn("Declared version '{}' of ontology {} is ambiguous: {} snapshots carry it; serving the "
-              + "newest ({}, released {}). Pin a content hash for a reproducible reference.",
-          version, ontology, byDeclared.size(), chosen.versionId(), chosen.releasedAt());
+    return catalog.resolveRelease(sys, ontology, selector);
+  }
+
+  /** The snapshot a selector resolves to within one served source, without opening it. */
+  public Optional<CatalogStore.SnapshotInfo> releaseInfo(@Nullable String sourceSystem, String ontology,
+                                                         ReleaseSelector selector) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (!serves(sys, ontology)) {
+      return Optional.empty();
     }
-    return Optional.of(byDeclared.get(0));
+    return resolveInfo(sys, ontology, selector);
+  }
+
+  /** The open snapshot a selector resolves to within one served source. */
+  @Override
+  public Optional<SnapshotStore> forRelease(@Nullable String sourceSystem, @Nullable String ontology,
+                                            ReleaseSelector selector) {
+    return opened(SourceKey.normalizeSystem(sourceSystem), ontology, selector).map(Opened::store);
+  }
+
+  /** Selector counterpart of {@link #serve(String, String, String)}. */
+  @Override
+  public Optional<ServedSnapshot> serveRelease(@Nullable String sourceSystem, @Nullable String ontology,
+                                               ReleaseSelector selector) {
+    return opened(SourceKey.normalizeSystem(sourceSystem), ontology, selector)
+        .map(opened -> new ServedSnapshot(opened.store(), sourceIriOf(opened.info()),
+            TermVersion.of(toTriple(opened.info()))));
+  }
+
+  /**
+   * The open snapshot and catalog row a selector resolves to, resolved once, so callers that need both the store
+   * and the identity of the release it holds read them from one catalog row.
+   */
+  public Optional<OpenedRelease> openRelease(@Nullable String sourceSystem, @Nullable String ontology,
+                                             ReleaseSelector selector) {
+    return opened(SourceKey.normalizeSystem(sourceSystem), ontology, selector)
+        .map(opened -> new OpenedRelease(opened.store(), opened.info(), opened.notationMapDigest()));
+  }
+
+  /** An open snapshot, the catalog row it was resolved from, and any observed notation-map digest. */
+  public record OpenedRelease(SnapshotStore store, CatalogStore.SnapshotInfo info,
+                              @Nullable String notationMapDigest) {
+    public OpenedRelease(SnapshotStore store, CatalogStore.SnapshotInfo info) {
+      this(store, info, null);
+    }
+  }
+
+  /** Selector counterpart of {@link #sourceIdentity(String, String, String)}. */
+  public Optional<CatalogStore.SnapshotIdentity> releaseIdentity(@Nullable String sourceSystem, String ontology,
+                                                                 ReleaseSelector selector) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    var info = releaseInfo(sys, ontology, selector);
+    return info.isEmpty() ? Optional.empty() : catalog.snapshotIdentity(sys, ontology, info.get().versionId());
   }
 
   /**
    * If {@code version} begins with an ISO calendar date ({@code YYYY-MM-DD}, optionally followed by a
-   * time or anything else), returns that date; otherwise empty. This decides whether a version
-   * request is interpreted as an "as of" date. A content-hash id can never match: hex has no
-   * {@code -} at the date separator positions.
+   * time or anything else), returns that date; otherwise empty.
    */
   static Optional<String> asOfDate(@Nullable String version) {
-    if (version == null || version.length() < 10) {
-      return Optional.empty();
-    }
-    String head = version.substring(0, 10);
-    try {
-      java.time.LocalDate.parse(head); // validates the calendar date, rejecting e.g. 2024-13-40
-      return Optional.of(head);
-    } catch (java.time.format.DateTimeParseException notADate) {
-      return Optional.empty();
-    }
+    return CatalogStore.isoDatePrefix(version);
   }
 
   @Override
   public Optional<String> ontologyForConceptIri(@Nullable String conceptIri) {
+    return sourceKeyForConceptIri(conceptIri).map(SourceKey::acronym);
+  }
+
+  @Override
+  public Optional<SourceKey> sourceKeyForConceptIri(@Nullable String conceptIri) {
     if (conceptIri == null) {
       return Optional.empty();
     }
     try {
-      // The concept's ID-space (SnapshotStore.idspace) is the ontology's raw namespace; reverse-look
-      // it up in the catalog, then keep it only if we actually serve that ontology.
-      return catalog.acronymForNamespace(SnapshotStore.idspace(conceptIri)).filter(allowed::contains);
+      return catalog.sourceKeyForNamespace(SnapshotStore.idspace(conceptIri)).filter(this::serves);
     } catch (SQLException e) {
       log.warn("Catalog namespace lookup failed for concept {}", conceptIri, e);
       return Optional.empty();
@@ -199,33 +387,43 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
 
   @Override
   public Optional<VersionTriple> currentVersion(@Nullable String ontology) {
-    if (ontology == null || !allowed.contains(ontology)) {
+    return currentVersion(SourceKey.DEFAULT_SYSTEM, ontology);
+  }
+
+  @Override
+  public Optional<VersionTriple> currentVersion(@Nullable String sourceSystem, @Nullable String ontology) {
+    if (ontology == null || ontology.isBlank() || !serves(sourceSystem, ontology)) {
       return Optional.empty();
     }
+    String sys = SourceKey.normalizeSystem(sourceSystem);
     try {
-      return catalog.resolveLatest(ontology).map(CatalogSnapshotProvider::toTriple);
+      return catalog.resolveLatest(sys, ontology).map(CatalogSnapshotProvider::toTriple);
     } catch (SQLException e) {
-      log.warn("Catalog current-version lookup failed for ontology {}", ontology, e);
+      log.warn("Catalog current-version lookup failed for {}", SourceKey.of(sys, ontology), e);
       return Optional.empty();
     }
   }
 
   @Override
   public Optional<VersionTriple> currentVersionForValueSetCollection(@Nullable String vsCollection) {
-    if (vsCollection == null) {
+    return currentVersionForValueSetCollection(SourceKey.DEFAULT_SYSTEM, vsCollection);
+  }
+
+  @Override
+  public Optional<VersionTriple> currentVersionForValueSetCollection(@Nullable String sourceSystem,
+                                                                     @Nullable String vsCollection) {
+    if (vsCollection == null || vsCollection.isBlank()) {
       return Optional.empty();
     }
+    String sys = SourceKey.normalizeSystem(sourceSystem);
     try {
-      // Gate on the catalog's artifact-kind rather than requiring the ontology serving allowlist: a
-      // value-set collection resolves purely on being ingested and marked a value-set collection
-      // (with the whole local store off in prod, this answers nothing there). The kind check also
-      // stops an ontology of the same acronym answering.
-      if (!catalog.isValueSetCollection(vsCollection)) {
+      if (!catalog.isValueSetCollection(sys, vsCollection)) {
         return Optional.empty();
       }
-      return catalog.resolveLatest(vsCollection).map(CatalogSnapshotProvider::toTriple);
+      return catalog.resolveLatest(sys, vsCollection).map(CatalogSnapshotProvider::toTriple);
     } catch (SQLException e) {
-      log.warn("Catalog current-version lookup failed for value-set collection {}", vsCollection, e);
+      log.warn("Catalog current-version lookup failed for value-set collection {}",
+          SourceKey.of(sys, vsCollection), e);
       return Optional.empty();
     }
   }
@@ -241,38 +439,39 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
 
   @Override
   public List<OntologyVersion> versions(String ontology) {
-    if (ontology == null || !allowed.contains(ontology)) {
+    return versions(SourceKey.DEFAULT_SYSTEM, ontology);
+  }
+
+  @Override
+  public List<OntologyVersion> versions(@Nullable String sourceSystem, String ontology) {
+    if (ontology == null || ontology.isBlank() || !serves(sourceSystem, ontology)) {
       return List.of();
     }
+    String sys = SourceKey.normalizeSystem(sourceSystem);
     try {
-      String latest = catalog.resolveLatest(ontology).map(CatalogStore.SnapshotInfo::versionId).orElse(null);
+      String latest = catalog.resolveLatest(sys, ontology).map(CatalogStore.SnapshotInfo::versionId).orElse(null);
       List<OntologyVersion> out = new ArrayList<>();
-      // Releases rather than snapshots, as the search response's list is: a re-extraction is a
-      // second version id for bytes that did not change, and listing both says the ontology was
-      // released twice. Superseded ones stay resolvable, they are only not listed.
-      for (CatalogStore.SnapshotInfo s : catalog.listCurrentSnapshots(ontology)) {
+      for (CatalogStore.SnapshotInfo s : catalog.listCurrentSnapshots(sys, ontology)) {
         out.add(new OntologyVersion(
             s.versionId(), s.declaredVersion(), s.releasedAt(), s.effectiveDate(), s.versionId().equals(latest)));
       }
       return out;
     } catch (SQLException e) {
-      log.warn("Catalog version listing failed for ontology {}", ontology, e);
+      log.warn("Catalog version listing failed for {}", SourceKey.of(sys, ontology), e);
       return List.of();
     }
   }
 
   /**
-   * The catalog's ontologies that are also allowlisted — the ones this server actually serves
-   * locally. Reported as {@link Ontology} metadata (hierarchical, so {@code isFlat = false}) for the
-   * ontology-list endpoint, so it needs no BioPortal call. The {@code @id} uses BioPortal's ontology
-   * URL form for compatibility with clients that key on it.
+   * The catalog's BioPortal ontologies that are also allowlisted — the ones this server serves
+   * locally on the legacy BioPortal ontology-list endpoint.
    */
   @Override
   public List<Ontology> ontologies() {
     try {
       List<Ontology> out = new ArrayList<>();
       for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
-        if (allowed.contains(o.acronym())) {
+        if (o.key().isBioPortal() && serves(o.key())) {
           out.add(new Ontology(o.acronym(), BP_ONTOLOGY_BASE + o.acronym(), o.name(), false, null));
         }
       }

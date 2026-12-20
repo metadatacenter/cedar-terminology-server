@@ -5,6 +5,7 @@ import org.metadatacenter.error.CedarErrorPack;
 import org.metadatacenter.http.CedarResponseStatus;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.store.SourcePresentation;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.util.http.CedarError;
@@ -29,7 +30,7 @@ public final class ResourceDescriptionService {
   static @Nullable String publicBase() { return publicBase; }
 
 
-  private record Release(String acronym, String version) {}
+  private record Release(String sourceSystem, String acronym, String version) {}
   private record Metadata(Optional<SourcePresentation> profile, @Nullable String iri, CatalogStore.SnapshotInfo info) {}
   private record CanonicalLookupKey(
       String type,
@@ -92,22 +93,36 @@ public final class ResourceDescriptionService {
   void remember(CatalogStore.IndexedRelease release, Optional<SourcePresentation> profile) {
     var snapshot = release.snapshot();
     if (releases != null) {
-      releases.put(new Release(snapshot.acronym(), snapshot.versionId()),
+      releases.put(new Release(snapshot.sourceSystem(), snapshot.acronym(), snapshot.versionId()),
           new Metadata(profile, release.iri(), snapshot));
     }
   }
 
-  private @Nullable Metadata cached(String acronym, @Nullable String version) {
-    return releases == null || version == null ? null : releases.get(new Release(acronym, version));
+  private @Nullable Metadata cached(String sourceSystem, String acronym, @Nullable String version) {
+    return releases == null || version == null ? null
+        : releases.get(new Release(SourceKey.normalizeSystem(sourceSystem), acronym, version));
   }
 
   Optional<SourcePresentation> presentationFor(ResourceDescription.Reference source) throws SQLException {
     String version = source.version() == null ? null : source.version().id();
-    Metadata known = cached(source.sourceAcronym(), version);
+    String requestedSystem = SourceKey.normalizeSystem(source.sourceSystem());
+    Metadata known = cached(requestedSystem, source.sourceAcronym(), version);
     if (known != null) return known.profile();
     if (provider == null) return Optional.empty();
-    var store = provider.forOntology(source.sourceAcronym(), version);
-    return store.isEmpty() ? Optional.empty() : presentation(store.get());
+    var store = provider.forOntology(requestedSystem, source.sourceAcronym(), version);
+    if (store.isPresent()) {
+      return presentation(store.get());
+    }
+    if (!SourceKey.DEFAULT_SYSTEM.equals(requestedSystem)) {
+      var legacy = provider.forOntology(SourceKey.DEFAULT_SYSTEM, source.sourceAcronym(), version);
+      if (legacy.isPresent()) {
+        var profile = presentation(legacy.get());
+        if (profile.isPresent() && requestedSystem.equals(profile.get().sourceSystem())) {
+          return profile;
+        }
+      }
+    }
+    return Optional.empty();
   }
 
   public static Optional<SourcePresentation> presentation(SnapshotStore store) throws SQLException {
@@ -145,30 +160,56 @@ public final class ResourceDescriptionService {
     // Bind a moving alias once per batch. Opening "latest" and resolving its metadata in
     // separate lookups could pair a term from one release with another release's identity.
     String selector = pinned ? Objects.requireNonNull(version) : CatalogStore.TAG_LATEST;
-    Metadata metadata = cached(acronym, selector);
-    var resolvedInfo = metadata == null
-        ? provider.snapshotInfo(acronym, selector)
-            .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"))
-        : metadata.info();
-    SnapshotStore snapshot = provider.forOntology(acronym, resolvedInfo.versionId())
-        .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
-    if (metadata == null) {
-      metadata = cached(acronym, resolvedInfo.versionId());
+    String requestedSystem = SourceKey.normalizeSystem(requested.sourceSystem());
+    String catalogSystem = requestedSystem;
+    Metadata metadata = cached(requestedSystem, acronym, selector);
+    CatalogStore.SnapshotInfo resolvedInfo;
+    SnapshotStore snapshot;
+    if (metadata != null) {
+      resolvedInfo = metadata.info();
+      catalogSystem = resolvedInfo.sourceSystem();
+      snapshot = provider.forOntology(catalogSystem, acronym, resolvedInfo.versionId())
+          .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
+    } else {
+      // Hash-shaped text resolves exactly or not at all; other text is a selector (see ReleaseSelector.parse).
+      var directInfo = provider.snapshotInfo(requestedSystem, acronym, selector);
+      if (directInfo.isPresent()) {
+        resolvedInfo = directInfo.get();
+        snapshot = provider.forOntology(requestedSystem, acronym, resolvedInfo.versionId())
+            .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
+      } else if (!SourceKey.DEFAULT_SYSTEM.equals(requestedSystem)) {
+        // Pre-backfill catalog compatibility: a snapshot stored under bioportal whose stored
+        // SourcePresentation explicitly declares requestedSystem (e.g. epa for EPA-PFAS).
+        var legacyInfo = provider.snapshotInfo(SourceKey.DEFAULT_SYSTEM, acronym, selector)
+            .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
+        var legacySnapshot = provider.forOntology(SourceKey.DEFAULT_SYSTEM, acronym, legacyInfo.versionId())
+            .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
+        var legacyProfile = presentation(legacySnapshot);
+        if (legacyProfile.isEmpty() || !requestedSystem.equals(legacyProfile.get().sourceSystem())) {
+          throw new NotFoundException("The source identity does not match");
+        }
+        catalogSystem = SourceKey.DEFAULT_SYSTEM;
+        resolvedInfo = legacyInfo;
+        snapshot = legacySnapshot;
+      } else {
+        throw new NotFoundException(pinned ? "The requested version is not held" : "The source is not served");
+      }
+      metadata = cached(catalogSystem, acronym, resolvedInfo.versionId());
       if (metadata == null) {
         var profile = presentation(snapshot);
-        String sourceIri = provider.sourceIdentity(acronym, resolvedInfo.versionId())
+        String sourceIri = provider.sourceIdentity(catalogSystem, acronym, resolvedInfo.versionId())
             .map(CatalogStore.SnapshotIdentity::iri).orElse(null);
         metadata = new Metadata(profile, sourceIri, resolvedInfo);
       }
       if (releases != null) {
-        releases.put(new Release(acronym, resolvedInfo.versionId()), metadata);
-        if (bindBatchAliases) releases.put(new Release(acronym, selector), metadata);
+        releases.put(new Release(catalogSystem, acronym, resolvedInfo.versionId()), metadata);
+        if (bindBatchAliases) releases.put(new Release(requestedSystem, acronym, selector), metadata);
       }
     }
     var profile = metadata.profile();
     String sourceIri = metadata.iri();
     if (requested.sourceSystem() != null && profile.isPresent()
-        && !requested.sourceSystem().equals(profile.get().sourceSystem()))
+        && !requestedSystem.equals(profile.get().sourceSystem()))
       throw new NotFoundException("The source identity does not match");
     if (requested.sourceIri() != null && !requested.sourceIri().equals(sourceIri))
       throw new NotFoundException("The source identity does not match");

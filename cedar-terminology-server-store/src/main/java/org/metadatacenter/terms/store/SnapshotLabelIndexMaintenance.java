@@ -3,11 +3,13 @@ package org.metadatacenter.terms.store;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
@@ -367,34 +369,25 @@ public final class SnapshotLabelIndexMaintenance {
       List<String> targetAcronyms = selectInventoryAcronyms(catalog, acronyms);
       List<ReleaseInspection> releases = new ArrayList<>();
       Set<String> missingAcronyms = new LinkedHashSet<>();
-      List<CatalogStore.SnapshotInfo> selectedSnapshots = new ArrayList<>();
+      List<ReleaseKey> selectedSnapshots = new ArrayList<>();
       for (String acronym : targetAcronyms) {
         if (!catalog.hasOntologySource(acronym)) {
           missingAcronyms.add(acronym);
           continue;
         }
-        boolean isValueSet = catalog.isValueSetCollection(acronym);
-        Optional<CatalogStore.SnapshotInfo> latestOpt = catalog.resolveLatest(acronym);
-        String latestVersion = latestOpt.map(CatalogStore.SnapshotInfo::versionId).orElse(null);
-        List<CatalogStore.SnapshotInfo> candidates = includeIneligible
-            ? catalog.listSnapshots(acronym)
-            : catalog.listCurrentSnapshots(acronym);
-        for (CatalogStore.SnapshotInfo snap : candidates) {
-          if (includeIneligible) {
-            selectedSnapshots.add(snap);
-          } else {
-            Integer count = snap.classCount();
-            boolean eligible = !isValueSet
-                && (latestVersion == null || !latestVersion.equals(snap.versionId()))
-                && count != null && count >= SnapshotLabelIndex.MIN_CLASSES;
-            if (eligible) {
-              selectedSnapshots.add(snap);
+        try {
+          selectedSnapshots.addAll(selectInventoryReleases(catalog, acronym, includeIneligible));
+        } catch (InvalidPathException unreadableRow) {
+          // A release of this acronym stores a file_path no filesystem accepts, so its catalog rows
+          // cannot be read or filtered by eligibility. Inspect each one, which reports the bad row.
+          for (CatalogStore.SnapshotBinding binding : catalog.allSnapshotBindings()) {
+            if (SourceKey.DEFAULT_SYSTEM.equals(binding.sourceSystem()) && acronym.equals(binding.acronym())) {
+              selectedSnapshots.add(new ReleaseKey(binding.acronym(), binding.versionId()));
             }
           }
         }
       }
-      selectedSnapshots.sort(Comparator.comparing(CatalogStore.SnapshotInfo::acronym)
-          .thenComparing(CatalogStore.SnapshotInfo::versionId));
+      selectedSnapshots.sort(Comparator.comparing(ReleaseKey::acronym).thenComparing(ReleaseKey::versionId));
       int totalBeforeLimit = selectedSnapshots.size() + missingAcronyms.size();
       boolean truncated = totalBeforeLimit > limit;
       int remaining = limit;
@@ -403,7 +396,7 @@ public final class SnapshotLabelIndexMaintenance {
         remaining--;
         releases.add(missingAcronymRecord(missingAcronym));
       }
-      for (CatalogStore.SnapshotInfo snap : selectedSnapshots) {
+      for (ReleaseKey snap : selectedSnapshots) {
         if (remaining <= 0) break;
         remaining--;
         try {
@@ -451,6 +444,39 @@ public final class SnapshotLabelIndexMaintenance {
       boolean apply,
       boolean allowIneligible,
       RepairHooks hooks)
+      throws IOException, SQLException {
+    List<String> leftoverRunArtifacts = new ArrayList<>(1);
+    RepairResult result = repairReleaseOnce(
+        catalogPath, acronym, versionId, expected, apply, allowIneligible, hooks, leftoverRunArtifacts);
+    if (leftoverRunArtifacts.isEmpty()) {
+      return result;
+    }
+    // The result was settled before the run's staging directory was removed, so it claims a
+    // cleanup that did not happen. Correct the claim and name each directory left behind.
+    List<String> warnings = new ArrayList<>(result.warnings());
+    for (String leftover : leftoverRunArtifacts) {
+      warnings.add("run_artifacts_not_removed: " + leftover);
+    }
+    return new RepairResult(
+        result.schemaVersion(), result.command(), result.dryRun(), result.acronym(), result.versionId(),
+        result.catalog(), result.outcome(), result.repaired(), result.recoveryStatus(), result.recovered(),
+        result.beforeInspection(), result.afterInspection(), result.parity(), result.publicationSemantics(),
+        false, result.retainedRecoveryPath(), List.copyOf(warnings), result.detail(), result.exitCode());
+  }
+
+  /**
+   * One repair attempt. The run's own staging directory is removed on the way out; a directory that
+   * cannot be removed is added to {@code leftoverRunArtifacts}, relative to the catalog root.
+   */
+  private static RepairResult repairReleaseOnce(
+      Path catalogPath,
+      String acronym,
+      String versionId,
+      ExpectedIdentity expected,
+      boolean apply,
+      boolean allowIneligible,
+      RepairHooks hooks,
+      List<String> leftoverRunArtifacts)
       throws IOException, SQLException {
     Path validatedCatalog = validateCatalogFile(catalogPath);
     Path realCatalog = validatedCatalog.toRealPath();
@@ -505,6 +531,16 @@ public final class SnapshotLabelIndexMaintenance {
     Path targetManifest = Objects.requireNonNull(resolved.manifest());
     Path indexDir = Objects.requireNonNull(targetIndex.getParent());
     String expectedSourceSha = Objects.requireNonNull(before.sourceSha256());
+
+    // Re-verify .label-index is a real directory, or absent, before reading anything inside it or
+    // creating it: a symlink or a regular file there is refused rather than followed or failed on.
+    if (!isAbsentOrDirectory(indexDir)) {
+      return new RepairResult(
+          SCHEMA_VERSION, "repair", false, acronym, versionId, catalogDisplay,
+          "refused", false, "not_needed", true, before, null, null,
+          PublicationSemantics.standard(), true, null, before.warnings(),
+          "Companion directory path is unsafe or not a directory", EXIT_ACTIONABLE);
+    }
     var priorIndexStamp = fileStamp(targetIndex);
     var priorManifestStamp = fileStamp(targetManifest);
 
@@ -519,15 +555,6 @@ public final class SnapshotLabelIndexMaintenance {
           "Snapshot is no longer a closed standalone SQLite file: " + changed.getMessage(), EXIT_BUSY);
     }
 
-    // Re-verify parent & .label-index are not symlinks before creating .label-index.
-    if (Files.isSymbolicLink(indexDir)
-        || (Files.exists(indexDir, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(indexDir, LinkOption.NOFOLLOW_LINKS))) {
-      return new RepairResult(
-          SCHEMA_VERSION, "repair", false, acronym, versionId, catalogDisplay,
-          "refused", false, "not_needed", true, before, null, null,
-          PublicationSemantics.standard(), true, null, before.warnings(),
-          "Companion directory path is unsafe or not a directory", EXIT_ACTIONABLE);
-    }
     Files.createDirectories(indexDir);
     if (!indexDir.toRealPath().startsWith(realRoot)) {
       return new RepairResult(
@@ -752,8 +779,8 @@ public final class SnapshotLabelIndexMaintenance {
           EXIT_OK);
     } finally {
       // Only this run’s staging directory belongs to us.
-      if (stagingDir != null && !keepStagingForManualRecovery) {
-        deleteTreeQuietly(stagingDir);
+      if (stagingDir != null && !keepStagingForManualRecovery && !deleteTree(stagingDir)) {
+        leftoverRunArtifacts.add(relativizeSafe(realRoot, stagingDir));
       }
       if (fileLock != null) {
         try {
@@ -801,6 +828,33 @@ public final class SnapshotLabelIndexMaintenance {
       Map<Path, List<String>> ownersByRealPath,
       @Nullable String ownedRunId) throws SQLException {
     long started = System.nanoTime();
+    try {
+      return inspectResolvableRelease(catalog, realCatalog, lexicalRoot, realRoot,
+          acronym, versionId, expected, ownersByRealPath, ownedRunId, started);
+    } catch (InvalidPathException invalid) {
+      // The catalog resolves every snapshot row it reads to a filesystem path, so a stored file_path
+      // no filesystem accepts (a NUL byte, say) fails the read rather than reaching the safe-path
+      // checks. Report it as the unsafe path it is.
+      ResolvedPaths own = resolveCatalogSnapshotPaths(catalog, acronym, versionId, lexicalRoot, realRoot, realCatalog);
+      String detail = own.safe()
+          ? "Another catalog release of " + acronym + " has a file_path that is not a valid filesystem path ("
+              + invalid.getReason() + "), so this release's catalog binding cannot be read."
+          : Objects.requireNonNullElse(own.unsafeReason(), "Catalog snapshot file_path is not a valid filesystem path.");
+      return unsafeCatalogPathRecord(acronym, versionId, detail, started);
+    }
+  }
+
+  private static ReleaseInspection inspectResolvableRelease(
+      CatalogStore catalog,
+      Path realCatalog,
+      Path lexicalRoot,
+      Path realRoot,
+      String acronym,
+      String versionId,
+      ExpectedIdentity expected,
+      Map<Path, List<String>> ownersByRealPath,
+      @Nullable String ownedRunId,
+      long started) throws SQLException {
     List<String> warnings = new ArrayList<>();
     List<String> strayArtifacts = new ArrayList<>();
 
@@ -1942,14 +1996,12 @@ public final class SnapshotLabelIndexMaintenance {
     if (storedPath == null || storedPath.isBlank()) {
       return new ResolvedPaths(false, null, null, null, null, null, null, "Catalog snapshot file_path is null or blank.");
     }
-    if (storedPath.indexOf('\0') >= 0) {
-      return new ResolvedPaths(false, null, null, null, null, null, null, "Catalog snapshot file_path contains NUL byte.");
-    }
     Path raw;
     try {
       raw = Path.of(storedPath);
-    } catch (Exception invalid) {
-      return new ResolvedPaths(false, null, null, null, null, null, null, "Invalid snapshot path syntax.");
+    } catch (InvalidPathException invalid) {
+      return new ResolvedPaths(false, null, null, null, null, null, null,
+          "Catalog snapshot file_path is not a valid filesystem path: " + invalid.getReason() + ".");
     }
     Path normalized = raw.isAbsolute() ? raw.normalize() : lexicalRoot.resolve(raw).normalize();
     Path matchedRoot;
@@ -2006,6 +2058,10 @@ public final class SnapshotLabelIndexMaintenance {
     if (Files.isSymbolicLink(indexDir) || Files.isSymbolicLink(companion) || Files.isSymbolicLink(manifest)) {
       return new ResolvedPaths(false, null, null, null, null, null, null,
           "Companion directory or companion file is a symbolic link.");
+    }
+    if (!isAbsentOrDirectory(indexDir)) {
+      return new ResolvedPaths(false, null, null, null, null, null, null,
+          "Companion directory path exists but is not a directory.");
     }
     return new ResolvedPaths(
         true,
@@ -2114,7 +2170,8 @@ public final class SnapshotLabelIndexMaintenance {
         String latest = latestByAcronym.computeIfAbsent(binding.acronym(), acr -> {
           try {
             return catalog.resolveLatest(acr).map(CatalogStore.SnapshotInfo::versionId).orElse("");
-          } catch (SQLException e) {
+          } catch (SQLException | InvalidPathException unreadable) {
+            // A latest that cannot be read marks no release as latest. Its row is reported as unsafe.
             return "";
           }
         });
@@ -2243,6 +2300,29 @@ public final class SnapshotLabelIndexMaintenance {
     return true;
   }
 
+  private record ReleaseKey(String acronym, String versionId) {}
+
+  private static List<ReleaseKey> selectInventoryReleases(
+      CatalogStore catalog, String acronym, boolean includeIneligible) throws SQLException {
+    boolean isValueSet = catalog.isValueSetCollection(acronym);
+    Optional<CatalogStore.SnapshotInfo> latestOpt = catalog.resolveLatest(acronym);
+    String latestVersion = latestOpt.map(CatalogStore.SnapshotInfo::versionId).orElse(null);
+    List<CatalogStore.SnapshotInfo> candidates = includeIneligible
+        ? catalog.listSnapshots(acronym)
+        : catalog.listCurrentSnapshots(acronym);
+    List<ReleaseKey> selected = new ArrayList<>();
+    for (CatalogStore.SnapshotInfo snap : candidates) {
+      Integer count = snap.classCount();
+      boolean eligible = includeIneligible || (!isValueSet
+          && (latestVersion == null || !latestVersion.equals(snap.versionId()))
+          && count != null && count >= SnapshotLabelIndex.MIN_CLASSES);
+      if (eligible) {
+        selected.add(new ReleaseKey(snap.acronym(), snap.versionId()));
+      }
+    }
+    return selected;
+  }
+
   private static List<String> selectInventoryAcronyms(CatalogStore catalog, List<String> requested)
       throws SQLException {
     if (!requested.isEmpty()) {
@@ -2295,6 +2375,18 @@ public final class SnapshotLabelIndexMaintenance {
         List.of("not_found_in_catalog"), List.of(), List.of(),
         new VerificationStats(null, 0, null, 0, null, 0, 0, 0, 0, 0),
         "Ontology acronym not found in catalog.");
+  }
+
+  private static ReleaseInspection unsafeCatalogPathRecord(
+      String acronym, String versionId, String detail, long startedNanos) {
+    return new ReleaseInspection(
+        acronym, versionId, IndexStatus.UNSAFE_PATH,
+        false, false, true, "verify_catalog_file_path",
+        null, null, null, null, null, null, null, null, null,
+        null, null, null, "unknown", null, null,
+        null, null, null, null, null, null, null, null, null, null,
+        List.of("unsafe_path"), List.of(), List.of(),
+        emptyVerification(startedNanos), detail);
   }
 
   private static ReleaseInspection inspectionErrorRecord(String acronym, String versionId, Exception failure) {
@@ -2426,6 +2518,11 @@ public final class SnapshotLabelIndexMaintenance {
     return path.getFileName() != null ? path.getFileName().toString() : "";
   }
 
+  /** Whether nothing exists at {@code path}, or a directory does. A symlink, even to a directory, is neither. */
+  private static boolean isAbsentOrDirectory(Path path) {
+    return !Files.exists(path, LinkOption.NOFOLLOW_LINKS) || Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS);
+  }
+
   private static @Nullable Long sizeIfRegular(Path path) {
     try {
       BasicFileAttributes a = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -2448,18 +2545,24 @@ public final class SnapshotLabelIndexMaintenance {
     return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
   }
 
-  private static void deleteTreeQuietly(Path dir) {
+  /**
+   * Deletes a directory tree, continuing past entries that cannot be removed. Returns whether the
+   * directory is gone afterwards; a failure leaves the rest of the tree for the caller to report.
+   */
+  private static boolean deleteTree(Path dir) {
     try (var walk = Files.walk(dir)) {
       List<Path> paths = walk.sorted(Comparator.reverseOrder()).toList();
       for (Path p : paths) {
         try {
           Files.deleteIfExists(p);
         } catch (IOException ignored) {
-          // Best-effort cleanup; a file left behind does not fail the caller.
+          // Keep going; the directory's survival below reports the failure.
         }
       }
-    } catch (IOException ignored) {
-      // Best-effort cleanup; an unreadable tree is left in place.
+    } catch (IOException | UncheckedIOException ignored) {
+      // An unreadable tree, or a subdirectory the walk cannot enter, stays in place, which the
+      // check below reports.
     }
+    return !Files.exists(dir, LinkOption.NOFOLLOW_LINKS);
   }
 }

@@ -67,7 +67,7 @@ class CatalogTagMigrationTest {
     sql(path, "CREATE INDEX tag_versions ON version_tag(version_id)",
         "CREATE TRIGGER protect_release BEFORE DELETE ON version_tag WHEN OLD.tag='release' "
             + "BEGIN SELECT RAISE(ABORT,'release protected'); END");
-    var beforeTags = rows(path, "SELECT rowid,* FROM version_tag ORDER BY rowid");
+    var beforeTags = rows(path, "SELECT rowid,acronym,tag,version_id FROM version_tag ORDER BY rowid");
     var beforeSnapshots = rows(path, "SELECT * FROM snapshot ORDER BY acronym,version_id");
     var beforeObjects = rows(path, "SELECT name,sql FROM sqlite_master WHERE name IN ('tag_versions','protect_release') ORDER BY name");
     try (CatalogStore catalog = CatalogStore.openFile(path.toString())) {
@@ -79,13 +79,13 @@ class CatalogTagMigrationTest {
       catalog.initSchema();
       assertEquals(schemaVersion, rows(path, "PRAGMA schema_version"), "repeat initialization must not rebuild");
     }
-    assertEquals(beforeTags, rows(path, "SELECT rowid,* FROM version_tag ORDER BY rowid"));
+    assertEquals(beforeTags, rows(path, "SELECT rowid,acronym,tag,version_id FROM version_tag ORDER BY rowid"));
     assertEquals(beforeSnapshots, rows(path, "SELECT * FROM snapshot ORDER BY acronym,version_id"));
     assertEquals(beforeObjects, rows(path, "SELECT name,sql FROM sqlite_master WHERE name IN ('tag_versions','protect_release') ORDER BY name"));
     assertTrue(rows(path, "PRAGMA foreign_key_check").isEmpty());
     assertThrows(SQLException.class, () -> sql(path, "DELETE FROM version_tag WHERE tag='release'"));
     assertThrows(SQLException.class, () -> sql(path, "PRAGMA foreign_keys=ON",
-        "INSERT INTO version_tag VALUES ('B','cross-source','only-a')"));
+        "INSERT INTO version_tag(acronym,tag,version_id) VALUES ('B','cross-source','only-a')"));
   }
 
   @Test

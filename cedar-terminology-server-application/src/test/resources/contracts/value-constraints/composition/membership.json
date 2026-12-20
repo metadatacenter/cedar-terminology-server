@@ -1,0 +1,67 @@
+{
+  "operation": "subtract(union(intersect(branch,approved),control),withdrawn)",
+  "approved": [
+    "A",
+    "B",
+    "C"
+  ],
+  "control": [
+    "E"
+  ],
+  "cases": [
+    {
+      "branch": [
+        "A",
+        "B",
+        "D"
+      ],
+      "withdrawn": [
+        "B"
+      ],
+      "expected": [
+        "A",
+        "E"
+      ]
+    },
+    {
+      "branch": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "F"
+      ],
+      "withdrawn": [
+        "B"
+      ],
+      "expected": [
+        "A",
+        "C",
+        "E"
+      ]
+    },
+    {
+      "branch": [
+        "A",
+        "B",
+        "D"
+      ],
+      "withdrawn": [
+        "B",
+        "E"
+      ],
+      "expected": [
+        "A"
+      ]
+    },
+    {
+      "branch": [
+        "A",
+        "B",
+        "D"
+      ],
+      "withdrawn": null,
+      "expected": "unresolved"
+    }
+  ]
+}

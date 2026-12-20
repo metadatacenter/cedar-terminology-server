@@ -60,6 +60,8 @@ public final class EpaPfasSource implements SubmissionSource {
 
   @Override public String backendId() { return "epa"; }
 
+  @Override public String sourceSystem() { return "epa"; }
+
   @Override public org.metadatacenter.terms.store.SourcePresentation presentation(String acronym) {
     requireCollection(acronym);
     return presentation();

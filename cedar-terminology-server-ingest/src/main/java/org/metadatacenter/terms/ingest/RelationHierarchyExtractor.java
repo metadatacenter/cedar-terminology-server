@@ -4,7 +4,6 @@ import java.util.Locale;
 
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
-import org.semanticweb.owlapi.io.FileDocumentSource;
 import org.semanticweb.owlapi.model.AxiomType;
 import org.semanticweb.owlapi.model.MissingImportHandlingStrategy;
 import org.semanticweb.owlapi.model.OWLOntologyLoaderConfiguration;
@@ -41,9 +40,11 @@ import org.jspecify.annotations.Nullable;
  *
  * Concepts are the endpoints of those relations plus anything typed {@code skos:Concept} or
  * carrying the configured label predicate, except a property the source declares and does not also
- * type {@code skos:Concept}; labels prefer English. Obsolescence is
- * {@code owl:deprecated} with a successor from {@code dct:isReplacedBy}. Object-property assertions
- * of the configured predicates are also handled defensively.
+ * type {@code skos:Concept}. A concept is named by its label predicate, English first, then any
+ * language. A concept with no usable literal of it is named the same way by the configured fallback
+ * label predicate, which for SKOS is {@code rdfs:label}. The fallback predicate never makes a subject
+ * a concept. Obsolescence is {@code owl:deprecated} with a successor from {@code dct:isReplacedBy}.
+ * Object-property assertions of the configured predicates are also handled defensively.
  */
 public class RelationHierarchyExtractor implements HierarchyExtractor {
 
@@ -78,12 +79,17 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     Set<String> concepts = new LinkedHashSet<>();
     Labels en = new Labels();
     Labels any = new Labels();
+    // Names from the fallback predicate, consulted only for a concept the label predicate leaves
+    // unnamed. Held apart so that a label-predicate literal in any language outranks every one of them.
+    Labels fallbackEn = new Labels();
+    Labels fallbackAny = new Labels();
     Set<String> deprecated = new HashSet<>();
     Map<String, String> replacedBy = new HashMap<>();
     Set<String> edges = new LinkedHashSet<>(); // "child\tparent"
     List<String[]> relations = new ArrayList<>(); // [subject, predicate, object] when retainRelations
     List<SnapshotStore.LabelRow> labelRows = new ArrayList<>(); // every name literal, all languages
     List<SnapshotStore.DefinitionRow> definitionRows = new ArrayList<>();
+    List<SnapshotStore.NotationRow> notationRows = new ArrayList<>();
 
     for (OWLAnnotationAssertionAxiom ax : ont.getAxioms(AxiomType.ANNOTATION_ASSERTION)) {
       if (!(ax.getSubject() instanceof IRI subject)) {
@@ -98,6 +104,13 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
         String text = curie == null ? null : defLiteral.getLiteral().trim();
         if (curie != null && text != null && !text.isEmpty()) {
           definitionRows.add(new SnapshotStore.DefinitionRow(s, curie, defLiteral.getLang(), text));
+        }
+        String notationCurie = NotationProperties.curieFor(prop);
+        if (notationCurie != null) {
+          String notation = defLiteral.getLiteral().trim();
+          if (!notation.isEmpty()) {
+            notationRows.add(new SnapshotStore.NotationRow(s, notationCurie, notation));
+          }
         }
       }
 
@@ -129,9 +142,16 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
           concepts.add(s);
           recordLabel(any, en, s, literal, order.position(ont, subject, prop, literal));
         }
+      } else if (value instanceof OWLLiteral literal && prop.equals(config.fallbackLabelPredicate())) {
+        // Not added to concepts: a scheme, an ontology header or a publishing authority carries this
+        // predicate too. The name is used below only if the subject is a concept on other grounds.
+        recordLabel(fallbackAny, fallbackEn, s, literal, order.position(ont, subject, prop, literal));
       } else if (prop.equals(DCT_IS_REPLACED_BY)) {
         if (value instanceof IRI r) {
-          replacedBy.put(s, r.toString());
+          // A concept can name several successors. Keeping the last one met made the choice follow
+          // the order OWLAPI yields the axioms in, which nothing fixes. The smallest is kept, as
+          // OwlHierarchyExtractor keeps it, so one release always gives one replaced_by.
+          replacedBy.merge(s, r.toString(), (held, offered) -> offered.compareTo(held) < 0 ? offered : held);
         }
       } else if (prop.equals(OWL_DEPRECATED)) {
         if (value instanceof OWLLiteral literal && literal.isBoolean() && literal.parseBoolean()) {
@@ -178,7 +198,10 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
 
     int classCount = 0;
     for (String iri : concepts) {
-      String label = en.getOrDefault(iri, any.get(iri));
+      String label = en.get(iri);
+      if (label == null) label = any.get(iri);
+      if (label == null) label = fallbackEn.get(iri);
+      if (label == null) label = fallbackAny.get(iri);
       store.addConcept(iri, label, deprecated.contains(iri), replacedBy.get(iri));
       classCount++;
     }
@@ -186,6 +209,17 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     // that did not become a concept are dropped, exactly as its edges/relations would be.
     LabelProperties.storeLabels(store, labelRows);
     store.addDefinitions(definitionRows);
+    for (var ax : ont.getAxioms(AxiomType.DATA_PROPERTY_ASSERTION)) {
+      if (ax.getSubject().isAnonymous() || ax.getProperty().isAnonymous()) continue;
+      String notationCurie = NotationProperties.curieFor(ax.getProperty().asOWLDataProperty().getIRI());
+      if (notationCurie == null) continue;
+      String text = ax.getObject().getLiteral().trim();
+      if (!text.isEmpty()) {
+        notationRows.add(new SnapshotStore.NotationRow(
+            ax.getSubject().asOWLNamedIndividual().getIRI().toString(), notationCurie, text));
+      }
+    }
+    store.addNotations(notationRows);
     int edgeCount = 0;
     for (String edge : edges) {
       int tab = edge.indexOf('\t');
@@ -212,16 +246,34 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
   }
 
   @Override
-  public Result extractFromFile(File file, SnapshotStore store) throws Exception {
+  public Result extractFromFile(File file, ExtractionContext context, SnapshotStore store) throws Exception {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
-    OntologyArchive.configure(manager, file.toPath());
-    // Ignore unresolvable owl:imports (see OwlHierarchyExtractor) — we extract only
-    // this ontology's own relation-based hierarchy.
+    // A missing import does not stop the load (see OwlHierarchyExtractor). Only this document's own statements are
+    // read, but the import closure is loaded through the session, since the types it declares decide how OWLAPI reads
+    // some of this document's statements.
     OWLOntologyLoaderConfiguration config = new OWLOntologyLoaderConfiguration()
         .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
     SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
-    OWLOntology ont = manager.loadOntologyFromOntologyDocument(new FileDocumentSource(file), config);
-    return extract(ont, recorder.orderOf(ont), store);
+    OWLOntology ont = context.imports().load(manager, file.toPath(), context.base().documentIri(), config);
+    Result result = extract(ont, recorder.orderOf(ont), store);
+    context.imports().record(manager, ont, store);
+    return result;
+  }
+
+  @Override
+  public java.util.Map<String, Object> provenance() {
+    java.util.Map<String, Object> provenance = new java.util.LinkedHashMap<>();
+    provenance.put("name", getClass().getSimpleName());
+    provenance.put("broaderPredicates", config.broaderPredicates().stream().map(String::valueOf).sorted().toList());
+    provenance.put("narrowerPredicates", config.narrowerPredicates().stream().map(String::valueOf).sorted().toList());
+    provenance.put("labelPredicate", String.valueOf(config.labelPredicate()));
+    IRI fallback = config.fallbackLabelPredicate();
+    IRI scheme = config.conceptScheme();
+    provenance.put("fallbackLabelPredicate", fallback == null ? null : fallback.toString());
+    provenance.put("conceptScheme", scheme == null ? null : scheme.toString());
+    provenance.put("retainRelations", config.retainRelations());
+    provenance.put("imports", "closure loaded, document read");
+    return provenance;
   }
 
   private static void addEdge(Set<String> edges, Set<String> concepts, String child, String parent) {
@@ -311,14 +363,9 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       }
     }
 
-    @Nullable String get(@Nullable String concept) {
+    @Nullable String get(String concept) {
       Held h = held.get(concept);
       return h == null ? null : h.name();
-    }
-
-    @Nullable String getOrDefault(String concept, @Nullable String fallback) {
-      Held h = held.get(concept);
-      return h == null ? fallback : h.name();
     }
   }
 }

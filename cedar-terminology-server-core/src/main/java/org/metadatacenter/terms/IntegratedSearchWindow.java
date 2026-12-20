@@ -32,6 +32,8 @@ final class IntegratedSearchWindow {
   @FunctionalInterface
   interface Source {
     PagedResults<SearchResult> page(int page, int pageSize) throws IOException;
+
+    default java.util.Set<String> exclusions() { return java.util.Set.of(); }
   }
 
   /**
@@ -41,6 +43,16 @@ final class IntegratedSearchWindow {
    * @param truncated whether any source holds more than the window read
    */
   record Window(List<SearchResult> results, boolean truncated) {
+  }
+
+  static Source excluding(java.util.Set<String> terms, Source upstream) {
+    if (terms.isEmpty()) return upstream;
+    return new Source() {
+      public PagedResults<SearchResult> page(int page, int size) throws IOException {
+        return upstream.page(page, size);
+      }
+      public java.util.Set<String> exclusions() { return terms; }
+    };
   }
 
   private IntegratedSearchWindow() {
@@ -71,6 +83,12 @@ final class IntegratedSearchWindow {
         more = true;
       }
       truncated |= more;
+      // Keep walking upstream pages even when every entry on an early page is excluded.
+      var excluded = source.exclusions();
+      if (!excluded.isEmpty()) read.removeIf(result -> {
+        String iri = result.getLdId() != null ? result.getLdId() : result.getId();
+        return iri != null && excluded.contains(iri);
+      });
       all.addAll(read);
     }
     return new Window(all, truncated);

@@ -79,7 +79,11 @@ public class SqliteTerminologyServiceTest {
     for (String query : List.of("", "Dog")) {
       assertThrows(UnresolvedConstraintException.class, () -> integrated(Optional.of(query),
           "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/missing\"}]}"));
+      // A leaf has nothing below it, so only is-a, which admits the leaf itself, offers anything.
       assertEquals(0, integrated(Optional.of(query),
+          "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/dog\",\"operator\":\"descendant-of\"}]}")
+          .getTotalCount());
+      assertEquals(1, integrated(Optional.of(query),
           "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/dog\"}]}").getTotalCount());
     }
   }
@@ -272,11 +276,16 @@ public class SqliteTerminologyServiceTest {
     String set = "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\"}]";
     String ontology = "\"ontologies\":[{\"acronym\":\"EX\"}]";
     for (String part : List.of(set, ontology, set + "," + ontology)) {
-      String vc = "{" + part + "}";
+      // A field admitting inactive terms ranks a retired one after every live one.
+      String vc = "{" + part + ",\"includeInactive\":true}";
       var text = integrated(Optional.of("melanoma"), vc).getCollection();
       assertEquals(List.of(live, old), ldIds(text), vc);
       assertFalse(VC_MAPPER.valueToTree(text.get(1)).has("obsolete"));
       assertEquals(List.of(old, live), ldIds(integrated(Optional.of(old), vc).getCollection()), vc);
+      // By default a retired term is not offered at all, even when its identifier is typed.
+      String active = "{" + part + "}";
+      assertEquals(List.of(live), ldIds(integrated(Optional.of("melanoma"), active).getCollection()), active);
+      assertEquals(List.of(live), ldIds(integrated(Optional.of(old), active).getCollection()), active);
     }
   }
 
@@ -488,10 +497,14 @@ public class SqliteTerminologyServiceTest {
 
   @Test
   public void integratedSearch_singleBranchRestrictsToSubtree() throws Exception {
-    // The branch is the root's descendants (cat, dog); the root mammal is excluded. "a" matches Cat.
+    // An is-a branch is the root and its descendants (mammal, cat, dog); "a" matches Cat and Mammal.
     PagedResults<SearchResult> r = integrated(Optional.of("a"),
         "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + iri("mammal") + "\"}]}");
-    assertEquals(List.of(iri("cat")), ldIds(r.getCollection()));
+    assertEquals(List.of(iri("cat"), iri("mammal")), ldIds(r.getCollection()));
+    // descendant-of leaves the root out.
+    PagedResults<SearchResult> below = integrated(Optional.of("a"),
+        "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + iri("mammal") + "\",\"operator\":\"descendant-of\"}]}");
+    assertEquals(List.of(iri("cat")), ldIds(below.getCollection()));
   }
 
   @Test
@@ -500,7 +513,7 @@ public class SqliteTerminologyServiceTest {
     String encoded = java.net.URLEncoder.encode(iri("mammal"), java.nio.charset.StandardCharsets.UTF_8);
     PagedResults<SearchResult> r = integrated(Optional.of("a"),
         "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + encoded + "\"}]}");
-    assertEquals(List.of(iri("cat")), ldIds(r.getCollection()));
+    assertEquals(List.of(iri("cat"), iri("mammal")), ldIds(r.getCollection()));
   }
 
   @Test
@@ -622,37 +635,38 @@ public class SqliteTerminologyServiceTest {
 
   @Test
   public void integratedSearch_singleBranchReachesNoDeeperThanItsDepth() throws Exception {
-    // thing's direct subtypes are animal and pet; mammal, cat and dog lie deeper.
+    // thing's direct subtypes are animal and pet; mammal, cat and dog lie deeper. is-a adds thing itself.
     PagedResults<SearchResult> shallow = integrated(Optional.empty(),
         "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + iri("thing") + "\",\"maxDepth\":1}]}");
-    assertEquals(List.of(iri("animal"), iri("pet")), ldIds(shallow.getCollection()).stream().sorted().toList());
+    assertEquals(List.of(iri("animal"), iri("pet"), iri("thing")),
+        ldIds(shallow.getCollection()).stream().sorted().toList());
     PagedResults<SearchResult> every = integrated(Optional.empty(),
         "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + iri("thing") + "\",\"maxDepth\":0}]}");
-    assertEquals(Integer.valueOf(5), every.getTotalCount());
+    assertEquals(Integer.valueOf(6), every.getTotalCount());
   }
 
   @Test
   public void integratedSearch_mixedConstraintsAreTheUnionOfTheirParts() throws Exception {
-    // A depth-1 branch under mammal (cat, dog), a value set under pet (dog) and an enumerated class
-    // (Zebra). Dog is reached twice and offered once; the whole is ordered by label for a browse.
+    // A depth-1 is-a branch at mammal (mammal, cat, dog), a value set under pet (dog) and an enumerated
+    // class (Zebra). Dog is reached twice and offered once; the whole is ordered by label for a browse.
     String json = "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + iri("mammal") + "\",\"maxDepth\":1}],"
         + "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + iri("pet") + "\"}],"
         + "\"classes\":[{\"uri\":\"" + iri("zebra") + "\",\"prefLabel\":\"Zebra\",\"type\":\"OntologyClass\","
         + "\"source\":\"EX\"}]}";
     PagedResults<SearchResult> browse = integrated(Optional.empty(), json);
-    assertEquals(List.of(iri("cat"), iri("dog"), iri("zebra")), ldIds(browse.getCollection()));
-    assertEquals(Integer.valueOf(3), browse.getTotalCount());
+    assertEquals(List.of(iri("cat"), iri("dog"), iri("mammal"), iri("zebra")), ldIds(browse.getCollection()));
+    assertEquals(Integer.valueOf(4), browse.getTotalCount());
     assertEquals(List.of(iri("dog")), ldIds(integrated(Optional.of("do"), json).getCollection()));
   }
 
   @Test
   public void integratedSearch_mixedConstraintsHonourADepthAcrossParts() throws Exception {
-    // thing at depth 1 offers animal and pet, and the class part adds cat, three levels down: a depth
-    // limits what its own branch contributes, never what another part allows.
+    // thing at depth 1 offers thing, animal and pet, and the class part adds cat, three levels down. A
+    // depth limits what its own branch contributes, never what another part allows.
     String json = "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + iri("thing") + "\",\"maxDepth\":1}],"
         + "\"classes\":[{\"uri\":\"" + iri("cat") + "\",\"prefLabel\":\"Cat\",\"type\":\"OntologyClass\","
         + "\"source\":\"EX\"}]}";
-    assertEquals(List.of(iri("animal"), iri("cat"), iri("pet")),
+    assertEquals(List.of(iri("animal"), iri("cat"), iri("pet"), iri("thing")),
         ldIds(integrated(Optional.empty(), json).getCollection()));
     assertEquals(List.of(iri("cat")), ldIds(integrated(Optional.of(iri("cat")), json).getCollection()));
   }
@@ -810,5 +824,24 @@ public class SqliteTerminologyServiceTest {
       assertEquals(Integer.valueOf(0), none.getTotalCount());
       assertFalse(none.hasNextPage());
     }
+  }
+
+  @Test
+  void entryExclusionsAreAppliedBeforePaginationAndBeforeMergingSources() throws Exception {
+    String set = "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\","
+        + "\"exclusions\":[\"http://ex/cat\"]}]";
+    String ontology = "\"ontologies\":[{\"acronym\":\"EX\",\"exclusions\":[\"http://ex/dog\"]}]";
+    var query = VC_MAPPER.readValue("{" + set + "}", ValueConstraints.class);
+    var first = service.integratedRetrieve(query, 1, 1, UNUSED_API_KEY);
+    assertEquals(1, first.requireTotalCount());
+    assertEquals(List.of(iri("dog")), ldIds(first.getCollection()));
+    assertFalse(first.hasNextPage());
+    assertEquals(0, integrated(Optional.of("cat"), "{" + set + "}").requireTotalCount());
+    assertEquals(0, integrated(Optional.of("dog"), "{" + ontology + "}").requireTotalCount());
+    assertEquals(5, service.integratedRetrieve(VC_MAPPER.readValue("{" + ontology + "}", ValueConstraints.class),
+        1, 1, UNUSED_API_KEY).requireTotalCount());
+    var both = integrated(Optional.empty(), "{" + set + "," + ontology + "}");
+    assertEquals(6, both.requireTotalCount());
+    assertTrue(ldIds(both.getCollection()).containsAll(List.of(iri("cat"), iri("dog"))));
   }
 }

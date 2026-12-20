@@ -3,7 +3,6 @@ package org.metadatacenter.terms.ingest;
 
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
-import org.semanticweb.owlapi.io.FileDocumentSource;
 import org.semanticweb.owlapi.model.MissingImportHandlingStrategy;
 import org.semanticweb.owlapi.model.OWLOntologyLoaderConfiguration;
 import org.semanticweb.owlapi.model.AxiomType;
@@ -126,6 +125,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     int classCount = 0;
     List<SnapshotStore.LabelRow> labelRows = new ArrayList<>();
     List<SnapshotStore.DefinitionRow> definitionRows = new ArrayList<>();
+    List<SnapshotStore.NotationRow> notationRows = new ArrayList<>();
     for (OWLClass cls : ont.getClassesInSignature(Imports.INCLUDED)) {
       if (cls.isOWLThing() || cls.isOWLNothing()) {
         continue;
@@ -134,6 +134,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
           isDeprecated(cls, ont, deprecated), replacedBy(cls, ont, replacedBy));
       captureLabels(cls, ont, labelRows);
       captureDefinitions(cls, ont, definitionRows);
+      captureNotations(cls, ont, notationRows);
       classCount++;
     }
     // Preserve every language variant of every name (labels + synonyms) alongside the single served
@@ -147,16 +148,22 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     // individual. SnapshotStore joins only subjects that are also concepts in this release.
     for (var ax : ont.getAxioms(AxiomType.DATA_PROPERTY_ASSERTION, Imports.INCLUDED)) {
       if (ax.getSubject().isAnonymous() || ax.getProperty().isAnonymous()) continue;
-      String property = DefinitionProperties.curieFor(ax.getProperty().asOWLDataProperty().getIRI());
-      if (property == null) continue;
+      IRI propIri = ax.getProperty().asOWLDataProperty().getIRI();
       OWLLiteral literal = ax.getObject();
       String text = literal.getLiteral().trim();
-      if (!text.isEmpty()) {
-        definitionRows.add(new SnapshotStore.DefinitionRow(
-            ax.getSubject().asOWLNamedIndividual().getIRI().toString(), property, literal.getLang(), text));
+      if (text.isEmpty()) continue;
+      String subjectIri = ax.getSubject().asOWLNamedIndividual().getIRI().toString();
+      String defProperty = DefinitionProperties.curieFor(propIri);
+      if (defProperty != null) {
+        definitionRows.add(new SnapshotStore.DefinitionRow(subjectIri, defProperty, literal.getLang(), text));
+      }
+      String notationProperty = NotationProperties.curieFor(propIri);
+      if (notationProperty != null) {
+        notationRows.add(new SnapshotStore.NotationRow(subjectIri, notationProperty, text));
       }
     }
     store.addDefinitions(definitionRows);
+    store.addNotations(notationRows);
 
     int edgeCount = 0;
     // Asserted rdfs:subClassOf. A named superclass is a parent; a named genus inside an
@@ -251,33 +258,45 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     }
   }
 
-  /** Replay relative identifiers after the original document has moved. */
-  Result extractWithDocumentIri(File file, String documentIri, SnapshotStore store)
-      throws OWLOntologyCreationException, SQLException, java.io.IOException {
-    OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
-    OntologyArchive.configure(manager, file.toPath());
-    var config = new OWLOntologyLoaderConfiguration()
-        .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
-    try (var input = java.nio.file.Files.newInputStream(file.toPath())) {
-      var source = new org.semanticweb.owlapi.io.StreamDocumentSource(input, IRI.create(documentIri));
-      return extract(manager.loadOntologyFromOntologyDocument(source, config), store);
+  /**
+   * Extracts {@code file} read under {@code documentIri}, with every import it does not bundle answered as missing.
+   * Used to replay relative identifiers after the original document has moved.
+   */
+  Result extractWithDocumentIri(File file, String documentIri, SnapshotStore store) throws Exception {
+    try (ExtractionContext context = new ExtractionContext(
+        new DocumentBase(documentIri, DocumentBase.RECORDED), ImportSession.legacy(false, null),
+        SnapshotStore.CURRENT_CONTENT_FORMAT)) {
+      return extractFromFile(file, context, store);
     }
   }
 
-  /** Loads an ontology from a file and extracts it into the store. */
+  /**
+   * Loads an ontology from a file under the context's document base, with its imports answered by the context's
+   * session, extracts it into the store, and records what the import closure read.
+   */
   @Override
-  public Result extractFromFile(File file, SnapshotStore store)
+  public Result extractFromFile(File file, ExtractionContext context, SnapshotStore store)
       throws OWLOntologyCreationException, SQLException {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
-    OntologyArchive.configure(manager, file.toPath());
-    // Ignore owl:imports we can't resolve: we extract each ontology's OWN asserted
-    // hierarchy, and many BioPortal ontologies import external IRIs that are
-    // unreachable offline — otherwise OWLAPI throws UnloadableImportException.
+    // A missing import does not stop the load: each ontology's own asserted hierarchy is extracted, and the session
+    // records which imports were missing and why.
     OWLOntologyLoaderConfiguration config = new OWLOntologyLoaderConfiguration()
         .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
     SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
-    OWLOntology ont = manager.loadOntologyFromOntologyDocument(new FileDocumentSource(file), config);
-    return extract(ont, recorder.orderOf(ont), store);
+    OWLOntology ont = context.imports().load(manager, file.toPath(), context.base().documentIri(), config);
+    Result result = extract(ont, recorder.orderOf(ont), store);
+    context.imports().record(manager, ont, store);
+    return result;
+  }
+
+  @Override
+  public Map<String, Object> provenance() {
+    Map<String, Object> provenance = new java.util.LinkedHashMap<>();
+    provenance.put("name", getClass().getSimpleName());
+    provenance.put("hierarchyProperties", hierarchyProperties.stream().map(IRI::toString).sorted().toList());
+    provenance.put("expandNamedEquivalences", expandNamedEquivalences);
+    provenance.put("imports", "closure");
+    return provenance;
   }
 
   /**
@@ -431,6 +450,24 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
         String text = curie == null ? null : literal.getLiteral().trim();
         if (curie != null && text != null && !text.isEmpty()) {
           out.add(new SnapshotStore.DefinitionRow(iri, curie, literal.getLang(), text));
+        }
+      }
+    }
+  }
+
+  /** Records every declared notation literal ({@code skos:notation}, {@code oboInOwl:id}) of a class into {@code out}. */
+  private static void captureNotations(OWLClass cls, OWLOntology ont,
+                                       List<SnapshotStore.NotationRow> out) {
+    String iri = cls.getIRI().toString();
+    for (OWLOntology o : ont.getImportsClosure()) {
+      for (OWLAnnotationAssertionAxiom ax : o.getAnnotationAssertionAxioms(cls.getIRI())) {
+        if (!(ax.getValue() instanceof OWLLiteral literal)) {
+          continue;
+        }
+        String curie = NotationProperties.curieFor(ax.getProperty().getIRI());
+        String text = curie == null ? null : literal.getLiteral().trim();
+        if (curie != null && text != null && !text.isEmpty()) {
+          out.add(new SnapshotStore.NotationRow(iri, curie, text));
         }
       }
     }

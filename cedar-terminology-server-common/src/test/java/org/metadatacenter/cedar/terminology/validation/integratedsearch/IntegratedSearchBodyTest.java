@@ -117,6 +117,21 @@ class IntegratedSearchBodyTest {
   }
 
   @Test
+  void anOntologyWithoutAServiceAddressIsReadAndValid() throws Exception {
+    ObjectNode constraints = (ObjectNode) MAPPER.readTree(CONSTRAINTS);
+    ((ObjectNode) constraints.get("ontologies").get(0)).remove("uri");
+    ObjectNode body = MAPPER.createObjectNode().set("valueConstraints", constraints);
+
+    IntegratedRetrieveBody read = MAPPER.treeToValue(body, IntegratedRetrieveBody.class);
+
+    assertTrue(violations(read).isEmpty(), violations(read).toString());
+    OntologyValueConstraint ontology = read.getValueConstraints().getOntologies().get(0);
+    assertNull(ontology.getUri());
+    assertEquals("DOID", ontology.getAcronym());
+    assertEquals("http://purl.obolibrary.org/obo/doid.owl", ontology.getIri());
+  }
+
+  @Test
   void aTermCanBeMovedOrDeletedAndNothingElse() throws Exception {
     for (String action : List.of("move", "delete")) {
       assertTrue(violations(action(action)).isEmpty(), action);

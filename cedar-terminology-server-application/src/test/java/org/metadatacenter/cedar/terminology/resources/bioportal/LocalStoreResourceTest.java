@@ -241,7 +241,8 @@ public class LocalStoreResourceTest {
           var result = response.readEntity(JsonNode.class);
           Assertions.assertEquals(root.equals("missing") ? 404 : 200, response.getStatus(), result.toString());
           if (root.equals("missing")) Assertions.assertTrue(result.path("message").asText().contains("constraint root"));
-          else Assertions.assertEquals(0, result.path("totalCount").asInt());
+          // A branch without an operator is is-a, so a leaf's branch is the leaf alone.
+          else Assertions.assertEquals(1, result.path("totalCount").asInt());
         }
       }
     }
@@ -316,7 +317,7 @@ public class LocalStoreResourceTest {
   }
 
   @Test
-  public void currentVersionRequiresExactlyOneSelectorAndAuthentication() {
+  public void currentVersionRequiresExactlyOneSelectorAndAllowsAnonymous() {
     String base = "http://localhost:" + RULE.getLocalPort();
     for (String query : List.of("", "?source_acronym=", "?source_acronym=" + ONT + "&collection=" + VS,
         "?term_iri=%20", "?sourceAcronym=" + ONT)) {
@@ -326,7 +327,11 @@ public class LocalStoreResourceTest {
       }
     }
     try (Response response = clientBuilder.build().target(base + "/versions/current?source_acronym=" + ONT)
-        .request().get()) { Assertions.assertEquals(401, response.getStatus()); }
+        .request().get()) {
+      Assertions.assertEquals(200, response.getStatus());
+      VersionTriple triple = response.readEntity(VersionTriple.class);
+      Assertions.assertEquals("v2", triple.id());
+    }
     for (String path : List.of("/bioportal/ontologies/" + ONT + "/versions/current",
         "/bioportal/classes/version-current?term_iri=x", "/bioportal/vs-collections/version-current?collection=" + VS)) {
       try (Response response = clientBuilder.build().target(base + path).request()
@@ -538,6 +543,68 @@ public class LocalStoreResourceTest {
         + "\"source\":\"" + ONT + "\",\"iri\":\"" + BASE + "cancer\",\"sourceSystem\":\"bioportal\","
         + "\"version\":{\"id\":\"v1\",\"effectiveDate\":\"2025-01-01\",\"declaredVersion\":\"1.0\"}}]}");
     Assertions.assertEquals(1, count);
+  }
+
+  /**
+   * A hit read from a local snapshot records, over the real HTTP stack, its system, its vocabulary's canonical IRI
+   * and the release that answered, after every older key and with a term that has no notation still carrying a
+   * null one.
+   */
+  @Test
+  public void integratedHitsRecordTheirSourceAndTheReleaseThatAnswered() {
+    String ontology = "{\"ontologies\":[{\"acronym\":\"" + ONT + "\"%s}],\"branches\":[],\"valueSets\":[],"
+        + "\"classes\":[]}";
+    JsonNode latest = integratedHit("integrated-search", ontology.formatted(""), BASE + "melanoma");
+    List<String> keys = new java.util.ArrayList<>();
+    latest.fieldNames().forEachRemaining(keys::add);
+    Assertions.assertEquals(List.of("id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source",
+        "sourceSystem", "matchType", "matchedSynonyms", "sourceIri", "version"), keys);
+    Assertions.assertTrue(latest.get("notation").isNull());
+    Assertions.assertEquals("bioportal", latest.get("sourceSystem").asText());
+    Assertions.assertEquals(BASE, latest.get("sourceIri").asText());
+    Assertions.assertEquals(tree("{\"id\":\"v2\",\"effectiveDate\":\"2025-06-01\",\"declaredVersion\":\"2.0\"}"),
+        latest.get("version"));
+
+    JsonNode pinned = integratedHit("integrated-search", ontology.formatted(",\"version\":{\"id\":\"v1\"}"),
+        BASE + "melanoma");
+    Assertions.assertEquals(tree("{\"id\":\"v1\",\"effectiveDate\":\"2025-01-01\",\"declaredVersion\":\"1.0\"}"),
+        pinned.get("version"));
+
+    JsonNode retrieved = integratedHit("integrated-retrieve", ontology.formatted(",\"version\":\"v1\""),
+        BASE + "melanoma");
+    Assertions.assertEquals("v1", retrieved.at("/version/id").asText());
+
+    // The collection records no canonical IRI, so the hit carries none.
+    JsonNode member = integratedHit("integrated-search", "{\"ontologies\":[],\"branches\":[],\"valueSets\":[{"
+        + "\"vsCollection\":\"" + VS + "\",\"uri\":\"" + BASE + "disease\",\"version\":{\"id\":\"vs2\"}}],"
+        + "\"classes\":[]}", BASE + "infection");
+    Assertions.assertFalse(member.has("sourceIri"), member.toString());
+    Assertions.assertEquals(tree("{\"id\":\"vs2\",\"effectiveDate\":\"2024-11-01\","
+        + "\"declaredVersion\":\"2024-11-01\"}"), member.get("version"));
+  }
+
+  /** The hit for one term from an integrated route, as raw JSON. */
+  private static JsonNode integratedHit(String route, String valueConstraintsJson, String iri) {
+    String url = "http://localhost:" + RULE.getLocalPort() + "/" + BP_ENDPOINT + "/" + route;
+    String body = "{\"valueConstraints\":" + valueConstraintsJson + ",\"limit\":50}";
+    try (Response response = clientBuilder.build().target(url).request().post(Entity.json(body))) {
+      Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
+      JsonNode collection = response.readEntity(JsonNode.class).get("collection");
+      for (JsonNode hit : collection) {
+        if (iri.equals(hit.path("@id").asText())) {
+          return hit;
+        }
+      }
+      throw new AssertionError(iri + " not in " + collection);
+    }
+  }
+
+  private static JsonNode tree(String json) {
+    try {
+      return org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER.readTree(json);
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
   }
 
   /** POST integrated-search with an explicit valueConstraints object (inner JSON) and return the total. */
@@ -968,8 +1035,9 @@ public class LocalStoreResourceTest {
           .put("acronym", ONT).put("name", "Local").put("version", "v1");
       if (kind.equals("branches")) source.put("uri", BASE + "disease").put("acronym", ONT).put("maxDepth", 1).put("version", "v1");
       if (kind.equals("valueSets")) source.put("uri", BASE + "disease").put("vsCollection", VS).put("name", "Values").put("version", "vs1");
-      List<String> expected = kind.equals("ontologies")
-          ? List.of(BASE + "cancer", BASE + "disease", BASE + "melanoma") : List.of(BASE + "cancer");
+      // The branch is is-a, so it holds its root; a value set holds only the values below its node.
+      List<String> expected = kind.equals("valueSets") ? List.of(BASE + "cancer")
+          : List.of(BASE + "cancer", BASE + "disease", BASE + "melanoma").subList(0, kind.equals("ontologies") ? 3 : 2);
       for (int offset = 0; offset <= expected.size(); offset++) {
         var body = mapper.createObjectNode().put("limit", 1).put("offset", offset);
         body.set("valueConstraints", constraints);
@@ -994,34 +1062,61 @@ public class LocalStoreResourceTest {
     }
   }
 
+  /**
+   * Stored fields still carry move actions, so a request holding one is accepted. A move is ignored:
+   * search answers what it answers without the move, a moved term outside the field is neither offered
+   * nor verified, and a move does not undo a delete.
+   */
   @Test
-  public void movedSearchTermsCannotEscapeTheirPinnedRelease() throws Exception {
+  public void storedMovesAreAcceptedAndIgnoredBySearchAndMembership() throws Exception {
     var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    String base = "http://127.0.0.1:" + RULE.getLocalPort() + "/bioportal/";
     for (String version : List.of("v1", "v2")) {
-      var constraints = mapper.createObjectNode();
-      for (String key : List.of("ontologies", "valueSets", "classes")) constraints.putArray(key);
-      constraints.putArray("branches").addObject().put("acronym", ONT).put("uri", BASE + "disease").put("version", version);
-      var actions = constraints.putArray("actions");
+      var plain = mapper.createObjectNode();
+      for (String key : List.of("ontologies", "valueSets", "classes")) plain.putArray(key);
+      plain.putArray("branches").addObject().put("acronym", ONT).put("uri", BASE + "cancer").put("version", version);
+      var moved = plain.deepCopy();
+      var actions = moved.putArray("actions");
       actions.addObject().put("action", "move").put("termUri", BASE + "infection").put("source", ONT).put("type", "OntologyClass").put("to", 0);
-      actions.addObject().put("action", "move").put("termUri", BASE + "cancer").put("source", ONT).put("type", "OntologyClass").put("to", 1);
-      var body = mapper.createObjectNode().put("limit", 10).put("inputText", "no label matches this");
-      body.set("valueConstraints", constraints);
-      String base = "http://127.0.0.1:" + RULE.getLocalPort() + "/bioportal/";
-      try (Response response = clientBuilder.build().target(base + "integrated-search").request().post(Entity.json(body))) {
-        Assertions.assertEquals(200, response.getStatus());
-        JsonNode result = response.readEntity(JsonNode.class);
-        var ids = new java.util.ArrayList<String>();
-        result.path("collection").forEach(term -> ids.add(term.path("@id").asText()));
-        Assertions.assertEquals(version.equals("v1") ? List.of(BASE + "cancer") : List.of(BASE + "infection", BASE + "cancer"), ids);
-        Assertions.assertEquals(ids.size(), result.path("totalCount").asInt());
-        for (String iri : ids) {
-          var verification = mapper.createObjectNode().put("termIri", iri); verification.set("valueConstraints", constraints);
-          try (Response verdict = clientBuilder.build().target(base + "validate-term").request().post(Entity.json(verification))) {
-            Assertions.assertEquals(200, verdict.getStatus());
-            Assertions.assertEquals("passed", verdict.readEntity(JsonNode.class).path("status").asText());
-          }
-        }
+      actions.addObject().put("action", "move").put("termUri", BASE + "melanoma").put("source", ONT).put("type", "OntologyClass").put("to", 0);
+      for (String query : List.of("no label matches this", "melanoma", "cancer")) {
+        Assertions.assertEquals(searchIds(base, mapper, plain, query), searchIds(base, mapper, moved, query),
+            "a stored move changed the answer to '" + query + "' at " + version);
       }
+      Assertions.assertEquals(List.of(), searchIds(base, mapper, moved, "no label matches this"));
+      Assertions.assertEquals("failed", verdict(base, mapper, moved, BASE + "infection"),
+          "a term outside the branch was admitted by a stored move at " + version);
+      Assertions.assertEquals("passed", verdict(base, mapper, moved, BASE + "melanoma"));
+
+      var deleted = moved.deepCopy();
+      ((com.fasterxml.jackson.databind.node.ArrayNode) deleted.get("actions")).addObject().put("action", "delete")
+          .put("termUri", BASE + "melanoma").put("source", ONT).put("type", "OntologyClass");
+      Assertions.assertEquals("failed", verdict(base, mapper, deleted, BASE + "melanoma"));
+      Assertions.assertFalse(searchIds(base, mapper, deleted, "melanoma").contains(BASE + "melanoma"));
+    }
+  }
+
+  private List<String> searchIds(String base, com.fasterxml.jackson.databind.ObjectMapper mapper, JsonNode constraints,
+                                 String query) {
+    var body = mapper.createObjectNode().put("limit", 10).put("inputText", query);
+    body.set("valueConstraints", constraints);
+    try (Response response = clientBuilder.build().target(base + "integrated-search").request().post(Entity.json(body))) {
+      Assertions.assertEquals(200, response.getStatus());
+      JsonNode result = response.readEntity(JsonNode.class);
+      var ids = new java.util.ArrayList<String>();
+      result.path("collection").forEach(term -> ids.add(term.path("@id").asText()));
+      Assertions.assertEquals(ids.size(), result.path("totalCount").asInt());
+      return ids;
+    }
+  }
+
+  private String verdict(String base, com.fasterxml.jackson.databind.ObjectMapper mapper, JsonNode constraints,
+                         String iri) {
+    var body = mapper.createObjectNode().put("termIri", iri);
+    body.set("valueConstraints", constraints);
+    try (Response response = clientBuilder.build().target(base + "validate-term").request().post(Entity.json(body))) {
+      Assertions.assertEquals(200, response.getStatus());
+      return response.readEntity(JsonNode.class).path("status").asText();
     }
   }
 

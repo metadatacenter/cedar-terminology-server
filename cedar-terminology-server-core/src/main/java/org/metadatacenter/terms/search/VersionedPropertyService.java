@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.util.*;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.paging.PageLimits;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.*;
 import org.jspecify.annotations.Nullable;
 
@@ -17,7 +18,11 @@ import org.jspecify.annotations.Nullable;
  * classes.
  */
 public final class VersionedPropertyService {
-  public record Source(String sourceAcronym, @Nullable String versionId) {}
+  public record Source(@Nullable String sourceSystem, String sourceAcronym, @Nullable String versionId) {
+    public Source(String sourceAcronym, @Nullable String versionId) {
+      this(null, sourceAcronym, versionId);
+    }
+  }
 
   /**
    * A property search, paged by {@code limit} and {@code offset}.
@@ -56,7 +61,11 @@ public final class VersionedPropertyService {
   }
 
   public record Detail(
-      String sourceAcronym, String versionId, SnapshotProperties.Property property) {}
+      String sourceSystem, String sourceAcronym, String versionId, SnapshotProperties.Property property) {
+    public Detail(String sourceAcronym, String versionId, SnapshotProperties.Property property) {
+      this(SourceKey.DEFAULT_SYSTEM, sourceAcronym, versionId, property);
+    }
+  }
 
   /**
    * Where a property sits. The children are paged, and nothing counts them, so {@code totalCount} is
@@ -81,12 +90,19 @@ public final class VersionedPropertyService {
 
   /** A page of root properties, counted as {@link Hierarchy} counts its children. */
   public record Roots(
-      String sourceAcronym, String versionId, List<SnapshotProperties.Summary> items,
+      String sourceSystem, String sourceAcronym, String versionId, List<SnapshotProperties.Summary> items,
       PagedListResponse.PageRequest request, long totalCount, long currentOffset, boolean countCapped,
       @Nullable Map<String, String> paging) {
 
+    public Roots(String sourceAcronym, String versionId, List<SnapshotProperties.Summary> items,
+                 PagedListResponse.PageRequest request, long totalCount, long currentOffset, boolean countCapped,
+                 @Nullable Map<String, String> paging) {
+      this(SourceKey.DEFAULT_SYSTEM, sourceAcronym, versionId, items, request, totalCount, currentOffset,
+          countCapped, paging);
+    }
+
     public Roots paged(String requestUrl) {
-      return new Roots(sourceAcronym, versionId, items, request, totalCount, currentOffset,
+      return new Roots(sourceSystem, sourceAcronym, versionId, items, request, totalCount, currentOffset,
           countCapped, links(requestUrl, totalCount, request));
     }
   }
@@ -123,7 +139,7 @@ public final class VersionedPropertyService {
     }
   }
 
-  private record Resolved(String acronym, String version, SnapshotProperties properties) {}
+  private record Resolved(String sourceSystem, String acronym, String version, SnapshotProperties properties) {}
 
   private final CatalogSnapshotProvider provider;
   private final @Nullable SearchIndexStore index;
@@ -133,21 +149,24 @@ public final class VersionedPropertyService {
     this.index = index;
   }
 
-  private Resolved resolve(@Nullable String acronym, @Nullable String requested) throws SQLException {
+  private Resolved resolve(@Nullable String sourceSystem, @Nullable String acronym, @Nullable String requested)
+      throws SQLException {
     if (acronym == null || acronym.isBlank())
       throw new IllegalArgumentException("source_acronym is required");
+    String sys = SourceKey.normalizeSystem(sourceSystem);
     var info =
         provider
-            .snapshotInfo(acronym, requested)
+            // Text in the form of a content identity resolves exactly or not at all.
+            .releaseInfo(sys, acronym, ReleaseSelector.parse(requested))
             .orElseThrow(() -> new NotHeld("Ontology release not held for " + acronym));
     var snapshot =
         provider
-            .forOntology(acronym, info.versionId())
+            .forOntology(sys, acronym, info.versionId())
             .orElseThrow(() -> new NotHeld("Ontology snapshot unavailable for " + acronym));
     if (!snapshot.properties().available())
       throw new IllegalStateException(
           "Properties were not extracted for ontology version " + info.versionId());
-    return new Resolved(acronym, info.versionId(), snapshot.properties());
+    return new Resolved(sys, acronym, info.versionId(), snapshot.properties());
   }
 
   public Result search(Request request) throws SQLException {
@@ -167,11 +186,11 @@ public final class VersionedPropertyService {
       if (index == null || !index.properties().available())
         throw new IllegalStateException(
             "Corpus-wide property search needs the property tables in the search index");
-      List<String> allowed = new ArrayList<>();
+      List<SourceKey> allowed = new ArrayList<>();
       for (var ontology : provider.catalog().listOntologies())
-        if (provider.serves(ontology.acronym())) allowed.add(ontology.acronym());
+        if (provider.servesForCorpusSearch(ontology.key())) allowed.add(ontology.key());
       var results =
-          index.properties().search(request.query(), allowed, kinds, start, size);
+          index.properties().searchByKey(request.query(), allowed, kinds, start, size);
       return Result.at(results.total(), start, size, results.items());
     }
     List<PropertySearchIndex.Hit> all = new ArrayList<>();
@@ -179,8 +198,8 @@ public final class VersionedPropertyService {
     Set<String> seen = new HashSet<>();
     for (Source source : sources) {
       if (source == null) throw new IllegalArgumentException("A source must not be null");
-      Resolved resolved = resolve(source.sourceAcronym(), source.versionId());
-      if (!seen.add(resolved.acronym() + "\n" + resolved.version())) continue;
+      Resolved resolved = resolve(source.sourceSystem(), source.sourceAcronym(), source.versionId());
+      if (!seen.add(resolved.sourceSystem() + "\n" + resolved.acronym() + "\n" + resolved.version())) continue;
       // Snapshot reads for explicitly selected releases. Fetch just enough per source to form the
       // global page.
       long count = 0;
@@ -192,7 +211,7 @@ public final class VersionedPropertyService {
                 .search(request.query(), kinds, offset, Math.min(chunk, start + size - offset));
         count = result.total();
         for (var property : result.items())
-          all.add(new PropertySearchIndex.Hit(resolved.acronym(), resolved.version(), property));
+          all.add(new PropertySearchIndex.Hit(resolved.sourceSystem(), resolved.acronym(), resolved.version(), property));
         if (offset + result.items().size() >= count) break;
       }
       total += count;
@@ -201,6 +220,7 @@ public final class VersionedPropertyService {
         Comparator.comparing(
                 (PropertySearchIndex.Hit h) -> h.property().label().toLowerCase(Locale.ROOT))
             .thenComparing(h -> h.property().iri())
+            .thenComparing(PropertySearchIndex.Hit::sourceSystem)
             .thenComparing(PropertySearchIndex.Hit::sourceAcronym)
             .thenComparing(h -> h.property().kind())
             .thenComparing(PropertySearchIndex.Hit::versionId));
@@ -208,11 +228,16 @@ public final class VersionedPropertyService {
   }
 
   public List<Version> versions(String acronym) throws SQLException {
-    if (acronym == null || !provider.serves(acronym))
+    return versions(null, acronym);
+  }
+
+  public List<Version> versions(@Nullable String sourceSystem, String acronym) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (acronym == null || !provider.serves(sys, acronym))
       throw new NotHeld("Ontology not served locally");
     List<Version> out = new ArrayList<>();
-    for (var s : provider.catalog().listSnapshots(acronym)) {
-      var snapshot = provider.forOntology(acronym, s.versionId());
+    for (var s : provider.catalog().listSnapshots(sys, acronym)) {
+      var snapshot = provider.forOntology(sys, acronym, s.versionId());
       out.add(
           new Version(
               s.versionId(),
@@ -224,11 +249,17 @@ public final class VersionedPropertyService {
   }
 
   public Detail find(String acronym, @Nullable String version, String iri, String kind) throws SQLException {
+    return find(null, acronym, version, iri, kind);
+  }
+
+  public Detail find(@Nullable String sourceSystem, String acronym, @Nullable String version, String iri, String kind)
+      throws SQLException {
     if (iri == null || iri.isBlank()) throw new IllegalArgumentException("property_iri is required");
     if (kind == null) throw new IllegalArgumentException("kind is required");
     SnapshotProperties.validateKinds(List.of(kind));
-    Resolved r = resolve(acronym, version);
+    Resolved r = resolve(sourceSystem, acronym, version);
     return new Detail(
+        r.sourceSystem(),
         acronym,
         r.version(),
         r.properties()
@@ -238,13 +269,18 @@ public final class VersionedPropertyService {
 
   public Hierarchy hierarchy(String acronym, String version, String iri, String kind, int offset)
       throws SQLException {
-    return hierarchy(acronym, version, iri, kind, offset, DEFAULT_CHILD_LIMIT);
+    return hierarchy(null, acronym, version, iri, kind, offset, DEFAULT_CHILD_LIMIT);
   }
 
   public Hierarchy hierarchy(String acronym, String version, String iri, String kind, int offset, int limit)
       throws SQLException {
-    Detail detail = find(acronym, version, iri, kind);
-    Resolved r = resolve(acronym, detail.versionId());
+    return hierarchy(null, acronym, version, iri, kind, offset, limit);
+  }
+
+  public Hierarchy hierarchy(@Nullable String sourceSystem, String acronym, @Nullable String version, String iri,
+                             String kind, int offset, int limit) throws SQLException {
+    Detail detail = find(sourceSystem, acronym, version, iri, kind);
+    Resolved r = resolve(sourceSystem, acronym, detail.versionId());
     List<SnapshotProperties.Property> ancestors = new ArrayList<>();
     for (var parent : r.properties().ancestors(iri, kind)) {
       ancestors.add(r.properties().property(parent.iri(), kind).orElseThrow());
@@ -255,15 +291,20 @@ public final class VersionedPropertyService {
   }
 
   public Roots roots(String acronym, String version, String kind, int offset) throws SQLException {
-    return roots(acronym, version, kind, offset, DEFAULT_CHILD_LIMIT);
+    return roots(null, acronym, version, kind, offset, DEFAULT_CHILD_LIMIT);
   }
 
   public Roots roots(String acronym, String version, String kind, int offset, int limit) throws SQLException {
+    return roots(null, acronym, version, kind, offset, limit);
+  }
+
+  public Roots roots(@Nullable String sourceSystem, String acronym, @Nullable String version, String kind, int offset,
+                     int limit) throws SQLException {
     if (kind == null) throw new IllegalArgumentException("kind is required");
     SnapshotProperties.validateKinds(List.of(kind));
-    Resolved r = resolve(acronym, version);
+    Resolved r = resolve(sourceSystem, acronym, version);
     List<SnapshotProperties.Summary> items = r.properties().roots(kind, offset, limit);
-    return new Roots(acronym, r.version(), items, new PagedListResponse.PageRequest(limit, offset),
+    return new Roots(r.sourceSystem(), acronym, r.version(), items, new PagedListResponse.PageRequest(limit, offset),
         lowerBound(offset, items.size(), limit), offset, true, null);
   }
 }

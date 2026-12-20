@@ -12,7 +12,6 @@ import org.openrdf.rio.*;
 import org.openrdf.rio.helpers.RDFHandlerBase;
 import org.openrdf.rio.helpers.XMLParserSettings;
 import org.semanticweb.owlapi.apibinding.OWLManager;
-import org.semanticweb.owlapi.io.FileDocumentSource;
 import org.semanticweb.owlapi.model.*;
 
 /**
@@ -20,7 +19,19 @@ import org.semanticweb.owlapi.model.*;
  * imports.
  */
 public final class PropertyExtractor {
+  /**
+   * Extracts the properties of {@code file} read under a URN of its own bytes. Ingest and every backfill call
+   * {@link #extract(Path, String)} with the document base of the release instead ({@link DocumentBase}).
+   */
   public List<SnapshotProperties.Property> extract(Path file) throws Exception {
+    return extract(file, DocumentBase.deterministic("local", "file", IngestJob.sha256(file)).documentIri());
+  }
+
+  /**
+   * Extracts the properties of {@code file}, resolving its relative IRIs against {@code documentIri} rather than the
+   * file's location, so a property's IRI does not depend on where the download sits.
+   */
+  public List<SnapshotProperties.Property> extract(Path file, String documentIri) throws Exception {
     String head;
     try (InputStream in = Files.newInputStream(file)) {
       head =
@@ -28,23 +39,23 @@ public final class PropertyExtractor {
     }
     // The legacy Sesame RDF/XML reader trims literal whitespace. Keep OWLAPI's native
     // RDF/XML path so existing property hashes and annotation text remain unchanged.
-    if (head.contains("<rdf:RDF") || head.contains("<RDF")) return extractOwl(file);
+    if (head.contains("<rdf:RDF") || head.contains("<RDF")) return extractOwl(file, documentIri);
     if (head.startsWith("@prefix")
         || head.startsWith("@base")
         || head.startsWith("PREFIX")
         || head.startsWith("BASE")
         || head.startsWith("<http")) {
       try {
-        return extractRdf(file, RDFFormat.TURTLE);
+        return extractRdf(file, RDFFormat.TURTLE, documentIri);
       } catch (RDFParseException failure) {
         // Only these reviewed Turtle documents may use the same native reader as class
         // extraction. Never relax validation on new submissions or load huge files on error.
         if (!reviewedTurtle(file)) throw failure;
-        return extractOwl(file);
+        return extractOwl(file, documentIri);
       }
     }
     // OBO, OWL/XML and functional syntax use OWLAPI's native parsers.
-    return extractOwl(file);
+    return extractOwl(file, documentIri);
   }
 
   private static boolean reviewedTurtle(Path file) throws IOException {
@@ -75,7 +86,7 @@ public final class PropertyExtractor {
     return SYNTAX_IRIS.contains(iri);
   }
 
-  private static void stream(Path file, RDFFormat format, RDFHandler handler) throws Exception {
+  private static void stream(Path file, RDFFormat format, RDFHandler handler, String documentIri) throws Exception {
     RDFParser parser = Rio.createParser(format);
     // Anonymous restriction identifiers must be identical across the two passes.
     parser.setPreserveBNodeIDs(true);
@@ -97,7 +108,7 @@ public final class PropertyExtractor {
     parser.getParserConfig().set(XMLParserSettings.SECURE_PROCESSING, true);
     parser.setRDFHandler(handler);
     try (InputStream in = Files.newInputStream(file)) {
-      parser.parse(in, file.toUri().toString());
+      parser.parse(in, documentIri);
     }
   }
 
@@ -107,7 +118,7 @@ public final class PropertyExtractor {
    * class annotations in files such as MEDGEN. Witness subjects retain their types so undeclared
    * annotation properties are interpreted in the same context as in the full ontology.
    */
-  private List<SnapshotProperties.Property> extractRdf(Path file, RDFFormat format)
+  private List<SnapshotProperties.Property> extractRdf(Path file, RDFFormat format, String documentIri)
       throws Exception {
     Set<String> properties = new HashSet<>();
     Map<String, Statement> witnesses = new HashMap<>();
@@ -160,7 +171,8 @@ public final class PropertyExtractor {
               }
             }
           }
-        });
+        },
+        documentIri);
     Path reduced =
         Files.createTempFile(
             "cedar-property-subgraph-", format.equals(RDFFormat.RDFXML) ? ".rdf" : ".nt");
@@ -215,16 +227,22 @@ public final class PropertyExtractor {
                         && (st.getObject() instanceof URI || st.getObject() instanceof Literal);
                 if (property || witnessType || restriction) writer.handleStatement(st);
               }
-            });
+            },
+            documentIri);
         writer.endRDF();
       }
-      return extractOwl(reduced);
+      // Every IRI in the reduced document was resolved against documentIri when it was written.
+      return extractOwl(reduced, documentIri);
     } finally {
       Files.deleteIfExists(reduced);
     }
   }
 
   List<SnapshotProperties.Property> extractOwl(Path file) throws Exception {
+    return extractOwl(file, DocumentBase.deterministic("local", "file", IngestJob.sha256(file)).documentIri());
+  }
+
+  List<SnapshotProperties.Property> extractOwl(Path file, String documentIri) throws Exception {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
     // Mapping every import to an empty local document prevents even attempted network retrieval.
     Path empty = Files.createTempFile("cedar-property-import-", ".owl");
@@ -237,7 +255,7 @@ public final class PropertyExtractor {
       SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
       OWLOntology ontology =
           manager.loadOntologyFromOntologyDocument(
-              new FileDocumentSource(file.toFile()),
+              new LocatedDocumentSource(file, IRI.create(documentIri)),
               new OWLOntologyLoaderConfiguration()
                   // Preserve the asserted property kinds; repairing punning can sort enormous
                   // class signatures even though this extractor only needs properties.

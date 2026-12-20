@@ -161,4 +161,30 @@ public class RelationHierarchyExtractorTest {
           "A small domesticated feline.")), s.allDefinitions());
     }
   }
+
+  @Test
+  public void aConfigurationWithoutAFallbackLeavesAnRdfsLabelledConceptUnnamed() throws Exception {
+    // RxNorm and MADS configure no fallback label predicate; SKOS configures rdfs:label.
+    IRI rdfsLabel = IRI.create("http://www.w3.org/2000/01/rdf-schema#label");
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology o = m.createOntology(IRI.create(EX + "nofallback"));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(
+        df.getOWLAnnotationProperty(IRI.create("http://www.w3.org/2004/02/skos/core#broader")),
+        IRI.create(EX + "child"), IRI.create(EX + "parent")));
+    m.addAxiom(o, df.getOWLAnnotationAssertionAxiom(df.getOWLAnnotationProperty(rdfsLabel),
+        IRI.create(EX + "child"), df.getOWLLiteral("Child", "en")));
+
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new RelationHierarchyExtractor(skosConfig()).extract(o, s);
+      assertTrue(s.prefLabel(EX + "child").isEmpty());
+      assertEquals(List.of(new SnapshotStore.LabelEntry("rdfs:label", "en", "Child")), s.labels(EX + "child"));
+    }
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      new RelationHierarchyExtractor(HierarchyConfig.skos()).extract(o, s);
+      assertEquals("Child", s.prefLabel(EX + "child").orElseThrow());
+    }
+  }
 }

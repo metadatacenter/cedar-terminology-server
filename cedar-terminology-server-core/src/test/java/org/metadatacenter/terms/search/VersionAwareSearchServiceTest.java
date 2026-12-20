@@ -57,17 +57,37 @@ public class VersionAwareSearchServiceTest {
 
   @Test
   public void existingAlternativeAuthoritySelectorsKeepTheirResolutionBehavior() throws Exception {
-    var response = service.search(request("cat", List.of("class"),
+    // A BioPortal-only EX must NOT silently answer an agroportal request.
+    var wrongAuthority = service.search(request("cat", List.of("class"),
         List.of(new SourceSelector("agroportal", "EX", new VersionSelector("hash-v1")))));
-    assertEquals(SourceBlock.SERVED_LOCAL, response.sources().get(0).served());
-    assertEquals("agroportal", response.sources().get(0).sourceSystem());
-    assertEquals(null, response.sources().get(0).links());
-    assertEquals(1, requireNonNull(response.results().get("class")).totalCount());
-    var scoped = withIndex().search(request(BASE + "mammal", List.of("class", "branch"),
-        List.of(new SourceSelector("agroportal", "EX", null))));
-    assertEquals("agroportal", scoped.sources().get(0).sourceSystem());
-    for (var page : scoped.results().values()) {
-      assertEquals("agroportal", page.collection().get(0).sourceSystem());
+    assertEquals(SourceBlock.SERVED_UNAVAILABLE, wrongAuthority.sources().get(0).served());
+
+    // Registering agroportal:EX alongside bioportal:EX serves each authority independently.
+    var v1Path = catalog.resolveVersion("EX", "hash-v1").orElseThrow().filePath();
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("agroportal", "EX", "Agro Example Ontology", null, "OWL"));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo("hash-v1", "EX", "1.0", "2025-01-01",
+        "2025-01-02T00:00:00Z", "OWL", "subsumption", 6, 4, v1Path, "f1", "open", "agroportal"));
+    catalog.setTag("agroportal", "EX", CatalogStore.TAG_LATEST, "hash-v1");
+    catalog.setOntologyIri("agroportal", "EX", "http://agro.ex", BASE);
+    try (var agroProvider = new CatalogSnapshotProvider(catalog, Set.of("EX", "agroportal:EX", "VSC"));
+         var agroIndex = SearchIndexStore.openInMemory()) {
+      agroIndex.initSchema();
+      agroIndex.replaceOntology(org.metadatacenter.terms.store.SourceKey.of("agroportal", "EX"), "hash-v1", "now",
+          List.of(new SearchIndexStore.IndexedTerm("EX", BASE + "mammal", "Mammal", false, null, true, 2,
+              null, null, null, null, "agroportal")), java.util.Map.of());
+      var agroService = new VersionAwareSearchService(agroProvider, agroIndex);
+      var response = agroService.search(request("cat", List.of("class"),
+          List.of(new SourceSelector("agroportal", "EX", new VersionSelector("hash-v1")))));
+      assertEquals(SourceBlock.SERVED_LOCAL, response.sources().get(0).served());
+      assertEquals("agroportal", response.sources().get(0).sourceSystem());
+      assertEquals(null, response.sources().get(0).links());
+      assertEquals(1, requireNonNull(response.results().get("class")).totalCount());
+      var scoped = agroService.search(request(BASE + "mammal", List.of("class", "branch"),
+          List.of(new SourceSelector("agroportal", "EX", null))));
+      assertEquals("agroportal", scoped.sources().get(0).sourceSystem());
+      for (var page : scoped.results().values()) {
+        assertEquals("agroportal", page.collection().get(0).sourceSystem());
+      }
     }
   }
 
@@ -620,13 +640,20 @@ public class VersionAwareSearchServiceTest {
 
   @Test
   public void scopedDiscoverySkipsUnrelatedSnapshotsAndKeepsAPinnedSource() throws Exception {
+    var v1Path = catalog.resolveVersion("EX", "hash-v1").orElseThrow().filePath();
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("agroportal", "EX", "Example Mammal Ontology", null, "OWL"));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo("hash-v1", "EX", "1.0", "2025-01-01",
+        "2025-01-02T00:00:00Z", "OWL", "subsumption", 6, 4, v1Path, "f1", "open", "agroportal"));
+    catalog.setTag("agroportal", "EX", CatalogStore.TAG_LATEST, "hash-v1");
+    catalog.setOntologyIri("agroportal", "EX", "http://agro.ex", BASE);
     var reads = new java.util.ArrayList<String>();
-    try (var observed = new CatalogSnapshotProvider(catalog, Set.of("EX", "OTHER", "VSC")) {
+    try (var observed = new CatalogSnapshotProvider(catalog, Set.of("agroportal:EX", "EX", "OTHER", "VSC")) {
       @Override
-      public java.util.Optional<CatalogStore.SnapshotInfo> snapshotInfo(String acronym, @Nullable String version)
+      public java.util.Optional<CatalogStore.SnapshotInfo> snapshotInfo(@Nullable String sourceSystem, String acronym,
+                                                                        @Nullable String version)
           throws java.sql.SQLException {
         reads.add(acronym);
-        return super.snapshotInfo(acronym, version);
+        return super.snapshotInfo(sourceSystem, acronym, version);
       }
     }) {
       var scoped = new VersionAwareSearchService(observed);
@@ -787,6 +814,15 @@ public class VersionAwareSearchServiceTest {
       assertEquals(List.of("EX"), requireNonNull(discovery.results().get("ontology")).collection().stream()
           .map(SearchResponse.Hit::sourceAcronym).toList());
       assertEquals(2, ((OntologyHit) discovery.results().get("ontology").collection().get(0)).matchCount());
+      var narrowedIndexed = indexed.search(request("ca", List.of("class", "branch", "ontology"), List.of(ex(null))));
+      assertEquals(2, ((OntologyHit) requireNonNull(narrowedIndexed.results().get("ontology")).collection().get(0))
+          .matchCount());
+      var narrowedZero = indexed.search(request("example", List.of("class", "branch", "ontology"), List.of(ex(null))));
+      assertEquals(0, ((OntologyHit) requireNonNull(narrowedZero.results().get("ontology")).collection().get(0))
+          .matchCount());
+      var narrowedPinned = indexed.search(request("example", List.of("ontology"), List.of(ex("hash-v1"))));
+      assertNull(((OntologyHit) requireNonNull(narrowedPinned.results().get("ontology")).collection().get(0))
+          .matchCount());
       for (String acronym : List.of("NOTSERVED", "UNKNOWN")) {
         var response = indexed.search(request("cat", List.of("class", "branch", "ontology"),
             List.of(new SourceSelector(null, acronym, null))));
@@ -1375,5 +1411,52 @@ public class VersionAwareSearchServiceTest {
       List<OntologyHit> legacy = hits(disabled.search(request("melanoma", List.of("ontology"), List.of())), "ontology");
       assertEquals(List.of("OTHER", "EX"), legacy.stream().map(OntologyHit::sourceAcronym).toList());
     }
+  }
+
+  @Test
+  public void returnsAndMatchesNotationAcrossSearchAndHierarchy() throws Exception {
+    try (SearchIndexStore notIndex = SearchIndexStore.openInMemory()) {
+      notIndex.initSchema();
+      notIndex.replaceOntology("EX", "hash-v2", "now", List.of(
+          new SearchIndexStore.IndexedTerm("EX", BASE + "animal", "Animal",
+              false, null, true, 1, null, null, "An animal", "AN-1"),
+          new SearchIndexStore.IndexedTerm("EX", BASE + "cat", "Cat",
+              false, null, false, 0, BASE + "animal", "Animal", "A feline", "CAT-42")),
+          java.util.Map.of());
+      notIndex.rebuildFullText();
+
+      var indexed = new VersionAwareSearchService(provider, notIndex);
+      SearchResponse resp = indexed.search(request("cat-42", List.of("class"), List.of()));
+      List<ClassHit> classHits = hits(resp, "class");
+      assertEquals(1, classHits.size());
+      assertEquals(SearchResponse.MATCH_IDENTIFIER, classHits.get(0).matchType());
+      assertEquals("CAT-42", classHits.get(0).notation());
+
+      SearchResponse branchResp = indexed.search(request("an-1", List.of("branch"), List.of()));
+      List<BranchHit> branchHits = hits(branchResp, "branch");
+      assertEquals(1, branchHits.size());
+      assertEquals(SearchResponse.MATCH_IDENTIFIER, branchHits.get(0).matchType());
+      assertEquals("AN-1", branchHits.get(0).notation());
+    }
+
+    // Snapshot path (pinned version) + hierarchy
+    try (SnapshotStore ex = SnapshotStore.openFile(requireNonNull(catalog.resolveVersion("EX", "hash-v2").orElseThrow().filePath()))) {
+      ex.initSchema();
+      ex.addNotations(List.of(
+          new SnapshotStore.NotationRow(BASE + "mammal", "skos:notation", "MAM-1"),
+          new SnapshotStore.NotationRow(BASE + "cat", "oboInOwl:id", "EX:CAT-42")));
+    }
+    SearchRequest pinnedReq = request("ex:cat-42", List.of("class"), List.of(
+        new SourceSelector("bioportal", "EX", new VersionSelector("hash-v2"))));
+    List<ClassHit> pinnedClasses = hits(service.search(pinnedReq), "class");
+    assertEquals(1, pinnedClasses.size());
+    assertEquals(SearchResponse.MATCH_IDENTIFIER, pinnedClasses.get(0).matchType());
+    assertEquals("EX:CAT-42", pinnedClasses.get(0).notation());
+
+    var lookup = service.hierarchy("EX", BASE + "mammal", "hash-v2", 0, 10, false);
+    HierarchyResponse hier = ((HierarchyLookup.Found) lookup).hierarchy();
+    assertEquals("MAM-1", hier.notation());
+    assertEquals("EX:CAT-42", requireNonNull(hier.children()).stream()
+        .filter(c -> c.termIri().equals(BASE + "cat")).findFirst().orElseThrow().notation());
   }
 }

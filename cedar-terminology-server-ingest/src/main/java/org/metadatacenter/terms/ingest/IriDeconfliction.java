@@ -2,6 +2,7 @@ package org.metadatacenter.terms.ingest;
 
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.OntologyIri;
+import org.metadatacenter.terms.store.SourceKey;
 
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -78,24 +79,35 @@ public final class IriDeconfliction {
   }
 
   /**
-   * Re-evaluates one shared iri and clears it from every sharer that does not own it. Returns the
-   * acronyms declined (empty for a true duplicate or a sole holder). Idempotent. Called at ingest
-   * for the one iri a fresh ingest just claimed.
+   * Re-evaluates one shared iri and clears it from every sharer that does not own it within its
+   * addressing {@code source_system}. Cross-authority rows (for example {@code bioportal:DCM} and
+   * {@code fhir:dicom-dcim}) legitimately share a canonical IRI and are not declined against each
+   * other. Returns the formatted keys/acronyms declined (empty for a true duplicate or sole holder).
    */
   public static List<String> reconcile(CatalogStore catalog, String iri) throws SQLException {
-    List<String> acronyms = catalog.acronymsForIri(iri);
-    if (acronyms.size() <= 1) {
+    List<SourceKey> keys = catalog.sourceKeysForIri(iri);
+    if (keys.size() <= 1) {
       return List.of();
     }
-    Map<String, String> latest = new LinkedHashMap<>();
-    for (String a : acronyms) {
-      latest.put(a, catalog.resolveLatest(a).map(CatalogStore.SnapshotInfo::versionId).orElse(null));
+    Map<String, List<SourceKey>> bySystem = new LinkedHashMap<>();
+    for (SourceKey k : keys) {
+      bySystem.computeIfAbsent(k.sourceSystem(), ignored -> new ArrayList<>()).add(k);
     }
-    List<String> decline = toDecline(iri, latest);
-    for (String a : decline) {
-      catalog.clearOntologyIri(a);
+    List<String> declinedAll = new ArrayList<>();
+    for (var entry : bySystem.entrySet()) {
+      if (entry.getValue().size() <= 1) continue;
+      String sys = entry.getKey();
+      Map<String, String> latest = new LinkedHashMap<>();
+      for (SourceKey k : entry.getValue()) {
+        latest.put(k.acronym(), catalog.resolveLatest(sys, k.acronym()).map(CatalogStore.SnapshotInfo::versionId).orElse(null));
+      }
+      List<String> decline = toDecline(iri, latest);
+      for (String a : decline) {
+        catalog.clearOntologyIri(sys, a);
+        declinedAll.add(SourceKey.of(sys, a).format());
+      }
     }
-    return decline;
+    return declinedAll;
   }
 
   /** Resolves every shared iri in the catalog. With {@code apply} false it classifies without
@@ -104,28 +116,45 @@ public final class IriDeconfliction {
     List<Group> groups = new ArrayList<>();
     int duplicates = 0, withOwner = 0, noOwner = 0, declinedTotal = 0;
     for (String iri : catalog.sharedIris()) {
-      List<String> acronyms = catalog.acronymsForIri(iri);
-      Map<String, String> latest = new LinkedHashMap<>();
-      for (String a : acronyms) {
-        latest.put(a, catalog.resolveLatest(a).map(CatalogStore.SnapshotInfo::versionId).orElse(null));
+      List<SourceKey> keys = catalog.sourceKeysForIri(iri);
+      Map<String, List<SourceKey>> bySystem = new LinkedHashMap<>();
+      for (SourceKey k : keys) {
+        bySystem.computeIfAbsent(k.sourceSystem(), ignored -> new ArrayList<>()).add(k);
       }
-      List<String> decline = toDecline(iri, latest);
-      Optional<String> owner = decline.isEmpty() ? Optional.empty() : owner(iri, new TreeSet<>(acronyms));
-      boolean duplicate = decline.isEmpty();
+      List<String> allLabels = keys.stream().map(SourceKey::format).toList();
+      List<String> declineAll = new ArrayList<>();
+      Optional<String> groupOwner = Optional.empty();
+      for (var entry : bySystem.entrySet()) {
+        if (entry.getValue().size() <= 1) continue;
+        String sys = entry.getKey();
+        Map<String, String> latest = new LinkedHashMap<>();
+        for (SourceKey k : entry.getValue()) {
+          latest.put(k.acronym(), catalog.resolveLatest(sys, k.acronym()).map(CatalogStore.SnapshotInfo::versionId).orElse(null));
+        }
+        List<String> decline = toDecline(iri, latest);
+        if (!decline.isEmpty()) {
+          Optional<String> o = owner(iri, new TreeSet<>(latest.keySet()));
+          if (o.isPresent() && groupOwner.isEmpty()) {
+            groupOwner = Optional.of(SourceKey.of(sys, o.get()).format());
+          }
+          for (String a : decline) {
+            declineAll.add(SourceKey.of(sys, a).format());
+            if (apply) {
+              catalog.clearOntologyIri(sys, a);
+            }
+          }
+        }
+      }
+      boolean duplicate = declineAll.isEmpty();
       if (duplicate) {
         duplicates++;
-      } else if (owner.isPresent()) {
+      } else if (groupOwner.isPresent()) {
         withOwner++;
       } else {
         noOwner++;
       }
-      declinedTotal += decline.size();
-      groups.add(new Group(iri, acronyms, duplicate, owner, decline));
-      if (apply) {
-        for (String a : decline) {
-          catalog.clearOntologyIri(a);
-        }
-      }
+      declinedTotal += declineAll.size();
+      groups.add(new Group(iri, allLabels, duplicate, groupOwner, declineAll));
     }
     int pruned = apply ? catalog.pruneOrphanIdentities() : 0;
     return new Result(groups.size(), duplicates, withOwner, noOwner, declinedTotal, pruned, groups);

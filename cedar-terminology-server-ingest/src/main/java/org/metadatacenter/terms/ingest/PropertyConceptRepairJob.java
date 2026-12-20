@@ -3,7 +3,6 @@ package org.metadatacenter.terms.ingest;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
-import org.semanticweb.owlapi.io.FileDocumentSource;
 import org.semanticweb.owlapi.model.MissingImportHandlingStrategy;
 import org.semanticweb.owlapi.model.OWLOntology;
 import org.semanticweb.owlapi.model.OWLOntologyLoaderConfiguration;
@@ -102,7 +101,8 @@ public final class PropertyConceptRepairJob {
     CatalogStore.SnapshotInfo old = catalog.resolveLatest(acronym)
         .orElseThrow(() -> new IllegalArgumentException("No latest snapshot for " + acronym));
     Path served = base.resolve(old.filePath());
-    Path raw = PropertyBackfillJob.raw(base.resolve("snapshots").resolve(acronym).resolve("raw"), old.fileHash());
+    Path rawDir = base.resolve("snapshots").resolve(acronym).resolve("raw").toAbsolutePath();
+    Path raw = PropertyBackfillJob.raw(rawDir, old.fileHash());
     if (raw == null) {
       throw new IllegalArgumentException("No retained download matches " + old.fileHash());
     }
@@ -111,7 +111,10 @@ public final class PropertyConceptRepairJob {
       archiveRoot = existing.getMeta("archive_master_file").orElse(null);
     }
     Path loadable = IngestJob.stripOboImports(IngestJob.decompress(raw, archiveRoot));
-    Set<String> declared = declaredProperties(loadable);
+    Set<String> declared;
+    try (ExtractionContext context = replayContext(served, old, rawDir)) {
+      declared = declaredProperties(loadable, context);
+    }
 
     Path repaired = Files.createTempFile(served.getParent(), "property-concepts-", ".sqlite.tmp");
     Path extracted = Files.createTempFile(served.getParent(), "property-concepts-check-", ".sqlite.tmp");
@@ -131,16 +134,22 @@ public final class PropertyConceptRepairJob {
         removed = gone.size();
         rootSet = new HashSet<>(copy.roots());
         roots = rootSet.size();
+        // The repaired release is a new snapshot, so its identity is computed in the current canonical form.
+        copy.selectContentFormat(SnapshotStore.CURRENT_CONTENT_FORMAT);
         version = copy.normalizedContentHash(true);
       }
       // The fixed extractor, run on the same download, is the cross-check. Where it reproduces the
       // served snapshot in every other respect, it must reach the same identity as the removal.
       List<String> notes = new ArrayList<>();
       try (SnapshotStore fresh = SnapshotStore.openFile(extracted.toString());
-           SnapshotStore existing = SnapshotStore.openForRead(served.toString())) {
+           SnapshotStore existing = SnapshotStore.openForRead(served.toString());
+           ExtractionContext context = replayContext(served, old, rawDir)) {
         fresh.initSchema();
         String freshVersion = new IngestJob(null).extract(fresh, acronym,
-            new Submission(0, "", "", old.format(), archiveRoot), loadable);
+            new Submission(0, "", "", old.format(), archiveRoot), loadable, context);
+        if (!context.imports().refused().isEmpty()) {
+          notes.add(context.imports().refused().size() + " unarchived imports read as empty documents");
+        }
         Set<String> after = iris(fresh);
         Set<String> gone = new HashSet<>(before);
         gone.removeAll(after);
@@ -218,10 +227,23 @@ public final class PropertyConceptRepairJob {
     return out;
   }
 
-  private static Set<String> declaredProperties(Path loadable) throws Exception {
+  /**
+   * The context a re-extraction of the served release runs under: the base it recorded, its import manifest
+   * replayed without the network (or every unbundled import answered as missing, for a release that predates
+   * manifests), and the current canonical form, which the repaired release is identified in.
+   */
+  private static ExtractionContext replayContext(Path served, CatalogStore.SnapshotInfo old, Path rawDir)
+      throws Exception {
+    try (SnapshotStore existing = SnapshotStore.openForRead(served.toString())) {
+      DocumentBase base = DocumentBase.forReplay(existing, old.sourceSystem(), old.acronym(), old.fileHash());
+      ImportSession imports = ImportSession.forSnapshot(existing, rawDir, old.fileHash(), false, null);
+      return new ExtractionContext(base, imports, SnapshotStore.CURRENT_CONTENT_FORMAT);
+    }
+  }
+
+  private static Set<String> declaredProperties(Path loadable, ExtractionContext context) throws Exception {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
-    OntologyArchive.configure(manager, loadable);
-    OWLOntology ont = manager.loadOntologyFromOntologyDocument(new FileDocumentSource(loadable.toFile()),
+    OWLOntology ont = context.imports().load(manager, loadable, context.base().documentIri(),
         new OWLOntologyLoaderConfiguration().setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT));
     return RelationHierarchyExtractor.declaredProperties(ont, Set.of());
   }

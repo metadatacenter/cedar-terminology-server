@@ -4,6 +4,7 @@ import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SnapshotProperties;
+import org.metadatacenter.terms.store.SourceKey;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -47,7 +48,20 @@ import org.jspecify.annotations.Nullable;
 public class SearchIndexJob {
 
   /** What one ontology contributed, or why it did not. */
-  public record Outcome(String acronym, @Nullable String versionId, int terms, long names, @Nullable String skipped) {
+  public record Outcome(String sourceSystem, String acronym, @Nullable String versionId, int terms, long names,
+                        @Nullable String skipped) {
+    public Outcome {
+      sourceSystem = SourceKey.normalizeSystem(sourceSystem);
+    }
+
+    public Outcome(String acronym, @Nullable String versionId, int terms, long names, @Nullable String skipped) {
+      this(SourceKey.DEFAULT_SYSTEM, acronym, versionId, terms, names, skipped);
+    }
+
+    public SourceKey sourceKey() {
+      return SourceKey.of(sourceSystem, acronym);
+    }
+
     public boolean indexed() {
       return skipped == null;
     }
@@ -62,32 +76,44 @@ public class SearchIndexJob {
   }
 
   /**
-   * Indexes one ontology's current snapshot.
+   * Indexes one BioPortal ontology's current snapshot.
    *
    * @param force index even when the version held is already the current one
    */
   public Outcome indexOntology(String acronym, boolean force, int skipLargerThan) throws SQLException {
-    return indexOntology(acronym, force, skipLargerThan, null);
+    return indexOntology(SourceKey.bioPortal(acronym), force, skipLargerThan, null);
+  }
+
+  /** Indexes one {@link SourceKey}'s current snapshot. */
+  public Outcome indexOntology(SourceKey key, boolean force, int skipLargerThan) throws SQLException {
+    return indexOntology(key, force, skipLargerThan, null);
   }
 
   Outcome indexOntology(String acronym, boolean force, int skipLargerThan,
                         SearchIndexStore.@Nullable Publication publication) throws SQLException {
-    Optional<CatalogStore.SnapshotInfo> latest = catalog.resolveLatest(acronym);
+    return indexOntology(SourceKey.bioPortal(acronym), force, skipLargerThan, publication);
+  }
+
+  Outcome indexOntology(SourceKey key, boolean force, int skipLargerThan,
+                        SearchIndexStore.@Nullable Publication publication) throws SQLException {
+    String sys = key.sourceSystem();
+    String acronym = key.acronym();
+    Optional<CatalogStore.SnapshotInfo> latest = catalog.resolveLatest(sys, acronym);
     if (latest.isEmpty()) {
-      return new Outcome(acronym, null, 0, 0, "no current snapshot");
+      return new Outcome(sys, acronym, null, 0, 0, "no current snapshot");
     }
     CatalogStore.SnapshotInfo snapshot = latest.get();
-    if (!force && snapshot.versionId().equals(index.indexedVersion(acronym).orElse(null))
-        && propertiesCurrent(acronym, snapshot)) {
-      return new Outcome(acronym, snapshot.versionId(), 0, 0, "already current");
+    if (!force && snapshot.versionId().equals(index.indexedVersion(sys, acronym).orElse(null))
+        && propertiesCurrent(key, snapshot)) {
+      return new Outcome(sys, acronym, snapshot.versionId(), 0, 0, "already current");
     }
     if (skipLargerThan > 0 && snapshot.classCount() != null && snapshot.classCount() > skipLargerThan) {
-      return new Outcome(acronym, snapshot.versionId(), 0, 0,
+      return new Outcome(sys, acronym, snapshot.versionId(), 0, 0,
           "larger than " + skipLargerThan + " classes (" + snapshot.classCount() + ")");
     }
     Path file = resolve(snapshot.filePath());
     if (!Files.exists(file)) {
-      return new Outcome(acronym, snapshot.versionId(), 0, 0, "snapshot file missing: " + file);
+      return new Outcome(sys, acronym, snapshot.versionId(), 0, 0, "snapshot file missing: " + file);
     }
 
     List<SearchIndexStore.IndexedTerm> terms = new ArrayList<>();
@@ -97,10 +123,6 @@ public class SearchIndexJob {
     try (SnapshotStore store = SnapshotStore.openForRead(file.toString())) {
       properties = store.properties().available() ? store.properties().all() : null;
       Map<String, Integer> descendants = store.descendantCounts();
-      // One parent per concept, because a label does not always identify a class: IRAEO labels
-      // fifteen classes "Disease", one under each body system, and only the parent tells them apart.
-      // It is the parent the release's own path runs through, so a search row names the chain the
-      // tree it opens draws.
       Map<String, String[]> parents = new HashMap<>();
       Map<String, String> labels = new HashMap<>();
       for (SnapshotStore.Concept concept : store.allConceptsDetailed()) {
@@ -118,25 +140,29 @@ public class SearchIndexJob {
           replacements.put(meta.iri(), meta.replacedBy());
         }
       }
-      // One definition a concept, chosen once here rather than at every read: the snapshot keeps
-      // every one it captured, and a row has space for the one an author reads.
       Map<String, List<SnapshotStore.DefinitionEntry>> defs = new HashMap<>();
       for (SnapshotStore.DefinitionRow row : store.allDefinitions()) {
         defs.computeIfAbsent(row.conceptIri(), k -> new ArrayList<>())
             .add(new SnapshotStore.DefinitionEntry(row.property(), row.lang(), row.value()));
       }
+      Map<String, List<SnapshotStore.NotationEntry>> notations = new HashMap<>();
+      for (SnapshotStore.NotationRow row : store.allNotations()) {
+        notations.computeIfAbsent(row.conceptIri(), k -> new ArrayList<>())
+            .add(new SnapshotStore.NotationEntry(row.property(), row.value()));
+      }
       for (SnapshotStore.Concept concept : store.allConceptsDetailed()) {
         String[] parent = parents.get(concept.iri());
         List<SnapshotStore.DefinitionEntry> held = defs.get(concept.iri());
+        List<SnapshotStore.NotationEntry> heldNotations = notations.get(concept.iri());
         terms.add(new SearchIndexStore.IndexedTerm(acronym, concept.iri(), concept.prefLabel(),
             concept.obsolete(), replacements.get(concept.iri()), concept.hasChildren(),
             descendants.getOrDefault(concept.iri(), 0),
             parent == null ? null : parent[0], parent == null ? null : parent[1],
-            held == null ? null : SnapshotStore.servedDefinition(held)));
+            held == null ? null : SnapshotStore.servedDefinition(held),
+            heldNotations == null ? null : SnapshotStore.servedNotation(heldNotations),
+            sys));
       }
       for (SnapshotStore.LabelRow row : store.allLabels()) {
-        // The preferred label is added from the term itself, so skipping it here keeps one name from
-        // being indexed twice and reported as two matches.
         if (row.value() == null || row.value().equals(prefLabelOf(terms, row.conceptIri()))) {
           continue;
         }
@@ -145,28 +171,16 @@ public class SearchIndexJob {
         nameCount++;
       }
     }
-    index.replaceOntology(acronym, snapshot.versionId(), Instant.now().toString(), terms, names, properties, publication);
-    return new Outcome(acronym, snapshot.versionId(), terms.size(), nameCount, null);
+    index.replaceOntology(key, snapshot.versionId(), Instant.now().toString(), terms, names, properties, publication);
+    return new Outcome(sys, acronym, snapshot.versionId(), terms.size(), nameCount, null);
   }
 
-  /**
-   * Whether the index holds this snapshot's properties, or the snapshot has none for it to hold.
-   *
-   * A snapshot extracted before properties were kept has no property extraction, so the index
-   * records no property version for it. Indexing it again cannot add one: a snapshot file is never
-   * changed, and a property backfill publishes a new snapshot with a new version id, which the term
-   * version check already catches. Without this, every run indexed such a snapshot again.
-   *
-   * A snapshot that has properties the index lacks is indexed again, which repairs an index whose
-   * property rows were never written.
-   */
-  private boolean propertiesCurrent(String acronym, CatalogStore.SnapshotInfo snapshot) throws SQLException {
-    if (snapshot.versionId().equals(index.properties().version(acronym).orElse(null))) {
+  private boolean propertiesCurrent(SourceKey key, CatalogStore.SnapshotInfo snapshot) throws SQLException {
+    if (snapshot.versionId().equals(index.properties().version(key.sourceSystem(), key.acronym()).orElse(null))) {
       return true;
     }
     Path file = resolve(snapshot.filePath());
     if (!Files.exists(file)) {
-      // Not current, so the run goes on to report the missing file.
       return false;
     }
     try (SnapshotStore store = SnapshotStore.openForRead(file.toString())) {
@@ -249,30 +263,30 @@ public class SearchIndexJob {
       index.applyBulkLoadPragmas();
       SearchIndexJob job = new SearchIndexJob(catalog, index);
 
-      List<String> acronyms = only.isEmpty()
-          ? catalog.listOntologies().stream().map(CatalogStore.OntologyInfo::acronym)
+      List<SourceKey> keys = only.isEmpty()
+          ? catalog.listOntologies().stream().map(CatalogStore.OntologyInfo::key)
               .sorted(Comparator.naturalOrder()).toList()
-          : List.copyOf(only);
+          : only.stream().map(SourceKey::parse).toList();
 
       int indexed = 0;
       long terms = 0;
       long names = 0;
       List<Outcome> skipped = new ArrayList<>();
-      for (String acronym : acronyms) {
+      for (SourceKey key : keys) {
         if (max > 0 && indexed >= max) {
           break;
         }
         Outcome outcome;
         try {
-          outcome = job.indexOntology(acronym, force, skipLargerThan);
+          outcome = job.indexOntology(key, force, skipLargerThan);
         } catch (Exception e) {
-          outcome = new Outcome(acronym, null, 0, 0, "failed: " + e);
+          outcome = new Outcome(key.sourceSystem(), key.acronym(), null, 0, 0, "failed: " + e);
         }
         if (outcome.indexed()) {
           indexed++;
           terms += outcome.terms();
           names += outcome.names();
-          System.out.printf("indexed %-22s %,10d terms %,10d names%n", acronym, outcome.terms(), outcome.names());
+          System.out.printf("indexed %-22s %,10d terms %,10d names%n", key.format(), outcome.terms(), outcome.names());
         } else if (!"already current".equals(outcome.skipped())) {
           skipped.add(outcome);
         }

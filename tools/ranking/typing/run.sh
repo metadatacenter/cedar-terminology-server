@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Single repeatable entrypoint for the offline CETP interactive typing harness.
-# Machine-path independent: honors CETP_CHECKOUT, CEDAR_HOME, CETP_NODE_BIN,
+# Machine-path independent: honors CEVCD_CHECKOUT, CETP_CHECKOUT, CEDAR_HOME, CETP_NODE_BIN,
 # TYPING_LAB_SEED, TYPING_LAB_CYCLES, TYPING_LAB_ENGINES, TYPING_LAB_WORKERS.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,8 +30,9 @@ Usage: ./run.sh [--mode all|build|unit|gate|benchmark] [--seed SEED] [--cycles N
                 [--variants baseline-250ms,debounce-150ms,debounce-75ms,adaptive]
 
 Environment overrides (optional, machine-path independent):
-  CETP_CHECKOUT        Path to read-only cedar-embeddable-term-picker checkout
-  CEDAR_HOME           CEDAR root containing cedar-embeddable-term-picker
+  CEVCD_CHECKOUT       Path to read-only cedar-embeddable-value-constraint-designer checkout
+  CETP_CHECKOUT        Legacy alias for CEVCD_CHECKOUT
+  CEDAR_HOME           CEDAR root containing cedar-embeddable-value-constraint-designer
   CETP_NODE_BIN        Path to Node 24 binary (auto-detects Homebrew node@24 or PATH node)
   TYPING_LAB_WORKERS   Playwright workers for correctness gate (default: 2)
 USAGE
@@ -44,7 +45,7 @@ USAGE
   esac
 done
 
-picker="${CETP_CHECKOUT:-${CEDAR_HOME:-$HOME/CEDAR}/cedar-embeddable-term-picker}"
+picker="${CEVCD_CHECKOUT:-${CETP_CHECKOUT:-${CEDAR_HOME:-$HOME/CEDAR}/cedar-embeddable-value-constraint-designer}}"
 managed="${CEDAR_HOME:-$HOME/CEDAR}/.cedar/toolchains/node-v$(cat "$picker/.nvmrc")-darwin-arm64/bin/node"
 if [[ -n "${CETP_NODE_BIN:-}" && -x "$CETP_NODE_BIN" ]]; then
   NODE_BIN="$CETP_NODE_BIN"

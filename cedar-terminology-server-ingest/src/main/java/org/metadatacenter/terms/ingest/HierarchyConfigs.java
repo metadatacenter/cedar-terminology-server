@@ -40,16 +40,18 @@ public final class HierarchyConfigs {
       // Ingredients and products have no isa parent, so they appear in the hierarchy only as roots.
       // RxNorm's other IRI-valued relations between concepts (has_ingredient, has_dose_form,
       // tradename_of, ...) are kept as Level-1 typed relations. They enter the snapshot's content
-      // hash and the diff between two versions, and no query navigates by them.
+      // hash and the diff between two versions, and no query navigates by them. Every RxNorm concept
+      // carries skos:prefLabel and none carries rdfs:label, so it is given no fallback label.
       return Optional.of(new HierarchyConfig(Set.of(RXNORM_ISA), Set.of(), SKOS_PREF_LABEL, "subsumption", true));
     }
     if ("GDMT".equalsIgnoreCase(acronym)) {
       // GDMT organises value lists as skos:ConceptSchemes whose members attach by skos:inScheme /
       // topConceptOf, not skos:broader — so browsing a scheme (ContributorRole, MIMEType, …) needs
       // those as broader-style edges (member -> scheme) on top of the usual SKOS broader/narrower.
+      // Its labels follow the SKOS default, rdfs:label included.
       return Optional.of(new HierarchyConfig(
           Set.of(SKOS_BROADER, SKOS_BROADER_TRANSITIVE, SKOS_IN_SCHEME, SKOS_TOP_CONCEPT_OF),
-          Set.of(SKOS_NARROWER), SKOS_PREF_LABEL_IRI, "subsumption", false));
+          Set.of(SKOS_NARROWER), SKOS_PREF_LABEL_IRI, "subsumption", false, null, HierarchyConfig.RDFS_LABEL));
     }
     return Optional.empty();
   }

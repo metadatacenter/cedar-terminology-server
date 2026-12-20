@@ -11,6 +11,7 @@ final class LcMediaHierarchyExtractor extends RelationHierarchyExtractor {
   private static final String MADS = "http://www.loc.gov/mads/rdf/v1#";
   private static final IRI SCHEME = IRI.create("http://id.loc.gov/vocabulary/mediaTypes");
 
+  /** MADS names every authority with mads:authoritativeLabel, so no fallback label predicate is set. */
   LcMediaHierarchyExtractor() {
     super(new HierarchyConfig(Set.of(IRI.create(MADS + "hasBroaderAuthority")),
         Set.of(IRI.create(MADS + "hasNarrowerAuthority")), IRI.create(MADS + "authoritativeLabel"),

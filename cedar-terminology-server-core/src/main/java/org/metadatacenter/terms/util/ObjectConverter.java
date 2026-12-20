@@ -11,7 +11,6 @@ import org.metadatacenter.terms.domainObjects.*;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -56,9 +55,16 @@ public class ObjectConverter {
   }
 
   public static OntologyClass toOntologyClass(BpClass c) {
-    return new OntologyClass(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(),
-        null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()),
+    String notation = null;
+    if (c.getProperties() != null && c.getProperties().containsKey(SKOS_NOTATION_IRI)
+        && !c.getProperties().get(SKOS_NOTATION_IRI).isEmpty()) {
+      notation = c.getProperties().get(SKOS_NOTATION_IRI).get(0);
+    }
+    OntologyClass converted = new OntologyClass(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(),
+        notation, null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()),
         c.getSynonym(), null, null, c.isProvisional(), null, c.getHasChildren());
+    converted.setObsolete(c.isObsolete());
+    return converted;
   }
 
   public static ValueSet toValueSet(BpProvisionalClass pc) {
@@ -181,7 +187,7 @@ public class ObjectConverter {
       String type = null;
       String ontology = Util.getShortIdentifier(Util.linkedOntology(c.getLinks(), c.getId()));
       // If the ontology is a value set collection
-      if (Arrays.asList(BP_VS_COLLECTIONS_READ).contains(ontology)) {
+      if (BP_VS_COLLECTIONS_READ.contains(ontology)) {
         if (resolvedValueSetIds == null) {
           resolvedValueSetIds = valueSetIds.get();
         }
@@ -213,6 +219,7 @@ public class ObjectConverter {
       }
       SearchResult r = new SearchResult(c.getId(), c.getId(), BP_TYPE_BASE + type, type,
           c.getPrefLabel(), null, definition, source, c.getMatchType(), matchedSynonyms);
+      r.setObsolete(c.isObsolete());
       results.add(r);
     }
     return new PagedResults<>(bpr.getTotalCount(), bpr.getNextPage() != null, results);
@@ -286,9 +293,8 @@ public class ObjectConverter {
    */
 
   public static Value toValue(OntologyClass c) {
-    String notation = null;
     String relatedMatch = null;
-    return new Value(c.getId(), c.getLdId(), c.getPrefLabel(), notation, relatedMatch, c.getCreator(),
+    return new Value(c.getId(), c.getLdId(), c.getPrefLabel(), c.getNotation(), relatedMatch, c.getCreator(),
         c.getSubclassOf(), c.getOntology(), c.getDefinitions(),
         c.getSynonyms(), c.getRelations(), c.isProvisional(), c.getCreated());
   }
@@ -318,8 +324,10 @@ public class ObjectConverter {
       definition = c.getDefinitions().get(0);
     }
 
-    return new SearchResult(c.getId(), c.getLdId(), c.getLdType(), c.getType(), c.getPrefLabel(), null,
-        definition, c.getOntology(), null, new ArrayList<>());
+    SearchResult result = new SearchResult(c.getId(), c.getLdId(), c.getLdType(), c.getType(), c.getPrefLabel(),
+        c.getNotation(), definition, c.getOntology(), null, new ArrayList<>());
+    result.setObsolete(c.isObsolete());
+    return result;
   }
 
   public static SearchResult toSearchResult(Value v) {
@@ -333,7 +341,7 @@ public class ObjectConverter {
         definition, v.getVsCollection(), null, new ArrayList<>());
   }
 
-  public static SearchResult toSearchResult(ClassValueConstraint c) {
+  public static SearchResult toSearchResult(ClassValueConstraint c, String bpApiBase) {
 
     String ldType = c.getType();
     String source = c.getSource();
@@ -342,7 +350,7 @@ public class ObjectConverter {
       ldType = BP_TYPE_BASE + ldType;
     }
     if (!Util.isUrl(source)) {
-      source = BP_API_BASE + BP_ONTOLOGIES + source;
+      source = bpApiBase + BP_ONTOLOGIES + source;
     }
 
     return new SearchResult(Util.getShortIdentifier(c.getUri()), c.getUri(), ldType, c.getType(), c.getPrefLabel(), null,

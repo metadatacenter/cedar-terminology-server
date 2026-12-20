@@ -53,6 +53,18 @@ class IntegratedSearchPagingTest {
   private int classLookupStatus = 404;
   private int provisionalLookupStatus = 404;
 
+  @Test
+  void aMoveCannotRestoreAnExcludedTermWithABareLookup() throws Exception {
+    ontologies.put("ONTA", terms("ONTA", "alpha", 3));
+    ValueConstraints vc = constraints("""
+        {"ontologies":[{"acronym":"ONTA","exclusions":["http://example.org/ONTA/0"]}],
+         "actions":[{"to":0,"action":"move","termUri":"http://example.org/ONTA/0",
+                     "type":"OntologyClass","source":"ONTA"}]}
+        """);
+    assertEquals(2, walk(service(), Optional.empty(), vc, 1).size());
+    assertTrue(upstreamCalls.stream().noneMatch(call -> call.startsWith("findBpClassById:")));
+  }
+
   private TerminologyService service() {
     IBioPortalService bioPortal = (IBioPortalService) Proxy.newProxyInstance(getClass().getClassLoader(),
         new Class<?>[]{IBioPortalService.class}, (proxy, method, args) -> switch (method.getName()) {
@@ -267,41 +279,44 @@ class IntegratedSearchPagingTest {
     assertEquals(10, first.getCollection().size());
   }
 
+  /**
+   * A stored move is ignored. Its term stays where the source lists it, every page is the one the
+   * field would have without it, and the window is not read to reorder anything.
+   */
   @Test
-  void aMoveReachesItsPositionOnWhicheverPageThatIs() throws Exception {
+  void aStoredMoveLeavesEveryTermWhereItsSourceListsIt() throws Exception {
     ontologies.put("ONTA", terms("ONTA", "alpha", 30));
     ValueConstraints vc = constraints("{\"ontologies\":[" + ontology("ONTA") + "],\"actions\":[{\"to\":25,"
         + "\"action\":\"move\",\"termUri\":\"http://example.org/ONTA/0\",\"type\":\"OntologyClass\",\"source\":\"ONTA\"}]}");
-
-    List<SearchResult> walked = walk(service(), Optional.empty(), vc, 10);
-
-    assertEquals(30, walked.size());
-    assertEquals("alpha 0000", walked.get(25).getPrefLabel());
-    assertEquals("alpha 0001", walked.get(0).getPrefLabel());
-  }
-
-  /**
-   * A move naming a term the source no longer has costs that move and nothing else. Every term the
-   * source does serve is still listed, in order, rather than the search failing for the field.
-   */
-  @Test
-  void aMoveNamingATermTheSourceNoLongerHasLeavesTheRestOfTheSearch() throws Exception {
-    ontologies.put("ONTA", terms("ONTA", "alpha", 30));
-    ValueConstraints vc = constraints("{\"ontologies\":[" + ontology("ONTA") + "],\"actions\":[{\"to\":0,"
-        + "\"action\":\"move\",\"termUri\":\"http://example.org/ONTA/gone\",\"type\":\"OntologyClass\","
-        + "\"source\":\"ONTA\"}]}");
+    ValueConstraints without = constraints("{\"ontologies\":[" + ontology("ONTA") + "]}");
 
     List<SearchResult> walked = walk(service(), Optional.empty(), vc, 10);
 
     assertEveryTermOnceInOrder(walked, 30);
-    assertTrue(upstreamCalls.contains("findBpClassById:http://example.org/ONTA/gone"),
-        "the moved term was never looked up, so nothing here tested its absence");
+    assertEquals("alpha 0000", walked.get(0).getPrefLabel());
+    assertEquals(labels(walk(service(), Optional.empty(), without, 10)), labels(walked));
   }
 
-  /** A refused key or an outage while looking a moved term up is a fault, and is reported as one. */
+  /** A stored move naming a term the constraint does not admit neither looks it up nor adds it. */
+  @Test
+  void aStoredMoveOfATermOutsideTheConstraintIsNeitherLookedUpNorAdded() throws Exception {
+    ontologies.put("ONTA", terms("ONTA", "alpha", 30));
+    ValueConstraints vc = constraints("{\"ontologies\":[" + ontology("ONTA") + "],\"actions\":[{\"to\":0,"
+        + "\"action\":\"move\",\"termUri\":\"http://example.org/ONTB/elsewhere\",\"type\":\"OntologyClass\","
+        + "\"source\":\"ONTB\"}]}");
+
+    List<SearchResult> walked = walk(service(), Optional.empty(), vc, 10);
+
+    assertEveryTermOnceInOrder(walked, 30);
+    assertFalse(labels(walked).stream().anyMatch(label -> label.contains("elsewhere")));
+    assertTrue(upstreamCalls.stream().noneMatch(call -> call.startsWith("findBp")),
+        "a stored move was looked up: " + upstreamCalls);
+  }
+
+  /** Nothing is looked up for a stored move, so a lookup that would fail cannot fail the search. */
   @ParameterizedTest
   @ValueSource(ints = {401, 403, 500, 503})
-  void aFailureLookingUpAMovedTermIsReportedRatherThanTakenForItsAbsence(int status) throws Exception {
+  void aStoredMoveIsNeverLookedUpSoAFailingLookupCannotFailTheSearch(int status) throws Exception {
     ontologies.put("ONTA", terms("ONTA", "alpha", 5));
     classLookupStatus = status;
     provisionalLookupStatus = status;
@@ -309,31 +324,22 @@ class IntegratedSearchPagingTest {
         + "\"action\":\"move\",\"termUri\":\"http://example.org/ONTA/elsewhere\",\"type\":\"OntologyClass\","
         + "\"source\":\"ONTA\"}]}");
 
-    HTTPException failure = assertThrows(HTTPException.class,
-        () -> service().integratedSearch(Optional.empty(), vc, 1, 10, "key", null));
-    assertEquals(status, failure.getStatusCode());
+    PagedResults<SearchResult> first = service().integratedSearch(Optional.empty(), vc, 1, 10, "key", null);
+
+    assertEquals(5, first.getCollection().size());
   }
 
-  /**
-   * A moved term is looked up twice, as a regular class and then as a provisional one. A term that is
-   * not provisional answers the second lookup 404 whatever happened to the first, so the fault that
-   * made the first fail is the one reported, with its own status.
-   */
-  @ParameterizedTest
-  @ValueSource(ints = {401, 403, 500, 503})
-  void aFailedRegularLookupIsReportedWhenTheProvisionalLookupFindsNothing(int status) throws Exception {
+  /** A stored move does not restore a term a delete removes, whichever the field lists first. */
+  @Test
+  void aStoredMoveDoesNotRestoreADeletedTerm() throws Exception {
     ontologies.put("ONTA", terms("ONTA", "alpha", 5));
-    classLookupStatus = status;
-    provisionalLookupStatus = 404;
-    ValueConstraints vc = constraints("{\"ontologies\":[" + ontology("ONTA") + "],\"actions\":[{\"to\":0,"
-        + "\"action\":\"move\",\"termUri\":\"http://example.org/ONTA/elsewhere\",\"type\":\"OntologyClass\","
-        + "\"source\":\"ONTA\"}]}");
+    ValueConstraints vc = constraints("{\"ontologies\":[" + ontology("ONTA") + "],\"actions\":["
+        + "{\"to\":0,\"action\":\"move\",\"termUri\":\"http://example.org/ONTA/3\",\"type\":\"OntologyClass\",\"source\":\"ONTA\"},"
+        + "{\"action\":\"delete\",\"termUri\":\"http://example.org/ONTA/3\",\"type\":\"OntologyClass\",\"source\":\"ONTA\"}]}");
 
-    HTTPException failure = assertThrows(HTTPException.class,
-        () -> service().integratedSearch(Optional.empty(), vc, 1, 10, "key", null));
-    assertEquals(status, failure.getStatusCode());
-    assertTrue(upstreamCalls.contains("findBpProvisionalClassById:http://example.org/ONTA/elsewhere"),
-        "the provisional lookup never ran, so nothing here tested its 404 hiding the fault");
+    List<SearchResult> walked = walk(service(), Optional.empty(), vc, 10);
+
+    assertEquals(List.of("alpha 0000", "alpha 0001", "alpha 0002", "alpha 0004"), labels(walked));
   }
 
   // ---- what is not reordered keeps its source's paging -------------------------------------------

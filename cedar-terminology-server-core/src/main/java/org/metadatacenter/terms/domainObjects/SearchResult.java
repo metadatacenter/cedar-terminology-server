@@ -1,6 +1,7 @@
 package org.metadatacenter.terms.domainObjects;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -8,7 +9,8 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
-@JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source"})
+@JsonPropertyOrder({"id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source", "sourceSystem",
+    "matchType", "matchedSynonyms", "sourceIri", "version"})
 public class SearchResult {
   private @Nullable String id;
   @JsonProperty("@id")
@@ -22,9 +24,21 @@ public class SearchResult {
   @Schema(nullable = true)
   private @Nullable String definition;
   private @Nullable String source;
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @Schema(nullable = true)
+  private @Nullable String sourceSystem;
   @Schema(nullable = true)
   private @Nullable String matchType;
   private @Nullable List<String> matchedSynonyms;
+  /**
+   * The canonical IRI of the vocabulary the hit came from. Written after every older key, and only when known, so
+   * a caller that reads the older keys sees the document it always saw.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private @Nullable String sourceIri;
+  /** The release of the local snapshot that answered. A hit proxied from BioPortal has none. */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private @Nullable TermVersion version;
 
   // Local ordering metadata for merging constrained searches. Keep the legacy response unchanged.
   @JsonIgnore
@@ -100,7 +114,7 @@ public class SearchResult {
     return notation;
   }
 
-  public void setNotation(String notation) {
+  public void setNotation(@Nullable String notation) {
     this.notation = notation;
   }
 
@@ -120,6 +134,14 @@ public class SearchResult {
     this.source = source;
   }
 
+  public @Nullable String getSourceSystem() {
+    return sourceSystem;
+  }
+
+  public void setSourceSystem(@Nullable String sourceSystem) {
+    this.sourceSystem = sourceSystem;
+  }
+
   public @Nullable String getMatchType() { return matchType; }
 
   public void setMatchType(String matchType) { this.matchType = matchType; }
@@ -127,4 +149,12 @@ public class SearchResult {
   public @Nullable List<String> getMatchedSynonyms() { return matchedSynonyms; }
 
   public void setMatchedSynonyms(List<String> matchedSynonyms) { this.matchedSynonyms = matchedSynonyms; }
+
+  public @Nullable String getSourceIri() { return sourceIri; }
+
+  public void setSourceIri(@Nullable String sourceIri) { this.sourceIri = sourceIri; }
+
+  public @Nullable TermVersion getVersion() { return version; }
+
+  public void setVersion(@Nullable TermVersion version) { this.version = version; }
 }

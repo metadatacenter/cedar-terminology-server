@@ -5,7 +5,7 @@
   <parent>
     <groupId>org.metadatacenter</groupId>
     <artifactId>cedar-terminology-server</artifactId>
-    <version>3.0.9</version>
+    <version>3.0.10</version>
   </parent>
 
   <groupId>org.metadatacenter</groupId>
@@ -35,6 +35,12 @@
     </dependency>
 
     <dependency>
+      <groupId>org.metadatacenter</groupId>
+      <artifactId>cedar-terminology-server-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+
+    <dependency>
       <groupId>net.sourceforge.owlapi</groupId>
       <artifactId>owlapi-distribution</artifactId>
     </dependency>
@@ -50,7 +56,7 @@
     </dependency>
 
     <!-- The Sesame RDF parser (HexBinaryAdapter) and the Semargl RDFa parser (DatatypeConverter) that
-         OWLAPI 4.5.9 brings use javax.xml.bind, which left the JDK in 11. jaxb-api 2.3.1 serves both
+         OWLAPI 4.5.16 brings use javax.xml.bind, which left the JDK in 11. jaxb-api 2.3.1 serves both
          by itself, because it bundles DatatypeConverterImpl, so no JAXB runtime is needed. The
          Jakarta jaxb-runtime that cedar-parent manages would not serve the javax namespace. -->
     <dependency>

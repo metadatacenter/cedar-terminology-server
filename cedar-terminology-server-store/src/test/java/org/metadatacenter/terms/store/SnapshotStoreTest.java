@@ -307,6 +307,28 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void normalizedContentHash_ignoresAuxiliaryLabelsDefinitionsAndNotations() throws Exception {
+    try (SnapshotStore a = SnapshotStore.openInMemory()) {
+      a.initSchema();
+      a.addConcept("http://ex/a", "Ant");
+      a.materialize();
+      String structBefore = a.normalizedContentHash(false);
+      String fullBefore = a.normalizedContentHash(true);
+
+      a.addLabels(List.of(
+          new SnapshotStore.LabelRow("http://ex/a", "skos:prefLabel", "fr", "Fourmi"),
+          new SnapshotStore.LabelRow("http://ex/a", "skos:altLabel", "en", "Emmet")));
+      a.addDefinitions(List.of(
+          new SnapshotStore.DefinitionRow("http://ex/a", "IAO:0000115", "en", "A social insect.")));
+      a.addNotations(List.of(
+          new SnapshotStore.NotationRow("http://ex/a", "skos:notation", "ANT-001")));
+
+      assertEquals(structBefore, a.normalizedContentHash(false));
+      assertEquals(fullBefore, a.normalizedContentHash(true));
+    }
+  }
+
+  @Test
   public void normalizedContentHash_withAllNamesTellsNamesApartByWhereEachEnds() throws Exception {
     String first;
     String second;
@@ -450,6 +472,40 @@ public class SnapshotStoreTest {
       // The concept itself survives — only the root entry was removed.
       assertTrue(s.contains("http://purl.obolibrary.org/obo/CHEBI_1"));
     }
+  }
+
+  /**
+   * Two releases with one content identity get one root set. A foreign root with no label, filled from its IRI
+   * fragment, and one asserting a label equal to that fragment store the same preferred label, so the rule treats
+   * them alike, whether or not the fallback has run before the prune.
+   */
+  @Test
+  public void pruneDeadEndImportRoots_followsContentIdentityAlone() throws Exception {
+    List<List<String>> rootSets = new java.util.ArrayList<>();
+    List<String> identities = new java.util.ArrayList<>();
+    for (String foreignLabel : java.util.Arrays.asList(null, "CHEBI_1")) {
+      for (boolean fallbackFirst : List.of(false, true)) {
+        try (SnapshotStore s = SnapshotStore.openInMemory()) {
+          s.initSchema();
+          s.addConcept("http://ex.org/ONT#Root", "Root");
+          s.addConcept("http://purl.obolibrary.org/obo/CHEBI_1", foreignLabel);
+          s.materialize();
+          if (fallbackFirst) {
+            s.fillMissingLabelsFromIri();
+            s.pruneDeadEndImportRoots("ONT");
+          } else {
+            s.pruneDeadEndImportRoots("ONT");
+            s.fillMissingLabelsFromIri();
+          }
+          rootSets.add(s.roots());
+          identities.add(s.normalizedContentHash(true));
+          assertEquals(SnapshotStore.ROOT_POLICY, s.getMeta(SnapshotStore.META_ROOT_POLICY).orElseThrow());
+        }
+      }
+    }
+    assertEquals(1, new java.util.HashSet<>(identities).size(), "one content identity");
+    assertEquals(List.of(List.of("http://ex.org/ONT#Root")), rootSets.stream().distinct().toList(),
+        "one root set: " + rootSets);
   }
 
   @Test
@@ -1418,5 +1474,63 @@ public class SnapshotStoreTest {
       assertEquals("v4", c.resolveLatest("EX").orElseThrow().versionId());
       assertTrue(c.resolveVersion("EX", "v1").isPresent());
     }
+  }
+
+  @Test
+  void notationsAreAdditiveOutsideContentHashAndSearchable() throws Exception {
+    try (SnapshotStore store = SnapshotStore.openInMemory()) {
+      store.initSchema();
+      store.addConcept("http://ex/diabetes", "Type 2 diabetes mellitus");
+      store.addConcept("http://ex/other", "E11.9 related finding");
+      store.materialize();
+      String hashBeforeWithLabels = store.normalizedContentHash(true);
+      String hashBeforeStructure = store.normalizedContentHash(false);
+
+      store.addNotations(List.of(
+          new SnapshotStore.NotationRow("http://ex/diabetes", "oboInOwl:id", "ICD10:E11.9"),
+          new SnapshotStore.NotationRow("http://ex/diabetes", "skos:notation", "  E11.9  "),
+          new SnapshotStore.NotationRow("http://ex/diabetes", "skos:notation", "A00"),
+          new SnapshotStore.NotationRow("http://ex/diabetes", "skos:notation", "   "),
+          new SnapshotStore.NotationRow("http://ex/missing", "skos:notation", "MISSING")));
+
+      assertEquals(hashBeforeWithLabels, store.normalizedContentHash(true),
+          "notations must stay outside normalizedContentHash(true)");
+      assertEquals(hashBeforeStructure, store.normalizedContentHash(false),
+          "notations must stay outside normalizedContentHash(false)");
+
+      assertEquals(3, store.notationCount());
+      assertEquals("A00", SnapshotStore.servedNotation(store.notations("http://ex/diabetes")),
+          "prefers skos:notation over oboInOwl:id with deterministic lexical tie-break");
+      assertEquals(null, SnapshotStore.servedNotation(store.notations("http://ex/other")));
+      assertTrue(store.matchesNotation("http://ex/diabetes", "e11.9"));
+      assertTrue(store.matchesNotation("http://ex/diabetes", "icd10:e11.9"));
+      assertFalse(store.matchesNotation("http://ex/other", "e11.9"));
+
+      var found = store.searchByLabel("e11.9", false, 10);
+      assertEquals("http://ex/diabetes", found.get(0).iri(),
+          "exact notation match ranks ahead of label match");
+
+      store.removeConcepts(List.of("http://ex/diabetes"));
+      assertEquals(0, store.notationCount());
+    }
+  }
+
+  @Test
+  void digestNotationMapUsesUnicodeCodePointOrderNotUtf16Order() {
+    String bmpHigh = Character.toString(0xE000);       // UTF-16: 0xE000; UTF-8: EE 80 80; code point 57344
+    String astral = Character.toString(0x10000);       // UTF-16: 0xD800 0xDC00; UTF-8: F0 90 80 80; code point 65536
+    var rows = List.of(
+        new SnapshotStore.NotationRow("urn:t", "skos:notation", astral),
+        new SnapshotStore.NotationRow("urn:t", "skos:notation", bmpHigh));
+    var md = CanonicalFrames.sha256();
+    for (String f : java.util.Arrays.asList(
+        SnapshotStore.NOTATION_MAP_FORMAT, "captured", null, "2",
+        "urn:t", "skos:notation", bmpHigh,
+        "urn:t", "skos:notation", astral)) {
+      CanonicalFrames.field(md, f);
+    }
+    String expectedCodePointDigest = CanonicalFrames.hex(md.digest());
+    assertEquals(expectedCodePointDigest, SnapshotStore.digestNotationMap(true, null, rows),
+        "notation map digest must order rows by Unicode code-point (UTF-8 byte) order, not UTF-16 code-unit order");
   }
 }

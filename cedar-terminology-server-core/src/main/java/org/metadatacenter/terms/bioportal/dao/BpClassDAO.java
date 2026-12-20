@@ -30,19 +30,21 @@ import org.jspecify.annotations.Nullable;
 
 public class BpClassDAO
 {
+  private final String bpApiBase;
   private final int connectTimeout;
   private final int socketTimeout;
 
   private static final Logger logger = LoggerFactory.getLogger(BpClassDAO.class);
 
-  public BpClassDAO(int connectTimeout, int socketTimeout)
+  public BpClassDAO(String bpApiBase, int connectTimeout, int socketTimeout)
   {
+    this.bpApiBase = bpApiBase;
     this.connectTimeout = connectTimeout;
     this.socketTimeout = socketTimeout;
   }
 
   public BpClass find(String id, String ontology, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + Util.encodePathSegment(ontology) + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "?include=prefLabel,hasChildren,created,synonym,definition,properties";
+    String url = bpApiBase + BP_ONTOLOGIES + Util.encodePathSegment(ontology) + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "?include=prefLabel,hasChildren,created,synonym,definition,properties,obsolete";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -63,7 +65,7 @@ public class BpClassDAO
   }
 
   public BpPagedResults<BpClass> findAllClassesInOntology(String ontology, int page, int pageSize, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + "?include=prefLabel,hasChildren,created,synonym,definition"
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + "?include=prefLabel,hasChildren,created,synonym,definition"
         + "&page=" + page + "&pagesize=" + pageSize;
     logger.info("Url: " + url);
 
@@ -83,7 +85,7 @@ public class BpClassDAO
   }
 
   public List<BpTreeNode> getTree(String id, String ontology, String apiKey) throws IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + id + "/tree";
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + id + "/tree";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -102,7 +104,7 @@ public class BpClassDAO
 
   public BpPagedResults<BpClass> getChildren(String id, String ontology, int page, int pageSize, String apiKey) throws IOException
   {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "/children?"
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "/children?"
         + "&page=" + page + "&pagesize=" + pageSize + "&include=prefLabel,hasChildren,created,synonym,definition";
     logger.info("Url: " + url);
 
@@ -122,7 +124,7 @@ public class BpClassDAO
   }
 
   public BpPagedResults<BpClass> getDescendants(String id, String ontology, int page, int pageSize, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "/descendants?"
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES + Util.encodeIfNeeded(id) + "/descendants?"
     + "&page=" + page + "&pagesize=" + pageSize + "&include=prefLabel,hasChildren,created,synonym,definition";
     logger.info("Url: " + url);
 
@@ -148,7 +150,7 @@ public class BpClassDAO
 
   public List<BpClass> getParents(String id, String ontology, String apiKey) throws IOException
   {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_CLASSES
         + Util.encodeIfNeeded(id) + "/parents" + "?include=prefLabel,hasChildren,created,synonym,definition";
     logger.info("Url: " + url);
 
@@ -179,7 +181,7 @@ public class BpClassDAO
   public BpPagedResults<BpClass> findValueSetsByValueSetCollection(String vsCollection, int page, int pageSize, String apiKey)
     throws IOException
   {
-    String url = BP_API_BASE + BP_SEARCH +
+    String url = bpApiBase + BP_SEARCH +
         "?also_search_provisional=true&valueset_roots_only=true&ontology_types=VALUE_SET_COLLECTION&ontologies="
         + vsCollection + "&page=" + page + "&pagesize=" + pageSize;
     logger.info("Url: " + url);
@@ -202,7 +204,7 @@ public class BpClassDAO
   public BpPagedResults<BpClass> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize, String apiKey)
     throws IOException
   {
-    String url = BP_API_BASE + BP_ONTOLOGIES + vsCollection + "/classes/" + Util.encodeIfNeeded(vsId) + "/children?"
+    String url = bpApiBase + BP_ONTOLOGIES + vsCollection + "/classes/" + Util.encodeIfNeeded(vsId) + "/children?"
         + "page=" + page + "&pagesize=" + pageSize + "&include=prefLabel,hasChildren,created,synonym,definition";
     // In the case of the CADSR value sets collection, we also need to return the properties to be able to access to the
     // source terminology URI, which is stored using the property skos:relatedMatch, and to the VALIDVALUE, which is

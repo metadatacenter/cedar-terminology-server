@@ -3,6 +3,8 @@ server:
   shutdownGracePeriod: 0s
   applicationConnectors:
   - type: http
+    # The application port is private to nginx/internal callers; nginx overwrites forwarding headers.
+    useForwardedHeaders: true
     bindHost: 127.0.0.1
     port: 0
   adminConnectors:

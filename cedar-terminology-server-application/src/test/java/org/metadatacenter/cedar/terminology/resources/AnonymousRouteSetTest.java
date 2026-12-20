@@ -80,6 +80,7 @@ public class AnonymousRouteSetTest {
       "GET /",
       "GET /bioportal/ontologies/{acronym}/classes/{id}/descendants",
       "GET /bioportal/search",
+      "GET /code-systems",
       "GET /properties",
       "GET /properties/hierarchy",
       "GET /properties/roots",
@@ -87,14 +88,18 @@ public class AnonymousRouteSetTest {
       "GET /resources/icons/bioportal.png",
       "GET /resources/revision",
       "GET /search/hierarchy",
+      "GET /versions/current",
       "POST /bioportal/integrated-retrieve",
       "POST /bioportal/integrated-search",
       "POST /bioportal/validate-term",
+      "POST /code-systems/resolve",
       "POST /properties/search",
       "POST /resources/describe",
       "POST /resources/description",
       "POST /search",
-      "POST /search/selections"));
+      "POST /search/selections",
+      "POST /value-constraints/diff",
+      "POST /value-constraints/expand"));
 
   @BeforeAll
   public static void setUp() throws Exception {

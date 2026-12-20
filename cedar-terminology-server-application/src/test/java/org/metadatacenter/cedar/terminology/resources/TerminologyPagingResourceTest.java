@@ -262,7 +262,7 @@ public class TerminologyPagingResourceTest {
   }
 
   @Test
-  public void aLocallyServedFieldKeepsItsExclusionsAndMoves() throws Exception {
+  public void aLocallyServedFieldKeepsItsExclusionsAndIgnoresAStoredMove() throws Exception {
     String ontology = "{\"uri\":\"https://data.bioontology.org/ontologies/" + ONT + "\",\"acronym\":\"" + ONT
         + "\",\"name\":\"" + ONT + "\"}";
     String plain = "{\"ontologies\":[" + ontology + "],\"branches\":[],\"valueSets\":[],\"classes\":[]}";
@@ -285,7 +285,8 @@ public class TerminologyPagingResourceTest {
 
     assertEquals(CHILDREN - 1, walked.size(), "the deleted term is gone and nothing else is");
     assertFalse(walked.contains(first));
-    assertEquals(second, walked.get(7), "the moved term is at its position, on the second page");
+    assertEquals(before.subList(1, before.size()), walked, "a stored move reordered the results");
+    assertEquals(second, walked.get(0), "the term a stored move names stays where the source lists it");
   }
 
   // ---- the versioned search and its hierarchy ----------------------------------------------------

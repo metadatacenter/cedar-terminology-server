@@ -10,6 +10,7 @@ import org.metadatacenter.terms.bioportal.customObjects.BpPagedResults;
 import org.metadatacenter.terms.bioportal.domainObjects.*;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.*;
+import org.metadatacenter.terms.store.BranchOperator;
 import org.metadatacenter.terms.util.IntegratedSearchUtil;
 import org.metadatacenter.terms.util.ObjectConverter;
 import org.metadatacenter.terms.util.Util;
@@ -28,14 +29,21 @@ public class TerminologyService implements ITerminologyService {
   private static final Logger log = LoggerFactory.getLogger(TerminologyService.class);
 
   private final IBioPortalService bpService;
+  private final String bpApiBase;
+
+  @Override
+  public String bioPortalBase() {
+    return bpApiBase;
+  }
 
   public TerminologyService(String bpApiBasePath, int connectTimeout, int socketTimeout) {
-    BP_API_BASE = bpApiBasePath;
-    this.bpService = new BioPortalService(connectTimeout, socketTimeout);
+    this.bpApiBase = bpApiBasePath;
+    this.bpService = new BioPortalService(bpApiBasePath, connectTimeout, socketTimeout);
   }
 
   /** A service answering from the given BioPortal, so a test can supply one it scripts. */
   TerminologyService(IBioPortalService bpService) {
+    this.bpApiBase = DEFAULT_BP_API_BASE;
     this.bpService = bpService;
   }
 
@@ -68,7 +76,7 @@ public class TerminologyService implements ITerminologyService {
                                                             int pageSize, String apiKey) throws IOException {
 
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false)) {
+    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
       PagedResults<SearchResult> results = null;
       // Find the value set and check if it is regular or provisional
       ValueSet vs = findValueSet(vsId, vsCollection, apiKey);
@@ -113,36 +121,53 @@ public class TerminologyService implements ITerminologyService {
   // lang is honored only on the local path; BioPortal returns labels in its own default language.
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints,
                                                      int page, int pageSize, String apiKey, @Nullable String lang) throws IOException {
-
+    refuseComposed(valueConstraints);
+    requireAnswerableBranches(valueConstraints);
+    boolean includeInactive = valueConstraints.isIncludeInactive();
     boolean multipleSources = IntegratedSearchUtil.hasMultipleSources(valueConstraints);
-    boolean hasActions = valueConstraints.getActions() != null && !valueConstraints.getActions().isEmpty();
+    // Only a 'delete' changes the results. A stored 'move' is accepted and ignored.
+    boolean hasActions = ResultActions.present(valueConstraints);
     boolean classesOnly = valueConstraints.getOntologies().isEmpty() && valueConstraints.getBranches().isEmpty()
         && valueConstraints.getValueSets().isEmpty();
 
     // A single source searched by name, or a list of enumerated classes, keeps the order its source
     // gives it, so the source's own paging is exact.
-    if (!multipleSources && !hasActions && (q.isPresent() || classesOnly)) {
-      return integratedSearchSingleSource(q, valueConstraints, page, pageSize, apiKey);
+    if (!multipleSources && !hasActions && !RetrievalSources.restricted(valueConstraints) && (q.isPresent() || classesOnly)) {
+      return admittedPage(integratedSearchSingleSource(q, valueConstraints, page, pageSize, apiKey), includeInactive);
     }
 
     // Everything else is reordered: several sources are sorted together, a source listed without a
-    // query is sorted alphabetically, and actions remove and move terms. A page is cut from the
-    // whole reordered window, never from one upstream page.
+    // query is sorted alphabetically, and 'delete' actions remove terms. A page is cut from the
+    // whole reordered window, never from one upstream page. An inactive term the field does not admit
+    // leaves the window before it is paged, so every page is full.
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(windowSources(q, valueConstraints, apiKey));
-    List<SearchResult> ordered = window.results();
+    List<SearchResult> ordered = new ArrayList<>(ConstraintSemantics.admitted(
+        onceEach(window.results(), branchRoots(valueConstraints)), includeInactive));
     if (q.isEmpty()) {
       ordered = Util.sortByPrefLabel(ordered);
     } else if (multipleSources) {
       ordered = Util.sortByClosestMatch(q.get(), ordered);
     }
     if (hasActions) {
-      ordered = applyActions(ordered, valueConstraints, apiKey);
+      ordered = ResultActions.apply(ordered, valueConstraints);
     }
     PagedResults<SearchResult> results = Util.generatePaginatedResults(ordered, page, pageSize, Optional.empty());
     if (window.truncated()) {
       results.setCountCapped(true);
     }
     return results;
+  }
+
+  /**
+   * Refuses a composed rule. BioPortal has no query for an intersection, an exclusion or a reference, and this
+   * adapter reads only grouped entries, which a composed rule leaves empty, so any answer would be wrong.
+   */
+  private static void refuseComposed(ValueConstraints valueConstraints) {
+    if (valueConstraints.isComposed()) {
+      throw new UnsupportedConstraintException("BioPortal cannot evaluate a composed value constraint: it has no "
+          + "query for an intersection, an exclusion or a reference. A composed constraint is answered only from "
+          + "locally served snapshots.");
+    }
   }
 
   /**
@@ -156,31 +181,36 @@ public class TerminologyService implements ITerminologyService {
       sources.add((page, size) -> integratedSearchEnumeratedClasses(q, valueConstraints.getClasses(), page, size));
     }
     if (!valueConstraints.getOntologies().isEmpty()) {
-      if (q.isPresent()) {
-        sources.add((page, size) -> integratedSearchOntologies(q, valueConstraints.getOntologies(), page, size, apiKey));
+      var ontologies = valueConstraints.getOntologies();
+      if (q.isPresent() && ontologies.stream().allMatch(c -> c.getExclusions().isEmpty())) {
+        sources.add((page, size) -> integratedSearchOntologies(q, ontologies, page, size, apiKey));
       } else {
-        for (OntologyValueConstraint ontology : valueConstraints.getOntologies()) {
-          sources.add((page, size) -> ObjectConverter.classResultsToSearchResults(
-              findAllClassesInOntology(ontology.getAcronym(), page, size, apiKey)));
+        for (OntologyValueConstraint ontology : ontologies) {
+          sources.add(IntegratedSearchWindow.excluding(ontology.getExclusions(), (page, size) ->
+              q.isPresent() ? integratedSearchOntologies(q, List.of(ontology), page, size, apiKey)
+                  : integratedRetrieveOntologies(ontology, page, size, apiKey)));
         }
       }
     }
     for (BranchValueConstraint branch : valueConstraints.getBranches()) {
+      if (ConstraintSemantics.operator(branch) == BranchOperator.IS_A) {
+        sources.add(branchRoot(branch, q, apiKey)::page);
+      }
+      // A subtree search can answer with its root. The root is a member only under is-a, and then
+      // the source above supplies it.
+      Set<String> root = Set.of(branch.getUri());
       if (q.isPresent()) {
-        sources.add((page, size) -> integratedSearchBranches(q, branch, page, size, apiKey));
+        sources.add(IntegratedSearchWindow.excluding(root,
+            (page, size) -> integratedSearchBranches(q, branch, page, size, apiKey)));
       } else {
-        sources.add((page, size) -> ObjectConverter.classResultsToSearchResults(
-            getClassDescendants(branch.getUri(), branch.getAcronym(), page, size, apiKey)));
+        sources.add(IntegratedSearchWindow.excluding(root, (page, size) -> ObjectConverter.classResultsToSearchResults(
+            getClassDescendants(branch.getUri(), branch.getAcronym(), page, size, apiKey))));
       }
     }
     for (ValueSetValueConstraint valueSet : valueConstraints.getValueSets()) {
-      if (q.isPresent()) {
-        sources.add((page, size) -> searchValuesByValueSet(q.get(), valueSet.getUri(), valueSet.getVsCollection(),
-            page, size, apiKey));
-      } else {
-        sources.add((page, size) -> ObjectConverter.valueResultsToSearchResults(
-            findValuesByValueSet(valueSet.getUri(), valueSet.getVsCollection(), page, size, apiKey)));
-      }
+      sources.add(IntegratedSearchWindow.excluding(valueSet.getExclusions(), (page, size) ->
+          q.isPresent() ? searchValuesByValueSet(q.get(), valueSet.getUri(), valueSet.getVsCollection(), page, size, apiKey)
+              : integratedRetrieveValueSets(valueSet, page, size, apiKey)));
     }
     return sources;
   }
@@ -193,79 +223,144 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<SearchResult> integratedRetrieve(ValueConstraints valueConstraints,
     int page, int pageSize, String apiKey) throws IOException
   {
-    PagedResults<SearchResult> pagedResults = integratedRetrieveMultipleSources(valueConstraints, page, pageSize,
-      apiKey);
-
-    if (valueConstraints.getActions() != null && valueConstraints.getActions().size() > 0)
+    refuseComposed(valueConstraints);
+    // Retrieval applies no action. A stored 'move' changes nothing and is accepted; a 'delete' would.
+    if (ResultActions.present(valueConstraints))
       throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
+    requireAnswerableBranches(valueConstraints);
+    boolean includeInactive = valueConstraints.isIncludeInactive();
+    if (!RetrievalSources.restricted(valueConstraints) && branchRoots(valueConstraints).isEmpty())
+      return admittedPage(integratedRetrieveMultipleSources(valueConstraints, page, pageSize, apiKey), includeInactive);
 
-    return pagedResults;
-  }
-
-  /** The results with a field's actions applied, a moved term missing from them fetched from BioPortal. */
-  private List<SearchResult> applyActions(List<SearchResult> results, ValueConstraints valueConstraints,
-                                          String apiKey) throws IOException {
-    return ResultActions.apply(results, valueConstraints, action -> bioPortalTerm(action, apiKey));
+    // An is-a branch is its root followed by BioPortal's descendants, the root read once on its own.
+    List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
+    for (var part : RetrievalSources.parts(valueConstraints)) {
+      if (!RetrievalSources.restricted(part)) {
+        Set<String> roots = branchRoots(part);
+        for (BranchValueConstraint branch : part.getBranches()) {
+          if (roots.contains(branch.getUri())) {
+            sources.add(branchRoot(branch, Optional.empty(), apiKey)::page);
+          }
+        }
+        sources.add((p, size) -> withoutTerms(integratedRetrieveMultipleSources(part, p, size, apiKey), roots));
+        continue;
+      }
+      var filtered = IntegratedSearchWindow.collect(windowSources(Optional.empty(), part, apiKey));
+      // Retrieval promises an exact total. Never report a truncated remote search as a full population.
+      if (filtered.truncated())
+        throw Util.badRequest("This source needs a local snapshot for retrieval with exclusions.");
+      sources.add((p, size) -> Util.generatePaginatedResults(filtered.results(), p, size, Optional.empty()));
+    }
+    return admittedPage(RetrievalSources.page(sources, page, pageSize), includeInactive);
   }
 
   /**
-   * A moved term that is not among the results, fetched from its source, or null when the source no
-   * longer serves it.
+   * Refuses a field naming a {@code descendant-leaf} branch.
    *
-   * A constraint outlives the vocabulary it was written against: an ontology resubmitted under
-   * different identifiers leaves every arrangement naming a term that has gone. This used to relay
-   * BioPortal's failure for that term as the answer to the whole search, so one stale arrangement cost
-   * the field every value it offers rather than its own position.
+   * BioPortal answers a branch with every descendant and has no query for its leaves. Offering every
+   * descendant would offer terms the field's own membership check refuses.
    */
-  private @Nullable SearchResult bioPortalTerm(Action action, String apiKey) throws IOException {
-    if (action.getType().equals(BP_TYPE_CLASS)) {
-      try {
-        OntologyClass found = findClass(action.getTermUri(), action.getSource(), apiKey);
-        return found == null ? null : ObjectConverter.toSearchResult(found);
-      } catch (HTTPException e) {
-        return nullIfTermIsGone(action, e);
+  private static void requireAnswerableBranches(ValueConstraints constraints) {
+    for (BranchValueConstraint branch : constraints.getBranches()) {
+      if (ConstraintSemantics.operator(branch) == BranchOperator.DESCENDANT_LEAF) {
+        throw ConstraintSemantics.leavesUnsupported(branch);
       }
-    } else if (action.getType().equals(BP_TYPE_VALUE)) {
-      try {
-        return ObjectConverter.toSearchResult(findValue(action.getTermUri(), action.getSource(), apiKey));
-      } catch (HTTPException e) {
-        return nullIfTermIsGone(action, e);
-      }
-    } else {
-      throw Util.badRequest("Invalid type: " + action.getType());
     }
   }
 
-  /**
-   * Null for a term the source does not have, and BioPortal's failure otherwise.
-   *
-   * The two are different problems and only one of them is the arrangement's. A refused
-   * API key or an outage is a fault the caller has to hear about, and answering it as
-   * though a constraint had gone stale would bury it. The statuses that count as a fault
-   * are the ones the resource layer already relays as one.
-   */
-  private @Nullable SearchResult nullIfTermIsGone(Action action, HTTPException failure) {
-    int status = failure.getStatusCode();
-    if (isFault(status)) {
-      throw failure;
+  /** The base terms of the field's is-a branches, which BioPortal's descendant queries leave out. */
+  private static Set<String> branchRoots(ValueConstraints constraints) {
+    Set<String> roots = new LinkedHashSet<>();
+    for (BranchValueConstraint branch : constraints.getBranches()) {
+      if (ConstraintSemantics.operator(branch) == BranchOperator.IS_A) {
+        roots.add(branch.getUri());
+      }
     }
-    // A class is looked up as a regular class and then as a provisional one, and findClass reports
-    // the provisional lookup's status, keeping the regular lookup's failure as suppressed. A term
-    // that is not provisional answers 404 there whatever became of the first lookup, so a fault in
-    // the first is the one reported.
+    return roots;
+  }
+
+  /** A branch's base term as a source of one result, or none; read from BioPortal once. */
+  private IntegratedSearchWindow.Source branchRoot(BranchValueConstraint branch, Optional<String> q, String apiKey) {
+    List<SearchResult> memo = new ArrayList<>();
+    boolean[] read = {false};
+    return (page, size) -> {
+      if (!read[0]) {
+        SearchResult root = rootResult(branch, apiKey);
+        if (root != null && (q.isEmpty() || !Util.filterByQuery(q.get(), List.of(root)).isEmpty())) {
+          memo.add(root);
+        }
+        read[0] = true;
+      }
+      List<SearchResult> slice = page == 1 ? List.copyOf(memo) : List.of();
+      return new PagedResults<>(memo.size(), false, new ArrayList<>(slice));
+    };
+  }
+
+  /** The base term of a branch, or null when BioPortal says it has no such class. */
+  private @Nullable SearchResult rootResult(BranchValueConstraint branch, String apiKey) throws IOException {
+    try {
+      OntologyClass root = findClass(branch.getUri(), branch.getAcronym(), apiKey);
+      return root == null ? null : ObjectConverter.toSearchResult(root);
+    } catch (HTTPException e) {
+      if (definitiveNotFound(e)) {
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  /** Whether a lookup failed only because BioPortal does not have the class, with no fault behind it. */
+  private static boolean definitiveNotFound(HTTPException failure) {
+    if (failure.getStatusCode() != 404) {
+      return false;
+    }
     for (Throwable earlier : failure.getSuppressed()) {
-      if (earlier instanceof HTTPException regular && isFault(regular.getStatusCode())) {
-        throw regular;
+      if (!(earlier instanceof HTTPException http) || http.getStatusCode() != 404) {
+        return false;
       }
     }
-    log.warn("The '{}' action on {} in {} names a term BioPortal answered {} for; that action is "
-        + "ignored and the rest of the search stands", action.getAction(), action.getTermUri(),
-        action.getSource(), status);
-    return null;
+    return true;
   }
 
-  private static boolean isFault(int status) {
-    return status == 401 || status == 403 || status >= 500;
+  /** The results with the first occurrence of each of {@code terms} kept and every later one left out. */
+  private static List<SearchResult> onceEach(List<SearchResult> results, Set<String> terms) {
+    if (terms.isEmpty()) {
+      return results;
+    }
+    Set<String> seen = new HashSet<>();
+    List<SearchResult> out = new ArrayList<>();
+    for (SearchResult result : results) {
+      String iri = result.getLdId();
+      if (iri == null || !terms.contains(iri) || seen.add(iri)) {
+        out.add(result);
+      }
+    }
+    return out;
+  }
+
+  /** The page without {@code terms}, which another source already answers. Its count is BioPortal's. */
+  private static PagedResults<SearchResult> withoutTerms(PagedResults<SearchResult> page, Set<String> terms) {
+    if (terms.isEmpty()) {
+      return page;
+    }
+    page.setCollection(new ArrayList<>(page.getCollection().stream()
+        .filter(r -> r.getLdId() == null || !terms.contains(r.getLdId())).toList()));
+    return page;
+  }
+
+  /**
+   * The page with the inactive terms a field does not admit left out.
+   *
+   * The page keeps the positions and the count BioPortal gave it, so paging stays stable and the count
+   * is at most what was left out too many. BioPortal's search leaves obsolete classes out unless asked
+   * for them, and its class listings report no obsolete flag, so this removes a term only where
+   * BioPortal marked one.
+   */
+  private static PagedResults<SearchResult> admittedPage(PagedResults<SearchResult> page, boolean includeInactive) {
+    if (!includeInactive) {
+      page.setCollection(new ArrayList<>(ConstraintSemantics.admitted(page.getCollection(), false)));
+    }
+    return page;
   }
 
   private PagedResults<SearchResult> integratedSearchSingleSource(Optional<String> q, ValueConstraints valueConstraints,
@@ -284,7 +379,19 @@ public class TerminologyService implements ITerminologyService {
     }
     /* Branch constraints */
     if (valueConstraints.getBranches().size() > 0) {
-      results = integratedSearchBranches(q, valueConstraints.getBranches().get(0), page, pageSize, apiKey);
+      BranchValueConstraint branch = valueConstraints.getBranches().get(0);
+      Set<String> root = Set.of(branch.getUri());
+      if (ConstraintSemantics.operator(branch) == BranchOperator.IS_A) {
+        // The base term, when its label matches, ahead of BioPortal's descendants in BioPortal's own
+        // order. Each is paged on its own count, so paging stays exact.
+        List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> parts = List.of(
+            branchRoot(branch, q, apiKey)::page,
+            (p, size) -> withoutTerms(integratedSearchBranches(q, branch, p, size, apiKey), root));
+        results = RetrievalSources.page(parts, page, pageSize);
+      } else {
+        // A subtree search can answer with its root, which descendant-of leaves out.
+        results = withoutTerms(integratedSearchBranches(q, branch, page, pageSize, apiKey), root);
+      }
     }
     /* Value set constraints */
     if (valueConstraints.getValueSets().size() > 0) {
@@ -409,7 +516,7 @@ public class TerminologyService implements ITerminologyService {
     List<SearchResult> searchResults = new ArrayList<>();
 
     for (ClassValueConstraint cvc : classValueConstraints) {
-      searchResults.add(ObjectConverter.toSearchResult(cvc));
+      searchResults.add(ObjectConverter.toSearchResult(cvc, bpApiBase));
     }
 
     if (q.isPresent()) { // Find classes by name
@@ -473,7 +580,7 @@ public class TerminologyService implements ITerminologyService {
     List<SearchResult> searchResults = new ArrayList<>(); // Convert enumerated classes to search results
 
     for (ClassValueConstraint cvc : classValueConstraints)
-      searchResults.add(ObjectConverter.toSearchResult(cvc));
+      searchResults.add(ObjectConverter.toSearchResult(cvc, bpApiBase));
 
     return Util.generatePaginatedResults(searchResults, page, pageSize, Optional.empty());
   }
@@ -632,7 +739,7 @@ public class TerminologyService implements ITerminologyService {
     int total = bpOntologies.size();
     for (BpOntology o : bpOntologies) {
       // Only keep ontologies. Value set collections will be excluded
-      if (o.getType() == null || o.getType().compareTo(BP_API_BASE + BP_ONTOLOGY_TYPE_VS_COLLECTION) != 0) {
+      if (o.getType() == null || o.getType().compareTo(bpApiBase + BP_ONTOLOGY_TYPE_VS_COLLECTION) != 0) {
         Ontology ont = ObjectConverter.toOntology(o);
         if (includeDetails) {
           try {
@@ -973,7 +1080,7 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<ValueSet> findValueSetsByVsCollection(String vsCollection, int page, int pageSize, String
       apiKey) throws IOException {
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false)) {
+    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
       BpPagedResults<BpClass> bpResults = bpService.findValueSetsByValueSetCollection(vsCollection, page, pageSize,
           apiKey);
       return ObjectConverter.toValueSetResults(bpResults);
@@ -986,7 +1093,7 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<Value> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize, String
       apiKey) throws IOException {
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false)) {
+    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
       PagedResults<Value> results = null;
       // Check whether the value set is regular or provisional from its identifier
       boolean isProvisional = Util.isProvisionalClass(vsId);
@@ -1023,7 +1130,7 @@ public class TerminologyService implements ITerminologyService {
     List<BpOntology> bpOntologies = bpService.findAllOntologies(apiKey);
     List<ValueSetCollection> vsCollections = new ArrayList<>();
     for (BpOntology o : bpOntologies) {
-      if (o.getType() != null && o.getType().compareTo(BP_API_BASE + BP_ONTOLOGY_TYPE_VS_COLLECTION) == 0) {
+      if (o.getType() != null && o.getType().compareTo(bpApiBase + BP_ONTOLOGY_TYPE_VS_COLLECTION) == 0) {
         ValueSetCollection c = ObjectConverter.toVSCollection(ObjectConverter.toOntology(o));
         if (includeDetails) {
           c.setDetails(ObjectConverter.toVSCollectionDetails(getOntologyDetails(o.getAcronym(), apiKey)));

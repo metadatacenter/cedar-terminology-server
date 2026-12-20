@@ -73,6 +73,7 @@ class PropertyBackfillJobTest {
         assertEquals("Class", s.allConceptsDetailed().get(0).prefLabel());
         assertTrue(s.properties().property("urn:property", "object").isPresent());
         assertEquals(combined, s.normalizedContentHash(true));
+        assertEquals(SnapshotStore.CONTENT_FORMAT_V2, s.contentFormat(), "an enriched release is minted in the current form");
       }
       var first = c.resolveVersion("EX", combined).orElseThrow();
       byte[] enrichedBytes = Files.readAllBytes(Path.of(first.filePath()));
@@ -81,8 +82,55 @@ class PropertyBackfillJobTest {
       assertArrayEquals(enrichedBytes, Files.readAllBytes(Path.of(first.filePath())));
       assertEquals(2, c.ingestHistory("EX").size());
       assertTrue(c.ingestHistory("EX").stream().allMatch(e -> e.kind().equals("reextract") && e.retrievedAt() == null));
+      c.setTag("EX", "latest", oldHash);
+      Files.writeString(Path.of(first.filePath()), "corrupt");
+      assertThrows(Exception.class, () -> PropertyBackfillJob.enrich(c, old, raw));
+      assertEquals(oldHash, c.resolveLatest("EX").orElseThrow().versionId());
       Files.writeString(raw, "different bytes");
       assertThrows(IllegalArgumentException.class, () -> PropertyBackfillJob.enrich(c, old, raw));
+    }
+  }
+
+  /**
+   * A file named for the release that holds other bytes is never used, and a release of a source other than
+   * BioPortal is enriched and registered under its own source.
+   */
+  @Test
+  void enrichmentVerifiesTheArchiveAndKeepsTheSource() throws Exception {
+    Path raw = dir.resolve("raw.owl");
+    Files.writeString(raw, """
+        <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:owl="http://www.w3.org/2002/07/owl#">
+          <owl:ObjectProperty rdf:about="urn:property"/>
+        </rdf:RDF>
+        """);
+    String hash = PropertyBackfillJob.sha256(raw);
+    Path rawDir = Files.createDirectories(dir.resolve("retained"));
+    Path impostor = rawDir.resolve(hash + ".gz");
+    try (var out = new java.util.zip.GZIPOutputStream(Files.newOutputStream(impostor))) {
+      out.write("other bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    assertNull(PropertyBackfillJob.raw(rawDir, hash), "a file is never trusted for its name");
+
+    Path original = dir.resolve("old.sqlite");
+    String oldHash;
+    try (SnapshotStore s = SnapshotStore.openFile(original.toString())) {
+      s.initSchema();
+      s.addConcept("urn:class", "Class", false, null);
+      oldHash = s.normalizedContentHash(true);
+    }
+    try (CatalogStore c = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      c.initSchema();
+      c.upsertOntology(new CatalogStore.OntologyInfo("agroportal", "EX", "Example", null, "OWL"));
+      var old = new CatalogStore.SnapshotInfo(oldHash, "EX", "v1", "2026-01-01", "2026-02-01", "OWL", "subsumption",
+          1, 0, "old.sqlite", hash, "public", "agroportal");
+      c.addSnapshot(old);
+      c.setTag("agroportal", "EX", "latest", oldHash);
+      assertThrows(IllegalArgumentException.class, () -> PropertyBackfillJob.enrich(c, old, impostor));
+      String combined = PropertyBackfillJob.enrich(c, old, raw);
+      assertEquals(combined, c.resolveLatest("agroportal", "EX").orElseThrow().versionId());
+      assertTrue(c.resolveVersion("agroportal", "EX", combined).isPresent());
+      assertTrue(c.resolveVersion("EX", combined).isEmpty(), "nothing is registered under BioPortal");
+      assertEquals(combined, c.propertyEnrichment("agroportal", "EX", oldHash).orElseThrow());
     }
   }
 

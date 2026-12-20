@@ -73,6 +73,46 @@ class ValueConstraintsWireShapeTest {
   }
 
   @Test
+  void aVersionKeepsTheFormItWasWrittenIn() throws Exception {
+    String hash = "a".repeat(64);
+    for (Class<? extends RejectUnknownFields> type : java.util.List.of(OntologyValueConstraint.class,
+        BranchValueConstraint.class, ValueSetValueConstraint.class, ClassValueConstraint.class)) {
+      var mapping = mapper.readValue("{\"version\":{\"id\":\"" + hash + "\"}}", type);
+      var text = mapper.readValue("{\"version\":\"" + hash + "\"}", type);
+      var absent = mapper.readValue("{}", type);
+      assertEquals(java.util.List.of(false, true, false),
+          java.util.List.of(selectorText(mapping), selectorText(text), selectorText(absent)), type.getSimpleName());
+      assertEquals(java.util.List.of(hash, hash),
+          java.util.List.of(version(mapping), version(text)), type.getSimpleName());
+    }
+  }
+
+  @Test
+  void anEntryBuiltFromAComposedOperandIsPinnedByMapping() {
+    var spec = new org.metadatacenter.artifacts.model.core.fields.constraints.VersionSpec("v1",
+        java.util.Optional.empty(), java.util.Optional.empty());
+    OntologyValueConstraint ontology = OntologyValueConstraint.of(null, "DOID", null, null, null, spec, null, null);
+    assertEquals("v1", ontology.getVersion());
+    assertEquals(false, ontology.versionIsSelectorText());
+    assertNull(OntologyValueConstraint.of(null, "DOID", null, null, null, null, null, null).versionSpec());
+    assertNull(ConstraintVersion.pinned(null));
+  }
+
+  private static boolean selectorText(Object entry) {
+    if (entry instanceof OntologyValueConstraint c) return c.versionIsSelectorText();
+    if (entry instanceof BranchValueConstraint c) return c.versionIsSelectorText();
+    if (entry instanceof ValueSetValueConstraint c) return c.versionIsSelectorText();
+    return ((ClassValueConstraint) entry).versionIsSelectorText();
+  }
+
+  private static @org.jspecify.annotations.Nullable String version(Object entry) {
+    if (entry instanceof OntologyValueConstraint c) return c.getVersion();
+    if (entry instanceof BranchValueConstraint c) return c.getVersion();
+    if (entry instanceof ValueSetValueConstraint c) return c.getVersion();
+    return ((ClassValueConstraint) entry).getVersion();
+  }
+
+  @Test
   void aBlankLegacyStringVersionReadsAsUnpinned() throws Exception {
     for (String blank : new String[] {"", "   "}) {
       OntologyValueConstraint constraint = mapper.readValue(
@@ -143,5 +183,20 @@ class ValueConstraintsWireShapeTest {
         .filter(field -> !Modifier.isStatic(field.getModifiers()))
         .map(field -> field.getName())
         .collect(Collectors.toSet());
+  }
+
+  @Test
+  void exclusionsAreDistinctAbsoluteIrisAndPreserveOrder() throws Exception {
+    String body = "{\"acronym\":\"EX\",\"exclusions\":[\"urn:term:b\",\"urn:term:a\"]}";
+    var source = mapper.readValue(body, OntologyValueConstraint.class);
+    assertEquals(java.util.List.of("urn:term:b", "urn:term:a"), java.util.List.copyOf(source.getExclusions()));
+    assertEquals(mapper.readTree(body).get("exclusions"), mapper.valueToTree(source).get("exclusions"));
+    assertNull(mapper.valueToTree(new ValueSetValueConstraint()).get("exclusions"));
+    for (String invalid : java.util.List.of("null", "{}", "\"urn:term:b\"", "[null]", "[2]",
+        "[\"relative\"]", "[\"urn:term:b\",\"urn:term:b\"]")) {
+      String json = "{\"exclusions\":" + invalid + "}";
+      assertThrows(JsonMappingException.class, () -> mapper.readValue(json, ValueSetValueConstraint.class));
+      assertThrows(JsonMappingException.class, () -> mapper.readValue(json, OntologyValueConstraint.class));
+    }
   }
 }

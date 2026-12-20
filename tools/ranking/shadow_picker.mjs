@@ -1,5 +1,5 @@
 // Local-only exercise of the built picker. No persistent browser, service or telemetry changes.
-import { chromium } from '../../../cedar-embeddable-term-picker/browser/node_modules/playwright/index.mjs';
+import { chromium } from '../../../cedar-embeddable-value-constraint-designer/browser/node_modules/playwright/index.mjs';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';

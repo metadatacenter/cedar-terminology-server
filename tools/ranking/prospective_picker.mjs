@@ -1,5 +1,5 @@
 // Isolated local CETP study. No selection requests reach the live service.
-import {chromium} from '../../../cedar-embeddable-term-picker/browser/node_modules/playwright/index.mjs';
+import {chromium} from '../../../cedar-embeddable-value-constraint-designer/browser/node_modules/playwright/index.mjs';
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';

@@ -30,4 +30,31 @@ class SourcePresentationTest {
     assertEquals("{termIriRaw}", requireNonNull(profile.links().get("class")).landingPage());
     assertNull(profile.links().get("class").icon());
   }
+
+  @Test void ontoPortalDownloaderDerivesAuthorityFromBaseUrlOrExplicitBackend() {
+    assertEquals("bioportal", new BioPortalDownloader("k").backendId());
+    assertEquals("bioportal", new BioPortalDownloader("k").sourceSystem());
+
+    var agro = new BioPortalDownloader("k", "https://data.agroportal.eu");
+    assertEquals("agroportal", agro.backendId());
+    assertEquals("agroportal", agro.sourceSystem());
+    assertEquals("agroportal", agro.presentation("AGROVOC").sourceSystem());
+    assertEquals("AgroPortal", agro.presentation("AGROVOC").authorityLabel());
+    assertTrue(requireNonNull(requireNonNull(agro.presentation("AGROVOC").links().get("ontology")).landingPage())
+        .startsWith("https://agroportal.lirmm.fr/ontologies/"));
+
+    var eco = new BioPortalDownloader("k", "https://data.ecoportal.lifewatch.eu");
+    assertEquals("ecoportal", eco.backendId());
+    assertEquals("ecoportal", eco.sourceSystem());
+    assertEquals("EcoPortal", eco.presentation("ENVO").authorityLabel());
+
+    var earth = new BioPortalDownloader("k", "https://data.earthportal.eu");
+    assertEquals("earthportal", earth.backendId());
+    assertEquals("earthportal", earth.sourceSystem());
+
+    var custom = new BioPortalDownloader("k", "https://new-api.example", "myportal");
+    assertEquals("myportal", custom.backendId());
+    assertEquals("myportal", custom.sourceSystem());
+    assertEquals("myportal", custom.presentation("EX").sourceSystem());
+  }
 }

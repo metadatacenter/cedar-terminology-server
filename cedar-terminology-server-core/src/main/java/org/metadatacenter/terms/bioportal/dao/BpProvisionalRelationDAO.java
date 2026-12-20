@@ -15,24 +15,25 @@ import jakarta.ws.rs.core.Response.Status;
 import org.metadatacenter.terms.util.BioPortalFailure;
 import java.io.IOException;
 
-import static org.metadatacenter.cedar.terminology.util.Constants.BP_API_BASE;
 import static org.metadatacenter.cedar.terminology.util.Constants.BP_PROVISIONAL_RELATIONS;
 import static org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER;
 import static org.metadatacenter.util.json.JsonMapper.TOLERANT_MAPPER;
 
 public class BpProvisionalRelationDAO {
+  private final String bpApiBase;
   private final int connectTimeout;
   private final int socketTimeout;
 
   private static final Logger logger = LoggerFactory.getLogger(BpProvisionalRelationDAO.class);
 
-  public BpProvisionalRelationDAO(int connectTimeout, int socketTimeout) {
+  public BpProvisionalRelationDAO(String bpApiBase, int connectTimeout, int socketTimeout) {
+    this.bpApiBase = bpApiBase;
     this.connectTimeout = connectTimeout;
     this.socketTimeout = socketTimeout;
   }
 
   public BpProvisionalRelation find(String id, String apiKey) throws IOException {
-    String url = BP_API_BASE + BP_PROVISIONAL_RELATIONS + id;
+    String url = bpApiBase + BP_PROVISIONAL_RELATIONS + id;
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)

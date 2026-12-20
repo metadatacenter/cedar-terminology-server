@@ -1,6 +1,6 @@
 package org.metadatacenter.cedar.terminology.util;
 
-import org.jspecify.annotations.Nullable;
+import java.util.List;
 
 /**
  * Constants of general utility.
@@ -12,7 +12,7 @@ public class Constants
   public static final int LARGE_PAGE_SIZE = 5000;
 
   /** BioPortal API endpoints */
-  public static @Nullable String BP_API_BASE;
+  public static final String DEFAULT_BP_API_BASE = "https://data.bioontology.org/";
   public static final String BP_SEARCH = "search";
   public static final String BP_PROPERTY_SEARCH = "property_search";
   public static final String BP_ONTOLOGIES = "ontologies/";
@@ -50,9 +50,9 @@ public class Constants
   public static final String NLM_VALUE_SETS_ONTOLOGY = "NLMVS";
   public static final String CADSR_VALUE_SETS_ONTOLOGY = "CADSR-VS";
   // BioPortal VS collections
-  public static final String[] BP_VS_COLLECTIONS_READ = {CEDAR_VALUE_SETS_ONTOLOGY, NLM_VALUE_SETS_ONTOLOGY, CADSR_VALUE_SETS_ONTOLOGY};
+  public static final List<String> BP_VS_COLLECTIONS_READ = List.of(CEDAR_VALUE_SETS_ONTOLOGY, NLM_VALUE_SETS_ONTOLOGY, CADSR_VALUE_SETS_ONTOLOGY);
   // Creation of value sets is restricted to this VS collections
-  public static final String[] BP_VS_COLLECTIONS_WRITE = {CEDAR_VALUE_SETS_ONTOLOGY};
+  public static final List<String> BP_VS_COLLECTIONS_WRITE = List.of(CEDAR_VALUE_SETS_ONTOLOGY);
   // Used by the values in the CADSR value sets ontology
   public static final String SKOS_IRI = "http://www.w3.org/2004/02/skos/core#";
   public static final String SKOS_NOTATION_IRI = SKOS_IRI + "notation";

@@ -147,6 +147,32 @@ class TermVerificationRequestTest {
     assertEquals("passed", ((TermVerification) response.getEntity()).status());
   }
 
+  @Test void aTermIsIdentifiedEitherByItsIriOrBySystemAndCodeAndNeverByBoth() throws Exception {
+    String hp = "http://purl.obolibrary.org/obo/hp.owl";
+    assertRefused(json("{'termIri': '" + TERM + "', 'system': '" + hp + "', 'code': 'HP:1', 'valueConstraints': {}}"));
+    assertRefused(json("{'termIri': '" + TERM + "', 'system': '" + hp + "', 'valueConstraints': {}}"));
+    assertRefused(json("{'termIri': '" + TERM + "', 'version': '1', 'valueConstraints': {}}"));
+    assertRefused(json("{'system': '" + hp + "', 'valueConstraints': {}}"));
+    assertRefused(json("{'code': 'HP:1', 'valueConstraints': {}}"));
+    assertRefused(json("{'version': '1', 'valueConstraints': {}}"));
+    assertRefused(json("{'system': '', 'code': 'HP:1', 'valueConstraints': {}}"));
+    assertRefused(json("{'system': '" + hp + "', 'code': 4, 'valueConstraints': {}}"));
+    assertRefused(json("{'system': '" + hp + "', 'code': 'HP:1', 'version': 2, 'valueConstraints': {}}"));
+    assertRefused(json("{'system': '" + hp + "', 'code': 'HP:1', 'valueConstraints': {'ontologies': 'HP'}}"));
+    assertNull(verifiedIri.get(), "a refused request must not reach the service");
+  }
+
+  @Test void aCodeWithoutALocalStoreIsUnavailable() throws Exception {
+    TermVerificationResource.injectEvaluationService(null);
+    Response response = resource.verify(json("{'system': 'http://purl.obolibrary.org/obo/hp.owl', 'code': 'HP:1', "
+        + "'version': '2025-01-01', 'valueConstraints': {'ontologies': [{'acronym': 'HP'}]}}"));
+    assertEquals(200, response.getStatus());
+    TermVerification answer = (TermVerification) response.getEntity();
+    assertEquals("unavailable", answer.status());
+    assertNull(answer.iri(), "no term was resolved");
+    assertNull(verifiedIri.get());
+  }
+
   @Test void aServerWithoutATerminologyServiceSaysVerificationIsUnavailable() throws Exception {
     AbstractTerminologyServerResource.injectTerminologyService(null);
     Response response = resource.verify(request("{'ontologies': [{'acronym': 'DOID'}]}"));

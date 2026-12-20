@@ -45,8 +45,10 @@ import static org.metadatacenter.rest.assertion.GenericAssertions.LoggedIn;
 import static org.metadatacenter.constant.CedarPathParameters.PP_ID;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_FROM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_FROM_VERSION;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_SYSTEM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TO;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TO_VERSION;
+import org.jspecify.annotations.Nullable;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)
@@ -129,11 +131,13 @@ public class OntologyResource extends AbstractTerminologyServerResource {
   })
   public Response getVersions(
       @Parameter(description = "Ontology acronym. Examples: DOID, INCENTIVE.", required = true)
-      @PathParam(PP_ACRONYM) String id) throws CedarException {
+      @PathParam(PP_ACRONYM) String id,
+      @Parameter(description = "Source authority (defaults to bioportal).")
+      @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<OntologyVersion> versions = terminologyService().getVersions(id);
+      List<OntologyVersion> versions = terminologyService().getVersions(sourceSystem, id);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(versions)).build();
     } catch (IOException e) {
       throw bioPortalUnusable(e);
@@ -161,6 +165,8 @@ public class OntologyResource extends AbstractTerminologyServerResource {
   })
   public Response diffVersions(
       @Parameter(description = "Ontology acronym.", required = true) @PathParam(PP_ACRONYM) String id,
+      @Parameter(description = "Source authority (defaults to bioportal).")
+      @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
       @Parameter(description = "Base version (version_id or tag).", required = true)
       @QueryParam(QP_FROM_VERSION) String fromVersion,
       @Parameter(description = "Target version (version_id or tag, e.g. latest).", required = true)
@@ -172,7 +178,7 @@ public class OntologyResource extends AbstractTerminologyServerResource {
     requireParameter(QP_FROM_VERSION, fromVersion);
     requireParameter(QP_TO_VERSION, toVersion);
     try {
-      var diff = terminologyService().diffVersions(id, fromVersion, toVersion);
+      var diff = terminologyService().diffVersions(sourceSystem, id, fromVersion, toVersion);
       if (diff == null) {
         return CedarResponse.notFound().build();
       }

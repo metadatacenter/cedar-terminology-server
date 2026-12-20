@@ -142,8 +142,11 @@ public class BioPortalSuccessPathsTest {
     assertEquals(0, descendants.path("totalCount").asInt(-1));
     assertTrue(descendants.path("collection").isEmpty());
     ObjectNode leaf = JSON.createObjectNode().put("acronym", ONTOLOGY).put("source", ONTOLOGY)
-        .put("uri", HEART).put("name", "Heart").put("maxDepth", 0);
+        .put("uri", HEART).put("name", "Heart").put("maxDepth", 0).put("operator", "descendant-of");
     assertTrue(integrated("integrated-retrieve", null, constraints("branches", leaf)).isEmpty());
+    // Under is-a, the default, the branch is the leaf class alone.
+    leaf.remove("operator");
+    assertEquals(List.of("Heart"), labels(integrated("integrated-retrieve", null, constraints("branches", leaf))));
   }
 
   @Test
@@ -243,6 +246,31 @@ public class BioPortalSuccessPathsTest {
     assertEquals(List.of("Yes", "No"), labels(integrated("integrated-retrieve", null, constraints("valueSets", valueSet))));
   }
 
+  /**
+   * A hit proxied from BioPortal names BioPortal as its system and carries no release, since BioPortal identifies
+   * none. Its older keys keep their order, and no catalog records either source, so no source IRI is known.
+   */
+  @Test
+  void aProxiedHitNamesBioPortalAndNoRelease() {
+    ObjectNode ontology = JSON.createObjectNode().put("acronym", ONTOLOGY).put("uri", BIOPORTAL.base() + "ontologies/" + ONTOLOGY)
+        .put("name", "Test Ontology");
+    ObjectNode valueSet = JSON.createObjectNode().put("vsCollection", VS_COLLECTION).put("uri", VALUE_SET).put("name", "Yes No");
+    List<JsonNode> hits = new ArrayList<>();
+    integrated("integrated-search", "heart", constraints("ontologies", ontology)).forEach(hits::add);
+    integrated("integrated-search", "yes", constraints("valueSets", valueSet)).forEach(hits::add);
+    integrated("integrated-retrieve", null, constraints("valueSets", valueSet)).forEach(hits::add);
+    assertFalse(hits.isEmpty());
+    for (JsonNode hit : hits) {
+      List<String> keys = new ArrayList<>();
+      hit.fieldNames().forEachRemaining(keys::add);
+      assertEquals(List.of("id", "@id", "@type", "type", "prefLabel", "notation", "definition", "source",
+          "sourceSystem"), keys.subList(0, 9), hit.toString());
+      assertEquals("bioportal", hit.get("sourceSystem").asText(), hit.toString());
+      assertFalse(hit.has("version"), hit.toString());
+      assertFalse(hit.has("sourceIri"), hit.toString());
+    }
+  }
+
   /** A term is checked against a field's constraints: passed when a constraint holds it, failed when none does. */
   @Test
   void aTermIsVerifiedAgainstTheFieldsConstraints() {
@@ -254,8 +282,9 @@ public class BioPortalSuccessPathsTest {
 
   /**
    * What each DAO sends BioPortal: a GET carrying the configured key, asking for the attributes the server reads. The
-   * class reads name {@code properties} only where the server reads a value's notation and matched concept, and the
-   * searches ask for links, which every search result is read through.
+   * class reads name {@code properties} only where the server reads a value's notation and matched concept, a single
+   * class read asks for {@code obsolete}, which decides whether a field that admits no inactive term admits the class,
+   * and the searches ask for links, which every search result is read through.
    */
   @Test
   void eachDaoSendsTheRequestBioPortalExpects() {
@@ -264,7 +293,7 @@ public class BioPortalSuccessPathsTest {
     String attributes = "prefLabel,hasChildren,created,synonym,definition";
 
     FakeBioPortal.Request classRead = sent(classes + enc(HEART), "/ontologies/" + ONTOLOGY + "/classes/" + HEART);
-    assertEquals(attributes + ",properties", classRead.parameter("include"));
+    assertEquals(attributes + ",properties,obsolete", classRead.parameter("include"));
     FakeBioPortal.Request values = sent(collection + "/value-sets/" + enc(VALUE_SET) + "/values",
         "/ontologies/" + VS_COLLECTION + "/classes/" + VALUE_SET + "/children");
     assertEquals(attributes + ",properties", values.parameter("include"), "a caDSR value is read with its properties");

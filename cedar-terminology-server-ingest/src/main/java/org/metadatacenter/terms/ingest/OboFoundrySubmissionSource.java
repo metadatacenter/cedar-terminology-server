@@ -92,6 +92,11 @@ public class OboFoundrySubmissionSource implements SubmissionSource {
   }
 
   @Override
+  public String retrievalUrl(String acronym, Submission submission) {
+    return downloadUrl(acronym);
+  }
+
+  @Override
   public Path download(String acronym, int submissionId, Path targetDir)
       throws IOException, InterruptedException {
     String url = downloadUrl(acronym);

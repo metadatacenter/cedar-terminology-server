@@ -794,6 +794,7 @@ public class IngestJobTest {
   public void definitionBackfillChecksBytesAndResumesEmptyReleases() throws Exception {
     Path dir = tempDir.resolve("snapshots");
     var result = new IngestJob(fakeSource()).ingestLatest(catalog, "EX", dir);
+    forgetEnrichmentMarkers(result.snapshotFile());
     String hash = catalog.resolveLatest("EX").orElseThrow().fileHash();
     var job = new IngestJob(null);
     var raw = dir.resolve("EX/raw");
@@ -1026,11 +1027,27 @@ public class IngestJobTest {
     }
   }
 
-  /** Empties the definition table, leaving the snapshot as one taken before definitions were captured. */
+  /**
+   * Empties the definition table, leaving the snapshot as one taken before definitions were captured. Such a
+   * snapshot also carries no record of the definition revision ingest applied.
+   */
   private static void removeDefinitions(Path snapshot) throws Exception {
     try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + snapshot);
          var statement = connection.createStatement()) {
       statement.executeUpdate("DELETE FROM definition");
+      statement.executeUpdate("DELETE FROM meta WHERE key = 'definitionsBackfilled'");
+    }
+  }
+
+  /**
+   * Removes every record of the enrichment revisions ingest applied, leaving the snapshot as one ingested before
+   * ingest recorded them.
+   */
+  private static void forgetEnrichmentMarkers(Path snapshot) throws Exception {
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + snapshot);
+         var statement = connection.createStatement()) {
+      statement.executeUpdate("DELETE FROM meta WHERE key IN ('labels_backfilled', 'definitionsBackfilled', "
+          + "'notationsBackfilled')");
     }
   }
 
@@ -1061,11 +1078,15 @@ public class IngestJobTest {
     }
   }
 
-  /** Empties the label table, leaving the snapshot as one taken before labels were captured. */
+  /**
+   * Empties the label table, leaving the snapshot as one taken before labels were captured. Such a snapshot also
+   * carries no record of the label revision ingest applied.
+   */
   private static void removeLabels(Path snapshot) throws Exception {
     try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + snapshot);
          var statement = connection.createStatement()) {
       statement.executeUpdate("DELETE FROM label");
+      statement.executeUpdate("DELETE FROM meta WHERE key = 'labels_backfilled'");
     }
   }
 
@@ -1234,5 +1255,54 @@ public class IngestJobTest {
     try (SnapshotStore store = SnapshotStore.openFile(anonymous.snapshotFile().toString())) {
       assertTrue(store.getMeta("ontology_iri").isEmpty(), "an anonymous ontology declares no IRI to record");
     }
+  }
+
+  @Test
+  public void backfillNotationsFromRawPreservesVersionIdAndIsResumable() throws Exception {
+    org.semanticweb.owlapi.model.OWLOntologyManager m =
+        org.semanticweb.owlapi.apibinding.OWLManager.createOWLOntologyManager();
+    org.semanticweb.owlapi.model.OWLDataFactory df = m.getOWLDataFactory();
+    org.semanticweb.owlapi.model.OWLOntology ont =
+        m.createOntology(org.semanticweb.owlapi.model.IRI.create(BASE + "coded"));
+    org.semanticweb.owlapi.model.OWLClass cls =
+        df.getOWLClass(org.semanticweb.owlapi.model.IRI.create(BASE + "c1"));
+    m.addAxiom(ont, df.getOWLDeclarationAxiom(cls));
+    m.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(
+        df.getRDFSLabel(), cls.getIRI(), df.getOWLLiteral("Coded Term", "en")));
+    m.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(
+        df.getOWLAnnotationProperty(
+            org.semanticweb.owlapi.model.IRI.create("http://www.w3.org/2004/02/skos/core#notation")),
+        cls.getIRI(), df.getOWLLiteral("C-100")));
+    m.saveOntology(ont, Files.newOutputStream(sourceOwl));
+
+    Path snapDir = tempDir.resolve("snaps");
+    IngestJob job = new IngestJob(fakeSource());
+    IngestJob.IngestResult ingested = job.ingestLatest(catalog, "CODED", snapDir);
+    String versionBefore = ingested.versionId();
+
+    try (SnapshotStore store = SnapshotStore.openFile(ingested.snapshotFile().toString())) {
+      assertEquals(1, store.notationCount());
+      try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + ingested.snapshotFile());
+           var st = conn.createStatement()) {
+        st.executeUpdate("DELETE FROM notation");
+        st.executeUpdate("DELETE FROM meta WHERE key = 'notationsBackfilled'");
+      }
+      assertEquals(0, store.notationCount());
+    }
+
+    IngestJob.BackfillSummary first = job.backfillNotationsFromRaw(catalog, snapDir, Set.of("CODED"), false);
+    assertEquals(1, first.filled());
+    assertEquals(1, first.labelsAdded());
+    assertEquals(0, first.failed());
+
+    try (SnapshotStore store = SnapshotStore.openFile(ingested.snapshotFile().toString())) {
+      assertEquals("C-100", SnapshotStore.servedNotation(store.notations(BASE + "c1")));
+      assertEquals(versionBefore, store.normalizedContentHash(true),
+          "notation backfill must not alter snapshot version identity");
+    }
+
+    IngestJob.BackfillSummary second = job.backfillNotationsFromRaw(catalog, snapDir, Set.of("CODED"), false);
+    assertEquals(0, second.filled());
+    assertEquals(1, second.alreadyLabeled());
   }
 }

@@ -3,6 +3,7 @@ package org.metadatacenter.terms.ingest;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SourceKey;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -41,9 +42,14 @@ public final class RefreshCandidate {
 
   static Outcome stage(Path live, Path root, String a, String base, SubmissionSource source, Submission sub,
                        String target) throws Exception {
+    return stage(live, root, SourceKey.bioPortal(a), base, source, sub, target);
+  }
+
+  static Outcome stage(Path live, Path root, SourceKey key, String base, SubmissionSource source, Submission sub,
+                       String target) throws Exception {
     Path work = Files.createTempDirectory(root, "stage-");
     try {
-      return prepare(live, root, work, a, base, source, sub, target);
+      return prepare(live, root, work, key, base, source, sub, target);
     } finally {
       // Only an unfinished private workspace remains here. Reviewed candidates were renamed.
       if (Files.exists(work)) {
@@ -54,45 +60,47 @@ public final class RefreshCandidate {
     }
   }
 
-  private static Outcome prepare(Path live, Path root, Path work, String a, String base,
+  private static Outcome prepare(Path live, Path root, Path work, SourceKey key, String base,
                                  SubmissionSource source, Submission sub, String target) throws Exception {
+    String sys = key.sourceSystem();
+    String a = key.acronym();
     Path db = work.resolve("catalog.sqlite");
     IngestJob.IngestResult result;
     try (var stage = CatalogStore.openFile(db.toString())) {
       stage.initSchema();
-      result = new IngestJob(source).ingestSubmission(stage, a, sub, work.resolve("snapshots"), true);
+      result = new IngestJob(source).withSourceSystem(sys).ingestSubmission(stage, a, sub, work.resolve("snapshots"), true);
     }
     String version = result.versionId();
     String hold;
     try (var old = CatalogStore.openForRead(live.toString());
          var stage = CatalogStore.openForRead(db.toString());
          var index = SearchIndexStore.openFile(work.resolve("index.sqlite").toString())) {
-      var original = old.resolveLatest(a).orElseThrow();
-      var next = stage.resolveLatest(a).orElseThrow();
+      var original = old.resolveLatest(sys, a).orElseThrow();
+      var next = stage.resolveLatest(sys, a).orElseThrow();
       if (!base.equals(original.versionId()) ||
-          !source.backendId().equals(old.snapshotProvenance(base,a).orElseThrow().backend()))
+          !source.backendId().equals(old.snapshotProvenance(base, sys, a).orElseThrow().backend()))
         throw new IOException("Source changed");
       if (!Set.of("bioportal", "epa").contains(source.backendId()) && !target.equals(next.fileHash()))
         throw new IOException("Release changed during download");
       index.initSchema();
-      var outcome = new SearchIndexJob(stage, index).indexOntology(a, true, 0);
+      var outcome = new SearchIndexJob(stage, index).indexOntology(key, true, 0);
       if (!outcome.indexed() || outcome.terms() != result.classCount() || result.classCount() == 0)
         throw new IOException("Incomplete search index");
       try (var snapshot = SnapshotStore.openForRead(next.requireFilePath())) {
         if (!version.equals(snapshot.normalizedContentHash(true))) throw new IOException("Snapshot identity mismatch");
         for (var term : snapshot.allConceptsDetailed().stream().limit(5).toList()) {
-          if (!Objects.equals(index.term(a,term.iri()).orElseThrow().prefLabel(),term.prefLabel()))
+          if (!Objects.equals(index.term(sys, a, term.iri()).orElseThrow().prefLabel(), term.prefLabel()))
             throw new IOException("Search label mismatch");
         }
       }
       hold = compatibility(Path.of(original.requireFilePath()), Path.of(next.requireFilePath()));
-      if (!old.ontologyIri(a).equals(stage.ontologyIri(a))) hold = "Ontology identity changed";
+      if (!old.ontologyIri(sys, a).equals(stage.ontologyIri(sys, a))) hold = "Ontology identity changed";
       if (!original.licenseTier().equals(next.licenseTier())) hold = "License changed";
-      if (!base.equals(version) && old.resolveVersion(a,version).isPresent()) hold = "Already in history";
+      if (!base.equals(version) && old.resolveVersion(sys, a, version).isPresent()) hold = "Already in history";
     }
     if (source.backendId().equals("epa") && version.equals(base))
       return new Outcome(version, "Current", "Unchanged", "");
-    String id = fingerprint(work, a, base);
+    String id = fingerprint(work, key, base);
     Files.move(work, root.resolve(id), StandardCopyOption.ATOMIC_MOVE);
     return new Outcome(version, hold.isEmpty() ? "Ready" : "Review", hold, hold.isEmpty() ? id : "");
   }
@@ -129,33 +137,59 @@ public final class RefreshCandidate {
     }
   }
 
-  private static String fingerprint(Path work, String a, String base) throws Exception {
+  private static String fingerprint(Path work, SourceKey key, String base) throws Exception {
     Path db = work.resolve("catalog.sqlite");
     try (var stage = CatalogStore.openForRead(db.toString())) {
-      var snapshot = stage.resolveLatest(a).orElseThrow();
-      var event = stage.ingestHistory(a).get(0);
-      var text = String.join("\n",a, base, IngestJob.sha256(db), IngestJob.sha256(Path.of(snapshot.requireFilePath())),
-          IngestJob.sha256(Path.of(requireNonNull(event.rawFilePath()))));
+      var snapshot = stage.resolveLatest(key.sourceSystem(), key.acronym()).orElseThrow();
+      var event = stage.ingestHistory(key.sourceSystem(), key.acronym()).get(0);
+      Path archive = Path.of(requireNonNull(event.rawFilePath()));
+      List<String> parts = new ArrayList<>(List.of(key.format(), base, IngestJob.sha256(db),
+          IngestJob.sha256(Path.of(snapshot.requireFilePath())), IngestJob.sha256(archive)));
+      // The imports the extraction archived are part of what is approved. A candidate without any keeps the
+      // fingerprint it had before imports were archived.
+      for (Path file : capturedImports(archive, snapshot.fileHash())) {
+        parts.add(file.getFileName() + ":" + IngestJob.sha256(file));
+      }
+      var text = String.join("\n", parts);
       return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
     }
   }
 
   static void activate(Path live, Path indexFile, Path root, String a, String base, String approval) throws Exception {
+    activate(live, indexFile, root, SourceKey.bioPortal(a), base, approval);
+  }
+
+  static void activate(Path live, Path indexFile, Path root, SourceKey key, String base, String approval)
+      throws Exception {
+    String sys = key.sourceSystem();
+    String a = key.acronym();
     if (!approval.matches("[a-f0-9]{64}") || !Files.isRegularFile(indexFile)) throw new IOException("Invalid approval");
     Path work = root.resolve(approval);
-    if (!approval.equals(fingerprint(work, a, base))) throw new IOException("Stale or altered candidate");
+    if (!approval.equals(fingerprint(work, key, base))) throw new IOException("Stale or altered candidate");
     Path db = work.resolve("catalog.sqlite");
     try (var stage = CatalogStore.openForRead(db.toString());
+         var served = CatalogStore.openForRead(live.toString());
          var index = SearchIndexStore.openFile(indexFile.toString())) {
-      if (!index.indexedVersion(a).filter(base::equals).isPresent()) throw new IOException("Index changed");
-      var snapshot = stage.resolveLatest(a).orElseThrow();
-      Path archive = Path.of(requireNonNull(stage.ingestHistory(a).get(0).rawFilePath()));
-      Path dir = live.resolveSibling("snapshots").resolve(a);
+      if (!index.indexedVersion(sys, a).filter(base::equals).isPresent()) throw new IOException("Index changed");
+      var snapshot = stage.resolveLatest(sys, a).orElseThrow();
+      // A candidate with the served content keeps the served file, whose labels, definitions, notations and
+      // presentation can differ from the candidate's: none of them is part of content identity. The index must
+      // describe the file that is served, so it is rebuilt from the served catalog, not from the candidate.
+      boolean sameContent = base.equals(snapshot.versionId());
+      CatalogStore indexed = sameContent ? served : stage;
+      Path archive = Path.of(requireNonNull(stage.ingestHistory(sys, a).get(0).rawFilePath()));
+      Path dir = IngestJob.ontologyDirectory(live.resolveSibling("snapshots"), sys, a);
       Path raw = dir.resolve("raw").resolve(archive.getFileName());
       Path file = dir.resolve(approval).resolve(snapshot.versionId() + ".sqlite");
       publishFile(archive, raw);
-      if (!base.equals(snapshot.versionId())) publishFile(Path.of(snapshot.requireFilePath()), file);
-      var result = new SearchIndexJob(stage, index).indexOntology(a, true, 0, connection -> {
+      // Every archived import is verified again and published before the catalog names the snapshot that reads
+      // them, each manifest after the documents it names.
+      Path liveImports = raw.resolveSibling(ImportArchive.DIRECTORY);
+      for (Path imported : capturedImports(archive, snapshot.fileHash())) {
+        publishFile(imported, liveImports.resolve(imported.getFileName()));
+      }
+      if (!sameContent) publishFile(Path.of(snapshot.requireFilePath()), file);
+      var result = new SearchIndexJob(indexed, index).indexOntology(key, true, 0, connection -> {
         attach(connection, live, "served");
         attach(connection, db, "candidate");
         // SQLite's super-journal makes the tag, provenance and both search lanes one commit.
@@ -167,26 +201,34 @@ public final class RefreshCandidate {
           }
         }
         Path parent = requireNonNull(live.toAbsolutePath().getParent());
-        if (!base.equals(snapshot.versionId())) {
+        if (!sameContent) {
           one(connection, """
-              INSERT INTO served.snapshot(version_id,acronym,declared_version,released_at,ingested_at,format,
+              INSERT INTO served.snapshot(version_id,source_system,acronym,declared_version,released_at,ingested_at,format,
                 hierarchy_status,class_count,edge_count,file_path,file_hash,license_tier,backend,submission_id,source_date)
-              SELECT version_id,acronym,declared_version,released_at,ingested_at,format,hierarchy_status,class_count,
-                edge_count,?,file_hash,license_tier,backend,submission_id,source_date FROM candidate.snapshot WHERE acronym=?
-              """, parent.relativize(file).toString(),a);
+              SELECT version_id,source_system,acronym,declared_version,released_at,ingested_at,format,hierarchy_status,
+                class_count,edge_count,?,file_hash,license_tier,backend,submission_id,source_date
+              FROM candidate.snapshot WHERE source_system=? AND acronym=?
+              """, parent.relativize(file).toString(), sys, a);
         }
         one(connection, """
-            INSERT INTO served.ingest_event(id,acronym,version_id,kind,status,backend,submission_id,declared_version,
-              released_at,source_date,started_at,retrieved_at,completed_at,raw_file_path,raw_file_hash,error_type)
-            SELECT id,acronym,version_id,kind,status,backend,submission_id,declared_version,released_at,source_date,
-              started_at,retrieved_at,completed_at,?,raw_file_hash,error_type FROM candidate.ingest_event
-            WHERE acronym=? AND status='succeeded'
-            """,parent.relativize(raw).toString(),a);
-        one(connection,"UPDATE served.version_tag SET version_id=? WHERE acronym=? AND tag='latest' AND version_id=?",
-            snapshot.versionId(),a,base);
+            INSERT INTO served.ingest_event(id,source_system,acronym,version_id,kind,status,backend,submission_id,
+              declared_version,released_at,source_date,started_at,retrieved_at,completed_at,raw_file_path,raw_file_hash,
+              error_type)
+            SELECT id,source_system,acronym,version_id,kind,status,backend,submission_id,declared_version,released_at,
+              source_date,started_at,retrieved_at,completed_at,?,raw_file_hash,error_type
+            FROM candidate.ingest_event WHERE source_system=? AND acronym=? AND status='succeeded'
+            """, parent.relativize(raw).toString(), sys, a);
+        one(connection, "UPDATE served.version_tag SET version_id=? WHERE source_system=? AND acronym=? AND tag='latest' AND version_id=?",
+            snapshot.versionId(), sys, a, base);
       });
       if (!result.indexed()) throw new IOException("Index publication skipped");
     }
+  }
+
+  /** The verified files the candidate's extraction archived beside its download {@code archive}. */
+  static List<Path> capturedImports(Path archive, String rawFileHash) throws IOException {
+    Path rawDir = archive.toAbsolutePath().getParent();
+    return rawDir == null ? List.of() : new ImportArchive(rawDir).verifiedCapture(rawFileHash);
   }
 
   private static void one(Connection c, String sql, String... values) throws SQLException {

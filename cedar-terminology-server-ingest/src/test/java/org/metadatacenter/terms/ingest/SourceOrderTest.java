@@ -162,22 +162,41 @@ class SourceOrderTest {
 
   @Test
   void theLoadedDocumentsLabelsComeBeforeAnImportsAndImportsAreOrderedByDocumentIri() throws Exception {
-    // The class is labelled in the loaded document and in two documents it imports. The loaded
-    // document's label wins whichever name is smaller; without it, the import whose document IRI
-    // comes first in code-point order wins.
-    Path a = dir.resolve("a.ttl");
-    Path b = dir.resolve("b.ttl");
-    Files.writeString(a, ontologyHeader("a", List.of()) + turtle(List.of(new Label("wee", RDFS, "en", "Western equine encephalitis"))));
-    Files.writeString(b, ontologyHeader("b", List.of()) + turtle(List.of(new Label("wee", RDFS, "en", "Alpha"))));
-    for (String own : List.of("WEE", "Zeta")) {
-      Path root = dir.resolve("root-" + own + ".ttl");
-      Files.writeString(root, ontologyHeader("root-" + own, List.of(b, a))
-          + turtle(List.of(new Label("wee", RDFS, "en", own))));
-      assertEquals(own, owlLabels(root).get("wee"));
+    // The class is labelled in the loaded document and in two documents it imports, served over HTTP and read
+    // under the IRIs that name them. The loaded document's label wins whichever name is smaller; without it, the
+    // import whose document IRI comes first in code-point order wins.
+    try (ImportServer server = new ImportServer()) {
+      server.serve("a.ttl", ontologyHeader("a", List.of())
+          + turtle(List.of(new Label("wee", RDFS, "en", "Western equine encephalitis"))));
+      server.serve("b.ttl", ontologyHeader("b", List.of()) + turtle(List.of(new Label("wee", RDFS, "en", "Alpha"))));
+      List<String> imports = List.of(server.url("b.ttl"), server.url("a.ttl"));
+      for (String own : List.of("WEE", "Zeta")) {
+        Path root = dir.resolve("root-" + own + ".ttl");
+        Files.writeString(root, ontologyHeaderImporting("root-" + own, imports)
+            + turtle(List.of(new Label("wee", RDFS, "en", own))));
+        assertEquals(own, capturedOwlLabels(root).get("wee"));
+      }
+      Path bare = dir.resolve("root-bare.ttl");
+      Files.writeString(bare, ontologyHeaderImporting("root-bare", imports));
+      assertEquals("Western equine encephalitis", capturedOwlLabels(bare).get("wee"));
     }
-    Path bare = dir.resolve("root-bare.ttl");
-    Files.writeString(bare, ontologyHeader("root-bare", List.of(b, a)));
-    assertEquals("Western equine encephalitis", owlLabels(bare).get("wee"));
+  }
+
+  /** The labels an ingest extracts from {@code file}, fetching and archiving the imports it does not bundle. */
+  private Map<String, String> capturedOwlLabels(Path file) throws Exception {
+    String hash = IngestJob.sha256(file);
+    try (SnapshotStore s = SnapshotStore.openInMemory();
+         ExtractionContext context = new ExtractionContext(DocumentBase.deterministic("test", "ORDER", hash),
+             ImportSession.capture(dir.resolve("raw"), hash, new ImportFetcher()),
+             SnapshotStore.CURRENT_CONTENT_FORMAT)) {
+      s.initSchema();
+      new OwlHierarchyExtractor().extractFromFile(file.toFile(), context, s);
+      Map<String, String> labels = new LinkedHashMap<>();
+      for (SnapshotStore.ConceptState c : s.allConceptStates()) {
+        labels.put(c.iri().startsWith(EX) ? c.iri().substring(EX.length()) : c.iri(), c.prefLabel());
+      }
+      return labels;
+    }
   }
 
   private static Map<String, String> owlLabels(Path file) throws Exception {
@@ -256,10 +275,14 @@ class SourceOrderTest {
   }
 
   private static String ontologyHeader(String name, List<Path> imports) {
+    return ontologyHeaderImporting(name, imports.stream().map(p -> p.toUri().toString()).toList());
+  }
+
+  private static String ontologyHeaderImporting(String name, List<String> imports) {
     StringBuilder out = new StringBuilder(prefixes());
     out.append("<").append(EX).append(name).append("> a owl:Ontology");
-    for (Path p : imports) {
-      out.append("; owl:imports <").append(p.toUri()).append(">");
+    for (String iri : imports) {
+      out.append("; owl:imports <").append(iri).append(">");
     }
     return out.append(" .\n").toString();
   }

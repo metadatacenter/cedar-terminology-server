@@ -29,7 +29,7 @@ python3 -B "$T/ownership.py" "$W/base" < "$W/checked.jsonl" > "$W/owners.jsonl"
 python3 -B "$T/historical.py" "$W/base" "$ARCHIVE" "$W"
 python3 -B "$T/probes.py" "$W/base" > "$W/probes.jsonl"
 python3 -B "$T/review.py" > "$W/review-requests.jsonl"
-../cedar-embeddable-term-picker/node_modules/.bin/esbuild "$T/fold.mjs" \
+../cedar-embeddable-value-constraint-designer/node_modules/.bin/esbuild "$T/fold.mjs" \
   --bundle --platform=node --format=esm --outfile="$W/fold.mjs"
 shasum -a 256 "$W/base/"*.sqlite "$ARCHIVE" "$W/server.jar" "$W/fold.mjs" \
   "$W/"*requests.jsonl "$W/probes.jsonl" "$W/tasks.json" "$T/"*.{java,py,mjs,json} > "$W/frozen.sha256"
@@ -689,7 +689,7 @@ CL release used by the completion cases. Use the repository's pinned Node versio
 ```bash
 set -eo pipefail
 umask 077
-P="$CEDAR_HOME/cedar-embeddable-term-picker"
+P="$CEDAR_HOME/cedar-embeddable-value-constraint-designer"
 npm --prefix "$P" run check:fresh
 "$P/node_modules/.bin/esbuild" "$T/picker-latency.mjs" \
   --bundle --platform=node --format=esm --outfile="$W/picker-latency.mjs"

@@ -27,6 +27,8 @@ class PinnedIntegratedRetrieveTest {
         var expected = switch (kind) {
           case "ontologies" -> List.of(BASE + "child", BASE + "grand", BASE + "root");
           case "classes" -> List.of(BASE + "child");
+          // A depth-1 is-a branch is its root and the root's children, ordered by IRI.
+          case "branches" -> List.of(BASE + "child", BASE + "root");
           default -> List.of(BASE + "child");
         };
         for (int limit : List.of(1, 2, 4)) {

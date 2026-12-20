@@ -87,56 +87,94 @@ final class OntologyArchive {
     return resolved;
   }
 
-  /** Catalog mappings take precedence over inferred header IRIs and unambiguous bundled filenames. */
-  static void configure(OWLOntologyManager manager, Path document) throws OWLOntologyCreationException {
-    try {
-      Path root = document.toAbsolutePath().getParent();
-      while (root != null && !Files.isRegularFile(root.resolve(MANIFEST))) root = root.getParent();
-      if (root == null) return;
-      var manifest = JSON.readTree(root.resolve(MANIFEST).toFile());
-      List<Path> files = new ArrayList<>();
-      for (var name : manifest.get("files")) files.add(member(root, name.asText()));
-      if (!files.contains(document.toAbsolutePath().normalize())) return;
-      Map<String, Path> headers = new HashMap<>(), basenames = new HashMap<>(), catalogs = new HashMap<>();
-      Set<String> ambiguousHeaders = new HashSet<>(), ambiguousNames = new HashSet<>();
-      for (Path file : files) {
-        if (!ontologyFile(file.toString())) continue;
-        addUnique(basenames, ambiguousNames, file.getFileName().toString(), file);
-        var header = OntologyHeaderIri.fromFile(file);
-        if (header.isPresent()) addUnique(headers, ambiguousHeaders, header.get(), file);
+  /**
+   * The members of the archive a document was unpacked from, indexed by the IRIs that can name them: the archive's
+   * {@code catalog*.xml} mappings first, then the ontology IRIs the members declare in their headers, then an
+   * unambiguous file name. A name two members share resolves to neither.
+   */
+  record Bundle(Path root, Map<String, Path> catalogs, Map<String, Path> headers, Map<String, Path> basenames) {
+
+    /** The bundled member an import IRI names, or null. */
+    @Nullable Path resolve(String iri) {
+      Path target = catalogs.getOrDefault(iri, headers.get(iri));
+      if (target == null) {
+        try {
+          String path = URI.create(iri).getPath();
+          if (path != null && !path.isEmpty()) target = basenames.get(Path.of(path).getFileName().toString());
+        } catch (IllegalArgumentException ignored) { /* Not a path-shaped ontology IRI. */ }
       }
-      for (Path file : files) {
-        if (!file.getFileName().toString().matches("catalog.*\\.xml")) continue;
+      return target;
+    }
+
+    /** A member's path within the archive, with forward slashes. */
+    String member(Path file) {
+      return root.relativize(file).toString().replace(File.separatorChar, '/');
+    }
+  }
+
+  /**
+   * The archive {@code document} was unpacked from, or null when it was not unpacked by {@link #expand} or is not one
+   * of that archive's members.
+   */
+  static @Nullable Bundle bundle(Path document) throws IOException {
+    Path root = document.toAbsolutePath().getParent();
+    while (root != null && !Files.isRegularFile(root.resolve(MANIFEST))) root = root.getParent();
+    if (root == null) return null;
+    var manifest = JSON.readTree(root.resolve(MANIFEST).toFile());
+    List<Path> files = new ArrayList<>();
+    for (var name : manifest.get("files")) files.add(member(root, name.asText()));
+    if (!files.contains(document.toAbsolutePath().normalize())) return null;
+    Map<String, Path> headers = new HashMap<>(), basenames = new HashMap<>(), catalogs = new HashMap<>();
+    Set<String> ambiguousHeaders = new HashSet<>(), ambiguousNames = new HashSet<>();
+    for (Path file : files) {
+      if (!ontologyFile(file.toString())) continue;
+      addUnique(basenames, ambiguousNames, file.getFileName().toString(), file);
+      var header = OntologyHeaderIri.fromFile(file);
+      if (header.isPresent()) addUnique(headers, ambiguousHeaders, header.get(), file);
+    }
+    for (Path file : files) {
+      if (!file.getFileName().toString().matches("catalog.*\\.xml")) continue;
+      org.w3c.dom.NodeList nodes;
+      try {
         var factory = DocumentBuilderFactory.newInstance();
         factory.setNamespaceAware(true);
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
         factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
         factory.setXIncludeAware(false);
-        var nodes = factory.newDocumentBuilder().parse(file.toFile()).getElementsByTagNameNS("*", "uri");
-        for (int i = 0; i < nodes.getLength(); i++) {
-          var element = (org.w3c.dom.Element) nodes.item(i);
-          URI uri = URI.create(element.getAttribute("uri"));
-          if (uri.isAbsolute() || uri.getRawAuthority() != null || uri.getQuery() != null || uri.getFragment() != null)
-            throw new IOException("Catalog target must be a bundled file");
-          Path resolved = IngestFiles.directoryOf(file).resolve(uri.getPath()).normalize();
-          if (!resolved.startsWith(root)) throw new IOException("Catalog target escaped archive");
-          Path target = member(root, root.relativize(resolved).toString());
-          if (!files.contains(target)) throw new IOException("Catalog target missing from archive: " + target);
-          String name = element.getAttribute("name");
-          Path previous = catalogs.putIfAbsent(name, target);
-          if (name.isBlank() || previous != null && !previous.equals(target)) throw new IOException("Ambiguous catalog mapping");
-        }
+        nodes = factory.newDocumentBuilder().parse(file.toFile()).getElementsByTagNameNS("*", "uri");
+      } catch (javax.xml.parsers.ParserConfigurationException | org.xml.sax.SAXException e) {
+        throw new IOException("Unreadable archive catalog " + file.getFileName(), e);
       }
+      for (int i = 0; i < nodes.getLength(); i++) {
+        var element = (org.w3c.dom.Element) nodes.item(i);
+        URI uri = URI.create(element.getAttribute("uri"));
+        if (uri.isAbsolute() || uri.getRawAuthority() != null || uri.getQuery() != null || uri.getFragment() != null)
+          throw new IOException("Catalog target must be a bundled file");
+        Path resolved = IngestFiles.directoryOf(file).resolve(uri.getPath()).normalize();
+        if (!resolved.startsWith(root)) throw new IOException("Catalog target escaped archive");
+        Path target = member(root, root.relativize(resolved).toString());
+        if (!files.contains(target)) throw new IOException("Catalog target missing from archive: " + target);
+        String name = element.getAttribute("name");
+        Path previous = catalogs.putIfAbsent(name, target);
+        if (name.isBlank() || previous != null && !previous.equals(target)) throw new IOException("Ambiguous catalog mapping");
+      }
+    }
+    return new Bundle(root, Map.copyOf(catalogs), Map.copyOf(headers), Map.copyOf(basenames));
+  }
+
+  /**
+   * Binds the members of {@code document}'s archive to the IRIs that name them, as local files. Catalog mappings take
+   * precedence over inferred header IRIs and unambiguous bundled filenames. Extraction reads bundled members through
+   * an {@link ImportSession} instead, which reads them under the IRI that named them; this remains for tools that load
+   * a document without one.
+   */
+  static void configure(OWLOntologyManager manager, Path document) throws OWLOntologyCreationException {
+    try {
+      Bundle bundle = bundle(document);
+      if (bundle == null) return;
       manager.getIRIMappers().add(iri -> {
-        String value = iri.toString();
-        Path target = catalogs.getOrDefault(value, headers.get(value));
-        if (target == null) {
-          try {
-            String path = URI.create(value).getPath();
-            if (path != null && !path.isEmpty()) target = basenames.get(Path.of(path).getFileName().toString());
-          } catch (IllegalArgumentException ignored) { /* Not a path-shaped ontology IRI. */ }
-        }
+        Path target = bundle.resolve(iri.toString());
         return target == null ? null : IRI.create(target.toUri());
       });
     } catch (Exception e) { throw new OWLOntologyCreationException("Cannot resolve ontology archive imports", e); }

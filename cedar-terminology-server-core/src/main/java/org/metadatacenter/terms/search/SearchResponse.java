@@ -214,27 +214,37 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
        */
       @Nullable Boolean imported,
       /** All direct parents on a source-scoped identifier hit, independent of the navigation path. */
-      @Nullable List<TermRef> parents) implements Hit {
+      @Nullable List<TermRef> parents,
+      /** Declared local code ({@code skos:notation}, falling back to {@code oboInOwl:id}). */
+      @Nullable String notation) implements Hit {
     public ClassHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termIri, String termType, String termLabel, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable TermRef replacedBy, boolean hasChildren, int descendantCount, @Nullable List<TermRef> path, @Nullable List<MatchedLabel> names, @Nullable String definition) {
-      this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, null, null, null);
+      this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, null, null, null, null);
     }
 
     public ClassHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termIri, String termType, String termLabel, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable TermRef replacedBy, boolean hasChildren, int descendantCount, @Nullable List<TermRef> path, @Nullable List<MatchedLabel> names, @Nullable String definition, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
-      this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, null, null);
+      this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, null, null, null);
+    }
+
+    public ClassHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termIri, String termType, String termLabel, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable TermRef replacedBy, boolean hasChildren, int descendantCount, @Nullable List<TermRef> path, @Nullable List<MatchedLabel> names, @Nullable String definition, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links, @Nullable Boolean imported, @Nullable List<TermRef> parents) {
+      this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported, parents, null);
     }
 
     public ClassHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
-      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported, parents);
+      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported, parents, notation);
     }
 
     public ClassHit withParents(List<TermRef> parents) {
       return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType,
           matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition,
-          links, imported, parents);
+          links, imported, parents, notation);
     }
 
     public ClassHit withImported(@Nullable Boolean imported) {
-      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported, parents);
+      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported, parents, notation);
+    }
+
+    public ClassHit withNotation(@Nullable String notation) {
+      return new ClassHit(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, links, imported, parents, notation);
     }
 }
 
@@ -258,21 +268,31 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
        * {@code true} when this branch IRI is known to belong to another ontology (imported/reused),
        * absent when defined natively by {@code sourceAcronym} or when provenance is unknown.
        */
-      @Nullable Boolean imported) implements Hit {
+      @Nullable Boolean imported,
+      /** Declared local code ({@code skos:notation}, falling back to {@code oboInOwl:id}). */
+      @Nullable String notation) implements Hit {
     public BranchHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termBaseIri, String termBaseLabel, int descendantCount, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable List<TermRef> path, @Nullable List<TermRef> examples, @Nullable List<MatchedLabel> names) {
-      this(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, null, null);
+      this(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, null, null, null);
     }
 
     public BranchHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termBaseIri, String termBaseLabel, int descendantCount, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable List<TermRef> path, @Nullable List<TermRef> examples, @Nullable List<MatchedLabel> names, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
-      this(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, links, null);
+      this(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, links, null, null);
+    }
+
+    public BranchHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termBaseIri, String termBaseLabel, int descendantCount, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable List<TermRef> path, @Nullable List<TermRef> examples, @Nullable List<MatchedLabel> names, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links, @Nullable Boolean imported) {
+      this(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, links, imported, null);
     }
 
     public BranchHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
-      return new BranchHit(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, links, imported);
+      return new BranchHit(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, links, imported, notation);
     }
 
     public BranchHit withImported(@Nullable Boolean imported) {
-      return new BranchHit(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, links, imported);
+      return new BranchHit(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, links, imported, notation);
+    }
+
+    public BranchHit withNotation(@Nullable String notation) {
+      return new BranchHit(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, links, imported, notation);
     }
 }
 

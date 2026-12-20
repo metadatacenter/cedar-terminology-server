@@ -1,6 +1,8 @@
 server:
   applicationConnectors:
   - type: http
+    # The application port is private to nginx/internal callers; nginx overwrites forwarding headers.
+    useForwardedHeaders: true
   adminConnectors:
   - type: http
   # Every timeout in force was arithmetic against nginx's proxy_read_timeout rather than a

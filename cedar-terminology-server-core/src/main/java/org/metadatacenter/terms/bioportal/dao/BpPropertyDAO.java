@@ -27,19 +27,21 @@ import org.jspecify.annotations.Nullable;
 
 public class BpPropertyDAO
 {
+  private final String bpApiBase;
   private final int connectTimeout;
   private final int socketTimeout;
 
   private static final Logger logger = LoggerFactory.getLogger(BpPropertyDAO.class);
 
-  public BpPropertyDAO(int connectTimeout, int socketTimeout)
+  public BpPropertyDAO(String bpApiBase, int connectTimeout, int socketTimeout)
   {
+    this.bpApiBase = bpApiBase;
     this.connectTimeout = connectTimeout;
     this.socketTimeout = socketTimeout;
   }
 
   public BpProperty find(String id, String ontology, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id;
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id;
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
         .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).
@@ -56,7 +58,7 @@ public class BpPropertyDAO
   }
 
   public List<BpProperty> findAllPropertiesInOntology(String ontology, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES;
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES;
     logger.debug("BioPortal properties URL: {}", url);
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
         .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).
@@ -74,7 +76,7 @@ public class BpPropertyDAO
   }
 
   public List<BpTreeNode> getTree(String id, String ontology, String apiKey) throws IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id + "/tree";
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id + "/tree";
     logger.debug("BioPortal property tree URL: {}", url);
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
         .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).
@@ -93,7 +95,7 @@ public class BpPropertyDAO
 
   public List<BpProperty> getChildren(String id, String ontology, String apiKey) throws IOException
   {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id + "/children";
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id + "/children";
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
         .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).
@@ -111,7 +113,7 @@ public class BpPropertyDAO
   }
 
   public List<BpProperty> getDescendants(String id, String ontology, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id + "/descendants";
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id + "/descendants";
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
         .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).
@@ -130,7 +132,7 @@ public class BpPropertyDAO
 
   public List<BpProperty> getParents(String id, String ontology, String apiKey) throws IOException
   {
-    String url = BP_API_BASE + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id + "/parents";
+    String url = bpApiBase + BP_ONTOLOGIES + ontology + "/" + BP_PROPERTIES + id + "/parents";
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
         .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).

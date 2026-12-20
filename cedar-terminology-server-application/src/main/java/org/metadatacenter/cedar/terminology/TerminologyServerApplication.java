@@ -4,8 +4,10 @@ import io.dropwizard.core.setup.Bootstrap;
 import io.dropwizard.core.setup.Environment;
 import org.metadatacenter.cedar.cache.Cache;
 import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerResource;
+import org.metadatacenter.cedar.terminology.resources.CodeSystemResource;
 import org.metadatacenter.cedar.terminology.resources.VersionAwareSearchResource;
 import org.metadatacenter.cedar.terminology.resources.ResourceDescriptionResource;
+import org.metadatacenter.cedar.terminology.resources.ValueConstraintEvaluationResource;
 import org.metadatacenter.cedar.terminology.resources.VersionedPropertyResource;
 import org.metadatacenter.cedar.terminology.resources.bioportal.*;
 import org.metadatacenter.cedar.terminology.utils.logging.LogResponseFilter;
@@ -21,6 +23,8 @@ import org.metadatacenter.terms.RoutingTerminologyService;
 import org.metadatacenter.terms.SqliteTerminologyService;
 import org.metadatacenter.terms.TerminologyService;
 import org.metadatacenter.terms.TerminologyMonitor;
+import org.metadatacenter.terms.codesystem.CodeSystemRegistry;
+import org.metadatacenter.terms.evaluation.ValueConstraintEvaluationService;
 import org.metadatacenter.terms.refresh.RefreshManager;
 import org.metadatacenter.cedar.terminology.resources.TerminologyReportResource;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
@@ -28,6 +32,7 @@ import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.PickerTelemetryStore;
 import org.metadatacenter.terms.store.SearchIndexStore;
+import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.util.HttpUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -144,6 +149,9 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     VersionAwareSearchResource.injectTelemetryWriter(null);
     VersionedPropertyResource.injectService(null);
     ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(null));
+    CodeSystemResource.injectRegistry(CodeSystemRegistry.loadDefault());
+    ValueConstraintEvaluationResource.injectService(null);
+    TermVerificationResource.injectEvaluationService(null);
     Set<String> localOntologies = parseAllowlist(firstNonBlank(System.getProperty(PROP_LOCAL_ONTOLOGIES),
         localStore == null ? null : localStore.getLocalOntologies()));
     if (catalogPath == null || catalogPath.isBlank() || localOntologies.isEmpty()) {
@@ -172,7 +180,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       // One index, opened once and shared: version-aware search reads it, and integrated-search
       // reads it for the ontologies large enough that a snapshot answers them slowly.
       SearchIndexStore index = openSearchIndex();
-      SqliteTerminologyService local = new SqliteTerminologyService(provider, index);
+      SqliteTerminologyService local = new SqliteTerminologyService(provider, index, bioPortalService.bioPortalBase());
       // Over the union of the search and browse sets, like the provider: version-aware search has no
       // reason to refuse an ontology whose tree is served but whose search allowlist entry is absent.
       boolean rankingEnabled = Boolean.parseBoolean(System.getProperty(PROP_RANKING_ENABLED, "true"));
@@ -189,13 +197,19 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       pickerTelemetryWriter = openPickerTelemetry(catalogPath);
       VersionAwareSearchResource.injectTelemetryWriter(pickerTelemetryWriter);
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));
+      CodeSystemRegistry registry = CodeSystemRegistry.withProvider(provider);
+      CodeSystemResource.injectRegistry(registry);
+      // Expansion, diff and code verification read the served snapshots alone, so they share the provider's
+      // allowlist and the registry that maps a code system to the vocabulary that holds it.
+      ValueConstraintEvaluationService evaluation = new ValueConstraintEvaluationService(provider, registry);
+      ValueConstraintEvaluationResource.injectService(evaluation);
+      TermVerificationResource.injectEvaluationService(evaluation);
       VersionedPropertyResource.injectService(new org.metadatacenter.terms.search.VersionedPropertyService(provider, index));
       boolean localOnly = Boolean.parseBoolean(System.getProperty(PROP_LOCAL_ONLY, "false"));
-      RoutingTerminologyService.LocalAvailability search =
-          ontology -> localOntologies.contains(ontology) && local.isAvailable(ontology);
+      RoutingTerminologyService.LocalAvailability search = localAvailability(localOntologies, local);
       RoutingTerminologyService.LocalAvailability browse = rootsOntologies.isEmpty()
           ? search
-          : ontology -> rootsOntologies.contains(ontology) && local.isAvailable(ontology);
+          : localAvailability(rootsOntologies, local);
       log.info("Local terminology store enabled from {} for {} search / {} browse ontologies (localOnly={})",
           catalogPath, localOntologies.size(), rootsOntologies.isEmpty() ? localOntologies.size() : rootsOntologies.size(),
           localOnly);
@@ -273,6 +287,37 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     return b;
   }
 
+  private static RoutingTerminologyService.LocalAvailability localAvailability(
+      Set<String> allowlist, SqliteTerminologyService local) {
+    Set<SourceKey> allowedKeys = new LinkedHashSet<>();
+    Set<String> allowedSystems = new LinkedHashSet<>();
+    for (String token : allowlist) {
+      if (token == null || token.isBlank()) continue;
+      String trimmed = token.trim();
+      if (trimmed.endsWith(":*") && trimmed.length() > 2) {
+        allowedSystems.add(SourceKey.normalizeSystem(trimmed.substring(0, trimmed.length() - 2)));
+      } else {
+        allowedKeys.add(SourceKey.parse(trimmed));
+      }
+    }
+    return new RoutingTerminologyService.LocalAvailability() {
+      @Override
+      public boolean isLocal(String ontology) {
+        return isLocal(SourceKey.DEFAULT_SYSTEM, ontology);
+      }
+
+      @Override
+      public boolean isLocal(@Nullable String sourceSystem, String ontology) {
+        if (ontology == null || ontology.isBlank()) {
+          return false;
+        }
+        SourceKey key = SourceKey.of(sourceSystem, ontology);
+        boolean permitted = allowedKeys.contains(key) || allowedSystems.contains(key.sourceSystem());
+        return permitted && local.isAvailable(key.sourceSystem(), key.acronym());
+      }
+    };
+  }
+
   private static Set<String> parseAllowlist(@Nullable String csv) {
     if (csv == null || csv.isBlank()) {
       return Set.of();
@@ -313,6 +358,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
 
     registerSearchIndexHealth(environment);
     environment.jersey().register(new RetiredTerminologyQueryFilter());
+    environment.jersey().register(new CodedCompositionRefusalMapper());
     environment.jersey().register(index);
     // Register resources
     var manager = refresh;
@@ -327,9 +373,11 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new VersionAwareSearchResource(cedarConfig, environment.metrics()));
     environment.jersey().register(new VersionedPropertyResource());
     environment.jersey().register(new ResourceDescriptionResource());
+    environment.jersey().register(new CodeSystemResource());
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.ResourceIconResource());
     environment.jersey().register(new IntegratedSearchResource(cedarConfig));
     environment.jersey().register(new TermVerificationResource(cedarConfig));
+    environment.jersey().register(new ValueConstraintEvaluationResource());
     environment.jersey().register(new IntegratedRetrieveResource(cedarConfig));
     environment.jersey().register(new ClassResource(cedarConfig));
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.CurrentVersionResource(cedarConfig));

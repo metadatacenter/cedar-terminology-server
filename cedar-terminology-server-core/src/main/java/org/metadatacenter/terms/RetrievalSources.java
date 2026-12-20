@@ -13,24 +13,31 @@ import org.jspecify.annotations.Nullable;
 final class RetrievalSources {
   private RetrievalSources() {}
 
+  /** One part per source, each admitting inactive terms exactly when the field does. */
   static List<ValueConstraints> parts(ValueConstraints constraints) {
+    boolean inactive = constraints.isIncludeInactive();
     List<ValueConstraints> parts = new ArrayList<>();
     if (!list(constraints.getClasses()).isEmpty())
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(), constraints.getClasses()));
+      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(), constraints.getClasses(), inactive));
     for (var source : list(constraints.getOntologies()))
-      parts.add(ValueConstraints.part(List.of(source), List.of(), List.of(), List.of()));
+      parts.add(ValueConstraints.part(List.of(source), List.of(), List.of(), List.of(), inactive));
     for (var source : list(constraints.getBranches()))
-      parts.add(ValueConstraints.part(List.of(), List.of(source), List.of(), List.of()));
+      parts.add(ValueConstraints.part(List.of(), List.of(source), List.of(), List.of(), inactive));
     for (var source : list(constraints.getValueSets()))
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(source), List.of()));
+      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(source), List.of(), inactive));
     return parts;
   }
 
+  static boolean restricted(ValueConstraints constraints) {
+    return list(constraints.getOntologies()).stream().anyMatch(c -> !c.getExclusions().isEmpty())
+        || list(constraints.getValueSets()).stream().anyMatch(c -> !c.getExclusions().isEmpty());
+  }
+
   static boolean pinned(ValueConstraints constraints) {
-    return list(constraints.getClasses()).stream().anyMatch(c -> pinned(c.getVersion()))
-        || list(constraints.getOntologies()).stream().anyMatch(c -> pinned(c.getVersion()))
-        || list(constraints.getBranches()).stream().anyMatch(c -> pinned(c.getVersion()))
-        || list(constraints.getValueSets()).stream().anyMatch(c -> pinned(c.getVersion()));
+    return list(constraints.getClasses()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest))
+        || list(constraints.getOntologies()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest))
+        || list(constraints.getBranches()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest))
+        || list(constraints.getValueSets()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest));
   }
 
   static boolean pinned(@Nullable String version) {

@@ -3,7 +3,7 @@
   "info" : {
     "description" : "CEDAR Terminology Server API",
     "title" : "CEDAR Terminology Server API",
-    "version" : "3.0.9"
+    "version" : "3.0.10"
   },
   "paths" : {
     "/" : {
@@ -122,7 +122,7 @@
     },
     "/bioportal/integrated-retrieve" : {
       "post" : {
-        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. Branch maxDepth limits descendants before counting and paging; the root is excluded, and omitted or zero depth is unlimited. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024.",
+        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Branch maxDepth limits descendants before counting and paging; omitted or zero depth is unlimited. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024. <br /> <br />Each result identifies the system its vocabulary is addressed in as sourceSystem, and the vocabulary's canonical IRI as sourceIri where the server's catalog records one. A result read from a local snapshot also carries version, the release of that snapshot: its content hash as id, its release date as effectiveDate and the version its source declares as declaredVersion. The last two are present only when known. A result proxied from BioPortal carries no version, since BioPortal identifies no release. notation is null when the term has none. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
         "operationId" : "cedarIntegratedRetrieve",
         "requestBody" : {
           "content" : {
@@ -154,7 +154,7 @@
                 }
               }
             },
-            "description" : "Bad request"
+            "description" : "Bad request, including a composed rule that cannot be read"
           },
           "404" : {
             "content" : {
@@ -184,7 +184,7 @@
                 }
               }
             },
-            "description" : "A pinned release cannot be served"
+            "description" : "A pinned release cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"
           },
           "500" : {
             "content" : {
@@ -206,7 +206,7 @@
     },
     "/bioportal/integrated-search" : {
       "post" : {
-        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. Moved terms looked up outside the matching results use their source constraint's release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send.",
+        "description" : "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Moved terms looked up outside the matching results use their source constraint's release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several sources sorted together, one source listed without a query and sorted by label, or a field's actions applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Editor calls it from the browser, often on pages hosted outside CEDAR, and holds no CEDAR credential to send. <br /> <br />Each result identifies the system its vocabulary is addressed in as sourceSystem, and the vocabulary's canonical IRI as sourceIri where the server's catalog records one. A result read from a local snapshot also carries version, the release of that snapshot: its content hash as id, its release date as effectiveDate and the version its source declares as declaredVersion. The last two are present only when known. A result proxied from BioPortal carries no version, since BioPortal identifies no release. notation is null when the term has none. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
         "operationId" : "cedarIntegratedSearch",
         "parameters" : [ {
           "description" : "Optional BCP-47 language for result labels (e.g. fr). Honored for locally-served, single-source constraints; ignored for BioPortal-proxied ones.",
@@ -246,7 +246,7 @@
                 }
               }
             },
-            "description" : "Bad request"
+            "description" : "Bad request, including a composed rule that cannot be read"
           },
           "404" : {
             "content" : {
@@ -276,7 +276,7 @@
                 }
               }
             },
-            "description" : "A constraint pins a vocabulary version that cannot be served"
+            "description" : "A constraint pins a vocabulary version that cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"
           },
           "500" : {
             "content" : {
@@ -1874,6 +1874,13 @@
           "schema" : {
             "type" : "string"
           }
+        }, {
+          "description" : "Source authority (defaults to bioportal).",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
         } ],
         "responses" : {
           "200" : {
@@ -1926,6 +1933,13 @@
           "in" : "path",
           "name" : "acronym",
           "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Source authority (defaults to bioportal).",
+          "in" : "query",
+          "name" : "source_system",
           "schema" : {
             "type" : "string"
           }
@@ -2345,7 +2359,7 @@
     },
     "/bioportal/validate-term" : {
       "post" : {
-        "description" : "Returns passed, failed, notChecked or unavailable independently of save policy. An unavailable release, incomplete lookup or outage is never a failed membership check. No constraints means notChecked, not proof of existence. Identifier spelling is preserved.",
+        "description" : "Returns passed, failed, notChecked or unavailable independently of save policy. An unavailable release, incomplete lookup or outage is never a failed membership check. No constraints means notChecked, not proof of existence. Identifier spelling is preserved. A branch admits what its operator states: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, a term its source marks obsolete is admitted by no constraint. A descendant-leaf branch only BioPortal can answer is unavailable. A composed rule, which states values and, optionally, exclude, is checked exactly: the identifier must be admitted by one value and by no exclusion, and by every operand of an intersection. Any operand that cannot be read, such as a reference without resolved rules or a release that is not served, makes the answer unavailable. A term may instead be identified by system and code. The code is resolved in a locally held release of that code system, and the term it names is checked as termIri would be and reported as iri. A code the release does not hold fails with controlledTermCodeNotFound and no iri. A code that names several terms fails with controlledTermCodeAmbiguous and no iri, and candidates lists each term with the status it would receive; send the intended term as termIri. The answer to a code reports under resolution the release and the codeMapping it was resolved under; sending both back resolves the code the same way, or reports it unavailable when that mapping is no longer held. A code system this server does not know, hold or serve is unavailable.",
         "operationId" : "verify",
         "requestBody" : {
           "content" : {
@@ -2376,7 +2390,7 @@
                 }
               }
             },
-            "description" : "Malformed identifier or value-constraint shape"
+            "description" : "Malformed identifier or value-constraint shape, a request that sends termIri together with system or code, or one that sends only one of system and code. A composed rule the server cannot read names its reason, such as unsupported-operator for an unknown operand type."
           },
           "415" : {
             "content" : {
@@ -2389,7 +2403,7 @@
             "description" : "Unsupported media type"
           }
         },
-        "summary" : "Verify an exact term identifier against complete field value constraints"
+        "summary" : "Verify an exact term identifier, or a code of a code system, against complete field value constraints"
       }
     },
     "/bioportal/value-sets" : {
@@ -3328,6 +3342,105 @@
         "tags" : [ "Value sets" ]
       }
     },
+    "/code-systems" : {
+      "get" : {
+        "description" : "Returns the versioned curated CodeSystem registry table (SNOMED CT, LOINC, NCIt, ICD-10, RxNorm, UCUM, OBO Foundry, and standard authorities) with local availability. Pass include_catalog=true to also include locally ingested catalog CodeSystems (such as HL7/FHIR packages).",
+        "operationId" : "listCodeSystems",
+        "parameters" : [ {
+          "description" : "Include locally ingested catalog CodeSystems in addition to the curated table.",
+          "in" : "query",
+          "name" : "include_catalog",
+          "schema" : {
+            "type" : "boolean",
+            "default" : false
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RegistryListing"
+                }
+              }
+            },
+            "description" : "Authoritative CodeSystem mappings"
+          },
+          "500" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Could not read the local terminology catalog"
+          }
+        },
+        "summary" : "List authoritative CodeSystem mappings",
+        "tags" : [ "CodeSystems" ]
+      }
+    },
+    "/code-systems/resolve" : {
+      "post" : {
+        "description" : "Batch bidirectional translation between canonical FHIR (system, version, code) — including inline system|version canonicals — and CEDAR (sourceSystem, sourceAcronym, sourceIri, version, termIri). Prefers locally held snapshot notations when available and reports explicit unheld diagnostics for unheld release pins without substituting latest.",
+        "operationId" : "resolveCodeSystems",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ResolveRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ResolveResponse"
+                }
+              }
+            },
+            "description" : "Per-item resolution outcomes in request order"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Missing body, empty batch, or batch size exceeds limit"
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The request Content-Type is not application/json"
+          },
+          "500" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "Could not read the local terminology store"
+          }
+        },
+        "summary" : "Resolve FHIR CodeSystem triples and CEDAR terminology identities",
+        "tags" : [ "CodeSystems" ]
+      }
+    },
     "/healthcheck" : {
       "get" : {
         "operationId" : "healthCheck",
@@ -3636,6 +3749,13 @@
       "get" : {
         "operationId" : "find",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -3730,6 +3850,13 @@
         "description" : "Paged by limit and offset. Nothing counts the properties, so countCapped is always true and totalCount is a lower bound: everything up to this page, and one more when the page came back full. The answer carries request, currentOffset and paging, whose links lead to the first, previous and next pages and leave out the last.",
         "operationId" : "hierarchy",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -3845,6 +3972,13 @@
         "description" : "Paged by limit and offset. Nothing counts the properties, so countCapped is always true and totalCount is a lower bound: everything up to this page, and one more when the page came back full. The answer carries request, currentOffset and paging, whose links lead to the first, previous and next pages and leave out the last.",
         "operationId" : "roots",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -4041,6 +4175,13 @@
       "get" : {
         "operationId" : "versions",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -4434,6 +4575,13 @@
         "description" : "The chain of ancestors above a term, root first, and what hangs directly below it. A search result names a term; whether it is the right term is a question about its neighbourhood, and two concepts with one label are told apart by nothing else. Always answered from one release's snapshot, because a hierarchy belongs to a release and a term's parent can move between two of them. With version_id, the release is that one. Without it, the release is the one an unpinned search of the source reads. Children are alphabetical and paged by limit and offset; the answer carries totalCount, request, currentOffset and paging, which holds links to the first, previous, next and last pages of children. With kind=valueSet, the term is a value set and the children are its values. The source must be a value-set collection, and a release holds the value set only where values hang below it.",
         "operationId" : "versionAwareSearchHierarchy",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal).",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "in" : "query",
           "name" : "source_acronym",
           "schema" : {
@@ -4731,11 +4879,118 @@
         "tags" : [ "Terminology report" ]
       }
     },
+    "/value-constraints/diff" : {
+      "post" : {
+        "description" : "Expands before and after in full from local terminology snapshots alone, as the expand route does, and reports the terms after admits that before does not (added), those before admits that after does not (removed), and, among the terms both admit, those that became obsolete, whose display label changed, whose path to the base of their branch changed, or whose obsolete flag or replacement changed. Each list holds at most 5,000 entries; its count counts every entry, and truncated reports a cut. A side that cannot be read locally, or that holds more than the expansion ceiling of 50,000 terms, makes the diff unavailable, with diagnostics that say why.",
+        "operationId" : "diffValueConstraints",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ValueConstraintDiffRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ValueConstraintDiffResponse"
+                }
+              }
+            },
+            "description" : "The difference between the two expansions, or why it is unavailable"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "A malformed body or value-constraint shape, an unknown key or a malformed lang. A composed rule the server cannot read names its reason, such as unsupported-operator for an unknown operand type."
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The request Content-Type is not application/json"
+          }
+        },
+        "summary" : "Compare the terms two value constraints admit",
+        "tags" : [ "ValueConstraints" ]
+      }
+    },
+    "/value-constraints/expand" : {
+      "post" : {
+        "description" : "Expands grouped value constraints (ontologies, branches, classes, valueSets and actions) and composed ones (values, exclude, intersection and resolved references) from local terminology snapshots alone. Each source is read at the release it pins, or at the latest release held when it pins none. A branch admits what its operator and maxDepth state, and a term its source marks obsolete is admitted only where includeInactive is true. Nothing is ever asked of BioPortal: a source this server does not hold and serve, a pinned release it does not hold, or a reference without resolved rules makes the answer unavailable, with no members and diagnostics that say why. Members are ordered active before inactive, then by display label ignoring case, then by IRI, and a page is a slice of that order. An expansion stops at a ceiling of 50,000 terms and then reports totalCapped.",
+        "operationId" : "expandValueConstraints",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ValueConstraintExpansionRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ValueConstraintExpansionResponse"
+                }
+              }
+            },
+            "description" : "The page of the expansion, or why it is unavailable"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "A malformed body or value-constraint shape, an unknown key, limit or count outside 1 to 200, limit and count with different values, a negative offset or a malformed lang. A composed rule the server cannot read names its reason, such as unsupported-operator for an unknown operand type."
+          },
+          "415" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "The request Content-Type is not application/json"
+          }
+        },
+        "summary" : "List the terms a field's value constraints admit",
+        "tags" : [ "ValueConstraints" ]
+      }
+    },
     "/versions/current" : {
       "get" : {
         "description" : "Supply exactly one of source_acronym (ontology), term_iri (its owning ontology), or collection (value-set collection). Returns the latest local content-hash version triple. An unavailable or ambiguous source returns 404; no remote version is substituted.",
         "operationId" : "resolve",
         "parameters" : [ {
+          "description" : "Source authority (defaults to bioportal)",
+          "in" : "query",
+          "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
           "description" : "Ontology acronym",
           "in" : "query",
           "name" : "source_acronym",
@@ -4778,16 +5033,6 @@
             },
             "description" : "Supply exactly one nonblank selector"
           },
-          "401" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Unauthorized"
-          },
           "404" : {
             "content" : {
               "application/json" : {
@@ -4809,9 +5054,6 @@
             "description" : "Internal server error"
           }
         },
-        "security" : [ {
-          "api_key" : [ ]
-        } ],
         "summary" : "Resolve a current terminology version",
         "tags" : [ "Versions" ]
       }
@@ -5044,6 +5286,9 @@
               "$ref" : "#/components/schemas/MatchedLabel"
             }
           },
+          "notation" : {
+            "type" : "string"
+          },
           "obsolete" : {
             "type" : "boolean"
           },
@@ -5091,6 +5336,11 @@
           "name" : {
             "type" : "string"
           },
+          "operator" : {
+            "type" : "string",
+            "description" : "Which terms of the subtree the branch admits: is-a admits the branch class and every class below it, descendant-of admits every class below it, and descendant-leaf admits the classes below it that have no subclasses. Absent means is-a.",
+            "enum" : [ "is-a", "descendant-of", "descendant-leaf" ]
+          },
           "source" : {
             "type" : "string"
           },
@@ -5107,6 +5357,19 @@
           }
         },
         "required" : [ "acronym", "uri" ]
+      },
+      "Candidate" : {
+        "type" : "object",
+        "description" : "When a code names several terms: each of them, with the status it would receive. Absent otherwise.",
+        "nullable" : true,
+        "properties" : {
+          "iri" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          }
+        }
       },
       "CedarError" : {
         "type" : "object",
@@ -5128,13 +5391,13 @@
           "errorKey" : {
             "type" : "string",
             "description" : "Stable machine-readable error identifier.",
-            "enum" : [ "templateElementNotCreated", "templateElementNotFound", "templateElementNotDeleted", "templateElementNotUpdated", "templateElementsNotListed", "templateFieldNotCreated", "templateFieldNotFound", "templateFieldNotDeleted", "templateFieldNotUpdated", "templateFieldsNotListed", "templateNotCreated", "templateNotFound", "templateNotDeleted", "templateNotUpdated", "templatesNotListed", "templateInstanceNotCreated", "templateInstanceNotFound", "templateInstanceNotDeleted", "templateInstanceNotUpdated", "templateInstancesNotListed", "noReadAccessToResource", "noWriteAccessToResource", "noReadAccessToFolder", "noWriteAccessToFolder", "noReadAccessToTemplate", "noWriteAccessToTemplate", "noReadAccessToTemplateElement", "noWriteAccessToTemplateElement", "noReadAccessToTemplateField", "noWriteAccessToTemplateField", "noReadAccessToTemplateInstance", "noWriteAccessToTemplateInstance", "noReadAccessToArtifact", "noWriteAccessToArtifact", "noReadAccessToCategory", "noWriteAccessToCategory", "folderNotFound", "artifactNotFound", "artifactPreconditionRequired", "artifactHasMovedOn", "verbatimWriteRefused", "nodeNotFound", "unknownResourceType", "missingParameter", "invalidInput", "sourceFolderNotFound", "sourceResourceNotFound", "targetFolderNotFound", "nodeNotMoved", "groupNotFound", "userNotFound", "uniqueConstraintCollision", "invalidData", "notAuthorized", "permissionMissing", "tokenInvalid", "userInfoLoadByTokenFailed", "userInfoLoadByApiKeyFailed", "cedarUserNotFound", "authorizationNotFound", "permissionNotOwned", "authorizationTypeUnknown", "apiKeyNotFound", "tokenMissing", "tokenExpired", "parentFolderNotSpecified", "parentFolderSpecifiedTwice", "pathNotNormalized", "parentFolderNotFound", "updateInvalidFolderName", "createInvalidFolderName", "nodeAlreadyPresent", "folderNotCreated", "missingNameAndDescription", "missingData", "folderNotDeleted", "artifactNotDeleted", "resourceNotCreated", "invalidResourceType", "invalidArtifactType", "readOtherProfileForbidden", "updateOtherProfileForbidden", "folderCanNotBeDeleted", "folderCanNotBeChanged", "groupAlreadyPresent", "groupCanBeModifiedOnlyByGroupAdmin", "groupCanBeDeletedOnlyByGroupAdmin", "groupMembersCanBeReadOnlyByGroupAdmin", "groupRequiresAdministrator", "groupUsersNotUpdated", "specialGroupCanNotBeDeleted", "folderPermissionsCanNotBeChanged", "unknownInstanceOutputFormat", "folderCopyNotAllowed", "methodNotImplemented", "upstreamServerError", "nothingToDo", "parentCategoryNotFound", "categoryAlreadyPresent", "categoryNotFound", "categoryCanNotBeDeleted", "rootCategoryCanNotBeDeleted", "unableToAttachCategory", "unableToDetachCategory", "noCategoriesWereAttached", "malformedJsonRequestBody", "malformedSearchTerm", "publishedArtifactCanNotBeChanged", "publishedArtifactCanNotBeDeleted", "versioningOnlyOnLatest", "versioningOnlyByOwner", "nonVersionedArtifactType", "createDraftOnlyFromPublished", "publishOnlyDraft", "draftNotCreated", "contentNotValid", "doiNotSupportedByResourceType", "doiCanNotBeSetForEmptyAtId", "doiCanNotBeAltered", "doiCanNotBeSet", "doiAlreadyExists", "dataCiteDOIDisabled", "pinnedVersionUnavailable", "resourceNotFound", "rateLimitExceeded", "rateLimitUnavailable", "internalError", null ],
+            "enum" : [ "templateElementNotCreated", "templateElementNotFound", "templateElementNotDeleted", "templateElementNotUpdated", "templateElementsNotListed", "templateFieldNotCreated", "templateFieldNotFound", "templateFieldNotDeleted", "templateFieldNotUpdated", "templateFieldsNotListed", "templateNotCreated", "templateNotFound", "templateNotDeleted", "templateNotUpdated", "templatesNotListed", "templateInstanceNotCreated", "templateInstanceNotFound", "templateInstanceNotDeleted", "templateInstanceNotUpdated", "templateInstancesNotListed", "valueConstraintNotCreated", "valueConstraintNotFound", "valueConstraintNotDeleted", "valueConstraintNotUpdated", "valueConstraintsNotListed", "noReadAccessToResource", "noWriteAccessToResource", "noReadAccessToFolder", "noWriteAccessToFolder", "noReadAccessToTemplate", "noWriteAccessToTemplate", "noReadAccessToTemplateElement", "noWriteAccessToTemplateElement", "noReadAccessToTemplateField", "noWriteAccessToTemplateField", "noReadAccessToTemplateInstance", "noWriteAccessToTemplateInstance", "noReadAccessToValueConstraint", "noWriteAccessToValueConstraint", "noReadAccessToArtifact", "noWriteAccessToArtifact", "noReadAccessToCategory", "noWriteAccessToCategory", "folderNotFound", "artifactNotFound", "artifactPreconditionRequired", "artifactHasMovedOn", "verbatimWriteRefused", "nodeNotFound", "unknownResourceType", "missingParameter", "invalidInput", "sourceFolderNotFound", "sourceResourceNotFound", "targetFolderNotFound", "nodeNotMoved", "groupNotFound", "userNotFound", "uniqueConstraintCollision", "invalidData", "notAuthorized", "permissionMissing", "tokenInvalid", "userInfoLoadByTokenFailed", "userInfoLoadByApiKeyFailed", "cedarUserNotFound", "authorizationNotFound", "permissionNotOwned", "authorizationTypeUnknown", "apiKeyNotFound", "tokenMissing", "tokenExpired", "parentFolderNotSpecified", "parentFolderSpecifiedTwice", "pathNotNormalized", "parentFolderNotFound", "updateInvalidFolderName", "createInvalidFolderName", "nodeAlreadyPresent", "folderNotCreated", "missingNameAndDescription", "missingData", "folderNotDeleted", "artifactNotDeleted", "resourceNotCreated", "invalidResourceType", "invalidArtifactType", "readOtherProfileForbidden", "updateOtherProfileForbidden", "folderCanNotBeDeleted", "folderCanNotBeChanged", "groupAlreadyPresent", "groupCanBeModifiedOnlyByGroupAdmin", "groupCanBeDeletedOnlyByGroupAdmin", "groupMembersCanBeReadOnlyByGroupAdmin", "groupRequiresAdministrator", "groupUsersNotUpdated", "specialGroupCanNotBeDeleted", "folderPermissionsCanNotBeChanged", "unknownInstanceOutputFormat", "folderCopyNotAllowed", "methodNotImplemented", "upstreamServerError", "nothingToDo", "parentCategoryNotFound", "categoryAlreadyPresent", "categoryNotFound", "categoryCanNotBeDeleted", "rootCategoryCanNotBeDeleted", "unableToAttachCategory", "unableToDetachCategory", "noCategoriesWereAttached", "malformedJsonRequestBody", "malformedSearchTerm", "publishedArtifactCanNotBeChanged", "publishedArtifactCanNotBeDeleted", "versioningOnlyOnLatest", "versioningOnlyByOwner", "nonVersionedArtifactType", "createDraftOnlyFromPublished", "publishOnlyDraft", "draftNotCreated", "contentNotValid", "doiNotSupportedByResourceType", "doiCanNotBeSetForEmptyAtId", "doiCanNotBeAltered", "doiCanNotBeSet", "doiAlreadyExists", "dataCiteDOIDisabled", "pinnedVersionUnavailable", "resourceNotFound", "rateLimitExceeded", "rateLimitUnavailable", "internalError", null ],
             "nullable" : true
           },
           "errorReasonKey" : {
             "type" : "string",
             "description" : "More specific machine-readable reason for the error.",
-            "enum" : [ "nonEmptyFolder", "nonEmptyCategory", "userHomeFolder", "systemFolder", "templateReferencedInInstances", "validationError", "continuationExpired", null ],
+            "enum" : [ "alreadyPublished", "ambiguous-binding", "bindingAmbiguous", "bindingDatatypeMismatch", "bindingDependencyLimit", "bindingDepthExceeded", "bindingDetached", "bindingIdentityMismatch", "bindingSnapshotMismatch", "bindingSourceMissing", "bindingSourceNotPublished", "bindingSourceUnavailable", "bindingVerificationUnavailable", "bindingVersionMismatch", "bindingWritesDisabled", "compactBody", "compactNeedsYaml", "compositionDisabled", "definitionWritesDisabled", "dependency-limit", "dependency-unavailable", "detached-binding", "draftRequired", "emptyBody", "existingContentChanged", "forbidden-definition-key", "incompatible-datatype", "invalid-rule", "invalidCopy", "invalidCopySource", "invalidVersion", "jsonBodyRequired", "lifecycleChangeRefused", "lifecycleLinkChanged", "lifecycleLinkRefused", "lifecycleUnavailable", "malformed-reference", "malformed-snapshot", "malformedJson", "malformedYaml", "missing-datatype", "mixed-inline-and-bound", "model-version-conflict", "modelSupportUnavailable", "newDraftVersionRequired", "noRdfForm", "not-published", "notAFrozenPublication", "predecessorInvalid", "predecessorNotFound", "predecessorNotPublished", "predecessorRequired", "publicationRefused", "publishedStatusRequired", "referenceCheckUnavailable", "referenceOperandCopyUnavailable", "rejected-alias", "roundTripFailed", "snapshot-mismatch", "successorExists", "successorVersionRequired", "trustedServiceRequired", "unexpectedTransition", "unidentifiedBoundSchema", "unknown-key", "unpinnedTerminology", "unreadableYaml", "unresolved-reference", "unsupported-datatype", "unsupported-field-type", "unsupported-operator", "valueConstraintBinding", "version-mismatch", "versionBelowDraft", "versionNotAbovePredecessor", "wrong-reference-kind", "yamlConversionUnsupported", "nonEmptyFolder", "nonEmptyCategory", "userHomeFolder", "systemFolder", "templateReferencedInInstances", "validationError", "continuationExpired", null ],
             "nullable" : true
           },
           "errorType" : {
@@ -5184,6 +5447,68 @@
         },
         "required" : [ "status", "statusCode" ]
       },
+      "CedarToFhirRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "properties" : {
+          "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceIri" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string"
+          },
+          "termIri" : {
+            "type" : "string"
+          },
+          "versionId" : {
+            "type" : "string"
+          }
+        }
+      },
+      "CedarToFhirResult" : {
+        "type" : "object",
+        "properties" : {
+          "canonicalSystem" : {
+            "type" : "string"
+          },
+          "code" : {
+            "type" : "string"
+          },
+          "codeFromNotation" : {
+            "type" : "boolean"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "display" : {
+            "type" : "string"
+          },
+          "reason" : {
+            "type" : "string"
+          },
+          "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceIri" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "tier" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "string"
+          }
+        }
+      },
       "Child" : {
         "type" : "object",
         "properties" : {
@@ -5199,6 +5524,9 @@
           },
           "links" : {
             "$ref" : "#/components/schemas/ConstraintLinks"
+          },
+          "notation" : {
+            "type" : "string"
           },
           "termIri" : {
             "type" : "string"
@@ -5241,6 +5569,9 @@
             "items" : {
               "$ref" : "#/components/schemas/MatchedLabel"
             }
+          },
+          "notation" : {
+            "type" : "string"
           },
           "obsolete" : {
             "type" : "boolean"
@@ -5321,6 +5652,366 @@
         },
         "required" : [ "prefLabel", "source", "type", "uri" ]
       },
+      "CodeEvidence" : {
+        "type" : "object",
+        "description" : "What a code was resolved from and under. Send the release id as version and the codeMapping back to resolve the code the same way again.",
+        "nullable" : true,
+        "properties" : {
+          "code" : {
+            "type" : "string",
+            "description" : "The code as submitted."
+          },
+          "codeMapping" : {
+            "$ref" : "#/components/schemas/CodeMapping"
+          },
+          "matchedBy" : {
+            "type" : "string",
+            "description" : "How the term was found: notation, notationIgnoringCase, derived or derivedIgnoringCase.",
+            "nullable" : true
+          },
+          "release" : {
+            "$ref" : "#/components/schemas/VersionTriple"
+          },
+          "system" : {
+            "type" : "string",
+            "description" : "The code system as submitted, or its canonical URI."
+          }
+        }
+      },
+      "CodeMapping" : {
+        "type" : "object",
+        "description" : "The code mapping a code was resolved under. Send it back as codeMapping to resolve the code under the same mapping again.",
+        "nullable" : true,
+        "properties" : {
+          "caseSensitive" : {
+            "type" : "boolean",
+            "description" : "Whether codes compare case-sensitively; null where the code system says nothing.",
+            "nullable" : true
+          },
+          "derivation" : {
+            "type" : "string",
+            "description" : "The rule deriving an IRI from a code: a code style and an IRI prefix. Null when the code system derives none.",
+            "nullable" : true
+          },
+          "format" : {
+            "type" : "string",
+            "description" : "The mapping's format."
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "The mapping's identifier: a SHA-256 over the other fields."
+          },
+          "notations" : {
+            "type" : "string",
+            "description" : "The digest of the release's notation map."
+          },
+          "notationsCaptured" : {
+            "type" : "boolean",
+            "description" : "Whether the release's declared codes were captured. When false, only the IRI the code system derives from the code was checked."
+          },
+          "policy" : {
+            "type" : "string",
+            "description" : "The revision of the resolution policy."
+          },
+          "release" : {
+            "type" : "string",
+            "description" : "The content identity of the release the code was resolved in."
+          }
+        }
+      },
+      "CodedBranchOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A subtree of one vocabulary. The operator states which of its terms are admitted, and termMaxDepth how far below the base term it reaches.",
+        "properties" : {
+          "links" : {
+            "$ref" : "#/components/schemas/ConstraintLinks"
+          },
+          "operator" : {
+            "type" : "string",
+            "description" : "Which terms of the subtree the branch admits: is-a admits the base term and every term below it, descendant-of every term below it, and descendant-leaf the terms below it that have no subterms. Absent means is-a.",
+            "enum" : [ "is-a", "descendant-of", "descendant-leaf" ]
+          },
+          "sourceAcronym" : {
+            "type" : "string",
+            "description" : "Acronym of the vocabulary.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "Canonical IRI of the vocabulary. When present, the served release must have this identity."
+          },
+          "sourceName" : {
+            "type" : "string",
+            "description" : "Name of the vocabulary.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the vocabulary comes from. Absent means BioPortal."
+          },
+          "termBaseIri" : {
+            "type" : "string",
+            "format" : "uri",
+            "description" : "IRI of the branch's base term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "termBaseLabel" : {
+            "type" : "string",
+            "description" : "Label of the branch's base term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "termMaxDepth" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many levels below the base term the branch reaches. Absent or 0 means every level.",
+            "minimum" : 0
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "branch" ]
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/CodedVersionPin"
+          }
+        },
+        "required" : [ "sourceAcronym", "sourceName", "termBaseIri", "termBaseLabel", "type" ]
+      },
+      "CodedClassOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "One named term. Admitted when it resolves in its source's release and, unless inactive terms are admitted, is active there.",
+        "properties" : {
+          "links" : {
+            "$ref" : "#/components/schemas/ConstraintLinks"
+          },
+          "sourceAcronym" : {
+            "type" : "string",
+            "description" : "Acronym of the vocabulary that defines the term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "Canonical IRI of the vocabulary. When present, the served release must have this identity."
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the vocabulary comes from. Absent means BioPortal."
+          },
+          "termDisplayLabel" : {
+            "type" : "string",
+            "description" : "A label of the template's own for the term."
+          },
+          "termIri" : {
+            "type" : "string",
+            "format" : "uri",
+            "description" : "IRI of the term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "termLabel" : {
+            "type" : "string",
+            "description" : "The vocabulary's preferred label for the term.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "termType" : {
+            "type" : "string",
+            "description" : "Whether the term is an ontology class or a value-set value.",
+            "enum" : [ "class", "value" ],
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "class" ]
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/CodedVersionPin"
+          }
+        },
+        "required" : [ "sourceAcronym", "termIri", "termLabel", "termType", "type" ]
+      },
+      "CodedIntersectionOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "The terms every listed operand admits. Lists at least two class, branch, ontology or reference operands; a nested intersection is refused with 400 unsupported-operator.",
+        "properties" : {
+          "of" : {
+            "type" : "array",
+            "description" : "The operands, each of which must admit a term.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "maxItems" : 2147483647,
+            "minItems" : 2
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "intersection" ]
+          }
+        },
+        "required" : [ "of", "type" ]
+      },
+      "CodedOntologyOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A whole vocabulary. Per-source exclusions are refused; a composed constraint removes terms with exclude.",
+        "properties" : {
+          "links" : {
+            "$ref" : "#/components/schemas/ConstraintLinks"
+          },
+          "sourceAcronym" : {
+            "type" : "string",
+            "description" : "Acronym of the vocabulary.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "Canonical IRI of the vocabulary. When present, the served release must have this identity."
+          },
+          "sourceName" : {
+            "type" : "string",
+            "description" : "Name of the vocabulary.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the vocabulary comes from. Absent means BioPortal."
+          },
+          "sourceUri" : {
+            "type" : "string",
+            "format" : "uri",
+            "description" : "Service address of the vocabulary, which an entry may leave out. A lookup finds the vocabulary by its acronym and source system."
+          },
+          "termCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms the vocabulary holds, as recorded when the constraint was written."
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "ontology" ]
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/CodedVersionPin"
+          }
+        },
+        "required" : [ "sourceAcronym", "sourceName", "type" ]
+      },
+      "CodedOperand" : {
+        "type" : "object",
+        "description" : "One operand of a composed coded value constraint, selected by its type: class, branch, ontology, intersection or reference. Any other type is refused with 400 unsupported-operator.",
+        "discriminator" : {
+          "mapping" : {
+            "branch" : "#/components/schemas/CodedBranchOperand",
+            "class" : "#/components/schemas/CodedClassOperand",
+            "intersection" : "#/components/schemas/CodedIntersectionOperand",
+            "ontology" : "#/components/schemas/CodedOntologyOperand",
+            "reference" : "#/components/schemas/CodedReferenceOperand"
+          },
+          "propertyName" : "type"
+        },
+        "oneOf" : [ {
+          "$ref" : "#/components/schemas/CodedClassOperand"
+        }, {
+          "$ref" : "#/components/schemas/CodedBranchOperand"
+        }, {
+          "$ref" : "#/components/schemas/CodedOntologyOperand"
+        }, {
+          "$ref" : "#/components/schemas/CodedIntersectionOperand"
+        }, {
+          "$ref" : "#/components/schemas/CodedReferenceOperand"
+        } ],
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          }
+        }
+      },
+      "CodedReferenceOperand" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A reference to one exact published coded value constraint. The terms it admits are those its resolved rules admit, evaluated with their own includeInactive. Without resolved rules the reference is unresolved: search and retrieval answer 422 unresolved-reference and verification answers unavailable.",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "format" : "uri",
+            "description" : "IRI of the referenced value-constraint revision.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          },
+          "resolved" : {
+            "$ref" : "#/components/schemas/CodedResolvedRules"
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "reference" ]
+          },
+          "version" : {
+            "type" : "string",
+            "description" : "The referenced revision's exact version, such as 1.2.0.",
+            "maxLength" : 2147483647,
+            "minLength" : 1
+          }
+        },
+        "required" : [ "id", "type", "version" ]
+      },
+      "CodedResolvedRules" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A referenced revision's rules: the union of values, less every term exclude admits. includeInactive applies to these rules alone.",
+        "properties" : {
+          "exclude" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
+          },
+          "includeInactive" : {
+            "type" : "boolean",
+            "default" : false,
+            "description" : "Whether these rules admit inactive terms. Absent means false."
+          },
+          "values" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "maxItems" : 2147483647,
+            "minItems" : 1
+          }
+        },
+        "required" : [ "values" ]
+      },
+      "CodedVersionPin" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A mapping that pins one release of a vocabulary. Omit the version, or send the string latest, to read the latest release.",
+        "properties" : {
+          "declaredVersion" : {
+            "type" : "string",
+            "description" : "The version the vocabulary declares for the release."
+          },
+          "effectiveDate" : {
+            "type" : "string",
+            "description" : "The date the release took effect."
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "The release identifier."
+          }
+        },
+        "required" : [ "id" ]
+      },
       "ConstraintLinks" : {
         "type" : "object",
         "properties" : {
@@ -5385,7 +6076,184 @@
           "sourceAcronym" : {
             "type" : "string"
           },
+          "sourceSystem" : {
+            "type" : "string"
+          },
           "versionId" : {
+            "type" : "string"
+          }
+        }
+      },
+      "DiffMember" : {
+        "type" : "object",
+        "description" : "A term one side of a semantic diff admits, as that side's release holds it: the after side for an added or newly obsolete term, the before side for a removed one.",
+        "properties" : {
+          "code" : {
+            "type" : "string",
+            "description" : "The notation the release declares for the term, else the code its code system derives from its IRI."
+          },
+          "display" : {
+            "type" : "string",
+            "description" : "The term's label in the requested language when the release holds one, else its preferred label."
+          },
+          "inactive" : {
+            "type" : "boolean",
+            "description" : "Whether the release marks the term obsolete or retired."
+          },
+          "iri" : {
+            "type" : "string",
+            "description" : "The term's IRI."
+          },
+          "system" : {
+            "type" : "string",
+            "description" : "The canonical URI of the term's code system, else the vocabulary's acronym."
+          },
+          "version" : {
+            "type" : "string",
+            "description" : "The identifier of the release the term was read from."
+          }
+        },
+        "required" : [ "inactive", "iri" ]
+      },
+      "ExpandedMember" : {
+        "type" : "object",
+        "description" : "One term a value constraint admits, as the local release it was read from holds it.",
+        "properties" : {
+          "code" : {
+            "type" : "string",
+            "description" : "The notation the release declares for the term (skos:notation, else oboInOwl:id), else the code the term's code system derives from its IRI."
+          },
+          "display" : {
+            "type" : "string",
+            "description" : "The term's label in the requested language when the release holds one, else its preferred label."
+          },
+          "inactive" : {
+            "type" : "boolean",
+            "description" : "Whether the release marks the term obsolete or retired."
+          },
+          "iri" : {
+            "type" : "string",
+            "description" : "The term's IRI."
+          },
+          "sourceAcronym" : {
+            "type" : "string",
+            "description" : "The acronym of the vocabulary the term was read from."
+          },
+          "system" : {
+            "type" : "string",
+            "description" : "The canonical URI of the term's code system, else the vocabulary's acronym."
+          },
+          "version" : {
+            "type" : "string",
+            "description" : "The identifier of the release the term was read from."
+          }
+        },
+        "required" : [ "inactive", "iri" ]
+      },
+      "FhirToCedarRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "properties" : {
+          "code" : {
+            "type" : "string"
+          },
+          "codeMapping" : {
+            "type" : "object",
+            "description" : "A code mapping a previous resolution returned, as its identifier or whole. The code is then resolved under that mapping, or reported unavailable when it is not held.",
+            "nullable" : true,
+            "oneOf" : [ {
+              "type" : "string"
+            }, {
+              "$ref" : "#/components/schemas/CodeMapping"
+            } ]
+          },
+          "system" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "string"
+          }
+        }
+      },
+      "FhirToCedarResult" : {
+        "type" : "object",
+        "properties" : {
+          "candidates" : {
+            "type" : "array",
+            "description" : "When the code names several terms: each of them, in IRI order.",
+            "items" : {
+              "type" : "string",
+              "description" : "When the code names several terms: each of them, in IRI order.",
+              "nullable" : true
+            },
+            "nullable" : true
+          },
+          "canonicalSystem" : {
+            "type" : "string"
+          },
+          "code" : {
+            "type" : "string"
+          },
+          "codeMapping" : {
+            "$ref" : "#/components/schemas/CodeMapping"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "heldVersions" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/VersionTriple"
+            }
+          },
+          "matchedBy" : {
+            "type" : "string",
+            "description" : "How the term was found: notation, notationIgnoringCase, derived or derivedIgnoringCase.",
+            "nullable" : true
+          },
+          "notation" : {
+            "type" : "string"
+          },
+          "reason" : {
+            "type" : "string"
+          },
+          "requestedVersion" : {
+            "type" : "string"
+          },
+          "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceHeld" : {
+            "type" : "boolean"
+          },
+          "sourceIri" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "termIri" : {
+            "type" : "string"
+          },
+          "termLabel" : {
+            "type" : "string"
+          },
+          "termVerified" : {
+            "type" : "boolean"
+          },
+          "tier" : {
+            "type" : "string"
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/VersionTriple"
+          },
+          "versionAmbiguous" : {
+            "type" : "boolean"
+          },
+          "versionMatchKind" : {
             "type" : "string"
           }
         }
@@ -5453,6 +6321,9 @@
           "links" : {
             "$ref" : "#/components/schemas/ConstraintLinks"
           },
+          "notation" : {
+            "type" : "string"
+          },
           "paging" : {
             "type" : "object",
             "additionalProperties" : {
@@ -5498,6 +6369,9 @@
           "sourceAcronym" : {
             "type" : "string"
           },
+          "sourceSystem" : {
+            "type" : "string"
+          },
           "versionId" : {
             "type" : "string"
           }
@@ -5522,7 +6396,6 @@
       },
       "IntegratedRetrieveConstraintAction" : {
         "type" : "object",
-        "description" : "List of actions applied to the value constraints.",
         "properties" : {
           "action" : {
             "type" : "string",
@@ -5545,11 +6418,22 @@
       },
       "IntegratedRetrieveConstraintBranch" : {
         "type" : "object",
-        "description" : "List of ontology branches used to constrain the values.",
         "properties" : {
           "acronym" : {
             "type" : "string",
             "description" : "Ontology acronym."
+          },
+          "maxDepth" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many levels below the branch class the branch reaches. Absent or 0 means every level.",
+            "minimum" : 0
+          },
+          "operator" : {
+            "type" : "string",
+            "default" : "is-a",
+            "description" : "Which terms of the subtree the branch admits: is-a admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Absent means is-a; any other value is refused with 400.",
+            "enum" : [ "is-a", "descendant-of", "descendant-leaf" ]
           },
           "uri" : {
             "type" : "string",
@@ -5560,7 +6444,6 @@
       },
       "IntegratedRetrieveConstraintClass" : {
         "type" : "object",
-        "description" : "List of ontology classes used to constrain the values.",
         "properties" : {
           "prefLabel" : {
             "type" : "string",
@@ -5583,7 +6466,6 @@
       },
       "IntegratedRetrieveConstraintOntology" : {
         "type" : "object",
-        "description" : "List of ontologies used to constrain the values.",
         "properties" : {
           "acronym" : {
             "type" : "string",
@@ -5594,7 +6476,6 @@
       },
       "IntegratedRetrieveConstraintValueSet" : {
         "type" : "object",
-        "description" : "List of value sets used to constrain the values.",
         "properties" : {
           "uri" : {
             "type" : "string",
@@ -5661,9 +6542,20 @@
             "type" : "string",
             "description" : "Preferred label of the result."
           },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "The canonical IRI of the result's vocabulary. Absent when the server's catalog does not record one."
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the result's vocabulary is addressed in, in lower case, such as bioportal. Absent when unknown."
+          },
           "type" : {
             "type" : "string",
             "description" : "Type of the result."
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/TermVersion"
           }
         },
         "required" : [ "@id", "@type", "definition", "id", "notation", "prefLabel", "type" ]
@@ -5705,41 +6597,61 @@
         "properties" : {
           "actions" : {
             "type" : "array",
-            "description" : "List of actions applied to the value constraints.",
+            "description" : "List of actions applied to the value constraints. A composed rule states none.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintAction"
             }
           },
           "branches" : {
             "type" : "array",
-            "description" : "List of ontology branches used to constrain the values.",
+            "description" : "List of ontology branches used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintBranch"
             }
           },
           "classes" : {
             "type" : "array",
-            "description" : "List of ontology classes used to constrain the values.",
+            "description" : "List of ontology classes used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintClass"
             }
           },
+          "exclude" : {
+            "type" : "array",
+            "description" : "The operands whose terms a composed rule removes from what its values admit. Requires values.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
+          },
+          "includeInactive" : {
+            "type" : "boolean",
+            "default" : false,
+            "description" : "Whether the field admits inactive terms, such as obsolete or deprecated ones. When false or absent, a term its source marks obsolete is left out. Must be a Boolean."
+          },
           "ontologies" : {
             "type" : "array",
-            "description" : "List of ontologies used to constrain the values.",
+            "description" : "List of ontologies used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintOntology"
             }
           },
           "valueSets" : {
             "type" : "array",
-            "description" : "List of value sets used to constrain the values.",
+            "description" : "List of value sets used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedRetrieveConstraintValueSet"
             }
+          },
+          "values" : {
+            "type" : "array",
+            "description" : "The operands of a composed rule, which admits the union of what they admit. Stated in place of the grouped lists, never beside a non-empty one. An operand of an unknown type is refused with 400 and the reason unsupported-operator.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
           }
-        },
-        "required" : [ "branches", "classes", "ontologies", "valueSets" ]
+        }
       },
       "IntegratedSearchBody" : {
         "type" : "object",
@@ -5763,7 +6675,6 @@
       },
       "IntegratedSearchConstraintAction" : {
         "type" : "object",
-        "description" : "List of actions applied to the value constraints.",
         "properties" : {
           "action" : {
             "type" : "string",
@@ -5786,11 +6697,22 @@
       },
       "IntegratedSearchConstraintBranch" : {
         "type" : "object",
-        "description" : "List of ontology branches used to constrain the values.",
         "properties" : {
           "acronym" : {
             "type" : "string",
             "description" : "Ontology acronym."
+          },
+          "maxDepth" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many levels below the branch class the branch reaches. Absent or 0 means every level.",
+            "minimum" : 0
+          },
+          "operator" : {
+            "type" : "string",
+            "default" : "is-a",
+            "description" : "Which terms of the subtree the branch admits: is-a admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Absent means is-a; any other value is refused with 400.",
+            "enum" : [ "is-a", "descendant-of", "descendant-leaf" ]
           },
           "uri" : {
             "type" : "string",
@@ -5801,7 +6723,6 @@
       },
       "IntegratedSearchConstraintClass" : {
         "type" : "object",
-        "description" : "List of ontology classes used to constrain the values.",
         "properties" : {
           "prefLabel" : {
             "type" : "string",
@@ -5824,7 +6745,6 @@
       },
       "IntegratedSearchConstraintOntology" : {
         "type" : "object",
-        "description" : "List of ontologies used to constrain the values.",
         "properties" : {
           "acronym" : {
             "type" : "string",
@@ -5835,7 +6755,6 @@
       },
       "IntegratedSearchConstraintValueSet" : {
         "type" : "object",
-        "description" : "List of value sets used to constrain the values.",
         "properties" : {
           "uri" : {
             "type" : "string",
@@ -5906,9 +6825,20 @@
             "type" : "string",
             "description" : "Preferred label of the result."
           },
+          "sourceIri" : {
+            "type" : "string",
+            "description" : "The canonical IRI of the result's vocabulary. Absent when the server's catalog does not record one."
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "description" : "The system the result's vocabulary is addressed in, in lower case, such as bioportal. Absent when unknown."
+          },
           "type" : {
             "type" : "string",
             "description" : "Type of the result."
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/TermVersion"
           }
         },
         "required" : [ "@id", "@type", "definition", "id", "notation", "prefLabel", "type" ]
@@ -5950,41 +6880,88 @@
         "properties" : {
           "actions" : {
             "type" : "array",
-            "description" : "List of actions applied to the value constraints.",
+            "description" : "List of actions applied to the value constraints. A composed rule states none.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintAction"
             }
           },
           "branches" : {
             "type" : "array",
-            "description" : "List of ontology branches used to constrain the values.",
+            "description" : "List of ontology branches used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintBranch"
             }
           },
           "classes" : {
             "type" : "array",
-            "description" : "List of ontology classes used to constrain the values.",
+            "description" : "List of ontology classes used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintClass"
             }
           },
+          "exclude" : {
+            "type" : "array",
+            "description" : "The operands whose terms a composed rule removes from what its values admit. Requires values.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
+          },
+          "includeInactive" : {
+            "type" : "boolean",
+            "default" : false,
+            "description" : "Whether the field admits inactive terms, such as obsolete or deprecated ones. When false or absent, a term its source marks obsolete is left out. Must be a Boolean."
+          },
           "ontologies" : {
             "type" : "array",
-            "description" : "List of ontologies used to constrain the values.",
+            "description" : "List of ontologies used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintOntology"
             }
           },
           "valueSets" : {
             "type" : "array",
-            "description" : "List of value sets used to constrain the values.",
+            "description" : "List of value sets used to constrain the values. Required in a grouped rule. A composed rule, which states values instead, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/IntegratedSearchConstraintValueSet"
             }
+          },
+          "values" : {
+            "type" : "array",
+            "description" : "The operands of a composed rule, which admits the union of what they admit. Stated in place of the grouped lists, never beside a non-empty one. An operand of an unknown type is refused with 400 and the reason unsupported-operator.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
+          }
+        }
+      },
+      "LabelChange" : {
+        "type" : "object",
+        "description" : "A term both sides of a semantic diff admit whose label differs between them.",
+        "properties" : {
+          "afterDisplay" : {
+            "type" : "string",
+            "description" : "The term's label on the after side."
+          },
+          "beforeDisplay" : {
+            "type" : "string",
+            "description" : "The term's label on the before side."
+          },
+          "code" : {
+            "type" : "string",
+            "description" : "The term's code on the after side."
+          },
+          "iri" : {
+            "type" : "string",
+            "description" : "The term's IRI."
+          },
+          "system" : {
+            "type" : "string",
+            "description" : "The canonical URI of the term's code system, else the vocabulary's acronym."
           }
         },
-        "required" : [ "branches", "classes", "ontologies", "valueSets" ]
+        "required" : [ "iri" ]
       },
       "Literal" : {
         "type" : "object",
@@ -6010,6 +6987,45 @@
             "type" : "string"
           }
         }
+      },
+      "MetadataChange" : {
+        "type" : "object",
+        "description" : "A term both sides of a semantic diff admit whose obsolete flag or replacement differs between them.",
+        "properties" : {
+          "afterInactive" : {
+            "type" : "boolean",
+            "description" : "Whether the after release marks the term obsolete."
+          },
+          "afterReplacedBy" : {
+            "type" : "string",
+            "description" : "The term the after release names as its replacement."
+          },
+          "beforeInactive" : {
+            "type" : "boolean",
+            "description" : "Whether the before release marks the term obsolete."
+          },
+          "beforeReplacedBy" : {
+            "type" : "string",
+            "description" : "The term the before release names as its replacement."
+          },
+          "code" : {
+            "type" : "string",
+            "description" : "The term's code on the after side."
+          },
+          "display" : {
+            "type" : "string",
+            "description" : "The term's label on the after side."
+          },
+          "iri" : {
+            "type" : "string",
+            "description" : "The term's IRI."
+          },
+          "system" : {
+            "type" : "string",
+            "description" : "The canonical URI of the term's code system, else the vocabulary's acronym."
+          }
+        },
+        "required" : [ "afterInactive", "beforeInactive", "iri" ]
       },
       "Ontology" : {
         "type" : "object",
@@ -6064,6 +7080,9 @@
             "nullable" : true
           },
           "id" : {
+            "type" : "string"
+          },
+          "notation" : {
             "type" : "string"
           },
           "ontology" : {
@@ -6229,6 +7248,13 @@
             "type" : "string",
             "maxLength" : 2147483647,
             "minLength" : 1
+          },
+          "exclusions" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            },
+            "uniqueItems" : true
           },
           "iri" : {
             "type" : "string"
@@ -6446,6 +7472,75 @@
           }
         }
       },
+      "RegistryEntryView" : {
+        "type" : "object",
+        "properties" : {
+          "aliases" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "authority" : {
+            "type" : "string"
+          },
+          "canonicalSystem" : {
+            "type" : "string"
+          },
+          "codeStyle" : {
+            "type" : "string"
+          },
+          "held" : {
+            "type" : "boolean"
+          },
+          "iriPrefix" : {
+            "type" : "string"
+          },
+          "latestVersion" : {
+            "$ref" : "#/components/schemas/VersionTriple"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceIri" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string"
+          },
+          "tier" : {
+            "type" : "string"
+          },
+          "versionStyle" : {
+            "type" : "string"
+          }
+        }
+      },
+      "RegistryListing" : {
+        "type" : "object",
+        "properties" : {
+          "catalogCount" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "curatedCount" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "entries" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/RegistryEntryView"
+            }
+          },
+          "registryVersion" : {
+            "type" : "string"
+          }
+        }
+      },
       "Relation" : {
         "type" : "object",
         "properties" : {
@@ -6514,6 +7609,44 @@
             "items" : {
               "$ref" : "#/components/schemas/Source"
             }
+          }
+        }
+      },
+      "ResolveRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "properties" : {
+          "cedarToFhir" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CedarToFhirRequest"
+            }
+          },
+          "fhirToCedar" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FhirToCedarRequest"
+            }
+          }
+        }
+      },
+      "ResolveResponse" : {
+        "type" : "object",
+        "properties" : {
+          "cedarToFhir" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CedarToFhirResult"
+            }
+          },
+          "fhirToCedar" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FhirToCedarResult"
+            }
+          },
+          "registryVersion" : {
+            "type" : "string"
           }
         }
       },
@@ -6594,6 +7727,9 @@
             "$ref" : "#/components/schemas/PageRequest"
           },
           "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
             "type" : "string"
           },
           "totalCount" : {
@@ -6707,8 +7843,18 @@
           "source" : {
             "type" : "string"
           },
+          "sourceIri" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string",
+            "nullable" : true
+          },
           "type" : {
             "type" : "string"
+          },
+          "version" : {
+            "$ref" : "#/components/schemas/TermVersion"
           }
         }
       },
@@ -6795,6 +7941,9 @@
         "type" : "object",
         "properties" : {
           "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
             "type" : "string"
           },
           "versionId" : {
@@ -6901,14 +8050,27 @@
       "TermVerification" : {
         "type" : "object",
         "properties" : {
+          "candidates" : {
+            "type" : "array",
+            "description" : "When a code names several terms: each of them, with the status it would receive. Absent otherwise.",
+            "items" : {
+              "$ref" : "#/components/schemas/Candidate"
+            },
+            "nullable" : true
+          },
           "code" : {
             "type" : "string"
           },
           "iri" : {
-            "type" : "string"
+            "type" : "string",
+            "description" : "The term that was checked: the termIri as sent, or the term a system and code resolved to. Null when the code resolved to no term.",
+            "nullable" : true
           },
           "message" : {
             "type" : "string"
+          },
+          "resolution" : {
+            "$ref" : "#/components/schemas/CodeEvidence"
           },
           "status" : {
             "type" : "string"
@@ -6918,14 +8080,62 @@
       "TermVerificationRequest" : {
         "type" : "object",
         "additionalProperties" : false,
+        "description" : "The term to check, identified either by termIri or by system and code, and the field's value constraints. A request that sends termIri together with system or code is refused.",
         "properties" : {
+          "code" : {
+            "type" : "string",
+            "description" : "A code of system, such as HP:0000118. It is looked up among the notations the release declares, then as the identifier the code system derives from it. Sent with system.",
+            "nullable" : true
+          },
+          "codeMapping" : {
+            "type" : "object",
+            "description" : "The codeMapping a previous answer reported under resolution, as its identifier or whole. The code is then resolved under that mapping, which also names the release when version is absent, or reported unavailable when this server does not hold it. Sent only with system and code.",
+            "nullable" : true,
+            "oneOf" : [ {
+              "type" : "string"
+            }, {
+              "$ref" : "#/components/schemas/CodeMapping"
+            } ]
+          },
+          "system" : {
+            "type" : "string",
+            "description" : "The code system that code belongs to: a canonical code system URI such as http://purl.obolibrary.org/obo/hp.owl, which may carry an inline |version, or the acronym of a locally served vocabulary. Sent with code.",
+            "nullable" : true
+          },
           "termIri" : {
-            "type" : "string"
+            "type" : "string",
+            "description" : "The exact identifier of the term to check: an absolute IRI.",
+            "nullable" : true
           },
           "valueConstraints" : {
             "$ref" : "#/components/schemas/ValueConstraints"
+          },
+          "version" : {
+            "type" : "string",
+            "description" : "The release of system to read: a release identifier, tag or release date. A release identifier reads that release or none. Without it the latest release held is read. Sent only with system and code.",
+            "nullable" : true
           }
-        }
+        },
+        "required" : [ "valueConstraints" ]
+      },
+      "TermVersion" : {
+        "type" : "object",
+        "description" : "The release of the snapshot that answered: its content hash, its release date and the version its source declares. Only a hit served from a local snapshot carries one.",
+        "properties" : {
+          "declaredVersion" : {
+            "type" : "string",
+            "description" : "The version the source declares. Absent when it declares none."
+          },
+          "effectiveDate" : {
+            "type" : "string",
+            "description" : "The snapshot's release date, YYYY-MM-DD. Absent when unknown."
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "The content hash of the snapshot."
+          }
+        },
+        "required" : [ "id" ]
       },
       "TerminologyAttempt" : {
         "type" : "object",
@@ -7352,6 +8562,233 @@
           }
         }
       },
+      "ValueConstraintDiffRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "Two value constraints to compare, typically one field's constraints before and after an edit or a release upgrade.",
+        "properties" : {
+          "after" : {
+            "$ref" : "#/components/schemas/ValueConstraints"
+          },
+          "before" : {
+            "$ref" : "#/components/schemas/ValueConstraints"
+          },
+          "lang" : {
+            "type" : "string",
+            "description" : "A BCP-47 language tag, such as fr. Labels are compared, and reported, in that language where the release holds one.",
+            "nullable" : true
+          }
+        },
+        "required" : [ "after", "before" ]
+      },
+      "ValueConstraintDiffResponse" : {
+        "type" : "object",
+        "description" : "How the terms the after value constraints admit differ from those the before value constraints admit, each read from local snapshots alone. The counts are exact. Each list holds at most 5,000 entries, and truncated says one was cut.",
+        "properties" : {
+          "added" : {
+            "type" : "array",
+            "description" : "The terms only the after side admits.",
+            "items" : {
+              "$ref" : "#/components/schemas/DiffMember"
+            }
+          },
+          "addedCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms only the after side admits."
+          },
+          "afterTotal" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms the after side admits."
+          },
+          "beforeTotal" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms the before side admits."
+          },
+          "diagnostics" : {
+            "type" : "array",
+            "description" : "Why the diff is unavailable, each reason prefixed with the side it concerns, and anything noticed while reading either side.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "labelsChanged" : {
+            "type" : "array",
+            "description" : "The terms both sides admit whose label changed.",
+            "items" : {
+              "$ref" : "#/components/schemas/LabelChange"
+            }
+          },
+          "labelsChangedCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms both sides admit whose label changed."
+          },
+          "metadataChanged" : {
+            "type" : "array",
+            "description" : "The terms both sides admit whose obsolete flag or replacement changed.",
+            "items" : {
+              "$ref" : "#/components/schemas/MetadataChange"
+            }
+          },
+          "metadataChangedCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms both sides admit whose obsolete flag or replacement changed."
+          },
+          "newlyObsolete" : {
+            "type" : "array",
+            "description" : "The terms both sides admit that are active before and obsolete after. Each also appears in metadataChanged.",
+            "items" : {
+              "$ref" : "#/components/schemas/DiffMember"
+            }
+          },
+          "newlyObsoleteCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms both sides admit that are active before and obsolete after."
+          },
+          "pathsChanged" : {
+            "type" : "array",
+            "description" : "The IRIs of the terms both sides admit through a different hierarchy path or source.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "pathsChangedCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms both sides admit through a different hierarchy path or source."
+          },
+          "removed" : {
+            "type" : "array",
+            "description" : "The terms only the before side admits.",
+            "items" : {
+              "$ref" : "#/components/schemas/DiffMember"
+            }
+          },
+          "removedCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms only the before side admits."
+          },
+          "sharedCount" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms both sides admit."
+          },
+          "status" : {
+            "type" : "string",
+            "description" : "complete when both sides were expanded completely. unavailable when either side cannot be read locally or exceeds the expansion ceiling; the lists are then empty and diagnostics says why.",
+            "enum" : [ "complete", "unavailable" ]
+          },
+          "totalCapped" : {
+            "type" : "boolean",
+            "description" : "Whether a side holds more terms than the expansion ceiling of 50,000. A diff of a capped expansion would report terms as added or removed that are not, so it is unavailable."
+          },
+          "truncated" : {
+            "type" : "boolean",
+            "description" : "Whether any list was cut at 5,000 entries. The counts still count every entry."
+          }
+        },
+        "required" : [ "added", "addedCount", "afterTotal", "beforeTotal", "diagnostics", "labelsChanged", "labelsChangedCount", "metadataChanged", "metadataChangedCount", "newlyObsolete", "newlyObsoleteCount", "pathsChanged", "pathsChangedCount", "removed", "removedCount", "sharedCount", "status", "totalCapped", "truncated" ]
+      },
+      "ValueConstraintExpansionRequest" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A field's value constraints and the page of the terms they admit to return.",
+        "properties" : {
+          "activeOnly" : {
+            "type" : "boolean",
+            "description" : "Leaves out every term its source marks obsolete. It can only narrow what the value constraints admit, never widen it. Defaults to false.",
+            "nullable" : true
+          },
+          "count" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "Another name for limit, from 1 to 200. A request that sends both must give them the same value.",
+            "maximum" : 200,
+            "minimum" : 1,
+            "nullable" : true
+          },
+          "filter" : {
+            "type" : "string",
+            "description" : "Keeps only the terms whose displayed label, IRI or code contains this text, ignoring case.",
+            "nullable" : true
+          },
+          "lang" : {
+            "type" : "string",
+            "description" : "A BCP-47 language tag, such as fr. Each member displays its label in that language when its release holds one, and its preferred label otherwise. The filter reads the label displayed.",
+            "nullable" : true
+          },
+          "limit" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "The most members to return, from 1 to 200. Defaults to 50.",
+            "maximum" : 200,
+            "minimum" : 1,
+            "nullable" : true
+          },
+          "offset" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many members of the ordered expansion to skip. Defaults to 0.",
+            "minimum" : 0,
+            "nullable" : true
+          },
+          "valueConstraints" : {
+            "$ref" : "#/components/schemas/ValueConstraints"
+          }
+        },
+        "required" : [ "valueConstraints" ]
+      },
+      "ValueConstraintExpansionResponse" : {
+        "type" : "object",
+        "description" : "One page of the terms a value constraint admits, read from local snapshots alone.",
+        "properties" : {
+          "diagnostics" : {
+            "type" : "array",
+            "description" : "Why the expansion is unavailable or capped, and anything noticed while reading it, such as a cycle in a hierarchy.",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "limit" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "The most members one page returns."
+          },
+          "members" : {
+            "type" : "array",
+            "description" : "The page. Members are ordered active before inactive, then by display label ignoring case, then by IRI.",
+            "items" : {
+              "$ref" : "#/components/schemas/ExpandedMember"
+            }
+          },
+          "offset" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "The position of the first member returned."
+          },
+          "status" : {
+            "type" : "string",
+            "description" : "complete when every source was read locally. unavailable when a source, release or reference cannot be read locally; members is then empty and diagnostics says why.",
+            "enum" : [ "complete", "unavailable" ]
+          },
+          "total" : {
+            "type" : "integer",
+            "format" : "int32",
+            "description" : "How many terms match after the filter and activeOnly, counting at most the ceiling of 50,000. 0 when the expansion is unavailable."
+          },
+          "totalCapped" : {
+            "type" : "boolean",
+            "description" : "Whether the expansion stopped at the ceiling, so that more terms may match than total counts."
+          }
+        },
+        "required" : [ "diagnostics", "limit", "members", "offset", "status", "total", "totalCapped" ]
+      },
       "ValueConstraints" : {
         "type" : "object",
         "properties" : {
@@ -7363,12 +8800,14 @@
           },
           "branches" : {
             "type" : "array",
+            "description" : "Required in a grouped rule. A composed rule, which states values, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/BranchValueConstraint"
             }
           },
           "classes" : {
             "type" : "array",
+            "description" : "Required in a grouped rule. A composed rule, which states values, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/ClassValueConstraint"
             }
@@ -7376,11 +8815,25 @@
           "defaultValue" : {
             "$ref" : "#/components/schemas/ControlledTermDefaultValue"
           },
+          "exclude" : {
+            "type" : "array",
+            "description" : "The operands whose terms a composed rule removes from the union of values. An operand that cannot be evaluated is never skipped. The request fails, or verification answers unavailable.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
+          },
+          "includeInactive" : {
+            "type" : "boolean",
+            "default" : false,
+            "description" : "Whether the field admits inactive terms, such as obsolete or deprecated ones. Absent means false."
+          },
           "multipleChoice" : {
             "type" : "boolean"
           },
           "ontologies" : {
             "type" : "array",
+            "description" : "Required in a grouped rule. A composed rule, which states values, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/OntologyValueConstraint"
             }
@@ -7393,12 +8846,20 @@
           },
           "valueSets" : {
             "type" : "array",
+            "description" : "Required in a grouped rule. A composed rule, which states values, leaves it out or states it empty.",
             "items" : {
               "$ref" : "#/components/schemas/ValueSetValueConstraint"
             }
+          },
+          "values" : {
+            "type" : "array",
+            "description" : "The operands whose union a composed rule admits. A composed rule states no grouped ontologies, branches, valueSets, classes or actions. Stating both is refused with 400.",
+            "items" : {
+              "$ref" : "#/components/schemas/CodedOperand"
+            },
+            "minItems" : 1
           }
-        },
-        "required" : [ "branches", "classes", "ontologies", "valueSets" ]
+        }
       },
       "ValueSet" : {
         "type" : "object",
@@ -7569,6 +9030,13 @@
       "ValueSetValueConstraint" : {
         "type" : "object",
         "properties" : {
+          "exclusions" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            },
+            "uniqueItems" : true
+          },
           "iri" : {
             "type" : "string"
           },
@@ -7734,12 +9202,16 @@
       },
       "VersionTriple" : {
         "type" : "object",
+        "description" : "The release the code was resolved in.",
+        "nullable" : true,
         "properties" : {
           "declaredVersion" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "effectiveDate" : {
-            "type" : "string"
+            "type" : "string",
+            "nullable" : true
           },
           "id" : {
             "type" : "string"

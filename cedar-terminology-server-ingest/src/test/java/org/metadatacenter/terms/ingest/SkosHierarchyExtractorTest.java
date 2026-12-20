@@ -7,6 +7,7 @@ import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
 import org.semanticweb.owlapi.model.IRI;
 import org.semanticweb.owlapi.model.OWLAnnotationProperty;
+import org.semanticweb.owlapi.model.OWLAnnotationValue;
 import org.semanticweb.owlapi.model.OWLDataFactory;
 import org.semanticweb.owlapi.model.OWLOntology;
 import org.semanticweb.owlapi.model.OWLOntologyManager;
@@ -14,6 +15,7 @@ import org.semanticweb.owlapi.model.OWLOntologyManager;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -144,5 +146,160 @@ public class SkosHierarchyExtractorTest {
         .filter(x -> x.iri().equals(BASE + "A")).findFirst().orElseThrow();
     assertTrue(a.obsolete());
     assertEquals(BASE + "C", a.replacedBy());
+  }
+
+  @Test
+  public void capturesSkosNotationAndOboInOwlId() throws Exception {
+    OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    OWLDataFactory df = m.getOWLDataFactory();
+    OWLOntology vocabulary = m.createOntology(IRI.create(BASE + "codes"));
+    OWLAnnotationProperty prefLabel = df.getOWLAnnotationProperty(IRI.create(SKOS + "prefLabel"));
+    OWLAnnotationProperty notation = df.getOWLAnnotationProperty(IRI.create(SKOS + "notation"));
+    OWLAnnotationProperty oboId =
+        df.getOWLAnnotationProperty(IRI.create("http://www.geneontology.org/formats/oboInOwl#id"));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(prefLabel, c("x"), df.getOWLLiteral("Ex", "en")));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(notation, c("x"), df.getOWLLiteral("X-01")));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(oboId, c("x"), df.getOWLLiteral("EX:01")));
+    m.addAxiom(vocabulary, df.getOWLAnnotationAssertionAxiom(notation, c("notaconcept"), df.getOWLLiteral("IGN")));
+
+    try (SnapshotStore codes = SnapshotStore.openInMemory()) {
+      codes.initSchema();
+      new SkosHierarchyExtractor().extract(vocabulary, codes);
+      assertEquals("X-01", SnapshotStore.servedNotation(codes.notations(BASE + "x")));
+      assertEquals(2, codes.notationCount());
+    }
+  }
+
+  /* ------------------------------------------------------------------------------------------
+   * rdfs:label as the fallback name of a concept with no skos:prefLabel
+   * ---------------------------------------------------------------------------------------- */
+
+  private static final String RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label";
+  private static final String OWL = "http://www.w3.org/2002/07/owl#";
+
+  /** A fresh vocabulary for one test, with helpers to state its triples. */
+  private static final class Vocabulary {
+    final OWLOntologyManager m = OWLManager.createOWLOntologyManager();
+    final OWLDataFactory df = m.getOWLDataFactory();
+    final OWLOntology ont;
+
+    Vocabulary(String name) throws Exception {
+      ont = m.createOntology(IRI.create(BASE + name));
+    }
+
+    Vocabulary concept(String s) {
+      m.addAxiom(ont, df.getOWLClassAssertionAxiom(
+          df.getOWLClass(IRI.create(SKOS + "Concept")), df.getOWLNamedIndividual(c(s))));
+      return this;
+    }
+
+    Vocabulary typed(String s, String type) {
+      m.addAxiom(ont, df.getOWLClassAssertionAxiom(df.getOWLClass(IRI.create(type)), df.getOWLNamedIndividual(c(s))));
+      return this;
+    }
+
+    Vocabulary link(String s, String p, String o) {
+      return state(s, p, c(o));
+    }
+
+    Vocabulary text(String s, String p, String value, String lang) {
+      return state(s, p, df.getOWLLiteral(value, lang));
+    }
+
+    private Vocabulary state(String s, String p, OWLAnnotationValue value) {
+      m.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(df.getOWLAnnotationProperty(IRI.create(p)), c(s), value));
+      return this;
+    }
+
+    SnapshotStore extract() throws Exception {
+      SnapshotStore out = SnapshotStore.openInMemory();
+      out.initSchema();
+      new SkosHierarchyExtractor().extract(ont, out);
+      return out;
+    }
+  }
+
+  @Test
+  public void aConceptWithOnlyRdfsLabelIsNamedByIt() throws Exception {
+    // FAST's shape: an LCSH concept typed skos:Concept and named only by an untagged rdfs:label.
+    Vocabulary v = new Vocabulary("fast")
+        .concept("lcsh").text("lcsh", RDFS_LABEL, "World beat (Music)", "")
+        .link("fast", SKOS + "relatedMatch", "lcsh").text("fast", SKOS + "prefLabel", "World music", "")
+        // English displaces another language, even one stated first.
+        .concept("cat").text("cat", RDFS_LABEL, "chat", "fr").text("cat", RDFS_LABEL, "Cat", "en")
+        // A regional English is English.
+        .concept("colour").text("colour", RDFS_LABEL, "Farbe", "de").text("colour", RDFS_LABEL, "Colour", "en-GB")
+        // With no English, any language serves.
+        .concept("chien").text("chien", RDFS_LABEL, "chien", "fr")
+        // A plain name displaces a list packed into one literal, whichever is stated first.
+        .concept("flu").text("flu", RDFS_LABEL, "Influenza A\nInfluenza B", "en").text("flu", RDFS_LABEL, "Influenza", "en")
+        .concept("cold").text("cold", RDFS_LABEL, "Common cold", "").text("cold", RDFS_LABEL, "Rhinitis\nCoryza", "")
+        // An endpoint of skos:broader is a concept too.
+        .link("leaf", SKOS + "broader", "cat").text("leaf", RDFS_LABEL, "Kitten", "en")
+        // A concept with neither predicate.
+        .concept("bare");
+
+    try (SnapshotStore s = v.extract()) {
+      assertEquals("World beat (Music)", s.prefLabel(BASE + "lcsh").orElseThrow());
+      assertEquals("Cat", s.prefLabel(BASE + "cat").orElseThrow());
+      assertEquals("Colour", s.prefLabel(BASE + "colour").orElseThrow());
+      assertEquals("chien", s.prefLabel(BASE + "chien").orElseThrow());
+      assertEquals("Influenza", s.prefLabel(BASE + "flu").orElseThrow());
+      assertEquals("Common cold", s.prefLabel(BASE + "cold").orElseThrow());
+      assertEquals("Kitten", s.prefLabel(BASE + "leaf").orElseThrow());
+      // The IRI fragment is left for a concept with neither predicate, and for no other.
+      s.fillMissingLabelsFromIri();
+      assertEquals("bare", s.prefLabel(BASE + "bare").orElseThrow());
+      assertEquals("World beat (Music)", s.prefLabel(BASE + "lcsh").orElseThrow());
+    }
+  }
+
+  @Test
+  public void skosPrefLabelInAnyLanguageOutranksRdfsLabel() throws Exception {
+    Vocabulary v = new Vocabulary("precedence")
+        // A German skos:prefLabel outranks an English rdfs:label stated before it.
+        .concept("katze").text("katze", RDFS_LABEL, "Cat", "en").text("katze", SKOS + "prefLabel", "Katze", "de")
+        // An untagged skos:prefLabel outranks an English rdfs:label.
+        .concept("plain").text("plain", SKOS + "prefLabel", "Plain", "").text("plain", RDFS_LABEL, "Labelled", "en")
+        // English against English: skos:prefLabel.
+        .concept("both").text("both", RDFS_LABEL, "Alpha", "en").text("both", SKOS + "prefLabel", "Omega", "en")
+        // A packed skos:prefLabel list still outranks a plain rdfs:label: the predicate ranks first.
+        .concept("listed").text("listed", SKOS + "prefLabel", "First\nSecond", "en")
+        .text("listed", RDFS_LABEL, "Single", "en")
+        // A blank skos:prefLabel offers no name, so rdfs:label names the concept.
+        .concept("blank").text("blank", SKOS + "prefLabel", "  ", "en").text("blank", RDFS_LABEL, "Named", "en");
+
+    try (SnapshotStore s = v.extract()) {
+      assertEquals("Katze", s.prefLabel(BASE + "katze").orElseThrow());
+      assertEquals("Plain", s.prefLabel(BASE + "plain").orElseThrow());
+      assertEquals("Omega", s.prefLabel(BASE + "both").orElseThrow());
+      assertEquals("First", s.prefLabel(BASE + "listed").orElseThrow());
+      assertEquals("Named", s.prefLabel(BASE + "blank").orElseThrow());
+      // Both predicates stay in the label table.
+      List<SnapshotStore.LabelEntry> katze = s.labels(BASE + "katze");
+      assertTrue(katze.contains(new SnapshotStore.LabelEntry("skos:prefLabel", "de", "Katze")), katze.toString());
+      assertTrue(katze.contains(new SnapshotStore.LabelEntry("rdfs:label", "en", "Cat")), katze.toString());
+    }
+  }
+
+  @Test
+  public void rdfsLabelNeverMakesASubjectAConcept() throws Exception {
+    Vocabulary v = new Vocabulary("scheme")
+        .typed("scheme", SKOS + "ConceptScheme").text("scheme", RDFS_LABEL, "The Scheme", "en")
+        .typed("header", OWL + "Ontology").text("header", RDFS_LABEL, "The Ontology", "en")
+        .text("authority", RDFS_LABEL, "Publishing Authority", "en")
+        .link("authority", SKOS + "related", "unrelated")
+        .link("annotation", SKOS + "inScheme", "scheme").text("annotation", RDFS_LABEL, "a note", "en")
+        .concept("term").text("term", RDFS_LABEL, "Term", "en").link("term", SKOS + "inScheme", "scheme")
+        .link("child", SKOS + "broader", "term");
+
+    try (SnapshotStore s = v.extract()) {
+      assertEquals(List.of(BASE + "child", BASE + "term"),
+          s.allConceptMeta().stream().map(SnapshotStore.ConceptMeta::iri).sorted().toList());
+      assertEquals("Term", s.prefLabel(BASE + "term").orElseThrow());
+      assertTrue(s.prefLabel(BASE + "child").isEmpty(), "child carries no name");
+      assertFalse(s.allLabels().stream().anyMatch(row -> !row.conceptIri().equals(BASE + "term")),
+          "a name of a non-concept is dropped: " + s.allLabels());
+    }
   }
 }

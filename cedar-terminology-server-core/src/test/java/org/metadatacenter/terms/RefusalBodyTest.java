@@ -30,11 +30,11 @@ class RefusalBodyTest {
       + "\"type\":\"OntologyClass\",\"source\":\"ONTA\"}";
 
   /**
-   * A move whose term is not among the results is looked up by its type, and an unknown type is
-   * refused. The constraint enumerates its one class, so nothing is asked of BioPortal first.
+   * A stored move is ignored, whatever it names, so a move of an unknown type is neither looked up nor
+   * refused. The constraint enumerates its one class, so nothing is asked of BioPortal.
    */
   @Test
-  void aMovedTermOfAnUnknownTypeIsRefusedWithItsType() throws Exception {
+  void aStoredMoveOfAnUnknownTypeIsIgnored() throws Exception {
     IBioPortalService unreachable = (IBioPortalService) Proxy.newProxyInstance(getClass().getClassLoader(),
         new Class<?>[]{IBioPortalService.class}, (proxy, method, args) -> {
           throw new AssertionError("BioPortal was asked " + method.getName());
@@ -42,8 +42,9 @@ class RefusalBodyTest {
     ValueConstraints constraints = constraints("{\"classes\":[" + CLASS + "],\"actions\":[{\"to\":0,"
         + "\"action\":\"move\",\"termUri\":\"http://example.org/ONTA/2\",\"type\":\"Foo\",\"source\":\"ONTA\"}]}");
 
-    assertRefused("Invalid type: Foo", () -> new TerminologyService(unreachable)
-        .integratedSearch(Optional.empty(), constraints, 1, 10, "key", null));
+    var page = new TerminologyService(unreachable).integratedSearch(Optional.empty(), constraints, 1, 10, "key", null);
+    assertEquals(List.of("http://example.org/ONTA/1"),
+        page.getCollection().stream().map(r -> r.getLdId()).toList());
   }
 
   @Test
@@ -51,13 +52,13 @@ class RefusalBodyTest {
     ValueConstraints constraints = constraints("{\"classes\":[" + CLASS + "],\"actions\":[{\"action\":\"rename\","
         + "\"termUri\":\"http://example.org/ONTA/1\",\"type\":\"OntologyClass\",\"source\":\"ONTA\"}]}");
 
-    assertRefused("Invalid action: rename", () -> ResultActions.apply(List.of(), constraints, action -> null));
+    assertRefused("Invalid action: rename", () -> ResultActions.apply(List.of(), constraints));
   }
 
   @Test
   void aMalformedOntologyUriIsRefusedWithTheUri() {
     assertRefused("Malformed ontology URI: not-an-ontology",
-        () -> Util.getOntologyAcronymFromOntologyUri("not-an-ontology"));
+        () -> Util.getOntologyAcronymFromOntologyUri("not-an-ontology", "https://example.org/"));
   }
 
   private static void assertRefused(String message, Executable call) {

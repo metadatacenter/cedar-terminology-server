@@ -1,5 +1,5 @@
 // Bundle with the picker's esbuild so the same searchKey and model policy run offline.
-import {searchKey} from '../../../cedar-embeddable-term-picker/src/app/search/text-match.ts';
+import {searchKey} from '../../../cedar-embeddable-value-constraint-designer/src/app/search/text-match.ts';
 import {createInterface} from 'node:readline';
 
 for await (const line of createInterface({input: process.stdin})) {

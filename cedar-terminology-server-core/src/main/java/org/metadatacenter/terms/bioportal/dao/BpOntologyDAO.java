@@ -24,18 +24,20 @@ import org.jspecify.annotations.Nullable;
 
 public class BpOntologyDAO {
 
+  private final String bpApiBase;
   private final int connectTimeout;
   private final int socketTimeout;
 
   private static final Logger logger = LoggerFactory.getLogger(BpOntologyDAO.class);
 
-  public BpOntologyDAO(int connectTimeout, int socketTimeout) {
+  public BpOntologyDAO(String bpApiBase, int connectTimeout, int socketTimeout) {
+    this.bpApiBase = bpApiBase;
     this.connectTimeout = connectTimeout;
     this.socketTimeout = socketTimeout;
   }
 
   public BpOntology find(String id, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + Util.encodePathSegment(id) + "?" + BP_INCLUDE_ALL;
+    String url = bpApiBase + BP_ONTOLOGIES + Util.encodePathSegment(id) + "?" + BP_INCLUDE_ALL;
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -56,7 +58,7 @@ public class BpOntologyDAO {
   }
 
   public BpOntologySubmission getLatestSubmission(@Nullable String id, String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + id + "/latest_submission";
+    String url = bpApiBase + BP_ONTOLOGIES + id + "/latest_submission";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -74,7 +76,7 @@ public class BpOntologyDAO {
   }
 
   public List<BpOntology> findAll(String apiKey) throws HTTPException, IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + "?" + BP_INCLUDE_ALL;
+    String url = bpApiBase + BP_ONTOLOGIES + "?" + BP_INCLUDE_ALL;
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -96,7 +98,7 @@ public class BpOntologyDAO {
   }
 
   public BpOntologyMetrics getOntologyMetrics(String id, String apiKey) throws IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + id + "/metrics";
+    String url = bpApiBase + BP_ONTOLOGIES + id + "/metrics";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -114,7 +116,7 @@ public class BpOntologyDAO {
   }
 
   public List<BpOntologyCategory> getOntologyCategories(@Nullable String id, String apiKey) throws IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + id + "/categories";
+    String url = bpApiBase + BP_ONTOLOGIES + id + "/categories";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -136,7 +138,7 @@ public class BpOntologyDAO {
   }
 
   public List<BpClass> getRootClasses(String id, String apiKey) throws IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + id + "/" + BP_CLASSES + "roots?include=prefLabel,hasChildren,created,synonym,definition";
+    String url = bpApiBase + BP_ONTOLOGIES + id + "/" + BP_CLASSES + "roots?include=prefLabel,hasChildren,created,synonym,definition";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -158,7 +160,7 @@ public class BpOntologyDAO {
   }
 
   public List<BpProperty> getRootProperties(String id, String apiKey) throws IOException {
-    String url = BP_API_BASE + BP_ONTOLOGIES + id + "/" + BP_PROPERTIES + "roots";
+    String url = bpApiBase + BP_ONTOLOGIES + id + "/" + BP_PROPERTIES + "roots";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)

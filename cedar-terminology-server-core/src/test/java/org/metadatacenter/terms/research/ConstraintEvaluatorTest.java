@@ -98,14 +98,18 @@ class ConstraintEvaluatorTest {
         {"ontologies":[{"acronym":"EX"},{"acronym":"UNKNOWN"}]}
         """, """
         {"ontologies":[{"acronym":"EX"}],"branches":[{"acronym":"EX","uri":"missing"}]}
-        """, """
-        {"ontologies":[{"acronym":"EX"}],"actions":[{"action":"move","source":"UNKNOWN","termUri":"missing"}]}
         """)) {
       var projection = small.project(JSON.readTree(raw), versions, DESCENDANTS, List.of("a"));
       assertEquals("unresolved", projection.status());
       assertFalse(projection.diagnostics().isEmpty());
       assertNull(projection.included());
     }
+    // A stored move is ignored, so one naming a source the field does not have leaves nothing unresolved.
+    var moved = small.project(JSON.readTree("""
+        {"ontologies":[{"acronym":"EX"}],"actions":[{"action":"move","source":"UNKNOWN","termUri":"missing"}]}
+        """), versions, DESCENDANTS, List.of("a"));
+    assertNotEquals("unresolved", moved.status());
+    assertEquals(Set.of("a"), moved.included());
   }
 
   @Test void branchPolicyAndShortestPathsAreIndependentOfExactVerification() throws Exception {
@@ -202,17 +206,17 @@ class ConstraintEvaluatorTest {
     assertEquals("unresolved", run(json,"old").decision("other"));
   }
 
-  @Test void actionsOperateOnTheUnion() throws Exception {
+  @Test void deletesOperateOnTheUnionAndStoredMovesAreIgnored() throws Exception {
     String actions = """
         {"branches":[{"acronym":"EX","uri":"root"}],"actions":[
          {"action":"move","termUri":"other","type":"OntologyClass","source":"EX","to":0},
          {"action":"delete","termUri":"a","type":"OntologyClass","source":"EX"}]}
         """;
     var result = run(actions,"old");
-    assertEquals(Set.of("root","b","c","other"), result.members().keySet());
-    assertEquals("passed", requireNonNull(result.checks().get("other")).verification().status());
+    assertEquals(Set.of("root","b","c"), result.members().keySet());
+    assertEquals("failed", requireNonNull(result.checks().get("other")).verification().status());
     assertEquals("failed", requireNonNull(result.checks().get("a")).verification().status());
-    assertEquals("included", run(actions.replace("\"other\"","\"a\""), "old").decision("a"));
+    assertEquals("excluded", run(actions.replace("\"other\"","\"a\""), "old").decision("a"));
   }
 
   @Test void distinguishMissingCodesFromKnownExclusionsAndKeepOriginalFloatingPin() throws Exception {
@@ -232,5 +236,138 @@ class ConstraintEvaluatorTest {
     var diff = ConstraintEvaluator.compare(left, right);
     assertTrue(requireNonNull(diff.removed()).isEmpty());
     assertEquals(Set.of("a"), diff.pathsChanged());
+  }
+
+  @Test void aStatedOperatorOutranksTheLegacyPolicyWhichSettlesOnlyAnUnstatedOne() throws Exception {
+    var stated = BRANCH.replace("\"uri\":\"root\"", "\"uri\":\"root\",\"operator\":\"%s\"");
+    for (var policy : List.of(INCLUSIVE, DESCENDANTS, DECLARED)) {
+      var isA = engine.evaluate(JSON.readTree(stated.formatted("is-a")), Map.of("EX", "next"), policy, List.of(), null);
+      assertEquals(Set.of("root", "a", "b", "c", "other"), isA.members().keySet(), policy.name());
+      var below = engine.evaluate(JSON.readTree(stated.formatted("descendant-of")), Map.of("EX", "next"), policy,
+          List.of(), null);
+      assertEquals(Set.of("a", "b", "c", "other"), below.members().keySet(), policy.name());
+      var leaves = engine.evaluate(JSON.readTree(stated.formatted("descendant-leaf")), Map.of("EX", "next"), policy,
+          List.of(), null);
+      assertEquals(Set.of("a", "c", "other"), leaves.members().keySet(), policy.name());
+    }
+    var unstated = JSON.readTree(BRANCH);
+    assertFalse(engine.evaluate(unstated, Map.of("EX", "next"), DESCENDANTS, List.of(), null).members().containsKey("root"));
+    assertTrue(engine.evaluate(unstated, Map.of("EX", "next"), INCLUSIVE, List.of(), null).members().containsKey("root"));
+    assertTrue(engine.evaluate(unstated, Map.of("EX", "next"), List.of(), null).members().containsKey("root"),
+        "a field without an operator reads as is-a");
+  }
+
+  @Test void anUnknownOperatorMakesTheDefinitionMalformed() throws Exception {
+    var definition = JSON.readTree(BRANCH.replace("\"uri\":\"root\"", "\"uri\":\"root\",\"operator\":\"child-of\""));
+    var result = engine.evaluate(definition, Map.of("EX", "next"), List.of(), null);
+    assertTrue(result.members().isEmpty());
+    assertTrue(result.diagnostics().contains("Malformed or unsupported constraint"), result.diagnostics().toString());
+  }
+
+  @Test void inactiveTermsJoinOnlyAFieldThatAdmitsThem() throws Exception {
+    var retired = SnapshotStore.openInMemory();
+    retired.initSchema();
+    retired.addConcept("root", "root");
+    retired.addConcept("live", "live");
+    retired.addConcept("gone", "gone", true, "live");
+    retired.addEdge("live", "root", "subclass");
+    retired.addEdge("gone", "root", "subclass");
+    retired.materialize();
+    try {
+      var withRetired = new ConstraintEvaluator(new SnapshotProvider() {
+        public boolean supportsVersionPins() { return true; }
+        public Optional<SnapshotStore> forOntology(@Nullable String name) { return Optional.empty(); }
+        public Optional<SnapshotStore> forOntology(@Nullable String name, @Nullable String version) {
+          return "EX".equals(name) ? Optional.of(retired) : Optional.empty();
+        }
+      }, 100);
+      for (var raw : List.of(BRANCH, "{\"ontologies\":[{\"acronym\":\"EX\"}]}",
+          "{\"classes\":[{\"source\":\"EX\",\"uri\":\"gone\"},{\"source\":\"EX\",\"uri\":\"live\"}]}")) {
+        var active = withRetired.evaluate(JSON.readTree(raw), Map.of("EX", "v"), List.of(), null);
+        assertFalse(active.members().containsKey("gone"), raw);
+        assertTrue(active.members().containsKey("live"), raw);
+        var all = withRetired.evaluate(JSON.readTree(raw.trim().replaceFirst("}$", ",\"includeInactive\":true}")),
+            Map.of("EX", "v"), List.of(), null);
+        assertTrue(all.members().containsKey("gone"), raw);
+      }
+    } finally {
+      retired.close();
+    }
+  }
+
+  /* --- Composed rules. --- */
+
+  private static String branchOperand(@Nullable String version) {
+    return "{\"type\":\"branch\",\"sourceAcronym\":\"EX\",\"sourceName\":\"Example\",\"termBaseIri\":\"root\","
+        + "\"termBaseLabel\":\"root\",\"operator\":\"descendant-of\""
+        + (version == null ? "" : ",\"version\":{\"id\":\"" + version + "\"}") + "}";
+  }
+
+  private static String classOperand(String iri) {
+    return "{\"type\":\"class\",\"sourceAcronym\":\"EX\",\"termIri\":\"" + iri + "\",\"termType\":\"class\","
+        + "\"termLabel\":\"" + iri + "\"}";
+  }
+
+  @Test void aComposedProjectionAndItsChecksAgreeWithTheComposedExpansion() throws Exception {
+    var composed = "{\"values\":[" + branchOperand(null) + "," + classOperand("other") + "],\"exclude\":["
+        + classOperand("b") + "]}";
+    for (var version : List.of("old", "next")) {
+      var all = run(composed, version);
+      assertEquals("complete", all.status(), all.diagnostics().toString());
+      assertFalse(all.members().containsKey("b"));
+      assertTrue(all.members().containsKey("a"));
+      assertTrue(all.members().containsKey("other"));
+      all.checks().forEach((iri, check) -> assertEquals(all.members().containsKey(iri) ? "passed" : "failed",
+          check.verification().status(), version + " " + iri));
+      for (var batch : List.of(List.of("root", "a", "b"), List.of("c", "other", "absent"))) {
+        var projected = engine.project(JSON.readTree(composed), Map.of("EX", version), batch);
+        assertEquals("complete", projected.status());
+        var expected = new HashSet<>(all.members().keySet());
+        expected.retainAll(batch);
+        assertEquals(expected, projected.included());
+      }
+    }
+  }
+
+  @Test void aComposedOperandKeepsItsPinAndAnUnpinnedOneTakesTheScenarioRelease() throws Exception {
+    var floating = run("{\"values\":[" + branchOperand(null) + "]}", "next");
+    assertTrue(floating.members().containsKey("other"), "the next release puts other below root");
+    var pinned = run("{\"values\":[" + branchOperand("old") + "]}", "next");
+    assertEquals("complete", pinned.status());
+    assertFalse(pinned.members().containsKey("other"), "the old release does not");
+    assertEquals("old", pinned.sources().get(0).resolved());
+  }
+
+  @Test void aComposedRuleThatCannotBeEvaluatedSaysWhyAndReportsNoMember() throws Exception {
+    var cases = Map.of(
+        "{\"values\":[{\"type\":\"union\",\"of\":[]}]}", "unsupported-operator",
+        "{\"ontologies\":[{\"acronym\":\"EX\"}],\"values\":[" + branchOperand(null) + "]}", "malformed-snapshot",
+        "{\"values\":[" + branchOperand(null) + "],\"exclude\":[{\"type\":\"reference\",\"id\":"
+            + "\"https://repo.metadatacenter.org/value-constraints/x\",\"version\":\"1.0.0\"}]}",
+        "Unresolved reference: https://repo.metadatacenter.org/value-constraints/x@1.0.0",
+        "{\"values\":[" + branchOperand(null) + "],\"exclude\":[" + classOperand("a").replace("\"EX\"", "\"UNKNOWN\"")
+            + "]}", "No explicit simulation release for UNKNOWN",
+        "{\"values\":[{\"type\":\"intersection\",\"of\":[" + branchOperand(null) + ","
+            + branchOperand(null).replace("\"root\",\"termBaseLabel", "\"missing\",\"termBaseLabel") + "]}]}",
+        "Missing target: missing");
+    for (var entry : cases.entrySet()) {
+      var expansion = run(entry.getKey(), "old");
+      assertEquals("unavailable", expansion.status(), entry.getKey());
+      assertTrue(expansion.members().isEmpty());
+      assertTrue(expansion.diagnostics().stream().anyMatch(d -> d.contains(entry.getValue())),
+          () -> entry.getValue() + " in " + expansion.diagnostics());
+      expansion.checks().values().forEach(check -> assertEquals("unresolved", check.decision()));
+      var projection = engine.project(JSON.readTree(entry.getKey()), Map.of("EX", "old"), List.of("a"));
+      assertEquals("unresolved", projection.status());
+      assertNull(projection.included());
+    }
+  }
+
+  @Test void aComposedExpansionBeyondTheLimitIsNotComplete() throws Exception {
+    var small = new ConstraintEvaluator(provider, 2);
+    var expansion = small.evaluate(JSON.readTree("{\"values\":[{\"type\":\"ontology\",\"sourceAcronym\":\"EX\","
+        + "\"sourceName\":\"Example\"}]}"), Map.of("EX", "old"), List.of(), null);
+    assertNotEquals("complete", expansion.status());
+    assertTrue(expansion.diagnostics().contains("Expansion limit reached"));
   }
 }

@@ -1,6 +1,5 @@
 package org.metadatacenter.terms;
 
-import org.metadatacenter.cedar.terminology.validation.integratedsearch.Action;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.OntologyValueConstraint;
@@ -8,7 +7,7 @@ import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueCon
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueSetValueConstraint;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.*;
-import org.metadatacenter.terms.util.ObjectConverter;
+import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.util.Util;
 import org.metadatacenter.terms.util.ValueSetIds;
 
@@ -18,7 +17,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 
-import static org.metadatacenter.cedar.terminology.util.Constants.BP_TYPE_VALUE;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -37,16 +35,28 @@ import org.jspecify.annotations.Nullable;
 public class RoutingTerminologyService implements ITerminologyService {
 
   /**
-   * Decides whether a given ontology is currently served by the local backend.
+   * Decides whether a given ontology (or {@code (sourceSystem, ontology)} pair) is currently served
+   * by the local backend.
    */
   @FunctionalInterface
   public interface LocalAvailability {
     boolean isLocal(String ontology);
+
+    default boolean isLocal(@Nullable String sourceSystem, String ontology) {
+      return (sourceSystem == null || sourceSystem.isBlank() || "bioportal".equalsIgnoreCase(sourceSystem))
+          && isLocal(ontology);
+    }
   }
 
   @FunctionalInterface
   private interface Call<T> {
     T apply(ITerminologyService service) throws IOException;
+  }
+
+  /** A composed search or retrieval, already bound to the backend that answers it. */
+  @FunctionalInterface
+  private interface ComposedCall {
+    PagedResults<SearchResult> run() throws IOException;
   }
 
   /** A call whose answer may be null, such as a lookup of a term the backend does not hold. */
@@ -62,10 +72,16 @@ public class RoutingTerminologyService implements ITerminologyService {
   private final boolean localOnly;
 
   @Override
+  public String bioPortalBase() {
+    return remote.bioPortalBase();
+  }
+
+  @Override
   public TermVerification verifyTerm(String iri, ValueConstraints constraints, String apiKey) {
     SqliteTerminologyService.SnapshotProvider provider = local instanceof SqliteTerminologyService sqlite
         ? sqlite.snapshotProvider() : null;
-    return new TermMembershipVerifier(provider, localOnly ? null : remote, availability::isLocal).verify(iri, constraints, apiKey);
+    return new TermMembershipVerifier(provider, localOnly ? null : remote,
+        (system, ontology) -> availability.isLocal(system, ontology)).verify(iri, constraints, apiKey);
   }
 
   /**
@@ -234,6 +250,10 @@ public class RoutingTerminologyService implements ITerminologyService {
   @Override
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints, int page,
                                                      int pageSize, String apiKey, @Nullable String lang) throws IOException {
+    if (valueConstraints != null && valueConstraints.isComposed()) {
+      ITerminologyService composed = composedBackend(valueConstraints);
+      return composedCall(() -> composed.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang));
+    }
     ITerminologyService local = this.local;
     if (local != null && integratedSearchServedLocally(valueConstraints)) {
       if (localOnly) {
@@ -268,7 +288,83 @@ public class RoutingTerminologyService implements ITerminologyService {
     if (hasNonBioPortalSource(valueConstraints)) {
       return emptyResults();
     }
-    return remote.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang);
+    return proxied(remote.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang), valueConstraints);
+  }
+
+  /**
+   * Records on each hit the remote backend answered which source it came from.
+   *
+   * <p>BioPortal answers for BioPortal sources alone, since a constraint naming another system is never proxied,
+   * so a hit's system is BioPortal unless it is an enumerated class whose constraint names another. Its source's
+   * canonical IRI is recorded where the local catalog knows the source, whether or not it serves it. No release is
+   * recorded: BioPortal serves whatever it currently holds, and nothing in its answer identifies that content.
+   */
+  private PagedResults<SearchResult> proxied(PagedResults<SearchResult> page, @Nullable ValueConstraints constraints) {
+    java.util.Map<String, String> classSystems = new java.util.HashMap<>();
+    if (constraints != null && constraints.getClasses() != null) {
+      for (ClassValueConstraint c : constraints.getClasses()) {
+        if (c.getUri() != null) {
+          classSystems.putIfAbsent(c.getUri(), SourceKey.normalizeSystem(c.getSourceSystem()));
+        }
+      }
+    }
+    SqliteTerminologyService.SnapshotProvider provider = local instanceof SqliteTerminologyService sqlite
+        ? sqlite.snapshotProvider() : null;
+    java.util.Map<SourceKey, Optional<String>> iris = new java.util.HashMap<>();
+    for (SearchResult hit : page.getCollection()) {
+      String system = hit.getSourceSystem();
+      if (system == null) {
+        String ldId = hit.getLdId();
+        system = ldId == null ? SourceKey.DEFAULT_SYSTEM : classSystems.getOrDefault(ldId, SourceKey.DEFAULT_SYSTEM);
+        hit.setSourceSystem(system);
+      }
+      String source = hit.getSource();
+      if (provider != null && hit.getSourceIri() == null && source != null && !source.isBlank()) {
+        SourceKey key = SourceKey.of(system, Util.getShortIdentifier(source));
+        hit.setSourceIri(iris.computeIfAbsent(key, k -> provider.sourceIri(k.sourceSystem(), k.acronym()))
+            .orElse(null));
+      }
+    }
+    return page;
+  }
+
+  /**
+   * The backend that answers a composed rule: the local store, when it serves every source the rule names at any
+   * depth.
+   *
+   * <p>BioPortal has no query for an intersection, an exclusion or a reference, and its adapter reads only grouped
+   * entries, which a composed rule leaves empty. Answering from it would return terms the rule excludes, or none
+   * at all, without saying so. A composed rule is therefore never routed to it and never falls back to it.
+   */
+  private ITerminologyService composedBackend(ValueConstraints constraints) {
+    ITerminologyService local = this.local;
+    if (local == null) {
+      throw new UnsupportedConstraintException("A composed value constraint is evaluated only against locally "
+          + "served snapshots, and this server serves none.");
+    }
+    for (var atom : ComposedRule.of(constraints).sources()) {
+      String acronym = ComposedRule.acronym(atom);
+      if (!availability.isLocal(ComposedRule.sourceSystem(atom), acronym)) {
+        String version = ComposedRule.version(atom);
+        if (!(ConstraintReleases.of(atom) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
+          throw new PinnedVersionUnavailableException("Pinned version not served locally: " + acronym + "@" + version);
+        }
+        throw new UnsupportedConstraintException("The vocabulary " + acronym + " is not served locally. A composed "
+            + "value constraint is evaluated only against locally served snapshots, so it cannot be answered.");
+      }
+    }
+    return local;
+  }
+
+  /** A composed call, whose every refusal reaches the caller: the local store's coverage gap is not a fallback. */
+  private static PagedResults<SearchResult> composedCall(ComposedCall call) throws IOException {
+    try {
+      return call.run();
+    } catch (UnsupportedConstraintException refused) {
+      throw refused;
+    } catch (UnsupportedOperationException notServed) {
+      throw new UnsupportedConstraintException(String.valueOf(notServed.getMessage()));
+    }
   }
 
   /** Whether any ontology / branch / value-set constraint names a source system other than BioPortal (a
@@ -310,29 +406,28 @@ public class RoutingTerminologyService implements ITerminologyService {
     return new PagedResults<>(0, false, java.util.List.of());
   }
 
-  /** Whether any ontology / branch / value-set constraint carries an explicit version pin (a value that
-   *  is not null, blank, or the "latest" sentinel). Enumerated classes cannot be pinned. */
+  /** Whether any ontology / branch / value-set constraint carries an explicit version pin. */
   private static boolean hasExplicitVersionPin(ValueConstraints vc) {
     if (vc == null) {
       return false;
     }
     if (vc.getOntologies() != null) {
       for (OntologyValueConstraint o : vc.getOntologies()) {
-        if (isVersionPin(o.getVersion())) {
+        if (!(ConstraintReleases.of(o) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
           return true;
         }
       }
     }
     if (vc.getBranches() != null) {
       for (BranchValueConstraint b : vc.getBranches()) {
-        if (isVersionPin(b.getVersion())) {
+        if (!(ConstraintReleases.of(b) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
           return true;
         }
       }
     }
     if (vc.getValueSets() != null) {
       for (ValueSetValueConstraint v : vc.getValueSets()) {
-        if (isVersionPin(v.getVersion())) {
+        if (!(ConstraintReleases.of(v) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
           return true;
         }
       }
@@ -340,18 +435,14 @@ public class RoutingTerminologyService implements ITerminologyService {
     return false;
   }
 
-  private static boolean isVersionPin(@Nullable String version) {
-    return version != null && !version.isBlank() && !"latest".equalsIgnoreCase(version);
-  }
-
   /**
-   * An integrated search answered by the local store, with the field's actions applied.
+   * An integrated search answered by the local store, with the field's 'delete' actions applied.
    *
    * The local store answers a constraint and knows nothing of actions, so a field served from it lost
-   * its exclusions and moves without any sign that it had. Actions are applied here as the BioPortal
-   * path applies them: the local results are read into the same window, the actions are applied to
-   * the whole of it, and the page is cut from what is left. A field without actions is paged by the
-   * local store directly, as before.
+   * its exclusions without any sign that it had. They are applied here as the BioPortal path applies
+   * them: the local results are read into the same window, the terms the actions name are removed
+   * from the whole of it, and the page is cut from what is left. A field without a 'delete', one
+   * carrying only stored moves included, is paged by the local store directly.
    */
   private PagedResults<SearchResult> localIntegratedSearch(ITerminologyService local, Optional<String> q, ValueConstraints valueConstraints,
                                                            int page, int pageSize, String apiKey, @Nullable String lang)
@@ -361,59 +452,12 @@ public class RoutingTerminologyService implements ITerminologyService {
     }
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(List.of(
         (p, size) -> local.integratedSearch(q, valueConstraints, p, size, apiKey, lang)));
-    List<SearchResult> arranged =
-        ResultActions.apply(window.results(), valueConstraints, action -> localTerm(local, action, valueConstraints, apiKey, lang));
+    List<SearchResult> arranged = ResultActions.apply(window.results(), valueConstraints);
     PagedResults<SearchResult> results = Util.generatePaginatedResults(arranged, page, pageSize, Optional.empty());
     if (window.truncated()) {
       results.setCountCapped(true);
     }
     return results;
-  }
-
-  /**
-   * A moved term that is not among the local results, looked up in the local store, or null when the
-   * store does not hold it. A value lives in its collection's snapshot, so it is looked up there.
-   */
-  private @Nullable SearchResult localTerm(ITerminologyService local, Action action, ValueConstraints constraints, String apiKey,
-                                          @Nullable String lang) throws IOException {
-    String source = action.getSource();
-    if (source == null || action.getTermUri() == null) {
-      return null;
-    }
-    String acronym = BP_TYPE_VALUE.equals(action.getType())
-        ? vsCollectionAcronym(source) : Util.getShortIdentifier(source);
-    if (acronym == null) {
-      return null;
-    }
-    try {
-      String version = actionVersion(acronym, constraints);
-      OntologyClass found = isVersionPin(version)
-          ? local.findClassAtVersion(action.getTermUri(), acronym, version, apiKey, lang)
-          : local.findClass(action.getTermUri(), acronym, apiKey, lang);
-      return found == null ? null : ObjectConverter.toSearchResult(found);
-    } catch (UnsupportedOperationException notServedLocally) {
-      return null;
-    }
-  }
-
-  /** A fallback move inherits its source's constraint release, as exact membership does. */
-  private static @Nullable String actionVersion(@Nullable String acronym, ValueConstraints constraints) {
-    List<String> versions = new ArrayList<>();
-    for (var part : RetrievalSources.parts(constraints)) {
-      if (part.getOntologies() != null) for (var c : part.getOntologies())
-        if (java.util.Objects.equals(acronym, c.getAcronym())) versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
-      if (part.getBranches() != null) for (var c : part.getBranches())
-        if (java.util.Objects.equals(acronym, c.getAcronym())) versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
-      if (part.getValueSets() != null) for (var c : part.getValueSets())
-        if (java.util.Objects.equals(acronym, vsCollectionAcronym(c.getVsCollection()))) versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
-      if (part.getClasses() != null) for (var c : part.getClasses())
-        if (java.util.Objects.equals(acronym, c.getSource() == null ? null : Util.getShortIdentifier(c.getSource())))
-          versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
-    }
-    List<String> distinct = versions.stream().distinct().toList();
-    if (distinct.size() > 1)
-      throw new PinnedVersionUnavailableException("The moved term's source names multiple releases; no fallback release can be chosen.");
-    return distinct.isEmpty() ? null : distinct.get(0);
   }
 
   /**
@@ -426,34 +470,36 @@ public class RoutingTerminologyService implements ITerminologyService {
     if (vc == null) {
       return false;
     }
-    List<String> acronyms = new ArrayList<>();
+    record SourcePair(@Nullable String sourceSystem, @Nullable String acronym) {}
+    List<SourcePair> pairs = new ArrayList<>();
     if (vc.getOntologies() != null) {
       for (OntologyValueConstraint o : vc.getOntologies()) {
-        acronyms.add(o.getAcronym());
+        pairs.add(new SourcePair(o.getSourceSystem(), o.getAcronym()));
       }
     }
     if (vc.getBranches() != null) {
       for (BranchValueConstraint b : vc.getBranches()) {
-        acronyms.add(b.getAcronym());
+        pairs.add(new SourcePair(b.getSourceSystem(), b.getAcronym()));
       }
     }
     if (vc.getClasses() != null) {
       for (ClassValueConstraint c : vc.getClasses()) {
-        acronyms.add(c.getSource() == null ? null : Util.getShortIdentifier(c.getSource()));
+        pairs.add(new SourcePair(c.getSourceSystem(),
+            c.getSource() == null ? null : Util.getShortIdentifier(c.getSource())));
       }
     }
     // A value-set constraint is served locally when its collection is served locally: the collection
     // is a snapshot and the values are the value-set class's children.
     if (vc.getValueSets() != null) {
       for (ValueSetValueConstraint v : vc.getValueSets()) {
-        acronyms.add(vsCollectionAcronym(v.getVsCollection()));
+        pairs.add(new SourcePair(v.getSourceSystem(), vsCollectionAcronym(v.getVsCollection())));
       }
     }
-    if (acronyms.isEmpty()) {
+    if (pairs.isEmpty()) {
       return false;
     }
-    for (String acronym : acronyms) {
-      if (acronym == null || !availability.isLocal(acronym)) {
+    for (SourcePair pair : pairs) {
+      if (pair.acronym() == null || !availability.isLocal(pair.sourceSystem(), pair.acronym())) {
         return false;
       }
     }
@@ -473,11 +519,24 @@ public class RoutingTerminologyService implements ITerminologyService {
   @Override
   public PagedResults<SearchResult> integratedRetrieve(ValueConstraints valueConstraints, int page, int pageSize,
                                                        String apiKey) throws IOException {
-    if (!RetrievalSources.pinned(valueConstraints))
-      return remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey);
+    if (valueConstraints.isComposed()) {
+      ITerminologyService composed = composedBackend(valueConstraints);
+      return composedCall(() -> composed.integratedRetrieve(valueConstraints, page, pageSize, apiKey));
+    }
+    if (RetrievalSources.restricted(valueConstraints) && ResultActions.present(valueConstraints))
+      throw Util.badRequest("Retrieval does not support result actions.");
+    // BioPortal cannot list a branch's leaves, so a leaf branch the snapshot serves is read from it.
+    if (!RetrievalSources.pinned(valueConstraints) && !RetrievalSources.restricted(valueConstraints)
+        && !ConstraintSemantics.needsLeaves(valueConstraints))
+      return proxied(remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey), valueConstraints);
     List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
     for (ValueConstraints part : RetrievalSources.parts(valueConstraints)) {
-      if (RetrievalSources.pinned(part)) {
+      if ((RetrievalSources.restricted(part) || ConstraintSemantics.needsLeaves(part))
+          && local != null && integratedSearchServedLocally(part)) {
+        // Filtering a remote page loses the total and shifts subsequent offsets. Prefer the full snapshot.
+        ITerminologyService snapshot = local;
+        sources.add((p, size) -> snapshot.integratedRetrieve(part, p, size, apiKey));
+      } else if (RetrievalSources.pinned(part)) {
         if (local == null) throw new PinnedVersionUnavailableException("Pinned retrieval requires a local snapshot.");
         sources.add((p, size) -> {
           try { return local.integratedRetrieve(part, p, size, apiKey); }
@@ -486,7 +545,7 @@ public class RoutingTerminologyService implements ITerminologyService {
           }
         });
       } else {
-        sources.add((p, size) -> remote.integratedRetrieve(part, p, size, apiKey));
+        sources.add((p, size) -> proxied(remote.integratedRetrieve(part, p, size, apiKey), part));
       }
     }
     return RetrievalSources.page(sources, page, pageSize);
@@ -539,10 +598,34 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   @Override
+  public List<OntologyVersion> getVersions(@Nullable String sourceSystem, String ontology) throws IOException {
+    if (!isNonBioPortalSource(sourceSystem)) {
+      return getVersions(ontology);
+    }
+    ITerminologyService local = this.local;
+    if (local != null && availability.isLocal(sourceSystem, ontology)) {
+      return local.getVersions(sourceSystem, ontology);
+    }
+    return List.of();
+  }
+
+  @Override
   public @Nullable VersionTriple resolveCurrentVersion(String ontology) throws IOException {
     // A local-store concept: a locally-served ontology resolves its current triple; everything else
     // returns null (the remote backend has no content-hash triple), signalling "cannot freeze here".
     return dispatchOrNull(ontology, s -> s.resolveCurrentVersion(ontology));
+  }
+
+  @Override
+  public @Nullable VersionTriple resolveCurrentVersion(@Nullable String sourceSystem, String ontology) throws IOException {
+    if (!isNonBioPortalSource(sourceSystem)) {
+      return resolveCurrentVersion(ontology);
+    }
+    ITerminologyService local = this.local;
+    if (local != null && availability.isLocal(sourceSystem, ontology)) {
+      return local.resolveCurrentVersion(sourceSystem, ontology);
+    }
+    return null;
   }
 
   @Override
@@ -560,8 +643,30 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   @Override
+  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(@Nullable String sourceSystem,
+                                                                            String vsCollection) throws IOException {
+    if (!isNonBioPortalSource(sourceSystem)) {
+      return resolveCurrentVersionForValueSetCollection(vsCollection);
+    }
+    return local != null ? local.resolveCurrentVersionForValueSetCollection(sourceSystem, vsCollection) : null;
+  }
+
+  @Override
   public @Nullable VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) throws IOException {
     return dispatchOrNull(ontology, s -> s.diffVersions(ontology, fromVersion, toVersion));
+  }
+
+  @Override
+  public @Nullable VersionDiff diffVersions(@Nullable String sourceSystem, String ontology,
+                                            String fromVersion, String toVersion) throws IOException {
+    if (!isNonBioPortalSource(sourceSystem)) {
+      return diffVersions(ontology, fromVersion, toVersion);
+    }
+    ITerminologyService local = this.local;
+    if (local != null && availability.isLocal(sourceSystem, ontology)) {
+      return local.diffVersions(sourceSystem, ontology, fromVersion, toVersion);
+    }
+    return null;
   }
 
   @Override

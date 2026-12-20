@@ -11,7 +11,9 @@ import org.semanticweb.owlapi.model.OWLClassAssertionAxiom;
 import org.semanticweb.owlapi.model.OWLClassExpression;
 import org.semanticweb.owlapi.model.OWLLiteral;
 import org.semanticweb.owlapi.model.OWLObjectPropertyAssertionAxiom;
+import org.semanticweb.owlapi.model.MissingImportHandlingStrategy;
 import org.semanticweb.owlapi.model.OWLOntology;
+import org.semanticweb.owlapi.model.OWLOntologyLoaderConfiguration;
 import org.semanticweb.owlapi.model.OWLOntologyManager;
 import org.semanticweb.owlapi.model.OWLSubClassOfAxiom;
 
@@ -97,15 +99,15 @@ public class SnapshotValidator {
   }
 
   public Report validateFiles(File owl, SnapshotStore store) throws Exception {
-    return validate(load(owl), store);
+    return validate(load(owl, store), store);
   }
 
   public Report validateSkosFiles(File skos, SnapshotStore store) throws Exception {
-    return validateSkos(load(skos), store);
+    return validateSkos(load(skos, store), store);
   }
 
   public Report validateFiles(File file, SnapshotStore store, HierarchyConfig config) throws Exception {
-    return validate(load(file), store, config);
+    return validate(load(file, store), store, config);
   }
 
   /* -------------------------------------------------------------------------------------------- */
@@ -208,9 +210,17 @@ public class SnapshotValidator {
         sample(cycles));
   }
 
-  private static OWLOntology load(File file) throws Exception {
+  /**
+   * Reads {@code file} under the document base {@code store} recorded, so a relative IRI resolves as it did when the
+   * snapshot was extracted, without the network: an import the file does not bundle reads as an empty document.
+   */
+  private static OWLOntology load(File file, SnapshotStore store) throws Exception {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
-    return manager.loadOntologyFromOntologyDocument(file);
+    try (ExtractionContext offline = ExtractionContext.offline(file.toPath())) {
+      String recorded = DocumentBase.recordedDocumentIri(store);
+      return offline.imports().load(manager, file.toPath(), recorded != null ? recorded : offline.base().documentIri(),
+          new OWLOntologyLoaderConfiguration().setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT));
+    }
   }
 
   /** Ancestor->descendant closure of the given edges (edge = [child, parent]); records cyclic nodes. */

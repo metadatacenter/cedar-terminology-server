@@ -140,7 +140,8 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     PagedResults<SearchResult> results = search(generateRequestBody("", none(), branch(VIRUSES, VIRUS), none(), none(),
         Optional.empty(), Optional.of(3)));
     Assertions.assertEquals(List.of("Bat coronavirus", "Coronavirus", "Human coronavirus"), labels(results));
-    assertPaging(results, 4, 3, 0);
+    // A branch without an operator is is-a, so its root "Virus" is the fifth class.
+    assertPaging(results, 5, 3, 0);
   }
 
   @Test
@@ -148,7 +149,8 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     PagedResults<SearchResult> results = search(generateRequestBody(null, none(), branch(VIRUSES, VIRUS), none(),
         none(), Optional.empty(), Optional.of(3)));
     Assertions.assertEquals(List.of("Bat coronavirus", "Coronavirus", "Human coronavirus"), labels(results));
-    assertPaging(results, 4, 3, 0);
+    // A branch without an operator is is-a, so its root "Virus" is the fifth class.
+    assertPaging(results, 5, 3, 0);
   }
 
   @Test
@@ -311,7 +313,7 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     Assertions.assertEquals(ENUMERATED_CLASS_TYPE, result.getType(), "Wrong type");
     Assertions.assertEquals(BP_TYPE_BASE + ENUMERATED_CLASS_TYPE, result.getLdType(), "Wrong ldType");
     Assertions.assertEquals(prefLabel, result.getPrefLabel(), "Wrong prefLabel");
-    Assertions.assertEquals(BP_API_BASE + BP_ONTOLOGIES + ENUMERATED_CLASS_SOURCE, result.getSource(), "Wrong source");
+    Assertions.assertEquals(bioPortal.base() + BP_ONTOLOGIES + ENUMERATED_CLASS_SOURCE, result.getSource(), "Wrong source");
     Assertions.assertNull(result.getDefinition(), "Wrong definition");
   }
 

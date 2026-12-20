@@ -88,12 +88,27 @@ class TermMembershipVerifierTest {
     assertEquals("failed", check("root", vs).status());
     assertEquals("failed", check("grandchild", vs).status());
   }
-  @Test void exclusionsAndMoveActionsUseExistingUnionSemantics() throws Exception {
+  @Test void aDeleteExcludesItsTermAndAStoredMoveAdmitsNothing() throws Exception {
     String constraint = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\"}],\"actions\":[{\"action\":\"delete\",\"termUri\":\"" + BASE + "child\",\"source\":\"EX\",\"type\":\"OntologyClass\"}]}";
     assertEquals("failed", check("child", constraint).status());
     String move = constraint.replace("delete", "move").replace("\"source\"", "\"to\":0,\"source\"").replace(BASE + "child", BASE + "outside");
-    assertEquals("passed", check("outside", move).status());
+    assertEquals("failed", check("outside", move).status());
+    assertEquals("passed", check("child", move).status());
     assertEquals("failed", check("outside", move.replace("\"acronym\":\"EX\"", "\"acronym\":\"EX\",\"version\":\"old\"" )).status());
+  }
+
+  @Test void aStoredMoveDoesNotOverrideADelete() throws Exception {
+    String constraint = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\"}],\"actions\":["
+        + "{\"action\":\"move\",\"to\":0,\"termUri\":\"" + BASE + "child\",\"source\":\"EX\",\"type\":\"OntologyClass\"},"
+        + "{\"action\":\"delete\",\"termUri\":\"" + BASE + "child\",\"source\":\"EX\",\"type\":\"OntologyClass\"}]}";
+    assertEquals("failed", check("child", constraint).status());
+    assertEquals("passed", check("grandchild", constraint).status());
+  }
+
+  @Test void aFieldWithOnlyAStoredMoveChecksNoMembership() throws Exception {
+    String constraint = "{\"actions\":[{\"action\":\"move\",\"to\":0,\"termUri\":\"" + BASE
+        + "outside\",\"source\":\"EX\",\"type\":\"OntologyClass\"}]}";
+    assertEquals("notChecked", check("outside", constraint).status());
   }
   @Test void partialCoverageCannotBecomeSuccessOrFailure() throws Exception {
     assertEquals("unavailable", check("child", "{\"ontologies\":[{\"acronym\":\"EX\"},{\"acronym\":\"MISSING\"}]}").status());
@@ -216,7 +231,7 @@ class TermMembershipVerifierTest {
     assertEquals(0, calls[0], "a pin is never answered by the current remote release");
   }
 
-  @Test void aMovedTermIsCheckedInTheSourceItsActionNamesAmongSeveral() throws Exception {
+  @Test void aStoredMoveNamingOneSourceAmongSeveralAdmitsNothing() throws Exception {
     var provider = new SqliteTerminologyService.SnapshotProvider() {
       public boolean supportsVersionPins() { return true; }
       public Optional<SnapshotStore> forOntology(@Nullable String source) { return forOntology(source, null); }
@@ -229,11 +244,23 @@ class TermMembershipVerifierTest {
     String constraint = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\"}],"
         + "\"ontologies\":[{\"acronym\":\"EY\"}],"
         + "\"actions\":[{\"action\":\"move\",\"to\":0,\"termUri\":\"" + BASE + "outside\",\"source\":\"EX\",\"type\":\"OntologyClass\"}]}";
-    assertEquals("passed", check("outside", constraint).status());
+    assertEquals("failed", check("outside", constraint).status());
   }
 
   private static org.metadatacenter.terms.domainObjects.OntologyClass concept(String iri) {
     return new org.metadatacenter.terms.domainObjects.OntologyClass("id", iri, "Label ignored", null, "EX",
         null, null, null, null, false, null, false);
+  }
+
+  @Test void eachSourceCanExcludeAnIriIndependently() throws Exception {
+    String ontology = "\"ontologies\":[{\"acronym\":\"EX\",\"exclusions\":[\"https://example.org/child\"]}]";
+    String set = "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"https://example.org/root\","
+        + "\"exclusions\":[\"https://example.org/child\"]}]";
+    assertEquals("failed", check("child", "{" + ontology + "," + set + "}").status());
+    String move = "\"actions\":[{\"action\":\"move\",\"to\":0,\"type\":\"OntologyClass\","
+        + "\"source\":\"EX\",\"termUri\":\"https://example.org/child\"}]";
+    assertEquals("failed", check("child", "{" + ontology + "," + move + "}").status());
+    assertEquals("passed", check("child", "{" + ontology + "," + set.replace("child", "grandchild") + "}").status());
+    assertEquals("passed", check("root", "{" + ontology + "}").status());
   }
 }

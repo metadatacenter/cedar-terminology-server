@@ -12,6 +12,11 @@ import org.jspecify.annotations.Nullable;
 
 public interface ITerminologyService {
 
+  /** Base for BioPortal source identifiers returned by this service. */
+  default String bioPortalBase() {
+    return org.metadatacenter.cedar.terminology.util.Constants.DEFAULT_BP_API_BASE;
+  }
+
   /** Exact semantic membership; callers apply their own template/instance save policy. */
   default TermVerification verifyTerm(String iri, ValueConstraints constraints, String apiKey) {
     return new TermMembershipVerifier(null, this).verify(iri, constraints, apiKey);
@@ -69,6 +74,14 @@ public interface ITerminologyService {
    */
   List<OntologyVersion> getVersions(String ontology) throws IOException;
 
+  /** Source-explicit counterpart of {@link #getVersions(String)}. */
+  default List<OntologyVersion> getVersions(@Nullable String sourceSystem, String ontology) throws IOException {
+    if (sourceSystem != null && !sourceSystem.isBlank() && !"bioportal".equalsIgnoreCase(sourceSystem.trim())) {
+      return List.of();
+    }
+    return getVersions(ontology);
+  }
+
   /**
    * The version triple ({@code id}, {@code effectiveDate}, {@code declaredVersion}) of an ontology's
    * current ("latest") snapshot, or {@code null} when it is not served locally (BioPortal has no
@@ -78,6 +91,14 @@ public interface ITerminologyService {
    * ontology snapshot the sub-entry lives in.
    */
   @Nullable VersionTriple resolveCurrentVersion(String ontology) throws IOException;
+
+  /** Source-explicit counterpart of {@link #resolveCurrentVersion(String)}. */
+  default @Nullable VersionTriple resolveCurrentVersion(@Nullable String sourceSystem, String ontology) throws IOException {
+    if (sourceSystem != null && !sourceSystem.isBlank() && !"bioportal".equalsIgnoreCase(sourceSystem.trim())) {
+      return null;
+    }
+    return resolveCurrentVersion(ontology);
+  }
 
   /**
    * The version triple of the ontology that owns a class/term IRI — the freeze capability for a
@@ -96,11 +117,29 @@ public interface ITerminologyService {
    */
   @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) throws IOException;
 
+  /** Source-explicit counterpart of {@link #resolveCurrentVersionForValueSetCollection(String)}. */
+  default @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(@Nullable String sourceSystem,
+                                                                             String vsCollection) throws IOException {
+    if (sourceSystem != null && !sourceSystem.isBlank() && !"bioportal".equalsIgnoreCase(sourceSystem.trim())) {
+      return null;
+    }
+    return resolveCurrentVersionForValueSetCollection(vsCollection);
+  }
+
   /**
    * The vocabulary diff between two locally-stored versions of an ontology (each a version_id or a
    * tag such as {@code latest}), or null when the ontology or a version is not available locally.
    */
   @Nullable VersionDiff diffVersions(String ontology, String fromVersion, String toVersion) throws IOException;
+
+  /** Source-explicit counterpart of {@link #diffVersions(String, String, String)}. */
+  default @Nullable VersionDiff diffVersions(@Nullable String sourceSystem, String ontology,
+                                             String fromVersion, String toVersion) throws IOException {
+    if (sourceSystem != null && !sourceSystem.isBlank() && !"bioportal".equalsIgnoreCase(sourceSystem.trim())) {
+      return null;
+    }
+    return diffVersions(ontology, fromVersion, toVersion);
+  }
 
   Ontology findOntology(String id, boolean includeDetails, String apiKey) throws IOException;
 
