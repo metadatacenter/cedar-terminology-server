@@ -3,7 +3,6 @@ package org.metadatacenter.terms.ingest;
 
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
-import org.semanticweb.owlapi.io.FileDocumentSource;
 import org.semanticweb.owlapi.model.MissingImportHandlingStrategy;
 import org.semanticweb.owlapi.model.OWLOntologyLoaderConfiguration;
 import org.semanticweb.owlapi.model.AxiomType;
@@ -259,33 +258,45 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     }
   }
 
-  /** Replay relative identifiers after the original document has moved. */
-  Result extractWithDocumentIri(File file, String documentIri, SnapshotStore store)
-      throws OWLOntologyCreationException, SQLException, java.io.IOException {
-    OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
-    OntologyArchive.configure(manager, file.toPath());
-    var config = new OWLOntologyLoaderConfiguration()
-        .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
-    try (var input = java.nio.file.Files.newInputStream(file.toPath())) {
-      var source = new org.semanticweb.owlapi.io.StreamDocumentSource(input, IRI.create(documentIri));
-      return extract(manager.loadOntologyFromOntologyDocument(source, config), store);
+  /**
+   * Extracts {@code file} read under {@code documentIri}, with every import it does not bundle answered as missing.
+   * Used to replay relative identifiers after the original document has moved.
+   */
+  Result extractWithDocumentIri(File file, String documentIri, SnapshotStore store) throws Exception {
+    try (ExtractionContext context = new ExtractionContext(
+        new DocumentBase(documentIri, DocumentBase.RECORDED), ImportSession.legacy(false, null),
+        SnapshotStore.CURRENT_CONTENT_FORMAT)) {
+      return extractFromFile(file, context, store);
     }
   }
 
-  /** Loads an ontology from a file and extracts it into the store. */
+  /**
+   * Loads an ontology from a file under the context's document base, with its imports answered by the context's
+   * session, extracts it into the store, and records what the import closure read.
+   */
   @Override
-  public Result extractFromFile(File file, SnapshotStore store)
+  public Result extractFromFile(File file, ExtractionContext context, SnapshotStore store)
       throws OWLOntologyCreationException, SQLException {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
-    OntologyArchive.configure(manager, file.toPath());
-    // Ignore owl:imports we can't resolve: we extract each ontology's OWN asserted
-    // hierarchy, and many BioPortal ontologies import external IRIs that are
-    // unreachable offline — otherwise OWLAPI throws UnloadableImportException.
+    // A missing import does not stop the load: each ontology's own asserted hierarchy is extracted, and the session
+    // records which imports were missing and why.
     OWLOntologyLoaderConfiguration config = new OWLOntologyLoaderConfiguration()
         .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
     SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
-    OWLOntology ont = manager.loadOntologyFromOntologyDocument(new FileDocumentSource(file), config);
-    return extract(ont, recorder.orderOf(ont), store);
+    OWLOntology ont = context.imports().load(manager, file.toPath(), context.base().documentIri(), config);
+    Result result = extract(ont, recorder.orderOf(ont), store);
+    context.imports().record(manager, ont, store);
+    return result;
+  }
+
+  @Override
+  public Map<String, Object> provenance() {
+    Map<String, Object> provenance = new java.util.LinkedHashMap<>();
+    provenance.put("name", getClass().getSimpleName());
+    provenance.put("hierarchyProperties", hierarchyProperties.stream().map(IRI::toString).sorted().toList());
+    provenance.put("expandNamedEquivalences", expandNamedEquivalences);
+    provenance.put("imports", "closure");
+    return provenance;
   }
 
   /**

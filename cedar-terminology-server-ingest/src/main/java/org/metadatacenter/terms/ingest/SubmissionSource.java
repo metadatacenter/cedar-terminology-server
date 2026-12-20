@@ -51,4 +51,13 @@ public interface SubmissionSource {
 
   /** Downloads a submission's raw file into {@code targetDir} and returns its path. */
   Path download(String acronym, int submissionId, Path targetDir) throws IOException, InterruptedException;
+
+  /**
+   * The URL a submission's raw file is retrieved from, without credentials, or null when it is not retrieved from a
+   * URL. Extraction reads the download under it, so relative IRIs resolve against where the document was published
+   * rather than where it was saved ({@link DocumentBase}).
+   */
+  default @org.jspecify.annotations.Nullable String retrievalUrl(String acronym, Submission submission) {
+    return null;
+  }
 }

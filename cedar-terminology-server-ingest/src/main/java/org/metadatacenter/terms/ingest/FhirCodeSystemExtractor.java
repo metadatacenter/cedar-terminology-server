@@ -100,6 +100,12 @@ public final class FhirCodeSystemExtractor {
    *         is excluded (e.g. {@code not-present}, {@code supplement}, {@code fragment}, or
    *         {@code example} when {@code includeExamples} is false).
    */
+  /** Bump when the codes captured from a CodeSystem change. */
+  static final String NOTATION_CAPTURE_REVISION = "1";
+
+  /** Bump when the concepts, labels or hierarchy extracted from a CodeSystem can change. */
+  static final String EXTRACTION_REVISION = "1";
+
   public static Optional<Extracted> extract(byte[] jsonBytes, SnapshotStore store, boolean includeExamples)
       throws IOException, SQLException {
     JsonNode root = JSON.readTree(jsonBytes);
@@ -165,7 +171,14 @@ public final class FhirCodeSystemExtractor {
     }
 
     store.materialize();
+    // Every concept's code is captured as its notation. The CodeSystem says whether its codes are case sensitive.
+    JsonNode caseSensitive = root.get("caseSensitive");
+    store.recordNotationCapture("fhir:" + NOTATION_CAPTURE_REVISION,
+        caseSensitive != null && caseSensitive.isBoolean() ? caseSensitive.booleanValue() : null);
     writePresentation(store, canonicalUrl);
+    int conflictingDisplays = (int) conceptStates.values().stream().filter(c -> c.conflictingDisplay).count();
+    ExtractionProvenance.recordFhir(store, EXTRACTION_REVISION, conflictingDisplays);
+    store.selectContentFormat(SnapshotStore.CURRENT_CONTENT_FORMAT);
     String versionId = store.normalizedContentHash(true);
     String hierarchyStatus = counts[1] > 0 ? "subsumption" : "flat";
     return Optional.of(new Extracted(
@@ -175,12 +188,15 @@ public final class FhirCodeSystemExtractor {
 
   /**
    * The concept row of one code. A code that occurs more than once in a CodeSystem's tree keeps the
-   * display of its first occurrence, as other extractors keep the label a source states first. The
+   * display of its first occurrence, as other extractors keep the label a source states first, so a
+   * code listed twice under different displays takes its label from the order of the concept arrays.
+   * Such codes are counted in the extraction provenance ({@link ExtractionProvenance}). The
    * code is obsolete if any occurrence marks it so, and its successor is the smallest any occurrence
    * names. Neither of those depends on which occurrence comes first.
    */
   private static final class ConceptState {
     private final String prefLabel;
+    private boolean conflictingDisplay;
     private boolean obsolete;
     private @Nullable String replacedBy;
 
@@ -218,8 +234,14 @@ public final class FhirCodeSystemExtractor {
       String iri = conceptIri(canonicalUrl, code);
       String display = text(node, "display");
       String prefLabel = display != null ? display : code;
-      conceptStates.computeIfAbsent(iri, ignored -> new ConceptState(prefLabel))
-          .merge(isObsolete(node), replacedByIri(canonicalUrl, node));
+      ConceptState state = conceptStates.get(iri);
+      if (state == null) {
+        state = new ConceptState(prefLabel);
+        conceptStates.put(iri, state);
+      } else if (!state.prefLabel.equals(prefLabel)) {
+        state.conflictingDisplay = true;
+      }
+      state.merge(isObsolete(node), replacedByIri(canonicalUrl, node));
       notations.add(new SnapshotStore.NotationRow(iri, "skos:notation", code));
 
       String definition = text(node, "definition");

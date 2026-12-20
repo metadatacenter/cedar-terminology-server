@@ -19,7 +19,12 @@ import org.metadatacenter.terms.research.ConstraintEvaluator.Evidence;
 import org.metadatacenter.terms.research.ConstraintEvaluator.Expansion;
 import org.metadatacenter.terms.research.ConstraintEvaluator.Lens;
 import org.metadatacenter.terms.research.ConstraintEvaluator.Source;
+import org.metadatacenter.terms.codesystem.CodeMapping;
+import org.metadatacenter.terms.codesystem.CodeResolver;
+import org.metadatacenter.terms.CodeEvidence;
+import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
 
@@ -75,8 +80,13 @@ public final class ValueConstraintEvaluationService {
    * How a {@code (system, code)} pair resolved: to the term {@code termIri}, to no term of a release this server
    * holds, to no answer because the code system is not held and served here, or to a refusal of a malformed pair.
    */
-  public record CodeResolution(Outcome outcome, @Nullable String termIri, String message) {
-    public enum Outcome { RESOLVED, NOT_FOUND, UNAVAILABLE, INVALID }
+  public record CodeResolution(Outcome outcome, @Nullable String termIri, String message, List<String> candidates,
+                               @Nullable CodeEvidence evidence) {
+    public enum Outcome { RESOLVED, AMBIGUOUS, NOT_FOUND, UNAVAILABLE, INVALID }
+
+    public CodeResolution(Outcome outcome, @Nullable String termIri, String message) {
+      this(outcome, termIri, message, List.of(), null);
+    }
   }
 
   private final CatalogSnapshotProvider provider;
@@ -319,8 +329,14 @@ public final class ValueConstraintEvaluationService {
    */
   public TermVerification verifyCode(String system, @Nullable String version, String code,
                                      ValueConstraints constraints) {
+    return verifyCode(system, version, code, null, constraints);
+  }
+
+  /** As {@link #verifyCode(String, String, String, ValueConstraints)}, under a code mapping a caller sent back. */
+  public TermVerification verifyCode(String system, @Nullable String version, String code,
+                                     CodeMapping.@Nullable Requested codeMapping, ValueConstraints constraints) {
     TermMembershipVerifier local = new TermMembershipVerifier(provider, null);
-    return verifyCode(system, version, code, constraints, (iri, field) -> local.verify(iri, field, ""));
+    return verifyCode(system, version, code, codeMapping, constraints, (iri, field) -> local.verify(iri, field, ""));
   }
 
   /**
@@ -333,16 +349,38 @@ public final class ValueConstraintEvaluationService {
    */
   public TermVerification verifyCode(String system, @Nullable String version, String code,
                                      ValueConstraints constraints, TermVerifier verifier) {
+    return verifyCode(system, version, code, null, constraints, verifier);
+  }
+
+  /**
+   * As {@link #verifyCode(String, String, String, ValueConstraints, TermVerifier)}, under a code mapping a caller sent
+   * back. The answer carries the evidence a replay needs: the code system, the code, the release and the mapping. A
+   * code that names several terms fails with {@code controlledTermCodeAmbiguous} and lists each candidate with the
+   * verdict it would receive; the policy does not choose one.
+   */
+  public TermVerification verifyCode(String system, @Nullable String version, String code,
+                                     CodeMapping.@Nullable Requested codeMapping, ValueConstraints constraints,
+                                     TermVerifier verifier) {
     CodeResolution resolution;
     try {
-      resolution = resolveCode(system, version, code);
+      resolution = resolveCode(system, version, code, codeMapping);
     } catch (SQLException e) {
       return TermVerification.unavailable(null, READ_FAILURE);
     }
+    CodeEvidence evidence = resolution.evidence();
     return switch (resolution.outcome()) {
-      case RESOLVED -> verifier.verify(Objects.requireNonNull(resolution.termIri()), constraints);
-      case NOT_FOUND -> new TermVerification("failed", "controlledTermCodeNotFound", resolution.message(), null);
-      case UNAVAILABLE -> TermVerification.unavailable(null, resolution.message());
+      case RESOLVED -> verifier.verify(Objects.requireNonNull(resolution.termIri()), constraints).with(null, evidence);
+      case AMBIGUOUS -> {
+        List<TermVerification.Candidate> candidates = new ArrayList<>();
+        for (String iri : resolution.candidates()) {
+          candidates.add(new TermVerification.Candidate(iri, verifier.verify(iri, constraints).status()));
+        }
+        yield new TermVerification("failed", "controlledTermCodeAmbiguous", resolution.message(), null)
+            .with(candidates, evidence);
+      }
+      case NOT_FOUND -> new TermVerification("failed", "controlledTermCodeNotFound", resolution.message(), null)
+          .with(null, evidence);
+      case UNAVAILABLE -> TermVerification.unavailable(null, resolution.message()).with(null, evidence);
       case INVALID -> throw new IllegalArgumentException(resolution.message());
     };
   }
@@ -353,6 +391,15 @@ public final class ValueConstraintEvaluationService {
    * code is looked up among the notations the release declares, then by the IRI its code system derives from it.
    */
   public CodeResolution resolveCode(String system, @Nullable String version, String code) throws SQLException {
+    return resolveCode(system, version, code, null);
+  }
+
+  /**
+   * As {@link #resolveCode(String, String, String)}, under a code mapping a caller sent back. A whole mapping also
+   * names the release when no version is given. Under a mapping this server does not hold, the code is unavailable.
+   */
+  public CodeResolution resolveCode(String system, @Nullable String version, String code,
+                                    CodeMapping.@Nullable Requested codeMapping) throws SQLException {
     String requested = system.trim();
     String wanted = code.trim();
     if (requested.isEmpty() || wanted.isEmpty()) {
@@ -367,10 +414,19 @@ public final class ValueConstraintEvaluationService {
           + "' contradicts the version '" + pinned + "'.");
     }
     String release = inline != null ? inline : pinned;
+    CodeMapping full = codeMapping == null ? null : codeMapping.full();
+    if (release == null && full != null) {
+      release = full.release();
+      pinned = full.release();
+    }
     if (!base.isEmpty() && base.indexOf('/') < 0) {
       SourceKey key = SourceKey.parse(base);
       if (provider.serves(key)) {
-        return inSource(key, release, wanted);
+        try {
+          return inSource(key, release, wanted, codeMapping, base);
+        } catch (IllegalArgumentException e) {
+          return new CodeResolution(CodeResolution.Outcome.INVALID, null, String.valueOf(e.getMessage()));
+        }
       }
     }
     FhirCanonical.ParseResult parsed = FhirCanonical.parse(requested, pinned);
@@ -381,22 +437,38 @@ public final class ValueConstraintEvaluationService {
       }
       return new CodeResolution(CodeResolution.Outcome.INVALID, null, invalid.detail());
     }
-    var result = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(requested, pinned, wanted));
+    CodeSystemRegistry.FhirToCedarResult result;
+    try {
+      result = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(requested, pinned, wanted), codeMapping);
+    } catch (IllegalArgumentException e) {
+      return new CodeResolution(CodeResolution.Outcome.INVALID, null, String.valueOf(e.getMessage()));
+    }
     String canonical = result.canonicalSystem() == null ? base : result.canonicalSystem();
     String sourceAcronym = result.sourceAcronym();
+    CodeEvidence evidence = new CodeEvidence(canonical, wanted, result.version(), result.matchedBy(),
+        result.codeMapping());
     return switch (result.status()) {
-      case "resolved" -> {
+      case "resolved", "ambiguous" -> {
         if (sourceAcronym == null || !provider.serves(result.sourceSystem(), sourceAcronym)) {
           yield new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, "The code system " + canonical
               + " is not served locally.");
         }
+        if ("ambiguous".equals(result.status())) {
+          yield new CodeResolution(CodeResolution.Outcome.AMBIGUOUS, null, String.valueOf(result.detail()),
+              result.candidates() == null ? List.of() : result.candidates(), evidence);
+        }
         String termIri = result.termIri();
         if (Boolean.TRUE.equals(result.termVerified()) && termIri != null) {
-          yield new CodeResolution(CodeResolution.Outcome.RESOLVED, termIri, "The code resolved to " + termIri + ".");
+          yield new CodeResolution(CodeResolution.Outcome.RESOLVED, termIri, "The code resolved to " + termIri + ".",
+              List.of(), evidence);
+        }
+        if ("codeMappingUnavailable".equals(result.reason()) || "snapshotUnavailable".equals(result.reason())) {
+          yield new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, String.valueOf(result.detail()),
+              List.of(), evidence);
         }
         String held = result.version() == null ? "the release held" : "release " + result.version().id();
         yield new CodeResolution(CodeResolution.Outcome.NOT_FOUND, null, "The code " + wanted + " is not in " + held
-            + " of " + canonical + ".");
+            + " of " + canonical + ".", List.of(), evidence);
       }
       case "unheld", "resolvedUnheld" -> new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, release == null
           ? "No release of the code system " + canonical + " is held locally."
@@ -408,35 +480,35 @@ public final class ValueConstraintEvaluationService {
     };
   }
 
-  /** The term a code names in a served vocabulary named by its acronym. */
-  private CodeResolution inSource(SourceKey key, @Nullable String release, String code) throws SQLException {
-    Optional<CatalogStore.SnapshotInfo> info = provider.snapshotInfo(key.sourceSystem(), key.acronym(), release);
-    if (info.isEmpty()) {
+  /**
+   * The term a code names in a served vocabulary named by its acronym, under the release's current code mapping or
+   * the one a caller sent back. The release is resolved once, and the code is resolved in the snapshot of that row.
+   */
+  private CodeResolution inSource(SourceKey key, @Nullable String release, String code,
+                                  CodeMapping.@Nullable Requested codeMapping, String system) throws SQLException {
+    Optional<CatalogSnapshotProvider.OpenedRelease> opened =
+        provider.openRelease(key.sourceSystem(), key.acronym(), ReleaseSelector.parse(release));
+    if (opened.isEmpty()) {
       return new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, release == null
           ? "No release of " + key.format() + " is held locally."
           : "Release " + release + " of " + key.format() + " is not held locally.");
     }
-    String versionId = info.get().versionId();
-    Optional<SnapshotStore> opened = provider.forOntology(key.sourceSystem(), key.acronym(), versionId);
-    if (opened.isEmpty()) {
-      return new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, "Release " + versionId + " of "
-          + key.format() + " could not be opened.");
-    }
-    SnapshotStore store = opened.get();
-    List<SnapshotStore.Concept> noted = store.findByNotation(code);
-    if (!noted.isEmpty()) {
-      String iri = noted.get(0).iri();
-      return new CodeResolution(CodeResolution.Outcome.RESOLVED, iri, "The code resolved to " + iri + ".");
-    }
+    CatalogStore.SnapshotInfo info = opened.get().info();
     Optional<CodeSystemEntry> entry = registry.entryFor(key.sourceSystem(), key.acronym(), null);
-    if (entry.isPresent()) {
-      String candidate = entry.get().codeToIri(code);
-      if (store.contains(candidate)) {
-        return new CodeResolution(CodeResolution.Outcome.RESOLVED, candidate, "The code resolved to " + candidate + ".");
-      }
-    }
-    return new CodeResolution(CodeResolution.Outcome.NOT_FOUND, null, "The code " + code + " is not in release "
-        + versionId + " of " + key.format() + ".");
+    CodeResolver.Match match = CodeResolver.resolve(opened.get().store(), info.versionId(), entry.orElse(null), code,
+        codeMapping);
+    VersionTriple triple = new VersionTriple(info.versionId(), info.effectiveDate(), info.declaredVersion());
+    CodeEvidence evidence = new CodeEvidence(system, code, triple, match.matchedBy(), match.mapping());
+    return switch (match.outcome()) {
+      case RESOLVED -> new CodeResolution(CodeResolution.Outcome.RESOLVED, match.iri(), match.message(), List.of(),
+          evidence);
+      case AMBIGUOUS -> new CodeResolution(CodeResolution.Outcome.AMBIGUOUS, null, match.message(),
+          match.candidates(), evidence);
+      case NOT_FOUND -> new CodeResolution(CodeResolution.Outcome.NOT_FOUND, null, match.message(), List.of(),
+          evidence);
+      case UNAVAILABLE -> new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, match.message(), List.of(),
+          evidence);
+    };
   }
 
   /* ----------------------------------------------------------------------------------------------
@@ -536,9 +608,11 @@ public final class ValueConstraintEvaluationService {
           default -> "acronym";
         }).asText("");
         JsonNode pin = object.path("version");
-        String declared = pin.isObject() ? pin.path("id").textValue() : pin.textValue();
+        // A mapping pins its id exactly; a legacy bare string is a selector, exact only in the form of a hash.
+        ReleaseSelector selector = pin.isObject() ? ReleaseSelector.pin(pin.path("id").textValue())
+            : ReleaseSelector.parse(pin.textValue());
         String exact = release(object.path("sourceSystem").textValue(), named.substring(named.lastIndexOf('/') + 1),
-            declared, problems);
+            selector, problems);
         if (exact != null) object.put("version", exact);
       }
     }
@@ -567,16 +641,17 @@ public final class ValueConstraintEvaluationService {
         }
       } else {
         JsonNode pin = object.path("version");
-        String declared = pin.isObject() ? pin.path("id").textValue() : null;
+        ReleaseSelector selector = pin.isObject() ? ReleaseSelector.pin(pin.path("id").textValue())
+            : ReleaseSelector.LATEST;
         String exact = release(object.path("sourceSystem").textValue(), object.path("sourceAcronym").asText(""),
-            declared, problems);
+            selector, problems);
         if (exact != null) object.set("version", JSON.createObjectNode().put("id", exact));
       }
     }
   }
 
   /** The exact release a source reads: its pin, or the latest release held when it states none. */
-  private @Nullable String release(@Nullable String system, String acronym, @Nullable String declared,
+  private @Nullable String release(@Nullable String system, String acronym, ReleaseSelector selector,
                                    List<String> problems) throws SQLException {
     if (acronym.isBlank()) return null;
     String label = SourceKey.of(system, acronym).format();
@@ -585,10 +660,10 @@ public final class ValueConstraintEvaluationService {
           + "local snapshots.");
       return null;
     }
-    boolean pinned = declared != null && !declared.isBlank() && !CatalogStore.TAG_LATEST.equalsIgnoreCase(declared);
-    Optional<CatalogStore.SnapshotInfo> info = provider.snapshotInfo(system, acronym, pinned ? declared : null);
+    boolean pinned = !(selector instanceof ReleaseSelector.Latest);
+    Optional<CatalogStore.SnapshotInfo> info = provider.releaseInfo(system, acronym, selector);
     if (info.isEmpty()) {
-      problems.add(pinned ? "The pinned release " + label + "@" + declared + " is not held locally."
+      problems.add(pinned ? "The pinned release " + label + "@" + selector.requestText() + " is not held locally."
           : "No release of " + label + " is held locally.");
       return null;
     }
@@ -632,7 +707,7 @@ public final class ValueConstraintEvaluationService {
       Source source = member.source();
       if (source == null) return Facts.NONE;
       Optional<SnapshotStore> store = store(source);
-      String code = store.isPresent() ? code(store.get(), source, member.iri()) : derived(source, member.iri());
+      String code = store.isPresent() ? code(store.get(), source, member.iri()) : null;
       Optional<CodeSystemEntry> entry = entry(source);
       String system = entry.isPresent() ? entry.get().canonicalSystem()
           : SourceKey.of(source.sourceSystem(), source.acronym()).format();
@@ -640,15 +715,17 @@ public final class ValueConstraintEvaluationService {
       return new Facts(code, system, version, source.acronym());
     }
 
-    /** The notation the release declares for a term, else the code its code system derives from the IRI. */
+    /**
+     * The code that names a term in its release: the first declared code, in the order the release serves them, that
+     * resolves back to the term, else the derived code when it does. Null when no code names the term unambiguously,
+     * so a member never carries a code that would resolve to a different term.
+     */
     @Nullable String code(SnapshotStore store, Source source, String iri) throws SQLException {
-      String notation = SnapshotStore.servedNotation(store.notations(iri));
-      return notation != null && !notation.isBlank() ? notation : derived(source, iri);
-    }
-
-    private @Nullable String derived(Source source, String iri) throws SQLException {
-      Optional<CodeSystemEntry> entry = entry(source);
-      return entry.isPresent() ? entry.get().iriToCode(iri) : null;
+      String release = source.resolved();
+      if (release == null) {
+        return null;
+      }
+      return CodeResolver.codeFor(store, release, entry(source).orElse(null), iri);
     }
 
     private Optional<CodeSystemEntry> entry(Source source) throws SQLException {

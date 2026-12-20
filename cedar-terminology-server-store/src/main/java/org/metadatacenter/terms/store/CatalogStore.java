@@ -10,6 +10,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -1177,10 +1178,21 @@ public class CatalogStore implements AutoCloseable {
     setOntologyIri(SourceKey.DEFAULT_SYSTEM, acronym, iri, rawNamespace);
   }
 
-  /** Source-explicit counterpart of {@link #setOntologyIri(String, String, String)}. */
+  /**
+   * Source-explicit counterpart of {@link #setOntologyIri(String, String, String)}.
+   *
+   * <p>A snapshot with no identity of its own reads its source's current identity. Before the source's IRI changes
+   * from one value to another, every held snapshot without an identity of its own is given the identity the source
+   * has now, so a pin of an earlier release keeps naming the ontology it named when it was published. An acronym
+   * reused for a different ontology then changes what {@code latest} names, never what an earlier pin names.
+   */
   public void setOntologyIri(String sourceSystem, String acronym, String iri, @Nullable String rawNamespace)
       throws SQLException {
     String sys = SourceKey.normalizeSystem(sourceSystem);
+    Optional<String> previous = ontologyIri(sys, acronym);
+    if (previous.isPresent() && !previous.get().isBlank() && !previous.get().equals(iri)) {
+      freezeSnapshotIdentities(sys, acronym);
+    }
     try (PreparedStatement ps = connection().prepareStatement(
         "UPDATE ontology_source SET iri = ?, raw_namespace = ? WHERE source_system = ? AND acronym = ?")) {
       ps.setString(1, iri);
@@ -1243,6 +1255,146 @@ public class CatalogStore implements AutoCloseable {
       setOntologyIri(sys, acronym, target.iri(), target.rawNamespace());
       setTag(sys, acronym, TAG_LATEST, targetVersion);
     });
+  }
+
+  /**
+   * Gives every held snapshot of a source that has no identity of its own the identity the source has now: its name,
+   * or its acronym when it has none, its IRI and its raw namespace. A snapshot that has one keeps it.
+   */
+  public void freezeSnapshotIdentities(String sourceSystem, String acronym) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (hasSnapshotIdentities() && !tableHasColumn("snapshot_identity", "source_system")) {
+      throw new SQLException("The snapshot identity table predates source systems; migrate it before changing the "
+          + "identity of " + SourceKey.of(sys, acronym));
+    }
+    createSnapshotIdentityTable();
+    try (PreparedStatement p = connection().prepareStatement("""
+        INSERT OR IGNORE INTO snapshot_identity(source_system,acronym,version_id,name,iri,raw_namespace)
+        SELECT s.source_system, s.acronym, s.version_id, coalesce(o.name, o.acronym), o.iri, o.raw_namespace
+        FROM snapshot s JOIN ontology_source o ON o.source_system = s.source_system AND o.acronym = s.acronym
+        WHERE s.source_system = ? AND s.acronym = ?""")) {
+      p.setString(1, sys);
+      p.setString(2, acronym);
+      p.executeUpdate();
+    }
+  }
+
+  /**
+   * The outcome of {@link #freezeMissingSnapshotIdentities}: {@code totalSnapshots} catalog rows, {@code alreadyFrozen}
+   * that held an identity of their own before, {@code newlyFrozen} given one now (or, in a dry run, that would be),
+   * {@code withoutIri} left without one because their source has no canonical IRI yet, and {@code unfreezable} rows
+   * whose source row is missing, which nothing can freeze. The four counts sum to {@code totalSnapshots}.
+   */
+  public record IdentityFreezeSummary(int totalSnapshots, int alreadyFrozen, int newlyFrozen, int withoutIri,
+                                      int unfreezable, boolean applied) {}
+
+  /**
+   * Gives every catalog release that holds no identity of its own the identity its source has now, in every source
+   * system, in one transaction. Afterwards no change to a source's name or IRI can change what an existing pin names.
+   * A release whose source has no canonical IRI is left as it is: an IRI it does not have yet is unknown rather than
+   * absent, and the first one set fills it in ({@link #setOntologyIri}), as a change of IRI never does. The same rule
+   * decides when {@link #setOntologyIri} and {@link #clearOntologyIri} freeze. Idempotent: a release that has an
+   * identity keeps it, so a second run freezes nothing. With {@code apply} false nothing is written and the counts say
+   * what a run would do.
+   */
+  public IdentityFreezeSummary freezeMissingSnapshotIdentities(boolean apply) throws SQLException {
+    if (hasSnapshotIdentities() && !tableHasColumn("snapshot_identity", "source_system")) {
+      throw new SQLException("The snapshot identity table predates source systems; migrate it before freezing");
+    }
+    IdentityFreezeSummary[] result = new IdentityFreezeSummary[1];
+    TransactionalWork count = () -> {
+      boolean table = hasSnapshotIdentities();
+      String frozen = table
+          ? "EXISTS (SELECT 1 FROM snapshot_identity i WHERE i.source_system = s.source_system"
+              + " AND i.acronym = s.acronym AND i.version_id = s.version_id)"
+          : "0";
+      String withIri = "o.acronym IS NOT NULL AND o.iri IS NOT NULL AND trim(o.iri) <> ''";
+      try (Statement st = connection().createStatement();
+           ResultSet r = st.executeQuery("SELECT count(*), "
+               + "coalesce(sum(CASE WHEN " + frozen + " THEN 1 ELSE 0 END), 0), "
+               + "coalesce(sum(CASE WHEN NOT " + frozen + " AND " + withIri + " THEN 1 ELSE 0 END), 0), "
+               + "coalesce(sum(CASE WHEN NOT " + frozen + " AND o.acronym IS NOT NULL AND NOT (" + withIri + ")"
+               + " THEN 1 ELSE 0 END), 0), "
+               + "coalesce(sum(CASE WHEN NOT " + frozen + " AND o.acronym IS NULL THEN 1 ELSE 0 END), 0) "
+               + "FROM snapshot s LEFT JOIN ontology_source o"
+               + " ON o.source_system = s.source_system AND o.acronym = s.acronym")) {
+        r.next();
+        result[0] = new IdentityFreezeSummary(r.getInt(1), r.getInt(2), r.getInt(3), r.getInt(4), r.getInt(5), apply);
+      }
+      if (!apply) {
+        return;
+      }
+      createSnapshotIdentityTable();
+      int inserted;
+      try (Statement st = connection().createStatement()) {
+        inserted = st.executeUpdate("""
+            INSERT OR IGNORE INTO snapshot_identity(source_system,acronym,version_id,name,iri,raw_namespace)
+            SELECT s.source_system, s.acronym, s.version_id, coalesce(o.name, o.acronym), o.iri, o.raw_namespace
+            FROM snapshot s JOIN ontology_source o ON o.source_system = s.source_system AND o.acronym = s.acronym
+            WHERE o.iri IS NOT NULL AND trim(o.iri) <> ''""");
+      }
+      if (inserted != result[0].newlyFrozen()) {
+        throw new SQLException("Froze " + inserted + " releases where " + result[0].newlyFrozen() + " lacked an identity");
+      }
+    };
+    if (apply) {
+      inTransaction(count);
+    } else {
+      count.run();
+    }
+    return result[0];
+  }
+
+  /**
+   * Records a snapshot's identity unless it already has one. Ingest records the identity a new release arrives with
+   * before its source's identity changes, so the freeze leaves it as it arrived.
+   */
+  public void recordSnapshotIdentityIfAbsent(String sourceSystem, String acronym, String versionId,
+                                             SnapshotIdentity identity) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (snapshotIdentityRecorded(sys, acronym, versionId)) {
+      return;
+    }
+    recordSnapshotIdentity(sys, acronym, versionId, identity);
+  }
+
+  private boolean snapshotIdentityRecorded(String sys, String acronym, String versionId) throws SQLException {
+    if (!hasSnapshotIdentities() || !tableHasColumn("snapshot_identity", "source_system")) {
+      return false;
+    }
+    try (PreparedStatement p = connection().prepareStatement(
+        "SELECT 1 FROM snapshot_identity WHERE source_system=? AND acronym=? AND version_id=?")) {
+      p.setString(1, sys);
+      p.setString(2, acronym);
+      p.setString(3, versionId);
+      try (ResultSet r = p.executeQuery()) {
+        return r.next();
+      }
+    }
+  }
+
+  /**
+   * Gives the snapshot {@code toVersion} the identity recorded for {@code fromVersion}, when one is recorded and
+   * {@code toVersion} has none. The content-format cutover registers a release again under its identity in the
+   * current canonical form; a pin of either version must name the same ontology.
+   *
+   * @return whether an identity was copied
+   */
+  public boolean copySnapshotIdentity(String sourceSystem, String acronym, String fromVersion, String toVersion)
+      throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (!snapshotIdentityRecorded(sys, acronym, fromVersion) || snapshotIdentityRecorded(sys, acronym, toVersion)) {
+      return false;
+    }
+    if (resolveVersion(sys, acronym, toVersion).isEmpty())
+      throw new SQLException("Cannot identify an unknown snapshot: " + SourceKey.of(sys, acronym) + "@" + toVersion);
+    try (PreparedStatement p = connection().prepareStatement("""
+        INSERT INTO snapshot_identity(source_system,acronym,version_id,name,iri,raw_namespace)
+        SELECT source_system,acronym,?,name,iri,raw_namespace FROM snapshot_identity
+        WHERE source_system=? AND acronym=? AND version_id=?""")) {
+      p.setString(1, toVersion); p.setString(2, sys); p.setString(3, acronym); p.setString(4, fromVersion);
+      return p.executeUpdate() == 1;
+    }
   }
 
   /** Record reviewed version-specific identity without rewriting the snapshot or earlier evidence. */
@@ -1352,6 +1504,11 @@ public class CatalogStore implements AutoCloseable {
    * {@code raw_namespace} is kept as provenance. Used when a derived iri turns out not to identify
    * this ontology — a placeholder/host base, or a namespace it merely imports (de-confliction). The
    * orphaned identity row, if any, is left for {@link #pruneOrphanIdentities} to reap.
+   *
+   * <p>Clearing changes what every release without an identity of its own reads, so, as before any other change of
+   * the IRI ({@link #setOntologyIri(String, String, String, String)}), every held release is first given the identity
+   * its source has now. A pin published while the IRI stood keeps naming the ontology it named then; only later
+   * releases read the source as acronym-only.
    */
   public void clearOntologyIri(String acronym) throws SQLException {
     clearOntologyIri(SourceKey.DEFAULT_SYSTEM, acronym);
@@ -1360,6 +1517,10 @@ public class CatalogStore implements AutoCloseable {
   /** Source-explicit counterpart of {@link #clearOntologyIri(String)}. */
   public void clearOntologyIri(String sourceSystem, String acronym) throws SQLException {
     String sys = SourceKey.normalizeSystem(sourceSystem);
+    Optional<String> previous = ontologyIri(sys, acronym);
+    if (previous.isPresent() && !previous.get().isBlank()) {
+      freezeSnapshotIdentities(sys, acronym);
+    }
     try (PreparedStatement ps = connection().prepareStatement(
         "UPDATE ontology_source SET iri = NULL WHERE source_system = ? AND acronym = ?")) {
       ps.setString(1, sys);
@@ -2184,8 +2345,11 @@ public class CatalogStore implements AutoCloseable {
   }
 
   /**
-   * Resolves the snapshot that was current as of a calendar date: the newest snapshot of
-   * {@code (sourceSystem, acronym)} whose release date is on or before {@code asOfDate} (ISO {@code YYYY-MM-DD}).
+   * Resolves a calendar date to the newest snapshot of {@code (sourceSystem, acronym)} whose release date is on or
+   * before {@code asOfDate} (ISO {@code YYYY-MM-DD}). The release date is the source's; a snapshot without one is
+   * never selected by date, although {@link SnapshotInfo#effectiveDate} falls back to its ingest day for display.
+   * This answers which release the source had published by that date. It does not answer which release
+   * {@code latest} named on that date: the catalog keeps no history of tag moves.
    */
   public Optional<SnapshotInfo> resolveAsOfDate(@Nullable String sourceSystem, String acronym, String asOfDate)
       throws SQLException {
@@ -2260,10 +2424,159 @@ public class CatalogStore implements AutoCloseable {
   }
 
   /**
-   * Looks up a snapshot by its version id. Since a content hash can be shared by more than one
-   * ontology, this returns any one matching row; callers that only need the frozen content (which is
-   * identical across the sharers, by definition of the hash) — such as value-set expansion — do not
-   * care which. Callers that need a specific ontology's row should use {@link #resolveVersion} instead.
+   * A release a {@link ReleaseSelector} resolved to. {@code matchKind} says how it matched: {@code latest},
+   * {@code contentHash}, {@code tag}, {@code releaseDate} or {@code declaredVersion}. {@code candidates} counts the
+   * distinct releases that matched equally well; more than one means the selector was ambiguous and the newest was
+   * chosen.
+   */
+  public record ResolvedRelease(SnapshotInfo snapshot, String matchKind, int candidates) {
+    public boolean ambiguous() {
+      return candidates > 1;
+    }
+  }
+
+  /**
+   * Resolves {@code selector} within {@code (sourceSystem, acronym)}.
+   *
+   * <p>An exact selector returns the snapshot row of that content identity in that source and nothing else: a
+   * missing identity is reported missing even when a tag, a date or a declared version reads the same. The returned
+   * row is checked against the request, so a lookup can never hand back another source's row or another release.
+   *
+   * <p>A discovery selector tries the text as a release identifier, then as a tag, then a calendar date at the start
+   * of the text, then a declared version.
+   * A declared version is matched against the name recorded on the snapshot row and against the names recorded on
+   * the release events that produced it, so a release observed under two names is found by either. A date-shaped
+   * declared version is therefore reached by date before by name; ask for {@link ReleaseSelector.Declared} to match
+   * the name alone.
+   */
+  public Optional<ResolvedRelease> resolveRelease(@Nullable String sourceSystem, String acronym,
+                                                  ReleaseSelector selector) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (selector instanceof ReleaseSelector.Exact exact) {
+      return resolveExact(sys, acronym, exact.versionId()).map(info -> new ResolvedRelease(info, "contentHash", 1));
+    }
+    if (selector instanceof ReleaseSelector.Tag tag) {
+      return resolve(sys, acronym, tag.tag()).map(info -> new ResolvedRelease(info, "tag", 1));
+    }
+    if (selector instanceof ReleaseSelector.AsOfDate date) {
+      return resolveAsOfDate(sys, acronym, date.date()).map(info -> new ResolvedRelease(info, "releaseDate", 1));
+    }
+    if (selector instanceof ReleaseSelector.Declared declared) {
+      return resolveDeclared(sys, acronym, declared.declaredVersion());
+    }
+    if (selector instanceof ReleaseSelector.Discovery discovery) {
+      String text = discovery.text();
+      Optional<SnapshotInfo> identified = resolveExact(sys, acronym, text);
+      if (identified.isPresent()) {
+        return Optional.of(new ResolvedRelease(identified.get(), "contentHash", 1));
+      }
+      if (!TAG_LATEST.equalsIgnoreCase(text)) {
+        Optional<SnapshotInfo> tagged = resolve(sys, acronym, text);
+        if (tagged.isPresent()) {
+          return Optional.of(new ResolvedRelease(tagged.get(), "tag", 1));
+        }
+      }
+      Optional<String> date = isoDatePrefix(text);
+      if (date.isPresent()) {
+        Optional<SnapshotInfo> dated = resolveAsOfDate(sys, acronym, date.get());
+        if (dated.isPresent()) {
+          return Optional.of(new ResolvedRelease(dated.get(), "releaseDate", 1));
+        }
+      }
+      return resolveDeclared(sys, acronym, text);
+    }
+    return resolveLatest(sys, acronym).map(info -> new ResolvedRelease(info, "latest", 1));
+  }
+
+  /**
+   * The snapshot of exactly {@code versionId} in {@code (sourceSystem, acronym)}, verified against the request.
+   * Identities compare literally; the catalog records them in lower case.
+   */
+  public Optional<SnapshotInfo> resolveExact(@Nullable String sourceSystem, String acronym, String versionId)
+      throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    Optional<SnapshotInfo> found = resolveVersion(sys, acronym, versionId);
+    if (found.isEmpty()) {
+      return found;
+    }
+    SnapshotInfo info = found.get();
+    boolean same = info.versionId().equals(versionId) && info.acronym().equals(acronym)
+        && info.sourceSystem().equals(sys);
+    return same ? found : Optional.empty();
+  }
+
+  /**
+   * The releases of {@code (sourceSystem, acronym)} observed under {@code declaredVersion}, newest first: the
+   * snapshot rows that carry it and the snapshots whose successful or legacy release events carry it. A content
+   * identity observed under two declared versions keeps one row, which records the first name; the second name
+   * lives on the release event.
+   */
+  public List<SnapshotInfo> releasesDeclaredAs(@Nullable String sourceSystem, String acronym, String declaredVersion)
+      throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    Map<String, SnapshotInfo> byVersion = new LinkedHashMap<>();
+    for (SnapshotInfo info : resolveByDeclaredVersion(sys, acronym, declaredVersion)) {
+      byVersion.putIfAbsent(info.versionId(), info);
+    }
+    if (hasSourceSystemSchema() && tableHasColumn("ingest_event", "source_system")) {
+      try (PreparedStatement ps = connection().prepareStatement("""
+          SELECT DISTINCT s.* FROM ingest_event e
+          JOIN snapshot s ON s.source_system = e.source_system AND s.acronym = e.acronym AND s.version_id = e.version_id
+          WHERE e.source_system = ? AND e.acronym = ? AND e.declared_version = ?
+            AND e.status IN ('succeeded', 'unknown') AND e.version_id IS NOT NULL""")) {
+        ps.setString(1, sys);
+        ps.setString(2, acronym);
+        ps.setString(3, declaredVersion);
+        try (ResultSet rs = ps.executeQuery()) {
+          while (rs.next()) {
+            SnapshotInfo info = readSnapshot(rs);
+            byVersion.putIfAbsent(info.versionId(), info);
+          }
+        }
+      }
+    }
+    List<SnapshotInfo> out = new ArrayList<>(byVersion.values());
+    out.sort(NEWEST_FIRST);
+    return out;
+  }
+
+  private Optional<ResolvedRelease> resolveDeclared(String sys, String acronym, String declaredVersion)
+      throws SQLException {
+    List<SnapshotInfo> matches = releasesDeclaredAs(sys, acronym, declaredVersion);
+    return matches.isEmpty()
+        ? Optional.empty()
+        : Optional.of(new ResolvedRelease(matches.get(0), "declaredVersion", matches.size()));
+  }
+
+  /** Newest first: release date, then ingestion date, then identity, each descending, undated releases last. */
+  private static final Comparator<SnapshotInfo> NEWEST_FIRST = Comparator
+      .comparing(SnapshotInfo::releasedAt, Comparator.nullsFirst(Comparator.<String>naturalOrder()))
+      .thenComparing(SnapshotInfo::ingestedAt, Comparator.nullsFirst(Comparator.<String>naturalOrder()))
+      .thenComparing(SnapshotInfo::versionId)
+      .reversed();
+
+  /**
+   * If {@code text} begins with an ISO calendar date ({@code YYYY-MM-DD}, optionally followed by a time or anything
+   * else), returns that date; otherwise empty.
+   */
+  public static Optional<String> isoDatePrefix(@Nullable String text) {
+    if (text == null || text.length() < 10) {
+      return Optional.empty();
+    }
+    String head = text.substring(0, 10);
+    try {
+      java.time.LocalDate.parse(head); // validates the calendar date, rejecting e.g. 2024-13-40
+      return Optional.of(head);
+    } catch (java.time.format.DateTimeParseException notADate) {
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Looks up a snapshot by its version id alone. Since a content hash can be shared by more than one
+   * ontology or authority, this returns any one matching row. It is for maintenance and tests only: a pin is
+   * resolved within its source with {@link #resolveExact}, because two sources sharing an identity have their own
+   * rows, dates, provenance and canonical IRIs.
    */
   public Optional<SnapshotInfo> getSnapshot(String versionId) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement("SELECT * FROM snapshot WHERE version_id = ? LIMIT 1")) {

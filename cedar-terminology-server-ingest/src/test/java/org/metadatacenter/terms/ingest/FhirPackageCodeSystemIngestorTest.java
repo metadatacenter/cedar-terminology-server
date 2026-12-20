@@ -252,6 +252,49 @@ class FhirPackageCodeSystemIngestorTest {
     }
   }
 
+  /**
+   * Two releases of a CodeSystem can have the same content and differ in definitions, which content identity leaves
+   * out. A release already held keeps its file; a file another catalog serves under the same name is never replaced.
+   */
+  @Test
+  void aReleaseWithTheSameContentNeverReplacesAHeldFile(@TempDir Path dir) throws Exception {
+    String template = """
+        {"resourceType":"CodeSystem","url":"http://example.org/CodeSystem/same","version":"1","content":"complete",
+         "concept":[{"code":"a","display":"Alpha","definition":"%s"}]}""";
+    Path first = dir.resolve("first.tgz");
+    writeTgz(first, Map.of("package/package.json", "{\"name\":\"first\",\"version\":\"1\"}",
+        "package/CodeSystem-same.json", template.formatted("The first wording.")));
+    Path second = dir.resolve("second.tgz");
+    writeTgz(second, Map.of("package/package.json", "{\"name\":\"second\",\"version\":\"1\"}",
+        "package/CodeSystem-same.json", template.formatted("The second wording.")));
+    Path snapDir = dir.resolve("snapshots");
+    try (CatalogStore one = CatalogStore.openFile(dir.resolve("one.sqlite").toString());
+         CatalogStore other = CatalogStore.openFile(dir.resolve("other.sqlite").toString())) {
+      one.initSchema();
+      other.initSchema();
+      String slug = new FhirPackageCodeSystemIngestor(one, snapDir, false, true).ingestPackage(first).slugs().get(0);
+      var held = one.resolveLatest("fhir", slug).orElseThrow();
+      Path heldFile = Path.of(held.requireFilePath());
+      byte[] heldBytes = Files.readAllBytes(heldFile);
+
+      // The same catalog sees the release again: it is reused and its file is untouched.
+      var again = new FhirPackageCodeSystemIngestor(one, snapDir, false, true).ingestPackage(second);
+      assertEquals(1, again.reused());
+      assertArrayEquals(heldBytes, Files.readAllBytes(heldFile));
+
+      // Another catalog sharing the directory publishes beside the file, never over it.
+      new FhirPackageCodeSystemIngestor(other, snapDir, false, true).ingestPackage(second);
+      var beside = other.resolveLatest("fhir", slug).orElseThrow();
+      assertEquals(held.versionId(), beside.versionId(), "the definition is outside content identity");
+      assertNotEquals(heldFile, Path.of(beside.requireFilePath()));
+      assertArrayEquals(heldBytes, Files.readAllBytes(heldFile));
+      try (SnapshotStore store = SnapshotStore.openForRead(heldFile.toString())) {
+        assertEquals("The first wording.", SnapshotStore.servedDefinition(
+            store.definitions("http://example.org/CodeSystem/same#a")));
+      }
+    }
+  }
+
   /** Writes a standard POSIX ustar .tgz archive in memory for testing. */
   private static void writeTgz(Path dest, Map<String, String> entries) throws IOException {
     ByteArrayOutputStream tar = new ByteArrayOutputStream();

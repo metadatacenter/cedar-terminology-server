@@ -14,6 +14,7 @@ import org.metadatacenter.terms.search.SearchResponse.ValueSetHit;
 import org.metadatacenter.terms.search.SearchResponse.VersionInfo;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.CatalogStore.RankingSnapshot;
 import org.metadatacenter.terms.store.DefiningOntologyMatcher;
 import org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent;
@@ -449,6 +450,9 @@ public class VersionAwareSearchService {
   private Resolved resolveSource(SourceSelector selector, boolean withVersions) throws SQLException {
     String acronym = selector.sourceAcronym();
     String pinned = selector.version() == null ? null : selector.version().id();
+    // A search names a release by its identifier, or by a tag, date or declared version. Text in the form of a
+    // content identity resolves exactly or not at all.
+    ReleaseSelector release = ReleaseSelector.parse(pinned);
 
     if (acronym == null || acronym.isBlank()) {
       throw new BadSearchRequestException("A source needs a sourceAcronym.");
@@ -465,7 +469,7 @@ public class VersionAwareSearchService {
     if (explicitSystem && !SourceKey.DEFAULT_SYSTEM.equals(requestedSystem)
         && !provider.serves(requestedSystem, acronym)
         && provider.serves(SourceKey.DEFAULT_SYSTEM, acronym)) {
-      var legacyHeld = provider.forOntology(SourceKey.DEFAULT_SYSTEM, acronym, pinned);
+      var legacyHeld = provider.forRelease(SourceKey.DEFAULT_SYSTEM, acronym, release);
       if (legacyHeld.isPresent() && ResourceDescriptionService.presentation(legacyHeld.get())
           .filter(profile -> requestedSystem.equals(profile.sourceSystem())).isPresent()) {
         catalogSystem = SourceKey.DEFAULT_SYSTEM;
@@ -484,7 +488,7 @@ public class VersionAwareSearchService {
       return unavailable(requestedSystem, catalogSystem, acronym, name, iri, reason, selector.version());
     }
 
-    Optional<CatalogStore.SnapshotInfo> info = provider.snapshotInfo(catalogSystem, acronym, pinned);
+    Optional<CatalogStore.SnapshotInfo> info = provider.releaseInfo(catalogSystem, acronym, release);
     if (info.isEmpty()) {
       // Served, but not at what was asked for. With a pin that is the pin's fault; without one the
       // ontology has no snapshot at all, which is an allowlist that outran the catalog.

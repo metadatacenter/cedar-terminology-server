@@ -2,7 +2,6 @@ package org.metadatacenter.terms.store;
 
 import org.metadatacenter.terms.paging.PageLimits;
 
-import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.*;
 import java.util.*;
@@ -156,17 +155,27 @@ public final class SnapshotProperties {
         || iri.endsWith("hasRelatedSynonym");
   }
 
-  private static void hash(MessageDigest md, String value) {
-    byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-    md.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.length).array());
-    md.update(bytes);
+  /**
+   * Writes one length-prefixed field of the {@code CEDAR-ontology-properties-v1} section. A string is its four-byte
+   * big-endian UTF-8 length and its bytes, exactly as every published identity has written it. A null is the length
+   * {@code -1} with no bytes ({@link CanonicalFrames#field}), so it differs from the empty string and from every
+   * other value. No published identity holds a null here: before this rule a null label or language threw, so no
+   * release could be hashed with one.
+   */
+  private static void hash(MessageDigest md, @Nullable String value) {
+    CanonicalFrames.field(md, value);
   }
 
   /** Adds properties to the ontology content hash, including zero-property extraction coverage. */
   public void updateHash(MessageDigest md) throws SQLException {
     if (!available()) return; // Preserve identifiers of pre-property snapshots byte-for-byte.
+    updateHash(md, all());
+  }
+
+  /** The {@code CEDAR-ontology-properties-v1} section for {@code properties}, in the order given. */
+  static void updateHash(MessageDigest md, List<Property> properties) {
     hash(md, "CEDAR-ontology-properties-v1");
-    for (Property p : all()) {
+    for (Property p : properties) {
       hash(md, "property");
       hash(md, p.iri());
       hash(md, p.kind());

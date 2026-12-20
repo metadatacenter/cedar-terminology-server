@@ -89,6 +89,11 @@ public class DirectUrlSubmissionSource implements SubmissionSource {
   }
 
   @Override
+  public String retrievalUrl(String acronym, Submission submission) {
+    return url;
+  }
+
+  @Override
   public Path download(String acronym, int submissionId, Path targetDir)
       throws IOException, InterruptedException {
     // The request timeout caps the whole streamed transfer, not just the connect, so a large ontology

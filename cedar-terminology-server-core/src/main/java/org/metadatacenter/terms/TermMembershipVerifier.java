@@ -3,6 +3,7 @@ package org.metadatacenter.terms;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.*;
 import org.metadatacenter.terms.domainObjects.OntologyClass;
 import org.metadatacenter.terms.store.BranchOperator;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.util.HTTPException;
 
@@ -50,7 +51,13 @@ public final class TermMembershipVerifier {
     this.localAvailability = localAvailability;
   }
 
-  private record Scope(String acronym, @Nullable String version, @Nullable String iri, @Nullable String sourceSystem) {}
+  /** One source a constraint names: its acronym, release, canonical IRI and source system. */
+  private record Scope(String acronym, ReleaseSelector release, @Nullable String iri, @Nullable String sourceSystem) {
+    /** The release as request text, for messages and the remote service; null for latest. */
+    @Nullable String version() {
+      return release.requestText();
+    }
+  }
   @FunctionalInterface private interface Check { boolean check() throws IOException, SQLException; }
 
   public TermVerification verify(String iri, ValueConstraints constraints, String apiKey) {
@@ -105,19 +112,19 @@ public final class TermMembershipVerifier {
   }
 
   private static Scope scope(OntologyValueConstraint c) {
-    return new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
+    return new Scope(c.getAcronym(), ConstraintReleases.of(c), c.getIri(), c.getSourceSystem());
   }
 
   private static Scope scope(BranchValueConstraint c) {
-    return new Scope(c.getAcronym(), c.getVersion(), c.getIri(), c.getSourceSystem());
+    return new Scope(c.getAcronym(), ConstraintReleases.of(c), c.getIri(), c.getSourceSystem());
   }
 
   private static Scope scope(ValueSetValueConstraint c) {
-    return new Scope(acronym(c.getVsCollection()), c.getVersion(), c.getIri(), c.getSourceSystem());
+    return new Scope(acronym(c.getVsCollection()), ConstraintReleases.of(c), c.getIri(), c.getSourceSystem());
   }
 
   private static Scope scope(ClassValueConstraint c) {
-    return new Scope(acronym(c.getSource()), c.getVersion(), c.getIri(), c.getSourceSystem());
+    return new Scope(acronym(c.getSource()), ConstraintReleases.of(c), c.getIri(), c.getSourceSystem());
   }
 
   private Check check(OntologyValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
@@ -258,7 +265,7 @@ public final class TermMembershipVerifier {
     List<ReferenceOperand> unresolved = rule.unresolved();
     if (!unresolved.isEmpty()) throw new UnresolvedReferenceException(unresolved.get(0));
     for (AtomicCodedOperand atom : rule.sources()) {
-      Scope scope = new Scope(ComposedRule.acronym(atom), ComposedRule.version(atom), sourceIri(atom),
+      Scope scope = new Scope(ComposedRule.acronym(atom), ConstraintReleases.of(atom), sourceIri(atom),
           ComposedRule.sourceSystem(atom));
       Optional<SnapshotStore> store;
       try {
@@ -305,18 +312,32 @@ public final class TermMembershipVerifier {
     if (pinned(scope.version()) && !provider.supportsVersionPins()) {
       throw new UnsupportedOperationException("The configured terminology store cannot verify a pinned release.");
     }
-    if (scope.iri() != null) {
-      // Canonical identity is additive, but when present it must match; acronym coincidence is
-      // insufficient. A provider that cannot establish that identity must say so.
-      if (!(provider instanceof CatalogSnapshotProvider catalog)
-          || !catalog.sourceIdentity(scope.sourceSystem(), scope.acronym(), scope.version())
-              .map(org.metadatacenter.terms.store.CatalogStore.SnapshotIdentity::iri).filter(scope.iri()::equals).isPresent()) {
-        throw new UnsupportedOperationException("The requested vocabulary identity is not available: " + scope.acronym());
+    if (provider instanceof CatalogSnapshotProvider catalog) {
+      // The release is resolved once, and the identity check reads the same catalog row the store was opened from.
+      Optional<CatalogSnapshotProvider.OpenedRelease> opened =
+          catalog.openRelease(scope.sourceSystem(), scope.acronym(), scope.release());
+      if (scope.iri() != null) {
+        // Canonical identity is additive, but when present it must match; acronym coincidence is insufficient.
+        boolean same = opened.isPresent() && catalog.catalog()
+            .snapshotIdentity(opened.get().info().sourceSystem(), opened.get().info().acronym(),
+                opened.get().info().versionId())
+            .map(org.metadatacenter.terms.store.CatalogStore.SnapshotIdentity::iri).filter(scope.iri()::equals)
+            .isPresent();
+        if (!same) {
+          throw new UnsupportedOperationException("The requested vocabulary identity is not available: " + scope.acronym());
+        }
+      } else if (nonBioPortal(scope.sourceSystem())) {
+        throw new UnsupportedOperationException("The requested source cannot be identified without its canonical vocabulary IRI.");
       }
+      return opened.map(CatalogSnapshotProvider.OpenedRelease::store);
+    }
+    if (scope.iri() != null) {
+      // A provider that cannot establish canonical identity must say so.
+      throw new UnsupportedOperationException("The requested vocabulary identity is not available: " + scope.acronym());
     } else if (nonBioPortal(scope.sourceSystem())) {
       throw new UnsupportedOperationException("The requested source cannot be identified without its canonical vocabulary IRI.");
     }
-    return provider.forOntology(scope.sourceSystem(), scope.acronym(), scope.version());
+    return provider.forRelease(scope.sourceSystem(), scope.acronym(), scope.release());
   }
 
   /** The remote service, when it may verify this scope; otherwise the reason it may not. */

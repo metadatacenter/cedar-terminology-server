@@ -383,6 +383,8 @@ public class SnapshotStore implements AutoCloseable {
    */
   public void addLabels(List<LabelRow> rows) throws SQLException {
     boolean autoCommit = connection().getAutoCommit();
+    // Inside an outer transaction (see inTransaction) the rows join it and the outer caller commits.
+    boolean joined = !autoCommit;
     connection().setAutoCommit(false);
     try (PreparedStatement ps = connection().prepareStatement("""
         INSERT OR IGNORE INTO label (concept_id, property, lang, value)
@@ -395,7 +397,9 @@ public class SnapshotStore implements AutoCloseable {
         ps.addBatch();
       }
       ps.executeBatch();
-      connection().commit();
+      if (!joined) {
+        connection().commit();
+      }
     } finally {
       connection().setAutoCommit(autoCommit);
     }
@@ -425,6 +429,8 @@ public class SnapshotStore implements AutoCloseable {
    */
   public void addDefinitions(List<DefinitionRow> rows) throws SQLException {
     boolean autoCommit = connection().getAutoCommit();
+    // Inside an outer transaction (see inTransaction) the rows join it and the outer caller commits.
+    boolean joined = !autoCommit;
     connection().setAutoCommit(false);
     try (PreparedStatement ps = connection().prepareStatement("""
         INSERT OR IGNORE INTO definition (concept_id, property, lang, value)
@@ -442,7 +448,9 @@ public class SnapshotStore implements AutoCloseable {
         ps.addBatch();
       }
       ps.executeBatch();
-      connection().commit();
+      if (!joined) {
+        connection().commit();
+      }
     } finally {
       connection().setAutoCommit(autoCommit);
     }
@@ -488,6 +496,8 @@ public class SnapshotStore implements AutoCloseable {
       return;
     }
     boolean autoCommit = connection().getAutoCommit();
+    // Inside an outer transaction (see inTransaction) the rows join it and the outer caller commits.
+    boolean joined = !autoCommit;
     connection().setAutoCommit(false);
     try (PreparedStatement ps = connection().prepareStatement("""
         INSERT OR IGNORE INTO notation (concept_id, property, value)
@@ -500,7 +510,17 @@ public class SnapshotStore implements AutoCloseable {
         ps.addBatch();
       }
       ps.executeBatch();
-      connection().commit();
+      // A recorded digest no longer describes the rows; the next capture record or a recomputation replaces it.
+      if (hasTable("meta")) {
+        try (PreparedStatement stale = connection().prepareStatement("DELETE FROM meta WHERE key = ?")) {
+          stale.setString(1, META_NOTATION_MAP);
+          stale.executeUpdate();
+        }
+      }
+      if (!joined) {
+        connection().commit();
+      }
+      computedNotationMap = null;
     } finally {
       connection().setAutoCommit(autoCommit);
     }
@@ -596,6 +616,395 @@ public class SnapshotStore implements AutoCloseable {
       }
       return out;
     }
+  }
+
+  /* --------------------------------------------------------------------------------------------
+   * Notation maps
+   *
+   * A release's notations are the codes it declares for its concepts. They sit outside the release's content
+   * identity, so an enrichment can add them without moving a pin, and they are therefore identified separately: the
+   * notation map digest covers the rows, whether they were captured at all, and whether the code system declares its
+   * codes case-sensitive. A replacement keeps the superseded map in an archive inside the snapshot, so a code
+   * resolution recorded against it can still be replayed.
+   * ------------------------------------------------------------------------------------------ */
+
+  /** First field of a notation map digest. */
+  public static final String NOTATION_MAP_FORMAT = "CEDAR-notation-map-v1";
+  /** Meta key: the digest of the current notation map, written with the map. */
+  public static final String META_NOTATION_MAP = "notation_map_digest";
+  /** Meta key: how the current notations were captured, such as {@code extract} or {@code backfill:1:<fileHash>}. */
+  public static final String META_NOTATION_CAPTURE = "notation_capture";
+  /** Meta key: {@code true} or {@code false} when the code system declares whether codes are case-sensitive. */
+  public static final String META_CODE_CASE_SENSITIVE = "code_case_sensitive";
+  /** Meta key the first notation backfill wrote; its presence also means the notations were captured. */
+  public static final String META_LEGACY_NOTATION_BACKFILL = "notationsBackfilled";
+
+  private volatile @Nullable String computedNotationMap;
+
+  /** One notation map: its digest, how many rows it holds, and whether it is the current one. */
+  public record NotationMapRecord(String digest, boolean captured, @Nullable Boolean caseSensitive, int entries,
+                                  @Nullable String capture, @Nullable String recordedAt, boolean current) {}
+
+  /**
+   * Whether this release's notations were captured: by an extractor that records them, or by a notation backfill.
+   * A release extracted before capture existed has no notation map; a code absent from it is then established only
+   * by the IRI its code system derives.
+   */
+  public boolean notationsCaptured() throws SQLException {
+    if (!hasTable("notation")) {
+      return false;
+    }
+    return getMeta(META_NOTATION_CAPTURE).isPresent() || getMeta(META_LEGACY_NOTATION_BACKFILL).isPresent()
+        || notationCount() > 0;
+  }
+
+  /** Whether the code system declares its codes case-sensitive; null where it says nothing. */
+  public @Nullable Boolean codeCaseSensitive() throws SQLException {
+    String value = getMeta(META_CODE_CASE_SENSITIVE).orElse(null);
+    return value == null ? null : Boolean.valueOf("true".equals(value));
+  }
+
+  /** The digest of the current notation map. */
+  public String notationMapDigest() throws SQLException {
+    if (!notationsCaptured()) {
+      return digestNotationMap(false, codeCaseSensitive(), List.of());
+    }
+    Optional<String> recorded = getMeta(META_NOTATION_MAP);
+    if (recorded.isPresent()) {
+      return recorded.get();
+    }
+    String computed = computedNotationMap;
+    if (computed == null) {
+      computed = computeNotationMapDigest();
+      computedNotationMap = computed;
+    }
+    return computed;
+  }
+
+  /** The digest of the notation rows as they are now, ignoring any recorded value. */
+  public String computeNotationMapDigest() throws SQLException {
+    return digestNotationMap(notationsCaptured(), codeCaseSensitive(), allNotations());
+  }
+
+  /** The digest of the map a release whose notations were never captured has, for a case setting. */
+  public static String uncapturedNotationMap(@Nullable Boolean caseSensitive) {
+    return digestNotationMap(false, caseSensitive, List.of());
+  }
+
+  /**
+   * The digest of a notation map: the format, whether the rows were captured, the case setting, the number of rows
+   * and each row's concept IRI, property and value in code-point order, every field length-prefixed.
+   */
+  public static String digestNotationMap(boolean captured, @Nullable Boolean caseSensitive, List<NotationRow> rows) {
+    List<NotationRow> sorted = new ArrayList<>(rows);
+    sorted.sort(java.util.Comparator.comparing(NotationRow::conceptIri).thenComparing(NotationRow::property)
+        .thenComparing(NotationRow::value));
+    java.security.MessageDigest md = CanonicalFrames.sha256();
+    CanonicalFrames.field(md, NOTATION_MAP_FORMAT);
+    CanonicalFrames.field(md, captured ? "captured" : "uncaptured");
+    CanonicalFrames.field(md, caseSensitive == null ? null : caseSensitive.toString());
+    CanonicalFrames.field(md, Integer.toString(sorted.size()));
+    for (NotationRow row : sorted) {
+      CanonicalFrames.field(md, row.conceptIri());
+      CanonicalFrames.field(md, row.property());
+      CanonicalFrames.field(md, row.value());
+    }
+    return CanonicalFrames.hex(md.digest());
+  }
+
+  /**
+   * The rows of the notation map with {@code digest}: the current rows, no rows for the map of an uncaptured release,
+   * or the archived rows of a superseded map. Empty when this snapshot does not hold that map.
+   */
+  public Optional<List<NotationRow>> notationMap(String digest) throws SQLException {
+    if (digest.equals(notationMapDigest())) {
+      return Optional.of(allNotations());
+    }
+    for (Boolean flag : java.util.Arrays.asList(null, Boolean.TRUE, Boolean.FALSE)) {
+      if (digest.equals(uncapturedNotationMap(flag))) {
+        return Optional.of(List.of());
+      }
+    }
+    if (!hasTable("notation_map_entry")) {
+      return Optional.empty();
+    }
+    try (PreparedStatement known = connection().prepareStatement(
+        "SELECT 1 FROM notation_map WHERE digest = ?")) {
+      known.setString(1, digest);
+      try (ResultSet rs = known.executeQuery()) {
+        if (!rs.next()) {
+          return Optional.empty();
+        }
+      }
+    }
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT concept_iri, property, value FROM notation_map_entry WHERE digest = ? "
+            + "ORDER BY concept_iri, property, value")) {
+      ps.setString(1, digest);
+      try (ResultSet rs = ps.executeQuery()) {
+        List<NotationRow> out = new ArrayList<>();
+        while (rs.next()) {
+          out.add(new NotationRow(rs.getString(1), rs.getString(2), rs.getString(3)));
+        }
+        return Optional.of(out);
+      }
+    }
+  }
+
+  /** The case setting recorded with an archived map, or the current setting for the current map. */
+  public @Nullable Boolean notationMapCaseSensitive(String digest) throws SQLException {
+    if (digest.equals(notationMapDigest())) {
+      return codeCaseSensitive();
+    }
+    if (digest.equals(uncapturedNotationMap(Boolean.TRUE))) return Boolean.TRUE;
+    if (digest.equals(uncapturedNotationMap(Boolean.FALSE))) return Boolean.FALSE;
+    if (!hasTable("notation_map")) {
+      return null;
+    }
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT case_sensitive FROM notation_map WHERE digest = ?")) {
+      ps.setString(1, digest);
+      try (ResultSet rs = ps.executeQuery()) {
+        if (!rs.next() || rs.getString(1) == null) {
+          return null;
+        }
+        return Boolean.valueOf("true".equals(rs.getString(1)));
+      }
+    }
+  }
+
+  /** The current map and every archived one, current first, then newest archived first. */
+  public List<NotationMapRecord> notationMaps() throws SQLException {
+    List<NotationMapRecord> out = new ArrayList<>();
+    String capture = getMeta(META_NOTATION_CAPTURE).orElse(null);
+    if (capture == null) {
+      capture = getMeta(META_LEGACY_NOTATION_BACKFILL).map(value -> "backfill:" + value).orElse(null);
+    }
+    out.add(new NotationMapRecord(notationMapDigest(), notationsCaptured(), codeCaseSensitive(), notationCount(),
+        capture, null, true));
+    if (!hasTable("notation_map")) {
+      return out;
+    }
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("SELECT digest, captured, case_sensitive, entries, capture, recorded_at "
+             + "FROM notation_map ORDER BY recorded_at DESC, digest")) {
+      while (rs.next()) {
+        String flag = rs.getString(3);
+        out.add(new NotationMapRecord(rs.getString(1), rs.getInt(2) != 0,
+            flag == null ? null : Boolean.valueOf("true".equals(flag)), rs.getInt(4), rs.getString(5),
+            rs.getString(6), false));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Replaces the release's notations with {@code rows} and records how they were captured, in one transaction. The
+   * map being replaced is archived first, unless it is the map of an uncaptured release, which holds no rows to keep,
+   * or the replacement is identical. Rows whose concept the snapshot does not hold, and blank values, are dropped, as
+   * {@link #addNotations} drops them.
+   *
+   * @return the digest of the new current map
+   */
+  public String replaceNotations(List<NotationRow> rows, String capture, @Nullable Boolean caseSensitive,
+                                 String recordedAt) throws SQLException {
+    boolean autoCommit = connection().getAutoCommit();
+    boolean joined = !autoCommit;
+    connection().setAutoCommit(false);
+    try {
+      try (Statement s = connection().createStatement()) {
+        s.executeUpdate("""
+            CREATE TABLE IF NOT EXISTS notation (
+              concept_id INTEGER NOT NULL,
+              property   TEXT NOT NULL,
+              value      TEXT NOT NULL,
+              PRIMARY KEY (concept_id, property, value)
+            ) WITHOUT ROWID""");
+        s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_notation_value ON notation(value COLLATE NOCASE)");
+        s.executeUpdate("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)");
+        s.executeUpdate("""
+            CREATE TABLE IF NOT EXISTS notation_map (
+              digest TEXT PRIMARY KEY NOT NULL, captured INTEGER NOT NULL, case_sensitive TEXT,
+              entries INTEGER NOT NULL, capture TEXT, recorded_at TEXT NOT NULL)""");
+        s.executeUpdate("""
+            CREATE TABLE IF NOT EXISTS notation_map_entry (
+              digest TEXT NOT NULL, concept_iri TEXT NOT NULL, property TEXT NOT NULL, value TEXT NOT NULL,
+              PRIMARY KEY (digest, concept_iri, property, value)) WITHOUT ROWID""");
+      }
+      boolean wasCaptured = notationsCaptured();
+      Boolean previousCase = codeCaseSensitive();
+      List<NotationRow> previous = allNotations();
+      String previousDigest = digestNotationMap(wasCaptured, previousCase, previous);
+      String previousCapture = getMeta(META_NOTATION_CAPTURE).orElse(null);
+      try (Statement s = connection().createStatement()) {
+        s.executeUpdate("DELETE FROM notation");
+      }
+      try (PreparedStatement ps = connection().prepareStatement("""
+          INSERT OR IGNORE INTO notation (concept_id, property, value)
+          SELECT c.id, ?, ? FROM concept c WHERE c.iri = ?""")) {
+        for (NotationRow r : rows) {
+          if (r.value() == null || r.value().isBlank()) continue;
+          ps.setString(1, r.property());
+          ps.setString(2, r.value().trim());
+          ps.setString(3, r.conceptIri());
+          ps.addBatch();
+        }
+        ps.executeBatch();
+      }
+      if (caseSensitive == null) {
+        try (PreparedStatement ps = connection().prepareStatement("DELETE FROM meta WHERE key = ?")) {
+          ps.setString(1, META_CODE_CASE_SENSITIVE);
+          ps.executeUpdate();
+        }
+      } else {
+        setMeta(META_CODE_CASE_SENSITIVE, caseSensitive.toString());
+      }
+      setMeta(META_NOTATION_CAPTURE, capture);
+      String digest = digestNotationMap(true, caseSensitive, allNotations());
+      setMeta(META_NOTATION_MAP, digest);
+      if (wasCaptured && !previousDigest.equals(digest)) {
+        try (PreparedStatement map = connection().prepareStatement(
+                 "INSERT OR IGNORE INTO notation_map (digest, captured, case_sensitive, entries, capture, recorded_at) "
+                     + "VALUES (?, 1, ?, ?, ?, ?)");
+             PreparedStatement entry = connection().prepareStatement(
+                 "INSERT OR IGNORE INTO notation_map_entry (digest, concept_iri, property, value) VALUES (?, ?, ?, ?)")) {
+          map.setString(1, previousDigest);
+          map.setString(2, previousCase == null ? null : previousCase.toString());
+          map.setInt(3, previous.size());
+          map.setString(4, previousCapture);
+          map.setString(5, recordedAt);
+          map.executeUpdate();
+          for (NotationRow row : previous) {
+            entry.setString(1, previousDigest);
+            entry.setString(2, row.conceptIri());
+            entry.setString(3, row.property());
+            entry.setString(4, row.value());
+            entry.addBatch();
+          }
+          entry.executeBatch();
+        }
+      }
+      if (!joined) {
+        connection().commit();
+      }
+      computedNotationMap = null;
+      return digest;
+    } catch (SQLException | RuntimeException e) {
+      if (!joined) {
+        connection().rollback();
+      }
+      throw e;
+    } finally {
+      connection().setAutoCommit(autoCommit);
+    }
+  }
+
+  /** Work against this snapshot that may throw a SQL exception. */
+  @FunctionalInterface
+  public interface SqlWork {
+    void run() throws SQLException;
+  }
+
+  /**
+   * Runs {@code work} in one transaction: all of it is written, or none of it. The enrichment writers
+   * ({@link #addLabels}, {@link #addDefinitions}, {@link #addNotations}, {@link #replaceNotations},
+   * {@link #replaceDefinitions}) join it rather than committing on their own, so rows and the marker that records
+   * them land together.
+   */
+  public void inTransaction(SqlWork work) throws SQLException {
+    boolean autoCommit = connection().getAutoCommit();
+    if (!autoCommit) {
+      work.run();
+      return;
+    }
+    connection().setAutoCommit(false);
+    try {
+      work.run();
+      connection().commit();
+    } catch (SQLException | RuntimeException e) {
+      connection().rollback();
+      throw e;
+    } finally {
+      connection().setAutoCommit(true);
+    }
+  }
+
+  /** Replaces every definition with {@code rows}, as {@link #addDefinitions} admits them, in one transaction. */
+  public void replaceDefinitions(List<DefinitionRow> rows) throws SQLException {
+    inTransaction(() -> {
+      if (hasTable("definition")) {
+        try (Statement s = connection().createStatement()) {
+          s.executeUpdate("DELETE FROM definition");
+        }
+      }
+      addDefinitions(rows);
+    });
+  }
+
+  /**
+   * Records how the notations an extractor wrote were captured, and the digest of the resulting map. Called once
+   * after extraction, before the release is published.
+   */
+  public void recordNotationCapture(String capture, @Nullable Boolean caseSensitive) throws SQLException {
+    if (caseSensitive != null) {
+      setMeta(META_CODE_CASE_SENSITIVE, caseSensitive.toString());
+    }
+    setMeta(META_NOTATION_CAPTURE, capture);
+    computedNotationMap = null;
+    setMeta(META_NOTATION_MAP, digestNotationMap(true, caseSensitive == null ? codeCaseSensitive() : caseSensitive,
+        allNotations()));
+  }
+
+  /**
+   * Concepts carrying a notation equal to {@code code} in exactly this case, ordered by IRI. Empty where the
+   * snapshot has no notation table.
+   */
+  public List<String> conceptsWithNotationExactly(String code) throws SQLException {
+    return conceptsWithNotation(code, true);
+  }
+
+  /**
+   * Concepts carrying a notation equal to {@code code} ignoring ASCII case, the comparison SQLite's {@code NOCASE}
+   * makes, ordered by IRI.
+   */
+  public List<String> conceptsWithNotationIgnoringCase(String code) throws SQLException {
+    return conceptsWithNotation(code, false);
+  }
+
+  private List<String> conceptsWithNotation(String code, boolean exact) throws SQLException {
+    if (code.isBlank() || !hasTable("notation")) {
+      return List.of();
+    }
+    String sql = "SELECT DISTINCT c.iri FROM notation n JOIN concept c ON c.id = n.concept_id "
+        + "WHERE n.value = ? COLLATE NOCASE" + (exact ? " AND n.value = ?" : "") + " ORDER BY c.iri";
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      ps.setString(1, code);
+      if (exact) {
+        ps.setString(2, code);
+      }
+      try (ResultSet rs = ps.executeQuery()) {
+        List<String> out = new ArrayList<>();
+        while (rs.next()) {
+          out.add(rs.getString(1));
+        }
+        return out;
+      }
+    }
+  }
+
+  /** ASCII case folding, the comparison SQLite's {@code NOCASE} collation makes. */
+  public static String foldAscii(String value) {
+    StringBuilder out = null;
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (c >= 'A' && c <= 'Z') {
+        if (out == null) {
+          out = new StringBuilder(value);
+        }
+        out.setCharAt(i, (char) (c + ('a' - 'A')));
+      }
+    }
+    return out == null ? value : out.toString();
   }
 
   /**
@@ -934,12 +1343,66 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Whether this snapshot holds a release: at least one concept or one ontology property. Ingest refuses to publish
+   * a snapshot that holds neither, and the integrity check counts one as empty, by this one definition.
+   */
+  public boolean isNonEmptyRelease() throws SQLException {
+    return conceptCount() > 0 || properties().count() > 0;
+  }
+
+  /** The number of concepts whose IRI begins with {@code prefix}. */
+  public long countConceptsWithIriPrefix(String prefix) throws SQLException {
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT COUNT(*) FROM concept WHERE substr(iri, 1, ?) = ?")) {
+      ps.setInt(1, prefix.length());
+      ps.setString(2, prefix);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next() ? rs.getLong(1) : 0;
+      }
+    }
+  }
+
+  /**
+   * The notation maps whose rows no longer give the digest they are known by: the current map when a recorded digest
+   * differs from its rows, and any archived map whose entries differ from its digest. Empty for an intact snapshot.
+   */
+  public List<String> damagedNotationMaps() throws SQLException {
+    List<String> damaged = new ArrayList<>();
+    Optional<String> recorded = getMeta(META_NOTATION_MAP);
+    if (recorded.isPresent() && notationsCaptured() && !recorded.get().equals(computeNotationMapDigest())) {
+      damaged.add(recorded.get());
+    }
+    if (!hasTable("notation_map")) {
+      return damaged;
+    }
+    for (NotationMapRecord map : notationMaps()) {
+      if (map.current()) {
+        continue;
+      }
+      List<NotationRow> rows = notationMap(map.digest()).orElse(List.of());
+      if (rows.size() != map.entries()
+          || !map.digest().equals(digestNotationMap(map.captured(), map.caseSensitive(), rows))) {
+        damaged.add(map.digest());
+      }
+    }
+    return damaged;
+  }
+
   /** Sets a snapshot-level provenance value (see the {@code meta} table). */
   public void setMeta(String key, String value) throws SQLException {
     try (PreparedStatement ps = connection().prepareStatement(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")) {
       ps.setString(1, key);
       ps.setString(2, value);
+      ps.executeUpdate();
+    }
+  }
+
+  /** Removes a snapshot-level provenance value; nothing happens when it is unset. */
+  public void deleteMeta(String key) throws SQLException {
+    try (PreparedStatement ps = connection().prepareStatement("DELETE FROM meta WHERE key = ?")) {
+      ps.setString(1, key);
       ps.executeUpdate();
     }
   }
@@ -1083,6 +1546,62 @@ public class SnapshotStore implements AutoCloseable {
    * collisions; the binary default collation makes the SQL ordering deterministic.
    */
   public String normalizedContentHash(boolean includeLabels) throws SQLException {
+    if (CONTENT_FORMAT_V2.equals(getMeta(META_CONTENT_FORMAT).orElse(null))) {
+      return normalizedContentHashV2(includeLabels);
+    }
+    return normalizedContentHashV1(includeLabels);
+  }
+
+  /** Meta key naming the canonical form a snapshot's identity was computed over; absent for the original form. */
+  public static final String META_CONTENT_FORMAT = "content_hash_format";
+
+  /** The length-prefixed canonical form ({@link #normalizedContentHashV2}). */
+  public static final String CONTENT_FORMAT_V2 = "CEDAR-content-v2";
+
+  /** The name of the original canonical form, which a snapshot selects by naming no form ({@link #normalizedContentHashV1}). */
+  public static final String CONTENT_FORMAT_V1 = "CEDAR-content-v1";
+
+  /**
+   * The canonical form every newly minted snapshot is identified in. Since the pre-release cutover of December 2026
+   * every ingest, refresh, property enrichment and repair names {@value #CONTENT_FORMAT_V2}; a snapshot that names no
+   * form is a historical release identified in the original form and is still verified in it.
+   */
+  public static final String CURRENT_CONTENT_FORMAT = CONTENT_FORMAT_V2;
+
+  /**
+   * The canonical form this snapshot's identity is computed in: {@value #CONTENT_FORMAT_V2} when its
+   * {@link #META_CONTENT_FORMAT} names that form, otherwise {@value #CONTENT_FORMAT_V1}.
+   */
+  public String contentFormat() throws SQLException {
+    return CONTENT_FORMAT_V2.equals(getMeta(META_CONTENT_FORMAT).orElse(null)) ? CONTENT_FORMAT_V2 : CONTENT_FORMAT_V1;
+  }
+
+  /**
+   * Names the canonical form this snapshot is identified in. A newly minted snapshot names
+   * {@link #CURRENT_CONTENT_FORMAT} before its identity is computed; a replay of an existing snapshot names the form
+   * that snapshot was identified in, so the recomputed identity can be compared with the stored one. Naming the
+   * original form removes the marker, so the snapshot hashes exactly as a snapshot that never named one.
+   *
+   * @throws IllegalArgumentException for a form this store cannot compute
+   */
+  public void selectContentFormat(String format) throws SQLException {
+    if (CONTENT_FORMAT_V2.equals(format)) {
+      setMeta(META_CONTENT_FORMAT, CONTENT_FORMAT_V2);
+    } else if (CONTENT_FORMAT_V1.equals(format)) {
+      deleteMeta(META_CONTENT_FORMAT);
+    } else {
+      throw new IllegalArgumentException("Unknown canonical content form: " + format);
+    }
+  }
+
+  /**
+   * The original canonical form, described at {@link #normalizedContentHash}. Every identity minted before the
+   * pre-release cutover was computed over it, so it never changes and stays the identity of every snapshot that names
+   * no other form. Its fields are separated by tabs and its records end in a line feed, so a value holding either can
+   * make two different models produce one byte stream ({@link #v1FramingHazards}). A null concept field is written as
+   * a single NUL; a null property field, as in every form, is the length {@code -1}.
+   */
+  public String normalizedContentHashV1(boolean includeLabels) throws SQLException {
     java.security.MessageDigest md;
     try {
       md = java.security.MessageDigest.getInstance("SHA-256");
@@ -1145,6 +1664,127 @@ public class SnapshotStore implements AutoCloseable {
       hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
     }
     return hex.toString();
+  }
+
+  /**
+   * The length-prefixed canonical form, {@value #CONTENT_FORMAT_V2}. It covers exactly what the original form covers,
+   * in the same order, and frames every field with {@link CanonicalFrames#field}: a four-byte big-endian length and
+   * the UTF-8 bytes, or the length -1 for null. Every record begins with a tag field naming its kind and holds a fixed
+   * number of fields, so no value, whatever characters it holds, can be read as the start of another field or
+   * record. The stream is:
+   * <ol>
+   *   <li>{@value #CONTENT_FORMAT_V2}, then {@code labels} or {@code structure};</li>
+   *   <li>per concept, sorted by IRI: {@code C}, IRI, obsolete as {@code 0} or {@code 1}, and with labels the
+   *       preferred label and the replacement;</li>
+   *   <li>per edge, sorted: {@code E}, child IRI, parent IRI, source predicate;</li>
+   *   <li>per relation, sorted: {@code R}, subject IRI, predicate, object IRI;</li>
+   *   <li>with labels, for a snapshot whose identity covers every name, per label sorted: {@code N}, concept IRI,
+   *       property, language, value;</li>
+   *   <li>where properties were extracted, {@code properties}, then per property sorted by IRI and kind:
+   *       {@code P}, IRI, kind, label, obsolete as {@code true} or {@code false}; per literal {@code PL}, predicate,
+   *       language, value; per parent {@code PP}, parent IRI;</li>
+   *   <li>{@code end}.</li>
+   * </ol>
+   * A snapshot is hashed in this form only when its {@link #META_CONTENT_FORMAT} names it. Every snapshot minted since
+   * the pre-release cutover names it ({@link #CURRENT_CONTENT_FORMAT}); historical snapshots keep the original form.
+   */
+  public String normalizedContentHashV2(boolean includeLabels) throws SQLException {
+    java.security.MessageDigest md = CanonicalFrames.sha256();
+    CanonicalFrames.field(md, CONTENT_FORMAT_V2);
+    CanonicalFrames.field(md, includeLabels ? "labels" : "structure");
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery(
+             "SELECT iri, pref_label, obsolete, replaced_by FROM concept ORDER BY iri")) {
+      while (rs.next()) {
+        CanonicalFrames.field(md, "C");
+        CanonicalFrames.field(md, rs.getString("iri"));
+        CanonicalFrames.field(md, Integer.toString(rs.getInt("obsolete")));
+        if (includeLabels) {
+          CanonicalFrames.field(md, rs.getString("pref_label"));
+          CanonicalFrames.field(md, rs.getString("replaced_by"));
+        }
+      }
+    }
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery(
+             "SELECT c.iri AS child, p.iri AS parent, e.source_pred AS pred FROM edge e "
+                 + "JOIN concept c ON c.id = e.child_id JOIN concept p ON p.id = e.parent_id "
+                 + "ORDER BY child, parent, pred")) {
+      while (rs.next()) {
+        CanonicalFrames.field(md, "E");
+        CanonicalFrames.field(md, rs.getString("child"));
+        CanonicalFrames.field(md, rs.getString("parent"));
+        CanonicalFrames.field(md, rs.getString("pred"));
+      }
+    }
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery(
+             "SELECT s.iri AS subj, r.predicate AS pred, o.iri AS obj FROM relation r "
+                 + "JOIN concept s ON s.id = r.subject_id JOIN concept o ON o.id = r.object_id "
+                 + "ORDER BY subj, pred, obj")) {
+      while (rs.next()) {
+        CanonicalFrames.field(md, "R");
+        CanonicalFrames.field(md, rs.getString("subj"));
+        CanonicalFrames.field(md, rs.getString("pred"));
+        CanonicalFrames.field(md, rs.getString("obj"));
+      }
+    }
+    if (includeLabels && "true".equals(getMeta(HASH_ALL_NAMES).orElse(null))) {
+      try (Statement s = connection().createStatement();
+           ResultSet rs = s.executeQuery("SELECT c.iri,l.property,l.lang,l.value FROM label l "
+               + "JOIN concept c ON c.id=l.concept_id ORDER BY c.iri,l.property,l.lang,l.value")) {
+        while (rs.next()) {
+          CanonicalFrames.field(md, "N");
+          for (int column = 1; column <= 4; column++) {
+            CanonicalFrames.field(md, rs.getString(column));
+          }
+        }
+      }
+    }
+    if (properties().available()) {
+      CanonicalFrames.field(md, "properties");
+      for (SnapshotProperties.Property p : properties().all()) {
+        CanonicalFrames.field(md, "P");
+        CanonicalFrames.field(md, p.iri());
+        CanonicalFrames.field(md, p.kind());
+        CanonicalFrames.field(md, p.label());
+        CanonicalFrames.field(md, Boolean.toString(p.obsolete()));
+        for (SnapshotProperties.Literal l : p.literals()) {
+          CanonicalFrames.field(md, "PL");
+          CanonicalFrames.field(md, l.predicate());
+          CanonicalFrames.field(md, l.lang());
+          CanonicalFrames.field(md, l.value());
+        }
+        for (String parent : p.parents()) {
+          CanonicalFrames.field(md, "PP");
+          CanonicalFrames.field(md, parent);
+        }
+      }
+    }
+    CanonicalFrames.field(md, "end");
+    return CanonicalFrames.hex(md.digest());
+  }
+
+  /**
+   * The number of values the original canonical form cannot frame unambiguously: concept IRIs, preferred labels,
+   * replacements, edge endpoints and predicates, and relation fields holding a tab, a line feed or a NUL. Zero means
+   * the original form is unambiguous for this snapshot.
+   */
+  public long v1FramingHazards() throws SQLException {
+    String hazard = "(instr(%1$s, char(9)) > 0 OR instr(%1$s, char(10)) > 0 OR instr(%1$s, char(0)) > 0)";
+    long total = 0;
+    try (Statement s = connection().createStatement()) {
+      for (String query : List.of(
+          "SELECT COUNT(*) FROM concept WHERE " + hazard.formatted("iri") + " OR "
+              + hazard.formatted("coalesce(pref_label,'')") + " OR " + hazard.formatted("coalesce(replaced_by,'')"),
+          "SELECT COUNT(*) FROM edge WHERE " + hazard.formatted("coalesce(source_pred,'')"),
+          "SELECT COUNT(*) FROM relation WHERE " + hazard.formatted("predicate"))) {
+        try (ResultSet rs = s.executeQuery(query)) {
+          total += rs.next() ? rs.getLong(1) : 0;
+        }
+      }
+    }
+    return total;
   }
 
   /** Represents a null field with a NUL sentinel so it is distinct from an empty string in the hash
@@ -1299,40 +1939,65 @@ public class SnapshotStore implements AutoCloseable {
     return false;
   }
 
+  /** Meta key recording the revision of the browse-root rule that produced a snapshot's root table. */
+  public static final String META_ROOT_POLICY = "root_policy";
+
+  /**
+   * The revision of the browse-root rule. Revision 2 judges a label by its stored value alone: a label equal to the
+   * fallback {@link #labelFromIri} gives counts as no label. Revision 1 asked whether a label had been asserted,
+   * which two releases with one content identity can answer differently.
+   */
+  public static final String ROOT_POLICY = "2";
+
+  /**
+   * Whether a stored preferred label carries a name: it is present and is not the fallback {@link #labelFromIri}
+   * would give. A label asserted equal to that fallback is indistinguishable from the fallback in the stored content,
+   * so the browse-root rule treats both alike, and roots follow from content identity alone.
+   */
+  public static boolean carriesName(String iri, @Nullable String prefLabel) {
+    return prefLabel != null && !prefLabel.isEmpty() && !prefLabel.equals(labelFromIri(iri));
+  }
+
   /**
    * Removes dead-end import references from the root set. A parentless class is not a real browse
-   * root when it is unlabeled, lives in a foreign ID-space (one the ontology merely references, not
-   * its own), and has no labeled descendant. Such a class is an unresolved-{@code owl:imports}
+   * root when it carries no name ({@link #carriesName}), lives in a foreign ID-space (one the ontology merely
+   * references, not its own), and leads to no content: no descendant carries a name or lives in an own ID-space. Such a class is an unresolved-{@code owl:imports}
    * dangling reference: the ontology names it in an axiom but its defining ontology was not loaded,
    * so it arrives unlabeled and parentless and only looks like a root. BioPortal resolves the import
    * and roots it elsewhere; we drop it from the tree's entry points. The labeled-descendant guard
    * means a root that leads to real content is always kept, so no reachable class is ever hidden.
    * Leaves the concept and its edges intact (still resolvable by direct lookup); only the {@code
-   * root} table changes. Idempotent. Returns the number of roots pruned.
+   * root} table changes. Idempotent, and indifferent to whether {@link #fillMissingLabelsFromIri} has run: the
+   * decision reads only content identity covers, so two snapshots with one identity get one root set. Records
+   * {@link #ROOT_POLICY} in {@code meta}. Returns the number of roots pruned.
    */
   public @Nullable int pruneDeadEndImportRoots(String acronym) throws SQLException {
     java.util.Set<String> own = ownIdspaces(acronym);
     List<Long> unlabeledForeign = new ArrayList<>();
     try (Statement s = connection().createStatement();
          ResultSet rs = s.executeQuery(
-             "SELECT ci.id, ci.iri FROM root r JOIN concept ci ON ci.id = r.concept_id "
-                 + "WHERE ci.pref_label IS NULL OR ci.pref_label = ''")) {
+             "SELECT ci.id, ci.iri, ci.pref_label FROM root r JOIN concept ci ON ci.id = r.concept_id")) {
       while (rs.next()) {
-        if (!own.contains(idspace(rs.getString(2)))) {
+        if (!carriesName(rs.getString(2), rs.getString(3)) && !own.contains(idspace(rs.getString(2)))) {
           unlabeledForeign.add(rs.getLong(1));
         }
       }
     }
+    setMeta(META_ROOT_POLICY, ROOT_POLICY);
     List<Long> victims = new ArrayList<>();
-    try (PreparedStatement leadsToContent = connection().prepareStatement(
-             "SELECT 1 FROM closure cl JOIN concept d ON d.id = cl.descendant_id "
-                 + "WHERE cl.ancestor_id = ? AND d.pref_label IS NOT NULL AND d.pref_label <> '' LIMIT 1")) {
+    try (PreparedStatement descendants = connection().prepareStatement(
+             "SELECT d.iri, d.pref_label FROM closure cl JOIN concept d ON d.id = cl.descendant_id "
+                 + "WHERE cl.ancestor_id = ?")) {
       for (long id : unlabeledForeign) {
-        leadsToContent.setLong(1, id);
-        try (ResultSet rs = leadsToContent.executeQuery()) {
-          if (!rs.next()) {
-            victims.add(id); // no labeled descendant — a dead-end dangling reference
+        descendants.setLong(1, id);
+        boolean leadsToContent = false;
+        try (ResultSet rs = descendants.executeQuery()) {
+          while (!leadsToContent && rs.next()) {
+            leadsToContent = carriesName(rs.getString(1), rs.getString(2)) || own.contains(idspace(rs.getString(1)));
           }
+        }
+        if (!leadsToContent) {
+          victims.add(id); // no named descendant — a dead-end dangling reference
         }
       }
     }

@@ -5,6 +5,7 @@ import org.metadatacenter.terms.domainObjects.OntologyVersion;
 import org.metadatacenter.terms.domainObjects.TermVersion;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
 import org.slf4j.Logger;
@@ -148,11 +149,15 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   }
 
   private Optional<Opened> opened(String sys, @Nullable String ontology, @Nullable String version) {
+    return opened(sys, ontology, ReleaseSelector.parse(version));
+  }
+
+  private Optional<Opened> opened(String sys, @Nullable String ontology, ReleaseSelector selector) {
     if (ontology == null || ontology.isBlank() || !serves(sys, ontology)) {
       return Optional.empty();
     }
     try {
-      Optional<CatalogStore.SnapshotInfo> info = resolveInfo(sys, ontology, version);
+      Optional<CatalogStore.SnapshotInfo> info = resolveInfo(sys, ontology, selector);
       if (info.isEmpty()) {
         return Optional.empty();
       }
@@ -170,8 +175,8 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
       closeStoresGoneQuiet(file);
       return store == null ? Optional.empty() : Optional.of(new Opened(store, info.get()));
     } catch (SQLException e) {
-      log.warn("Catalog lookup failed for {} version {}; falling back to remote",
-          SourceKey.of(sys, ontology), version, e);
+      log.warn("Catalog lookup failed for {} at {}; falling back to remote",
+          SourceKey.of(sys, ontology), selector.describe(), e);
       return Optional.empty();
     }
   }
@@ -261,35 +266,83 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
 
   private Optional<CatalogStore.SnapshotInfo> resolveInfo(String sourceSystem, String ontology, @Nullable String version)
       throws SQLException {
-    if (version == null || version.isBlank() || CatalogStore.TAG_LATEST.equalsIgnoreCase(version)) {
-      return catalog.resolveLatest(sourceSystem, ontology);
+    return resolveInfo(sourceSystem, ontology, ReleaseSelector.parse(version));
+  }
+
+  /**
+   * Resolves a selector within one source. Free text with the form of a content identity is exact and never falls
+   * through: a missing pin is unavailable even when a tag, a release date or a declared version reads the same.
+   * Other free text is a discovery request and may match several releases, in which case the newest is served and
+   * the ambiguity logged.
+   */
+  private Optional<CatalogStore.SnapshotInfo> resolveInfo(String sourceSystem, String ontology,
+                                                          ReleaseSelector selector) throws SQLException {
+    Optional<CatalogStore.ResolvedRelease> resolved = catalog.resolveRelease(sourceSystem, ontology, selector);
+    if (resolved.isPresent() && resolved.get().ambiguous()) {
+      CatalogStore.SnapshotInfo chosen = resolved.get().snapshot();
+      log.warn("{} of {} is ambiguous: {} releases match; serving the newest ({}, released {}). "
+              + "Pin a content hash for a reproducible reference.",
+          selector.describe(), SourceKey.of(sourceSystem, ontology), resolved.get().candidates(),
+          chosen.versionId(), chosen.releasedAt());
     }
-    Optional<CatalogStore.SnapshotInfo> byHash = catalog.resolveVersion(sourceSystem, ontology, version);
-    if (byHash.isPresent()) {
-      return byHash;
-    }
-    Optional<CatalogStore.SnapshotInfo> byTag = catalog.resolve(sourceSystem, ontology, version);
-    if (byTag.isPresent()) {
-      return byTag;
-    }
-    Optional<String> asOf = asOfDate(version);
-    if (asOf.isPresent()) {
-      Optional<CatalogStore.SnapshotInfo> byDate = catalog.resolveAsOfDate(sourceSystem, ontology, asOf.get());
-      if (byDate.isPresent()) {
-        return byDate;
-      }
-    }
-    List<CatalogStore.SnapshotInfo> byDeclared = catalog.resolveByDeclaredVersion(sourceSystem, ontology, version);
-    if (byDeclared.isEmpty()) {
+    return resolved.map(CatalogStore.ResolvedRelease::snapshot);
+  }
+
+  /** How {@code selector} resolves within one served source, with the match kind and candidate count. */
+  public Optional<CatalogStore.ResolvedRelease> resolveRelease(@Nullable String sourceSystem, String ontology,
+                                                               ReleaseSelector selector) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (!serves(sys, ontology)) {
       return Optional.empty();
     }
-    if (byDeclared.size() > 1) {
-      CatalogStore.SnapshotInfo chosen = byDeclared.get(0);
-      log.warn("Declared version '{}' of {} is ambiguous: {} snapshots carry it; serving the "
-              + "newest ({}, released {}). Pin a content hash for a reproducible reference.",
-          version, SourceKey.of(sourceSystem, ontology), byDeclared.size(), chosen.versionId(), chosen.releasedAt());
+    return catalog.resolveRelease(sys, ontology, selector);
+  }
+
+  /** The snapshot a selector resolves to within one served source, without opening it. */
+  public Optional<CatalogStore.SnapshotInfo> releaseInfo(@Nullable String sourceSystem, String ontology,
+                                                         ReleaseSelector selector) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (!serves(sys, ontology)) {
+      return Optional.empty();
     }
-    return Optional.of(byDeclared.get(0));
+    return resolveInfo(sys, ontology, selector);
+  }
+
+  /** The open snapshot a selector resolves to within one served source. */
+  @Override
+  public Optional<SnapshotStore> forRelease(@Nullable String sourceSystem, @Nullable String ontology,
+                                            ReleaseSelector selector) {
+    return opened(SourceKey.normalizeSystem(sourceSystem), ontology, selector).map(Opened::store);
+  }
+
+  /** Selector counterpart of {@link #serve(String, String, String)}. */
+  @Override
+  public Optional<ServedSnapshot> serveRelease(@Nullable String sourceSystem, @Nullable String ontology,
+                                               ReleaseSelector selector) {
+    return opened(SourceKey.normalizeSystem(sourceSystem), ontology, selector)
+        .map(opened -> new ServedSnapshot(opened.store(), sourceIriOf(opened.info()),
+            TermVersion.of(toTriple(opened.info()))));
+  }
+
+  /**
+   * The open snapshot and catalog row a selector resolves to, resolved once, so callers that need both the store
+   * and the identity of the release it holds read them from one catalog row.
+   */
+  public Optional<OpenedRelease> openRelease(@Nullable String sourceSystem, @Nullable String ontology,
+                                             ReleaseSelector selector) {
+    return opened(SourceKey.normalizeSystem(sourceSystem), ontology, selector)
+        .map(opened -> new OpenedRelease(opened.store(), opened.info()));
+  }
+
+  /** An open snapshot and the catalog row it was resolved from. */
+  public record OpenedRelease(SnapshotStore store, CatalogStore.SnapshotInfo info) {}
+
+  /** Selector counterpart of {@link #sourceIdentity(String, String, String)}. */
+  public Optional<CatalogStore.SnapshotIdentity> releaseIdentity(@Nullable String sourceSystem, String ontology,
+                                                                 ReleaseSelector selector) throws SQLException {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    var info = releaseInfo(sys, ontology, selector);
+    return info.isEmpty() ? Optional.empty() : catalog.snapshotIdentity(sys, ontology, info.get().versionId());
   }
 
   /**
@@ -297,16 +350,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
    * time or anything else), returns that date; otherwise empty.
    */
   static Optional<String> asOfDate(@Nullable String version) {
-    if (version == null || version.length() < 10) {
-      return Optional.empty();
-    }
-    String head = version.substring(0, 10);
-    try {
-      java.time.LocalDate.parse(head); // validates the calendar date, rejecting e.g. 2024-13-40
-      return Optional.of(head);
-    } catch (java.time.format.DateTimeParseException notADate) {
-      return Optional.empty();
-    }
+    return CatalogStore.isoDatePrefix(version);
   }
 
   @Override

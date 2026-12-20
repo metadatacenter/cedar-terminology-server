@@ -474,6 +474,40 @@ public class SnapshotStoreTest {
     }
   }
 
+  /**
+   * Two releases with one content identity get one root set. A foreign root with no label, filled from its IRI
+   * fragment, and one asserting a label equal to that fragment store the same preferred label, so the rule treats
+   * them alike, whether or not the fallback has run before the prune.
+   */
+  @Test
+  public void pruneDeadEndImportRoots_followsContentIdentityAlone() throws Exception {
+    List<List<String>> rootSets = new java.util.ArrayList<>();
+    List<String> identities = new java.util.ArrayList<>();
+    for (String foreignLabel : java.util.Arrays.asList(null, "CHEBI_1")) {
+      for (boolean fallbackFirst : List.of(false, true)) {
+        try (SnapshotStore s = SnapshotStore.openInMemory()) {
+          s.initSchema();
+          s.addConcept("http://ex.org/ONT#Root", "Root");
+          s.addConcept("http://purl.obolibrary.org/obo/CHEBI_1", foreignLabel);
+          s.materialize();
+          if (fallbackFirst) {
+            s.fillMissingLabelsFromIri();
+            s.pruneDeadEndImportRoots("ONT");
+          } else {
+            s.pruneDeadEndImportRoots("ONT");
+            s.fillMissingLabelsFromIri();
+          }
+          rootSets.add(s.roots());
+          identities.add(s.normalizedContentHash(true));
+          assertEquals(SnapshotStore.ROOT_POLICY, s.getMeta(SnapshotStore.META_ROOT_POLICY).orElseThrow());
+        }
+      }
+    }
+    assertEquals(1, new java.util.HashSet<>(identities).size(), "one content identity");
+    assertEquals(List.of(List.of("http://ex.org/ONT#Root")), rootSets.stream().distinct().toList(),
+        "one root set: " + rootSets);
+  }
+
   @Test
   public void pruneDeadEndImportRoots_neverEmptiesAnOntology() throws Exception {
     try (SnapshotStore s = SnapshotStore.openInMemory()) {

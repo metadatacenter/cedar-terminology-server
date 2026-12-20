@@ -2359,7 +2359,7 @@
     },
     "/bioportal/validate-term" : {
       "post" : {
-        "description" : "Returns passed, failed, notChecked or unavailable independently of save policy. An unavailable release, incomplete lookup or outage is never a failed membership check. No constraints means notChecked, not proof of existence. Identifier spelling is preserved. A branch admits what its operator states: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, a term its source marks obsolete is admitted by no constraint. A descendant-leaf branch only BioPortal can answer is unavailable. A composed rule, which states values and, optionally, exclude, is checked exactly: the identifier must be admitted by one value and by no exclusion, and by every operand of an intersection. Any operand that cannot be read, such as a reference without resolved rules or a release that is not served, makes the answer unavailable. A term may instead be identified by system and code. The code is resolved in a locally held release of that code system, and the term it names is checked as termIri would be and reported as iri. A code the release does not hold fails with controlledTermCodeNotFound and no iri. A code system this server does not know, hold or serve is unavailable.",
+        "description" : "Returns passed, failed, notChecked or unavailable independently of save policy. An unavailable release, incomplete lookup or outage is never a failed membership check. No constraints means notChecked, not proof of existence. Identifier spelling is preserved. A branch admits what its operator states: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Unless includeInactive is true, a term its source marks obsolete is admitted by no constraint. A descendant-leaf branch only BioPortal can answer is unavailable. A composed rule, which states values and, optionally, exclude, is checked exactly: the identifier must be admitted by one value and by no exclusion, and by every operand of an intersection. Any operand that cannot be read, such as a reference without resolved rules or a release that is not served, makes the answer unavailable. A term may instead be identified by system and code. The code is resolved in a locally held release of that code system, and the term it names is checked as termIri would be and reported as iri. A code the release does not hold fails with controlledTermCodeNotFound and no iri. A code that names several terms fails with controlledTermCodeAmbiguous and no iri, and candidates lists each term with the status it would receive; send the intended term as termIri. The answer to a code reports under resolution the release and the codeMapping it was resolved under; sending both back resolves the code the same way, or reports it unavailable when that mapping is no longer held. A code system this server does not know, hold or serve is unavailable.",
         "operationId" : "verify",
         "requestBody" : {
           "content" : {
@@ -5358,6 +5358,19 @@
         },
         "required" : [ "acronym", "uri" ]
       },
+      "Candidate" : {
+        "type" : "object",
+        "description" : "When a code names several terms: each of them, with the status it would receive. Absent otherwise.",
+        "nullable" : true,
+        "properties" : {
+          "iri" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          }
+        }
+      },
       "CedarError" : {
         "type" : "object",
         "additionalProperties" : false,
@@ -5638,6 +5651,73 @@
           }
         },
         "required" : [ "prefLabel", "source", "type", "uri" ]
+      },
+      "CodeEvidence" : {
+        "type" : "object",
+        "description" : "What a code was resolved from and under. Send the release id as version and the codeMapping back to resolve the code the same way again.",
+        "nullable" : true,
+        "properties" : {
+          "code" : {
+            "type" : "string",
+            "description" : "The code as submitted."
+          },
+          "codeMapping" : {
+            "$ref" : "#/components/schemas/CodeMapping"
+          },
+          "matchedBy" : {
+            "type" : "string",
+            "description" : "How the term was found: notation, notationIgnoringCase, derived or derivedIgnoringCase.",
+            "nullable" : true
+          },
+          "release" : {
+            "$ref" : "#/components/schemas/VersionTriple"
+          },
+          "system" : {
+            "type" : "string",
+            "description" : "The code system as submitted, or its canonical URI."
+          }
+        }
+      },
+      "CodeMapping" : {
+        "type" : "object",
+        "description" : "The code mapping a code was resolved under. Send it back as codeMapping to resolve the code under the same mapping again.",
+        "nullable" : true,
+        "properties" : {
+          "caseSensitive" : {
+            "type" : "boolean",
+            "description" : "Whether codes compare case-sensitively; null where the code system says nothing.",
+            "nullable" : true
+          },
+          "derivation" : {
+            "type" : "string",
+            "description" : "The rule deriving an IRI from a code: a code style and an IRI prefix. Null when the code system derives none.",
+            "nullable" : true
+          },
+          "format" : {
+            "type" : "string",
+            "description" : "The mapping's format."
+          },
+          "id" : {
+            "type" : "string",
+            "description" : "The mapping's identifier: a SHA-256 over the other fields."
+          },
+          "notations" : {
+            "type" : "string",
+            "description" : "The digest of the release's notation map."
+          },
+          "notationsCaptured" : {
+            "type" : "boolean",
+            "description" : "Whether the release's declared codes were captured. When false, only the IRI the code system derives from the code was checked."
+          },
+          "policy" : {
+            "type" : "string",
+            "description" : "The revision of the resolution policy."
+          },
+          "release" : {
+            "type" : "string",
+            "description" : "The content identity of the release the code was resolved in."
+          }
+        }
       },
       "CodedBranchOperand" : {
         "type" : "object",
@@ -6077,6 +6157,16 @@
           "code" : {
             "type" : "string"
           },
+          "codeMapping" : {
+            "type" : "object",
+            "description" : "A code mapping a previous resolution returned, as its identifier or whole. The code is then resolved under that mapping, or reported unavailable when it is not held.",
+            "nullable" : true,
+            "oneOf" : [ {
+              "type" : "string"
+            }, {
+              "$ref" : "#/components/schemas/CodeMapping"
+            } ]
+          },
           "system" : {
             "type" : "string"
           },
@@ -6088,11 +6178,24 @@
       "FhirToCedarResult" : {
         "type" : "object",
         "properties" : {
+          "candidates" : {
+            "type" : "array",
+            "description" : "When the code names several terms: each of them, in IRI order.",
+            "items" : {
+              "type" : "string",
+              "description" : "When the code names several terms: each of them, in IRI order.",
+              "nullable" : true
+            },
+            "nullable" : true
+          },
           "canonicalSystem" : {
             "type" : "string"
           },
           "code" : {
             "type" : "string"
+          },
+          "codeMapping" : {
+            "$ref" : "#/components/schemas/CodeMapping"
           },
           "detail" : {
             "type" : "string"
@@ -6102,6 +6205,11 @@
             "items" : {
               "$ref" : "#/components/schemas/VersionTriple"
             }
+          },
+          "matchedBy" : {
+            "type" : "string",
+            "description" : "How the term was found: notation, notationIgnoringCase, derived or derivedIgnoringCase.",
+            "nullable" : true
           },
           "notation" : {
             "type" : "string"
@@ -7942,6 +8050,14 @@
       "TermVerification" : {
         "type" : "object",
         "properties" : {
+          "candidates" : {
+            "type" : "array",
+            "description" : "When a code names several terms: each of them, with the status it would receive. Absent otherwise.",
+            "items" : {
+              "$ref" : "#/components/schemas/Candidate"
+            },
+            "nullable" : true
+          },
           "code" : {
             "type" : "string"
           },
@@ -7952,6 +8068,9 @@
           },
           "message" : {
             "type" : "string"
+          },
+          "resolution" : {
+            "$ref" : "#/components/schemas/CodeEvidence"
           },
           "status" : {
             "type" : "string"
@@ -7968,6 +8087,16 @@
             "description" : "A code of system, such as HP:0000118. It is looked up among the notations the release declares, then as the identifier the code system derives from it. Sent with system.",
             "nullable" : true
           },
+          "codeMapping" : {
+            "type" : "object",
+            "description" : "The codeMapping a previous answer reported under resolution, as its identifier or whole. The code is then resolved under that mapping, which also names the release when version is absent, or reported unavailable when this server does not hold it. Sent only with system and code.",
+            "nullable" : true,
+            "oneOf" : [ {
+              "type" : "string"
+            }, {
+              "$ref" : "#/components/schemas/CodeMapping"
+            } ]
+          },
           "system" : {
             "type" : "string",
             "description" : "The code system that code belongs to: a canonical code system URI such as http://purl.obolibrary.org/obo/hp.owl, which may carry an inline |version, or the acronym of a locally served vocabulary. Sent with code.",
@@ -7983,7 +8112,7 @@
           },
           "version" : {
             "type" : "string",
-            "description" : "The release of system to read: a release identifier, tag or release date. Without it the latest release held is read. Sent only with system and code.",
+            "description" : "The release of system to read: a release identifier, tag or release date. A release identifier reads that release or none. Without it the latest release held is read. Sent only with system and code.",
             "nullable" : true
           }
         },
@@ -9073,6 +9202,8 @@
       },
       "VersionTriple" : {
         "type" : "object",
+        "description" : "The release the code was resolved in.",
+        "nullable" : true,
         "properties" : {
           "declaredVersion" : {
             "type" : "string",

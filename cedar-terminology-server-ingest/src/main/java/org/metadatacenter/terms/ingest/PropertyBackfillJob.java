@@ -29,6 +29,10 @@ public final class PropertyBackfillJob {
     return HexFormat.of().formatHex(md.digest());
   }
 
+  /**
+   * The retained download named for {@code hash} that verifies against it ({@link IngestJob#verifyRetainedArchive}),
+   * or null.
+   */
   static @Nullable Path raw(Path directory, String hash) throws Exception {
     if (hash == null || !Files.isDirectory(directory)) return null;
     try (var files = Files.list(directory)) {
@@ -39,7 +43,13 @@ public final class PropertyBackfillJob {
                   p -> !p.toString().contains(".expanded") && !p.toString().contains(".stripped"))
               .sorted()
               .toList()) {
-        if (p.getFileName().toString().startsWith(hash) && sha256(p).equals(hash)) return p;
+        if (!p.getFileName().toString().startsWith(hash)) continue;
+        try {
+          IngestJob.verifyRetainedArchive(p, hash, null);
+          return p;
+        } catch (java.io.IOException otherBytes) {
+          // Named for the release, holding other bytes: never used.
+        }
       }
     }
     return null;
@@ -48,8 +58,13 @@ public final class PropertyBackfillJob {
   public static String enrich(CatalogStore catalog, CatalogStore.SnapshotInfo old, Path raw)
       throws Exception {
     String startedAt = Instant.now().toString();
-    if (!sha256(raw).equals(old.fileHash()))
-      throw new IllegalArgumentException("Archive hash does not match the catalog release");
+    String sys = old.sourceSystem();
+    IngestJob.VerifiedArchive archive;
+    try {
+      archive = IngestJob.verifyRetainedArchive(raw, old.fileHash(), null);
+    } catch (java.io.IOException otherBytes) {
+      throw new IllegalArgumentException("Archive hash does not match the catalog release", otherBytes);
+    }
     Path base = catalog.baseDir().orElseThrow();
     Path original = base.resolve(old.filePath());
     if (!Files.isRegularFile(original))
@@ -60,24 +75,29 @@ public final class PropertyBackfillJob {
       String version;
       try (SnapshotStore snapshot = SnapshotStore.openFile(temp.toString())) {
         snapshot.initSchema();
+        // Relative IRIs resolve against the base the release was extracted under, not the archive's file name.
+        String documentIri =
+            DocumentBase.forReplay(snapshot, sys, old.acronym(), old.fileHash()).documentIri();
         snapshot
             .properties()
             .write(
                 new PropertyExtractor()
-                    .extract(IngestJob.stripOboImports(IngestJob.decompress(raw))));
+                    .extract(IngestJob.stripOboImports(archive.expanded()), documentIri));
         snapshot.setMeta("properties_from_version", old.versionId());
+        // The enriched release is a new snapshot, so its identity is computed in the current canonical form.
+        snapshot.selectContentFormat(SnapshotStore.CURRENT_CONTENT_FORMAT);
         version = snapshot.normalizedContentHash(true);
       }
       Path enriched = original.resolveSibling(version + ".sqlite");
       // Use the same writer reservation as ingestion and orphan cleanup.
       catalog.inSnapshotTransaction(
           () -> {
-            var existing = catalog.resolveVersion(old.acronym(), version);
-            if (existing.isPresent() && !Files.isRegularFile(Path.of(existing.get().filePath())))
+            var existing = catalog.resolveVersion(sys, old.acronym(), version);
+            if (existing.isPresent() && !Files.isRegularFile(base.resolve(existing.get().requireFilePath())))
               throw new java.io.IOException("Existing enriched snapshot is missing; restore it first");
             if (existing.isEmpty())
               Files.move(temp, enriched, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            var provenance = catalog.snapshotProvenance(old.versionId(), old.acronym())
+            var provenance = catalog.snapshotProvenance(old.versionId(), sys, old.acronym())
                 .orElse(new CatalogStore.SnapshotProvenance(null, null, null));
             catalog.addSnapshot(
                 new CatalogStore.SnapshotInfo(
@@ -92,16 +112,17 @@ public final class PropertyBackfillJob {
                     old.edgeCount(),
                     base.relativize(enriched).toString(),
                     old.fileHash(),
-                    old.licenseTier()), provenance);
-            catalog.recordPropertyEnrichment(old.acronym(), old.versionId(), version);
-            var current = catalog.resolveLatest(old.acronym());
+                    old.licenseTier(),
+                    sys), provenance);
+            catalog.recordPropertyEnrichment(sys, old.acronym(), old.versionId(), version);
+            var current = catalog.resolveLatest(sys, old.acronym());
             if (current.isPresent() && current.get().versionId().equals(old.versionId()))
-              catalog.setTag(old.acronym(), CatalogStore.TAG_LATEST, version);
+              catalog.setTag(sys, old.acronym(), CatalogStore.TAG_LATEST, version);
             catalog.recordIngestEvent(new CatalogStore.IngestEvent(UUID.randomUUID().toString(),
                 old.acronym(), version, "reextract", "succeeded", provenance.backend(),
                 provenance.submissionId(), old.declaredVersion(), old.releasedAt(), provenance.sourceDate(),
                 startedAt, null, Instant.now().toString(), base.relativize(raw.toAbsolutePath()).toString(),
-                old.fileHash(), null));
+                old.fileHash(), null, sys));
           });
       return version;
     } finally {
@@ -112,7 +133,7 @@ public final class PropertyBackfillJob {
   public static void main(String[] args) throws Exception {
     if (args.length < 1)
       throw new IllegalArgumentException(
-          "Usage: PropertyBackfillJob catalog.sqlite [--apply] [ACRONYM ...]");
+          "Usage: PropertyBackfillJob catalog.sqlite [--apply] [ACRONYM | SYSTEM:ACRONYM ...]");
     boolean apply = Arrays.asList(args).contains("--apply");
     Set<String> only = new HashSet<>(Arrays.asList(args).subList(1, args.length));
     only.remove("--apply");
@@ -129,11 +150,12 @@ public final class PropertyBackfillJob {
       if (apply) catalog.setBusyTimeoutMillis(60_000); // wait out a live server's brief read locks
       for (CatalogStore.OntologyInfo ontology : catalog.listOntologies()) {
         String acronym = ontology.acronym();
-        if (!only.isEmpty() && !only.contains(acronym)) continue;
+        String sys = ontology.sourceSystem();
+        if (!IngestJob.selects(only, ontology.key())) continue;
         // Materialize before writing: enriched versions must not be processed again in this run.
-        for (CatalogStore.SnapshotInfo snapshot : catalog.listSnapshots(acronym)) {
+        for (CatalogStore.SnapshotInfo snapshot : catalog.listSnapshots(sys, acronym)) {
           try {
-            if (catalog.propertyEnrichment(acronym, snapshot.versionId()).isPresent()) {
+            if (catalog.propertyEnrichment(sys, acronym, snapshot.versionId()).isPresent()) {
               skipped++;
               continue;
             }
@@ -148,24 +170,25 @@ public final class PropertyBackfillJob {
             }
             Path raw =
                 raw(
-                    IngestFiles.directoryOf(catalogPath).resolve("snapshots").resolve(acronym).resolve("raw"),
+                    IngestJob.ontologyDirectory(IngestFiles.directoryOf(catalogPath).resolve("snapshots"), sys,
+                        acronym).resolve("raw"),
                     snapshot.fileHash());
             if (raw == null) {
               missing++;
-              System.out.println("MISSING\t" + acronym + "\t" + snapshot.versionId());
+              System.out.println("MISSING\t" + ontology.key().format() + "\t" + snapshot.versionId());
               continue;
             }
             found++;
             if (!apply) {
-              System.out.println("AVAILABLE\t" + acronym + "\t" + snapshot.versionId());
+              System.out.println("AVAILABLE\t" + ontology.key().format() + "\t" + snapshot.versionId());
               continue;
             }
             String version = enrich(catalog, snapshot, raw);
             done++;
-            System.out.println("STORED\t" + acronym + "\t" + snapshot.versionId() + "\t" + version);
+            System.out.println("STORED\t" + ontology.key().format() + "\t" + snapshot.versionId() + "\t" + version);
           } catch (Exception e) {
             failed++;
-            System.err.println("FAILED\t" + acronym + "\t" + snapshot.versionId() + "\t" + e);
+            System.err.println("FAILED\t" + ontology.key().format() + "\t" + snapshot.versionId() + "\t" + e);
           }
         }
       }

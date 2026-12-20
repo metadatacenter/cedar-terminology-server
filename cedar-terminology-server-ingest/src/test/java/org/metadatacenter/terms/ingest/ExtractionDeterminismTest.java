@@ -103,21 +103,25 @@ class ExtractionDeterminismTest {
    * ---------------------------------------------------------------------------------------- */
 
   /**
-   * The content identity of a snapshot under each of its three modes, and every row of the tables it
-   * is drawn from or kept beside, each sorted.
+   * The content identity of a snapshot under each of its three modes in the current canonical form, its labelled
+   * identity in the original form, and every row of the tables it is drawn from or kept beside, each sorted. The
+   * hashes are computed in a named form, so a snapshot extracted through ingest, which names the current form, and
+   * one extracted from a model, which names none, are compared on their content.
    */
-  private record Fingerprint(String labelled, String structural, String allNames, List<String> concepts,
-                             List<String> edges, List<String> roots, List<String> relations, List<String> labels,
-                             List<String> definitions, List<String> notations, List<String> properties) {
+  private record Fingerprint(String labelled, String structural, String allNames, String original,
+                             List<String> concepts, List<String> edges, List<String> roots, List<String> relations,
+                             List<String> labels, List<String> definitions, List<String> notations,
+                             List<String> properties) {
 
     static Fingerprint of(SnapshotStore store) throws Exception {
-      String labelled = store.normalizedContentHash(true);
-      String structural = store.normalizedContentHash(false);
+      String labelled = store.normalizedContentHashV2(true);
+      String structural = store.normalizedContentHashV2(false);
+      String original = store.normalizedContentHashV1(true);
       String flag = store.getMeta(SnapshotStore.HASH_ALL_NAMES).orElse("false");
       store.setMeta(SnapshotStore.HASH_ALL_NAMES, "true");
-      String allNames = store.normalizedContentHash(true);
+      String allNames = store.normalizedContentHashV2(true);
       store.setMeta(SnapshotStore.HASH_ALL_NAMES, flag);
-      return new Fingerprint(labelled, structural, allNames,
+      return new Fingerprint(labelled, structural, allNames, original,
           sorted(store.allConceptStates(), c -> c.iri() + '\t' + c.prefLabel() + '\t' + c.obsolete() + '\t' + c.replacedBy()),
           sorted(store.allEdgesWithPredicates(), e -> String.join("\t", e)),
           sorted(store.roots(), r -> r),
@@ -338,7 +342,8 @@ class ExtractionDeterminismTest {
       store.initSchema();
       String versionId = new IngestJob(null).extract(store, acronym, new Submission(1, "1", null, format), file);
       Fingerprint fingerprint = Fingerprint.of(store);
-      assertEquals(fingerprint.labelled(), versionId, "ingest's version id is the labelled hash");
+      assertEquals(SnapshotStore.CONTENT_FORMAT_V2, store.contentFormat(), "ingest names the current form");
+      assertEquals(fingerprint.labelled(), versionId, "ingest's version id is the labelled hash in the current form");
       return fingerprint;
     }
   }
@@ -879,6 +884,7 @@ class ExtractionDeterminismTest {
       FhirCodeSystemExtractor.Extracted extracted =
           FhirCodeSystemExtractor.extract(json, store, false).orElseThrow();
       Fingerprint fingerprint = Fingerprint.of(store);
+      assertEquals(SnapshotStore.CONTENT_FORMAT_V2, store.contentFormat(), "a FHIR extraction names the current form");
       assertEquals(fingerprint.labelled(), extracted.versionId());
       return fingerprint;
     }
@@ -956,26 +962,32 @@ class ExtractionDeterminismTest {
 
   /**
    * A small open-licence release kept under {@code determinism/}, with the acronym and format ingest
-   * reads it under and the version id it was served under.
+   * reads it under, the version id it was served under, which is its identity in the original form, and its
+   * identity in the current form, which ingest now mints and the content-format cutover registers it under.
    */
-  private record Release(String resource, String acronym, String format, String versionId) {}
+  private record Release(String resource, String acronym, String format, String versionId, String currentId) {}
 
   private static final List<Release> RELEASES = List.of(
       // FlyBase Development, OBO, CC BY 4.0.
       new Release("fb-dv.obo.gz", "FB-DV", "OBO",
-          "02916fd4bdcca026148af8d4fc56ae7324c8bc2bae2e69d4d4388aeeb4a7d81c"),
+          "02916fd4bdcca026148af8d4fc56ae7324c8bc2bae2e69d4d4388aeeb4a7d81c",
+          "e31195c060ad958bfcdb36bf0b088d279202256e0d7a38dd9d3eeb5525326cd3"),
       // Information Artifact Ontology, OWL in RDF/XML, CC BY 4.0.
       new Release("iao.owl.gz", "IAO", "OWL",
-          "fd84d108873fa20060509940fdbf72834afc2f591e123c13c7353ccfeabfdf4f"),
+          "fd84d108873fa20060509940fdbf72834afc2f591e123c13c7353ccfeabfdf4f",
+          "08099d06d1f61ce70c4cff9c25ccd13e67b8316f2be27469a43fb835250af7e2"),
       // IAML Medium of Performance, SKOS in Turtle with labels in many languages, CC BY 4.0.
       new Release("iaml-mop.ttl.gz", "IAML-MOP", "SKOS",
-          "fd85f75aa385d0a9814bdf0490e3e39644fefa50d584bea62d88ae3db6c2d9a9"),
+          "fd85f75aa385d0a9814bdf0490e3e39644fefa50d584bea62d88ae3db6c2d9a9",
+          "2f20b8254750e439d21779ed61018a938f2deedf8dc09ec8eecaf7a173bc601e"),
       // DOREMUS Keys, SKOS in RDF/XML with labels in five languages, CC BY 4.0.
       new Release("doremus-keys.rdf.gz", "DOREMUS-KEYS", "SKOS",
-          "0a7dcfb55636ca8d68dce71dfc54b2b6b5fe6f5fde54dda661083c466d0288b6"),
+          "0a7dcfb55636ca8d68dce71dfc54b2b6b5fe6f5fde54dda661083c466d0288b6",
+          "b6506585111f78b086e9889a3d75c61d52e17291d238fd25823ec9d36eb9fc77"),
       // Library of Congress Media Types, MADS in N-Triples, public domain.
       new Release("lc-media.nt.gz", "LC-MEDIA", "SKOS",
-          "db3b7f1224ceb1b1ebbd83a6d19d5ecf42730358e85cca28c88cda24a0c73836"));
+          "db3b7f1224ceb1b1ebbd83a6d19d5ecf42730358e85cca28c88cda24a0c73836",
+          "613040728279339501200a4ed1c45443adeda287e3f3d2e807f770784f9313e8"));
 
   private Path unpack(String resource) throws IOException {
     Path file = dir.resolve(resource.substring(0, resource.length() - ".gz".length()));
@@ -994,7 +1006,8 @@ class ExtractionDeterminismTest {
       Fingerprint first = ingest(file, release.acronym(), release.format());
       Fingerprint second = ingest(file, release.acronym(), release.format());
       assertEquals(first, second, release.acronym() + " extracted twice");
-      assertEquals(release.versionId(), first.labelled(), release.acronym() + "'s served version id");
+      assertEquals(release.versionId(), first.original(), release.acronym() + "'s served version id");
+      assertEquals(release.currentId(), first.labelled(), release.acronym() + "'s identity in the current form");
       assertTrue(first.concepts().size() >= 10, release.acronym() + " " + first.concepts().size());
     }
   }
@@ -1013,16 +1026,22 @@ class ExtractionDeterminismTest {
     }
   }
 
-  /** The version id ingest has always given HL7 R4's v3-RoleClass (CC0), held here as the served ids are. */
+  /**
+   * The version id ingest gave HL7 R4's v3-RoleClass (CC0) in the original form, held here as the served ids are,
+   * and the identity ingest now mints for it in the current form.
+   */
   private static final String ROLE_CLASS_VERSION_ID =
       "c1fa739b2b2c30c11d92116fee941580f909eac9dcea7079c67a6b7a4d620b2c";
+  private static final String ROLE_CLASS_CURRENT_ID =
+      "f17ebef383c3cf8d46470f2d7b2e6f0ea3dba0006265f355b5aeef5e2fa52439";
 
   @Test
   void aRealFhirCodeSystemExtractsTwiceAndInAnyArrayOrderToOneVersionId() throws Exception {
     byte[] json = Files.readAllBytes(unpack("fhir-r4-v3-RoleClass.json.gz"));
     Fingerprint first = fhir(json);
     assertEquals(first, fhir(json), "v3-RoleClass extracted twice");
-    assertEquals(ROLE_CLASS_VERSION_ID, first.labelled());
+    assertEquals(ROLE_CLASS_VERSION_ID, first.original());
+    assertEquals(ROLE_CLASS_CURRENT_ID, first.labelled());
     assertTrue(first.edges().size() > 100, "v3-RoleClass is a hierarchy");
     // Its concepts and their properties are distinct, so no reordering of its arrays changes a row.
     JsonNode parsed = JSON.readTree(json);
@@ -1044,7 +1063,9 @@ class ExtractionDeterminismTest {
       String before = store.normalizedContentHash(true);
       Fingerprint fingerprint = Fingerprint.of(store);
       assertEquals(before, store.normalizedContentHash(true));
-      assertEquals(before, fingerprint.labelled());
+      // A store that names no form is identified in the original form.
+      assertEquals(SnapshotStore.CONTENT_FORMAT_V1, store.contentFormat());
+      assertEquals(before, fingerprint.original());
       assertNotEquals(fingerprint.labelled(), fingerprint.allNames(), "a synonym moves the all-names hash");
       assertEquals(List.of(new SnapshotStore.LabelRow(EX + "x", "skos:altLabel", "en", "Ex").toString()),
           fingerprint.labels());

@@ -794,6 +794,7 @@ public class IngestJobTest {
   public void definitionBackfillChecksBytesAndResumesEmptyReleases() throws Exception {
     Path dir = tempDir.resolve("snapshots");
     var result = new IngestJob(fakeSource()).ingestLatest(catalog, "EX", dir);
+    forgetEnrichmentMarkers(result.snapshotFile());
     String hash = catalog.resolveLatest("EX").orElseThrow().fileHash();
     var job = new IngestJob(null);
     var raw = dir.resolve("EX/raw");
@@ -1026,11 +1027,27 @@ public class IngestJobTest {
     }
   }
 
-  /** Empties the definition table, leaving the snapshot as one taken before definitions were captured. */
+  /**
+   * Empties the definition table, leaving the snapshot as one taken before definitions were captured. Such a
+   * snapshot also carries no record of the definition revision ingest applied.
+   */
   private static void removeDefinitions(Path snapshot) throws Exception {
     try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + snapshot);
          var statement = connection.createStatement()) {
       statement.executeUpdate("DELETE FROM definition");
+      statement.executeUpdate("DELETE FROM meta WHERE key = 'definitionsBackfilled'");
+    }
+  }
+
+  /**
+   * Removes every record of the enrichment revisions ingest applied, leaving the snapshot as one ingested before
+   * ingest recorded them.
+   */
+  private static void forgetEnrichmentMarkers(Path snapshot) throws Exception {
+    try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + snapshot);
+         var statement = connection.createStatement()) {
+      statement.executeUpdate("DELETE FROM meta WHERE key IN ('labels_backfilled', 'definitionsBackfilled', "
+          + "'notationsBackfilled')");
     }
   }
 
@@ -1061,11 +1078,15 @@ public class IngestJobTest {
     }
   }
 
-  /** Empties the label table, leaving the snapshot as one taken before labels were captured. */
+  /**
+   * Empties the label table, leaving the snapshot as one taken before labels were captured. Such a snapshot also
+   * carries no record of the label revision ingest applied.
+   */
   private static void removeLabels(Path snapshot) throws Exception {
     try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + snapshot);
          var statement = connection.createStatement()) {
       statement.executeUpdate("DELETE FROM label");
+      statement.executeUpdate("DELETE FROM meta WHERE key = 'labels_backfilled'");
     }
   }
 

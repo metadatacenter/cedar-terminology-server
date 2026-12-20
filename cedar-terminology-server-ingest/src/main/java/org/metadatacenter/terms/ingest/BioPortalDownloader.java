@@ -172,6 +172,12 @@ public class BioPortalDownloader implements SubmissionSource {
         .orElseThrow(() -> new IOException("No submissions for ontology " + acronym));
   }
 
+  /** The submission's download endpoint; the API key travels in a header, never in the URL. */
+  @Override
+  public String retrievalUrl(String acronym, Submission submission) {
+    return baseUrl + "/ontologies/" + acronym + "/submissions/" + submission.submissionId() + "/download";
+  }
+
   @Override
   public Path download(String acronym, int submissionId, Path targetDir)
       throws IOException, InterruptedException {

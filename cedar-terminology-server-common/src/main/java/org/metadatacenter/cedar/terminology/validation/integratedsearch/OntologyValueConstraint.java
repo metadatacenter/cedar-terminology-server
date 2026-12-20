@@ -34,9 +34,10 @@ public class OntologyValueConstraint extends RejectUnknownFields {
   private @Nullable String name;
   private @Nullable Integer numTerms;
   private @Nullable String iri;
-  // Optional pinned version (version_id or tag); absent means the current version.
-  @JsonDeserialize(using = ConstraintVersionDeserializer.class)
-  private @Nullable VersionSpec version;
+  // Optional release. A mapping pins one release by its id, resolved exactly; a legacy bare string is read as a
+  // selector (see ConstraintVersion). Absent means the current release.
+  @JsonDeserialize(using = ConstraintVersion.Deserializer.class)
+  private @Nullable ConstraintVersion version;
   // Optional source system the terms come from; absent/blank means BioPortal. A non-BioPortal source is
   // served from the local store or not at all — it is never proxied to BioPortal.
   private @Nullable String sourceSystem;
@@ -54,17 +55,23 @@ public class OntologyValueConstraint extends RejectUnknownFields {
     entry.name = name;
     entry.numTerms = numTerms;
     entry.iri = iri;
-    entry.version = version;
+    entry.version = ConstraintVersion.pinned(version);
     entry.sourceSystem = sourceSystem;
     entry.links = links;
     return entry;
   }
 
   public @Nullable String getVersion() {
-    return version == null ? null : version.id();
+    return version == null ? null : version.spec().id();
   }
 
-  public @Nullable VersionSpec versionSpec() { return version; }
+  public @Nullable VersionSpec versionSpec() { return version == null ? null : version.spec(); }
+
+  /**
+   * Whether the release was written as a legacy bare string, which is read as a selector, rather than as a mapping
+   * whose id pins one release exactly.
+   */
+  public boolean versionIsSelectorText() { return version != null && version.selectorText(); }
 
   public @Nullable String getUri() { return uri; }
 

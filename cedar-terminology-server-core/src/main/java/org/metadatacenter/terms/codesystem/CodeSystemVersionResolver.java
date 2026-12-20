@@ -3,6 +3,7 @@ package org.metadatacenter.terms.codesystem;
 import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SourceKey;
 
 import java.sql.SQLException;
@@ -96,6 +97,12 @@ public final class CodeSystemVersionResolver {
     if (byHash.isPresent()) {
       return new Resolved(toTriple(byHash.get()), false, "contentHash");
     }
+    // A version in the form of a content identity is a pin. A missing pin is not held, however a declared version or
+    // a date might otherwise read it.
+    if (ReleaseSelector.isContentHash(req)) {
+      return new Unheld(canonicalSystem, req, held, "versionNotHeld",
+          "Release " + req + " of " + canonicalSystem + " is not held locally.");
+    }
 
     // 2. Authority-specific matching over current snapshots (newest-first preference on ties)
     List<CatalogStore.SnapshotInfo> newestFirst = new ArrayList<>(current);
@@ -117,6 +124,12 @@ public final class CodeSystemVersionResolver {
         .toList();
     if (!exactDeclared.isEmpty()) {
       return new Resolved(toTriple(exactDeclared.get(0)), exactDeclared.size() > 1, "declaredVersion");
+    }
+    // A release observed again under another declared version keeps one row, which records the first name. The
+    // later name lives on its release event, and names the same release.
+    List<CatalogStore.SnapshotInfo> observed = catalog.releasesDeclaredAs(key.sourceSystem(), key.acronym(), req);
+    if (!observed.isEmpty()) {
+      return new Resolved(toTriple(observed.get(0)), observed.size() > 1, "declaredVersion");
     }
 
     // 4. Pure ISO date (YYYY-MM-DD) match on releasedAt

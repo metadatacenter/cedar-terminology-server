@@ -4,7 +4,6 @@ import java.util.Locale;
 
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
-import org.semanticweb.owlapi.io.FileDocumentSource;
 import org.semanticweb.owlapi.model.AxiomType;
 import org.semanticweb.owlapi.model.MissingImportHandlingStrategy;
 import org.semanticweb.owlapi.model.OWLOntologyLoaderConfiguration;
@@ -247,16 +246,34 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
   }
 
   @Override
-  public Result extractFromFile(File file, SnapshotStore store) throws Exception {
+  public Result extractFromFile(File file, ExtractionContext context, SnapshotStore store) throws Exception {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
-    OntologyArchive.configure(manager, file.toPath());
-    // Ignore unresolvable owl:imports (see OwlHierarchyExtractor) — we extract only
-    // this ontology's own relation-based hierarchy.
+    // A missing import does not stop the load (see OwlHierarchyExtractor). Only this document's own statements are
+    // read, but the import closure is loaded through the session, since the types it declares decide how OWLAPI reads
+    // some of this document's statements.
     OWLOntologyLoaderConfiguration config = new OWLOntologyLoaderConfiguration()
         .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
     SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
-    OWLOntology ont = manager.loadOntologyFromOntologyDocument(new FileDocumentSource(file), config);
-    return extract(ont, recorder.orderOf(ont), store);
+    OWLOntology ont = context.imports().load(manager, file.toPath(), context.base().documentIri(), config);
+    Result result = extract(ont, recorder.orderOf(ont), store);
+    context.imports().record(manager, ont, store);
+    return result;
+  }
+
+  @Override
+  public java.util.Map<String, Object> provenance() {
+    java.util.Map<String, Object> provenance = new java.util.LinkedHashMap<>();
+    provenance.put("name", getClass().getSimpleName());
+    provenance.put("broaderPredicates", config.broaderPredicates().stream().map(String::valueOf).sorted().toList());
+    provenance.put("narrowerPredicates", config.narrowerPredicates().stream().map(String::valueOf).sorted().toList());
+    provenance.put("labelPredicate", String.valueOf(config.labelPredicate()));
+    IRI fallback = config.fallbackLabelPredicate();
+    IRI scheme = config.conceptScheme();
+    provenance.put("fallbackLabelPredicate", fallback == null ? null : fallback.toString());
+    provenance.put("conceptScheme", scheme == null ? null : scheme.toString());
+    provenance.put("retainRelations", config.retainRelations());
+    provenance.put("imports", "closure loaded, document read");
+    return provenance;
   }
 
   private static void addEdge(Set<String> edges, Set<String> concepts, String child, String parent) {

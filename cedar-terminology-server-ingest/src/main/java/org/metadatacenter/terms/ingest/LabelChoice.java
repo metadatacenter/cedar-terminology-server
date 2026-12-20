@@ -26,6 +26,12 @@ import org.jspecify.annotations.Nullable;
  */
 final class LabelChoice {
 
+  /**
+   * The revision of this rule, recorded with every extraction ({@link ExtractionProvenance}). A change to the rule
+   * that can choose a different label for the same document takes a new revision.
+   */
+  static final String REVISION = "1";
+
   static final String RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label";
   static final String SKOS_PREF_LABEL = "http://www.w3.org/2004/02/skos/core#prefLabel";
 

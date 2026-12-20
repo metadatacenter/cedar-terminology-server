@@ -27,10 +27,10 @@ public class BranchValueConstraint extends RejectUnknownFields {
   private @Nullable String name;
   private @Nullable Integer maxDepth;
   private @Nullable String iri;
-  // Optional pinned version (a version_id or tag such as "latest"). Absent means the current version,
-  // so existing constraints are unchanged; when set, the local store serves that version reproducibly.
-  @JsonDeserialize(using = ConstraintVersionDeserializer.class)
-  private @Nullable VersionSpec version;
+  // Optional release. A mapping pins one release by its id, resolved exactly; a legacy bare string is read as a
+  // selector (see ConstraintVersion). Absent means the current release.
+  @JsonDeserialize(using = ConstraintVersion.Deserializer.class)
+  private @Nullable ConstraintVersion version;
   // Optional source system; absent/blank means BioPortal (see OntologyValueConstraint).
   private @Nullable String sourceSystem;
   /**
@@ -57,7 +57,7 @@ public class BranchValueConstraint extends RejectUnknownFields {
     entry.name = name;
     entry.maxDepth = maxDepth;
     entry.iri = iri;
-    entry.version = version;
+    entry.version = ConstraintVersion.pinned(version);
     entry.sourceSystem = sourceSystem;
     entry.operator = operator;
     entry.links = links;
@@ -73,10 +73,16 @@ public class BranchValueConstraint extends RejectUnknownFields {
   }
 
   public @Nullable String getVersion() {
-    return version == null ? null : version.id();
+    return version == null ? null : version.spec().id();
   }
 
-  public @Nullable VersionSpec versionSpec() { return version; }
+  public @Nullable VersionSpec versionSpec() { return version == null ? null : version.spec(); }
+
+  /**
+   * Whether the release was written as a legacy bare string, which is read as a selector, rather than as a mapping
+   * whose id pins one release exactly.
+   */
+  public boolean versionIsSelectorText() { return version != null && version.selectorText(); }
 
   public @Nullable String getSource() { return source; }
 

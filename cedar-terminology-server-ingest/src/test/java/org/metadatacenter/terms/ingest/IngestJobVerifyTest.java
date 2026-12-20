@@ -82,6 +82,72 @@ class IngestJobVerifyTest {
     }
   }
 
+  /**
+   * The integrity check applies the definition ingest applies: a release with properties and no concept is not
+   * empty. A deep check recomputes its identity like any other's, and checks every notation map against its digest.
+   */
+  @Test
+  void verify_checksPropertyOnlyReleasesAndNotationMapsLikeAnyOther() throws Exception {
+    Path catFile = dir.resolve("catalog.sqlite");
+    Path snapshots = dir.resolve("snapshots");
+    Path propertyOnly = emptySnapshotFile(snapshots.resolve("PROPS/p.sqlite"));
+    String identity;
+    try (SnapshotStore s = SnapshotStore.openFile(propertyOnly.toString())) {
+      s.properties().write(java.util.List.of(new org.metadatacenter.terms.store.SnapshotProperties.Property(
+          "http://ex.org/p", "object", "has part", false, java.util.List.of(), java.util.List.of())));
+      identity = s.normalizedContentHash(true);
+    }
+    Path coded = emptySnapshotFile(snapshots.resolve("CODED/c.sqlite"));
+    addConcept(coded);
+    String codedIdentity;
+    try (SnapshotStore s = SnapshotStore.openFile(coded.toString())) {
+      s.replaceNotations(java.util.List.of(new SnapshotStore.NotationRow("http://ex.org/1", "skos:notation", "A")),
+          "test", null, "2026-01-01T00:00:00Z");
+      s.replaceNotations(java.util.List.of(new SnapshotStore.NotationRow("http://ex.org/1", "skos:notation", "B")),
+          "test", null, "2026-01-02T00:00:00Z");
+      codedIdentity = s.normalizedContentHash(true);
+    }
+    IngestJob job = new IngestJob(null);
+    try (CatalogStore cat = CatalogStore.openFile(catFile.toString())) {
+      cat.initSchema();
+      cat.upsertOntology(new CatalogStore.OntologyInfo("PROPS", "Properties", null, "OWL"));
+      cat.addSnapshot(new CatalogStore.SnapshotInfo(identity, "PROPS", "1", "2025-01-01", "2025-01-01T00:00:00Z",
+          "OWL", "flat", 0, 0, "snapshots/PROPS/p.sqlite", "raw-p", "open"));
+      cat.setTag("PROPS", CatalogStore.TAG_LATEST, identity);
+      cat.upsertOntology(new CatalogStore.OntologyInfo("CODED", "Coded", null, "OWL"));
+      cat.addSnapshot(new CatalogStore.SnapshotInfo(codedIdentity, "CODED", "1", "2025-01-01",
+          "2025-01-01T00:00:00Z", "OWL", "flat", 1, 0, "snapshots/CODED/c.sqlite", "raw-c", "open"));
+      cat.setTag("CODED", CatalogStore.TAG_LATEST, codedIdentity);
+
+      IngestJob.VerifySummary shallow = job.verifyStore(cat, snapshots, false);
+      assertTrue(shallow.clean(), shallow.toString());
+      assertEquals(1, shallow.propertyOnly());
+      assertEquals(0, shallow.emptyConcepts());
+
+      IngestJob.VerifySummary deep = job.verifyStore(cat, snapshots, true);
+      assertTrue(deep.clean(), deep.toString());
+      assertEquals(2, deep.hashChecked(), "the property-only release is recomputed too");
+
+      // An archived notation map whose rows were altered no longer gives its digest.
+      try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + coded);
+           Statement st = c.createStatement()) {
+        st.executeUpdate("UPDATE notation_map_entry SET value = 'Z'");
+      }
+      IngestJob.VerifySummary damaged = job.verifyStore(cat, snapshots, true);
+      assertEquals(1, damaged.notationMapMismatch(), damaged.toString());
+      assertFalse(damaged.clean());
+    }
+    // A property-only release whose recorded identity is wrong is caught.
+    try (CatalogStore cat = CatalogStore.openFile(dir.resolve("other.sqlite").toString())) {
+      cat.initSchema();
+      cat.upsertOntology(new CatalogStore.OntologyInfo("PROPS", "Properties", null, "OWL"));
+      cat.addSnapshot(new CatalogStore.SnapshotInfo("not-its-identity", "PROPS", "1", "2025-01-01",
+          "2025-01-01T00:00:00Z", "OWL", "flat", 0, 0, propertyOnly.toString(), "raw-p", "open"));
+      cat.setTag("PROPS", CatalogStore.TAG_LATEST, "not-its-identity");
+      assertEquals(1, job.verifyStore(cat, snapshots, true).hashMismatch());
+    }
+  }
+
   @Test
   void pruneOrphans_reportsThenDeletesUnreferencedSnapshotsButNeverReferencedOnes() throws Exception {
     Path catFile = dir.resolve("catalog.sqlite");

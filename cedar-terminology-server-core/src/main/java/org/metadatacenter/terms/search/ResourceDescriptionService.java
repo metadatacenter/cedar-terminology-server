@@ -171,6 +171,7 @@ public final class ResourceDescriptionService {
       snapshot = provider.forOntology(catalogSystem, acronym, resolvedInfo.versionId())
           .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
     } else {
+      // Hash-shaped text resolves exactly or not at all; other text is a selector (see ReleaseSelector.parse).
       var directInfo = provider.snapshotInfo(requestedSystem, acronym, selector);
       if (directInfo.isPresent()) {
         resolvedInfo = directInfo.get();

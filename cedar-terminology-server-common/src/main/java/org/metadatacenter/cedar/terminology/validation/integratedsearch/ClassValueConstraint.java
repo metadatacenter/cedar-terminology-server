@@ -24,8 +24,10 @@ public class ClassValueConstraint extends RejectUnknownFields {
   private String source;
   private @Nullable String iri;
   private @Nullable String sourceSystem;
-  @JsonDeserialize(using = ConstraintVersionDeserializer.class)
-  private @Nullable VersionSpec version;
+  // Optional release. A mapping pins one release by its id, resolved exactly; a legacy bare string is read as a
+  // selector (see ConstraintVersion). Absent means the current release.
+  @JsonDeserialize(using = ConstraintVersion.Deserializer.class)
+  private @Nullable ConstraintVersion version;
 
   public ClassValueConstraint() { }
 
@@ -41,7 +43,7 @@ public class ClassValueConstraint extends RejectUnknownFields {
     entry.source = source;
     entry.iri = iri;
     entry.sourceSystem = sourceSystem;
-    entry.version = version;
+    entry.version = ConstraintVersion.pinned(version);
     entry.links = links;
     return entry;
   }
@@ -70,8 +72,14 @@ public class ClassValueConstraint extends RejectUnknownFields {
 
   public @Nullable String getSourceSystem() { return sourceSystem; }
 
-  public @Nullable String getVersion() { return version == null ? null : version.id(); }
+  public @Nullable String getVersion() { return version == null ? null : version.spec().id(); }
 
-  public @Nullable VersionSpec versionSpec() { return version; }
+  public @Nullable VersionSpec versionSpec() { return version == null ? null : version.spec(); }
+
+  /**
+   * Whether the release was written as a legacy bare string, which is read as a selector, rather than as a mapping
+   * whose id pins one release exactly.
+   */
+  public boolean versionIsSelectorText() { return version != null && version.selectorText(); }
 
 }

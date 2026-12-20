@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.util.*;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.paging.PageLimits;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.*;
 import org.jspecify.annotations.Nullable;
 
@@ -155,7 +156,8 @@ public final class VersionedPropertyService {
     String sys = SourceKey.normalizeSystem(sourceSystem);
     var info =
         provider
-            .snapshotInfo(sys, acronym, requested)
+            // Text in the form of a content identity resolves exactly or not at all.
+            .releaseInfo(sys, acronym, ReleaseSelector.parse(requested))
             .orElseThrow(() -> new NotHeld("Ontology release not held for " + acronym));
     var snapshot =
         provider

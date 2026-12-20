@@ -13,6 +13,7 @@ import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.domainObjects.*;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotDiff;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SourceKey;
@@ -79,6 +80,22 @@ public class SqliteTerminologyService implements ITerminologyService {
     default Optional<ServedSnapshot> serve(@Nullable String sourceSystem, @Nullable String ontology,
                                            @Nullable String version) {
       return forOntology(sourceSystem, ontology, version).map(ServedSnapshot::unattributed);
+    }
+
+    /**
+     * The snapshot a release selector names. An exact selector is served only by the snapshot of that identity in
+     * that source. Default: the selector's request text through {@link #forOntology(String, String, String)}, which a
+     * bare provider reads as latest.
+     */
+    default Optional<SnapshotStore> forRelease(@Nullable String sourceSystem, @Nullable String ontology,
+                                               ReleaseSelector selector) {
+      return forOntology(sourceSystem, ontology, selector.requestText());
+    }
+
+    /** Selector counterpart of {@link #serve(String, String, String)}. */
+    default Optional<ServedSnapshot> serveRelease(@Nullable String sourceSystem, @Nullable String ontology,
+                                                  ReleaseSelector selector) {
+      return serve(sourceSystem, ontology, selector.requestText());
     }
 
     /**
@@ -271,6 +288,15 @@ public class SqliteTerminologyService implements ITerminologyService {
       return snapshot.get();
     }
     throw notServed(sourceSystem, ontology, version);
+  }
+
+  /** As {@link #served(String, String, String)}, for a release named by a selector. */
+  private ServedSnapshot served(@Nullable String sourceSystem, @Nullable String ontology, ReleaseSelector release) {
+    Optional<ServedSnapshot> snapshot = provider.serveRelease(sourceSystem, ontology, release);
+    if (snapshot.isPresent()) {
+      return snapshot.get();
+    }
+    throw notServed(sourceSystem, ontology, release.requestText());
   }
 
   private static RuntimeException notServed(@Nullable String sourceSystem, @Nullable String ontology,
@@ -845,7 +871,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       String acronym = vsCollectionAcronym(vs.getVsCollection());
       String sys = SourceKey.normalizeSystem(vs.getSourceSystem());
       try {
-        ServedSnapshot served = served(sys, acronym, vs.getVersion());
+        ServedSnapshot served = served(sys, acronym, ConstraintReleases.of(vs));
         SnapshotStore st = served.store();
         requireRoot(st, acronym, decodeIri(vs.getUri()));
         String query = normalizeSearchText(q.orElse(""));
@@ -883,7 +909,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         if (fromIndex != null) {
           return fromIndex;
         }
-        ServedSnapshot served = served(sys, ont.getAcronym(), ont.getVersion());
+        ServedSnapshot served = served(sys, ont.getAcronym(), ConstraintReleases.of(ont));
         SnapshotStore st = served.store();
         List<SnapshotStore.Concept> rows;
         if (query.isEmpty()) {
@@ -907,7 +933,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       String sys = SourceKey.normalizeSystem(branch.getSourceSystem());
       String query = normalizeSearchText(q.orElse(""));
       try {
-        ServedSnapshot served = served(sys, branch.getAcronym(), branch.getVersion());
+        ServedSnapshot served = served(sys, branch.getAcronym(), ConstraintReleases.of(branch));
         SnapshotStore st = served.store();
         requireRoot(st, branch.getAcronym(), decodeIri(branch.getUri()));
         List<SnapshotStore.Concept> rows = st.searchBranchByLabel(decodeIri(branch.getUri()), query, false, 0,
@@ -1101,7 +1127,7 @@ public class SqliteTerminologyService implements ITerminologyService {
     try {
       String sys = SourceKey.normalizeSystem(term.getSourceSystem());
       String acronym = term.getSourceAcronym();
-      ServedSnapshot served = retrievalServed(sys, acronym, ComposedRule.version(term));
+      ServedSnapshot served = retrievalServed(sys, acronym, ConstraintReleases.of(term));
       SnapshotStore st = served.store();
       Optional<SnapshotStore.Concept> concept = st.get(term.getTermIri());
       String lower = query.toLowerCase(Locale.ROOT);
@@ -1150,8 +1176,8 @@ public class SqliteTerminologyService implements ITerminologyService {
     if (acronym == null || c.getUri() == null) {
       return false;
     }
-    Optional<SnapshotStore> snapshot = provider.forOntology(SourceKey.normalizeSystem(c.getSourceSystem()), acronym,
-        c.getVersion());
+    Optional<SnapshotStore> snapshot = provider.forRelease(SourceKey.normalizeSystem(c.getSourceSystem()), acronym,
+        ConstraintReleases.of(c));
     if (snapshot.isEmpty()) {
       return false;
     }
@@ -1207,8 +1233,8 @@ public class SqliteTerminologyService implements ITerminologyService {
     if (acronym == null || c.getUri() == null) {
       return;
     }
-    Optional<ServedSnapshot> snapshot = provider.serve(SourceKey.normalizeSystem(c.getSourceSystem()), acronym,
-        c.getVersion());
+    Optional<ServedSnapshot> snapshot = provider.serveRelease(SourceKey.normalizeSystem(c.getSourceSystem()), acronym,
+        ConstraintReleases.of(c));
     if (snapshot.isEmpty()) {
       return;
     }
@@ -1291,6 +1317,14 @@ public class SqliteTerminologyService implements ITerminologyService {
     return store(sourceSystem, acronym, version);
   }
 
+  /** As {@link #retrievalServed(String, String, String)}, for a release named by a selector. */
+  private ServedSnapshot retrievalServed(@Nullable String sourceSystem, @Nullable String acronym,
+                                         ReleaseSelector release) {
+    if (!(release instanceof ReleaseSelector.Latest) && !provider.supportsVersionPins())
+      throw new PinnedVersionUnavailableException("The snapshot provider cannot honor a version pin.");
+    return served(sourceSystem, acronym, release);
+  }
+
   /** As {@link #retrievalStore(String, String, String)}, with the source and release the snapshot holds. */
   private ServedSnapshot retrievalServed(@Nullable String sourceSystem, @Nullable String acronym,
                                          @Nullable String version) {
@@ -1316,7 +1350,7 @@ public class SqliteTerminologyService implements ITerminologyService {
             classes.add(sr);
           } else {
             String acronym = Util.getShortIdentifier(c.getSource());
-            ServedSnapshot served = retrievalServed(sys, acronym, c.getVersion());
+            ServedSnapshot served = retrievalServed(sys, acronym, ConstraintReleases.of(c));
             SnapshotStore st = served.store();
             var concept = st.get(decodeIri(c.getUri()));
             if (concept.isPresent() && (includeInactive || !concept.get().obsolete())) {
@@ -1337,13 +1371,13 @@ public class SqliteTerminologyService implements ITerminologyService {
       if (!listOf(part.getOntologies()).isEmpty()) {
         var c = part.getOntologies().get(0); acronym = c.getAcronym();
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
-        served = retrievalServed(sys, acronym, c.getVersion());
+        served = retrievalServed(sys, acronym, ConstraintReleases.of(c));
         st = served.store();
         rows = included(st.allConceptsDetailed(includeInactive), c.getExclusions());
       } else if (!listOf(part.getBranches()).isEmpty()) {
         var c = part.getBranches().get(0); acronym = c.getAcronym();
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
-        served = retrievalServed(sys, acronym, c.getVersion());
+        served = retrievalServed(sys, acronym, ConstraintReleases.of(c));
         st = served.store();
         String root = decodeIri(c.getUri());
         requireRoot(st, acronym, root);
@@ -1351,7 +1385,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       } else {
         var c = part.getValueSets().get(0); acronym = vsCollectionAcronym(c.getVsCollection());
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
-        served = retrievalServed(sys, acronym, c.getVersion());
+        served = retrievalServed(sys, acronym, ConstraintReleases.of(c));
         st = served.store();
         requireRoot(st, acronym, decodeIri(c.getUri()));
         rows = included(st.childrenDetailed(decodeIri(c.getUri())), c.getExclusions());

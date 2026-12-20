@@ -18,6 +18,7 @@ import org.metadatacenter.cedar.terminology.resources.ValueConstraintsInput;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
 import org.metadatacenter.config.CedarConfig;
 import org.metadatacenter.model.validation.IriReference;
+import org.metadatacenter.terms.codesystem.CodeMapping;
 import org.metadatacenter.terms.TermVerification;
 import org.metadatacenter.terms.evaluation.ValueConstraintEvaluationService;
 import org.metadatacenter.util.http.CedarError;
@@ -41,12 +42,19 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
       @Schema(description = "A code of system, such as HP:0000118. It is looked up among the notations the release "
           + "declares, then as the identifier the code system derives from it. Sent with system.", nullable = true)
       @Nullable String code,
-      @Schema(description = "The release of system to read: a release identifier, tag or release date. Without it "
-          + "the latest release held is read. Sent only with system and code.", nullable = true)
+      @Schema(description = "The release of system to read: a release identifier, tag or release date. A release "
+          + "identifier reads that release or none. Without it the latest release held is read. Sent only with system "
+          + "and code.", nullable = true)
       @Nullable String version,
+      @Schema(description = "The codeMapping a previous answer reported under resolution, as its identifier or "
+          + "whole. The code is then resolved under that mapping, which also names the release when version is "
+          + "absent, or reported unavailable when this server does not hold it. Sent only with system and code.",
+          nullable = true, oneOf = {String.class, CodeMapping.class})
+      @Nullable Object codeMapping,
       @Schema(requiredMode = Schema.RequiredMode.REQUIRED) ValueConstraints valueConstraints) {}
 
-  private static final Set<String> KEYS = Set.of("termIri", "system", "code", "version", "valueConstraints");
+  private static final Set<String> KEYS = Set.of("termIri", "system", "code", "version", "codeMapping",
+      "valueConstraints");
   private static final String SHAPE = "Expected an object containing termIri (string), or system and code (strings) "
       + "with an optional version, and valueConstraints (object).";
   private static final String MALFORMED = "The term verification request is malformed.";
@@ -77,8 +85,12 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
           + "without resolved rules or a release that is not served, makes the answer unavailable. "
           + "A term may instead be identified by system and code. The code is resolved in a locally held release of "
           + "that code system, and the term it names is checked as termIri would be and reported as iri. A code the "
-          + "release does not hold fails with controlledTermCodeNotFound and no iri. A code system this server does "
-          + "not know, hold or serve is unavailable.")
+          + "release does not hold fails with controlledTermCodeNotFound and no iri. A code that names several terms "
+          + "fails with controlledTermCodeAmbiguous and no iri, and candidates lists each term with the status it "
+          + "would receive; send the intended term as termIri. The answer to a code reports under resolution the "
+          + "release and the codeMapping it was resolved under; sending both back resolves the code the same way, "
+          + "or reports it unavailable when that mapping is no longer held. A code system this server does not know, "
+          + "hold or serve is unavailable.")
   @RequestBody(required = true, content = @Content(schema = @Schema(implementation = VerificationRequest.class)))
   @ApiResponse(responseCode = "200", description = "Semantic verification facts", content = @Content(schema = @Schema(implementation = TermVerification.class)))
   @ApiResponse(responseCode = "400", description = "Malformed identifier or value-constraint shape, a request that "
@@ -94,7 +106,7 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
         if (!KEYS.contains(names.next())) throw ValueConstraintsInput.refused(SHAPE);
       }
       if (body.has("termIri")) {
-        if (body.has("system") || body.has("code") || body.has("version")) {
+        if (body.has("system") || body.has("code") || body.has("version") || body.has("codeMapping")) {
           throw ValueConstraintsInput.refused("Send either termIri, or system and code, not both.");
         }
         return verifyIri(body);
@@ -125,6 +137,12 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
     String system = text(body, "system");
     String code = text(body, "code");
     String version = body.has("version") ? text(body, "version") : null;
+    CodeMapping.Requested codeMapping;
+    try {
+      codeMapping = CodeMapping.Requested.read(body.get("codeMapping"));
+    } catch (IllegalArgumentException e) {
+      throw ValueConstraintsInput.refused(String.valueOf(e.getMessage()));
+    }
     ValueConstraints constraints = ValueConstraintsInput.read(body.path("valueConstraints"), MALFORMED);
     ValueConstraintEvaluationService service = evaluationService;
     if (service == null || terminologyService == null) {
@@ -132,7 +150,7 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
           + "none is configured.")).build();
     }
     try {
-      return Response.ok(service.verifyCode(system, version, code, constraints,
+      return Response.ok(service.verifyCode(system, version, code, codeMapping, constraints,
           (iri, field) -> terminologyService().verifyTerm(iri, field, apiKey))).build();
     } catch (IllegalArgumentException e) {
       String reason = e.getMessage();

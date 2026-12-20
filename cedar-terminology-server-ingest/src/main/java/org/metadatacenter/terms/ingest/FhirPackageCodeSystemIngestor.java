@@ -16,7 +16,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
@@ -151,11 +150,27 @@ public final class FhirPackageCodeSystemIngestor {
       Path targetDir = snapshotDir.resolve(FhirCodeSystemExtractor.SOURCE_SYSTEM).resolve(ex.slug());
       Files.createDirectories(targetDir);
       Path finalPath = targetDir.resolve(ex.versionId() + ".sqlite");
-      boolean alreadyHeld = catalog.resolveVersion(
-          FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId()).isPresent()
-          && Files.isRegularFile(finalPath);
-      if (!alreadyHeld) {
-        Files.move(tempFile, finalPath, StandardCopyOption.REPLACE_EXISTING);
+      // A release already held keeps the file first published for it. A CodeSystem with the same content can
+      // differ in displays, definitions and designations, which content identity leaves out, so the held file is
+      // never replaced: search, pinned lookups and code resolution all read the file the catalog records.
+      Optional<CatalogStore.SnapshotInfo> held = catalog.resolveVersion(
+          FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId());
+      boolean alreadyHeld = held.isPresent();
+      if (alreadyHeld) {
+        String heldPath = held.get().requireFilePath();
+        Path heldFile = catalog.baseDir().map(b -> b.resolve(heldPath)).orElse(Path.of(heldPath));
+        if (!Files.isRegularFile(heldFile)) {
+          throw new IOException("Held snapshot file is missing; restore it before ingesting " + ex.slug());
+        }
+      } else {
+        try {
+          Files.move(tempFile, finalPath);
+        } catch (java.nio.file.FileAlreadyExistsException collision) {
+          // A file another catalog may serve already has this name. Publish beside it rather than over it.
+          finalPath = Files.createDirectory(targetDir.resolve(java.util.UUID.randomUUID().toString()))
+              .resolve(finalPath.getFileName());
+          Files.move(tempFile, finalPath);
+        }
       }
 
       String now = Instant.now().toString();

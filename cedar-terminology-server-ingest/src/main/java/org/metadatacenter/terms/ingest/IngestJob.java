@@ -54,6 +54,8 @@ public class IngestJob {
   private final List<Path> protectedCatalogs = new ArrayList<>();
   private final OwlHierarchyExtractor owlExtractor = new OwlHierarchyExtractor();
   private final SkosHierarchyExtractor skosExtractor = new SkosHierarchyExtractor();
+  private ImportFetcher importFetcher = new ImportFetcher();
+  private boolean legacyLiveImports;
 
   public IngestJob(@Nullable SubmissionSource source) {
     this.source = source;
@@ -63,6 +65,21 @@ public class IngestJob {
   public IngestJob withSourceSystem(@Nullable String sourceSystem) {
     this.sourceSystemOverride = sourceSystem == null || sourceSystem.isBlank()
         ? null : SourceKey.normalizeSystem(sourceSystem);
+    return this;
+  }
+
+  /** Fetches the imports a download does not bundle through {@code fetcher}, for a test's limits or server. */
+  IngestJob withImportFetcher(ImportFetcher fetcher) {
+    this.importFetcher = fetcher;
+    return this;
+  }
+
+  /**
+   * Lets a backfill of a snapshot extracted before import manifests existed fetch the imports its download does not
+   * bundle, unarchived, instead of refusing it ({@link ImportSession.Mode#LEGACY_LIVE}).
+   */
+  public IngestJob withLegacyLiveImports(boolean live) {
+    this.legacyLiveImports = live;
     return this;
   }
 
@@ -219,9 +236,19 @@ public class IngestJob {
     HierarchyExtractor.Result extracted;
     String versionId;
     String ownNamespace; // this snapshot's dominant own ID-space, for the canonical iri
-    try (SnapshotStore store = SnapshotStore.openFile(tempFile.toString())) {
+    try (SnapshotStore store = SnapshotStore.openFile(tempFile.toString());
+         ExtractionContext context = captureContext(sourceSystem, acronym, sub, prep)) {
       store.initSchema();
-      Extraction ex = extractInto(store, acronym, sub, prep.loadable());
+      Extraction ex = extractInto(store, acronym, sub, prep.loadable(), context);
+      recordCurrentEnrichment(store, rawHash);
+      long hazards = store.v1FramingHazards();
+      if (hazards > 0) {
+        // The identity is computed in the length-prefixed form, which frames these values unambiguously. The count
+        // records how many values the original form would have framed ambiguously.
+        store.setMeta("content_v1_framing_hazards", Long.toString(hazards));
+        log.info("{} submission {}: {} values hold a tab, line feed or NUL; the length-prefixed identity frames them "
+            + "unambiguously", SourceKey.of(sourceSystem, acronym), sub.submissionId(), hazards);
+      }
       var presentation = presentationOverride != null ? presentationOverride : source().presentation(acronym);
       if (sourceSystemOverride != null && !sourceSystemOverride.equals(presentation.sourceSystem())) {
         presentation = new org.metadatacenter.terms.store.SourcePresentation(
@@ -246,7 +273,7 @@ public class IngestJob {
       throw new IOException("Extraction failed for " + SourceKey.of(sourceSystem, acronym)
           + " submission " + sub.submissionId(), e);
     }
-    if (extracted.classCount() == 0 && exPropertyCount(tempFile) == 0) {
+    if (!nonEmptyRelease(tempFile)) {
       Files.deleteIfExists(tempFile);
       throw new IOException("Extraction produced 0 classes and 0 properties for "
           + SourceKey.of(sourceSystem, acronym) + " submission " + sub.submissionId()
@@ -274,6 +301,15 @@ public class IngestJob {
               && !previousIdentity.get().iri().equals(incomingIri)) {
             throw new IOException("Cross-provider ontology identity collision for " + SourceKey.of(sourceSystem, acronym)
                 + "; ingest an explicit submission for review and preserve historical identities before promotion");
+          }
+        }
+        if (setAsLatest && ownNamespaceFinal != null) {
+          var heldIri = catalog.ontologyIri(sourceSystem, acronym);
+          if (heldIri.isPresent() && !heldIri.get().isBlank()
+              && !heldIri.get().equals(OntologyIri.canonical(ownNamespaceFinal))) {
+            // The source is about to name another ontology. Its releases so far keep the name and IRI they have now,
+            // before this ingest renames the source.
+            catalog.freezeSnapshotIdentities(sourceSystem, acronym);
           }
         }
         var existing = catalog.resolveVersion(sourceSystem, acronym, versionId);
@@ -310,6 +346,13 @@ public class IngestJob {
         }
         if (ownNamespaceFinal != null && (setAsLatest || catalog.ontologyIri(sourceSystem, acronym).isEmpty())) {
           String canonicalIri = requireNonNull(OntologyIri.canonical(ownNamespaceFinal));
+          var previousIri = catalog.ontologyIri(sourceSystem, acronym);
+          if (previousIri.isPresent() && !previousIri.get().isBlank() && !previousIri.get().equals(canonicalIri)) {
+            // The source now names another ontology. This release keeps the identity it arrived with; the releases
+            // before it keep theirs (CatalogStore.setOntologyIri).
+            catalog.recordSnapshotIdentityIfAbsent(sourceSystem, acronym, versionId,
+                new CatalogStore.SnapshotIdentity(displayName, canonicalIri, ownNamespaceFinal));
+          }
           catalog.setOntologyIri(sourceSystem, acronym, canonicalIri, ownNamespaceFinal);
           IriDeconfliction.reconcile(catalog, canonicalIri);
           catalog.pruneOrphanIdentities();
@@ -352,8 +395,57 @@ public class IngestJob {
     }
   }
 
-  /** A downloaded, parse-ready submission: the loadable file, its raw-bytes hash, and its access info. */
-  private record Prepared(Path loadable, String rawHash, OntologyAccess access) {}
+  /**
+   * A downloaded, parse-ready submission: the loadable file, its raw-bytes hash, its access info, and the directory
+   * its retained download and archived imports live in.
+   */
+  private record Prepared(Path loadable, String rawHash, OntologyAccess access, Path rawDir) {}
+
+  /**
+   * The context a new ingest of a prepared submission extracts under: the submission's document base, a session that
+   * fetches and archives every import the download does not bundle, and the current canonical form.
+   */
+  private ExtractionContext captureContext(String sourceSystem, String acronym, Submission sub, Prepared prep)
+      throws IOException {
+    DocumentBase base = DocumentBase.forSubmission(source().backendId(), sourceSystem, acronym, sub.submissionId(),
+        source().retrievalUrl(acronym, sub), prep.rawHash());
+    return new ExtractionContext(base, ImportSession.capture(prep.rawDir(), prep.rawHash(), importFetcher),
+        SnapshotStore.CURRENT_CONTENT_FORMAT);
+  }
+
+  /**
+   * The context a re-extraction of an existing snapshot runs under: the base the snapshot recorded, its import
+   * manifest replayed without the network (or, for a snapshot that predates manifests, a legacy session), and the
+   * canonical form it was identified in, so the recomputed identity can be compared with the stored one.
+   *
+   * @throws IOException when the snapshot's manifest or an import it names is missing or holds other bytes
+   */
+  private ExtractionContext replayContext(SnapshotStore snapshot, SourceKey key, String fileHash, Path rawDir,
+                                          boolean legacyLive) throws IOException, SQLException {
+    DocumentBase base = DocumentBase.forReplay(snapshot, key.sourceSystem(), key.acronym(), fileHash);
+    ImportSession imports = ImportSession.forSnapshot(snapshot, rawDir, fileHash, legacyLive, importFetcher);
+    return new ExtractionContext(base, imports, snapshot.contentFormat());
+  }
+
+  /**
+   * A re-extraction of a download retained before import manifests met an import the download does not bundle, which
+   * the original extraction fetched from the web. Nothing proves what it read, so the result is refused.
+   */
+  static final class UnarchivedImportsException extends IOException {
+    UnarchivedImportsException(List<String> imports) {
+      super("the retained download predates import manifests and imports " + imports.size()
+          + " ontologies it does not bundle (" + String.join(", ", imports.subList(0, Math.min(3, imports.size())))
+          + (imports.size() > 3 ? ", ..." : "") + "); rerun with --legacy-live-imports to fetch them unarchived");
+    }
+  }
+
+  /** Refuses the result of a legacy offline replay that met an unbundled import. */
+  private static void refuseUnarchived(ExtractionContext context) throws UnarchivedImportsException {
+    List<String> refused = context.imports().refused();
+    if (!refused.isEmpty()) {
+      throw new UnarchivedImportsException(refused);
+    }
+  }
 
   /** The result of extracting a submission into a store: the counts, the content-hash version id, and
    *  the ontology's dominant own ID-space (for the canonical iri). */
@@ -387,7 +479,8 @@ public class IngestJob {
     }
     Path loadable = decompress(raw, sub.masterFileName()); // .zip/.gz submissions must be expanded before parsing
     loadable = stripOboImports(loadable); // OBO import: declarations must be dropped before parsing
-    return new Prepared(loadable, rawHash, access);
+    Path rawDir = raw.toAbsolutePath().getParent();
+    return new Prepared(loadable, rawHash, access, rawDir == null ? ontoDir.resolve("raw") : rawDir);
   }
 
   /**
@@ -396,8 +489,11 @@ public class IngestJob {
    * content-hash version id, and the own ID-space. Shared so {@link #backfillLabels} reproduces a
    * snapshot's identity byte-for-byte; the label backfill gates on the returned version id matching.
    */
-  private Extraction extractInto(SnapshotStore store, String acronym, Submission sub, Path loadable)
-      throws Exception {
+  private Extraction extractInto(SnapshotStore store, String acronym, Submission sub, Path loadable,
+                                 ExtractionContext context) throws Exception {
+    // The canonical form is named before anything is hashed: the current form for a new snapshot, the stored form
+    // for a replay of an existing one.
+    store.selectContentFormat(context.contentFormat());
     if (EpaPfasSource.FORMAT.equals(sub.format())) {
       HierarchyExtractor.Result extracted = EpaPfasExtractor.extract(loadable, store);
       return new Extraction(extracted, store.normalizedContentHash(true), EpaPfasSource.COLLECTION_IRI);
@@ -405,8 +501,8 @@ public class IngestJob {
     if (sub.masterFileName() != null && !sub.masterFileName().isBlank()) {
       store.setMeta("archive_master_file", sub.masterFileName());
     }
-    HierarchyExtractor.Result extracted =
-        extractorFor(acronym, sub.format()).extractFromFile(loadable.toFile(), store);
+    HierarchyExtractor extractor = extractorFor(acronym, sub.format());
+    HierarchyExtractor.Result extracted = extractor.extractFromFile(loadable.toFile(), context, store);
     // Drop dead-end import references from the roots: unlabeled foreign classes with no labeled
     // descendant are unresolved-owl:imports dangling references, not real tree entry points.
     store.pruneDeadEndImportRoots(acronym);
@@ -414,27 +510,71 @@ public class IngestJob {
     // so label-less ontologies are searchable/browsable rather than blank. After the prune, which keys
     // on the genuinely-unlabeled state.
     store.fillMissingLabelsFromIri();
-    store.properties().write(new PropertyExtractor().extract(loadable));
+    store.properties().write(new PropertyExtractor().extract(loadable, context.base().documentIri()));
+    ExtractionProvenance.record(store, extractor.provenance(), context.base());
     // Identity includes the classes and properties of this ontology release.
     String versionId = store.normalizedContentHash(true);
     String ownNamespace = store.dominantOwnIdspace(acronym).orElse(null);
     return new Extraction(extracted, versionId, ownNamespace);
   }
 
-  /** Extracts a retained download into {@code store} as ingest does, and returns its version id. */
-  String extract(SnapshotStore store, String acronym, Submission sub, Path loadable) throws Exception {
-    return extractInto(store, acronym, sub, loadable).versionId();
+  /**
+   * Marks a freshly extracted snapshot as current for every raw-file backfill, and records how its notations were
+   * captured. Ingest runs the current extractors, so a backfill of the same revision would find nothing to add.
+   */
+  private static void recordCurrentEnrichment(SnapshotStore store, String rawHash) throws SQLException {
+    store.recordNotationCapture("extract:" + NOTATION_REVISION, null);
+    store.setMeta(BACKFILLED_MARKER, LABEL_REVISION + ":" + rawHash);
+    store.setMeta(DEFINED_MARKER, DEFINITION_REVISION + ":" + rawHash);
+    store.setMeta(NOTATED_MARKER, NOTATION_REVISION + ":" + rawHash);
   }
 
-  private static long exPropertyCount(Path snapshot) throws SQLException {
-    try (SnapshotStore store = SnapshotStore.openForRead(snapshot.toString())) {
-      return store.properties().count();
+  /**
+   * Extracts a file into {@code store} as ingest does, read under the deterministic base of its bytes with every import it does not
+   * bundle answered as missing ({@link ExtractionContext#offline}), and returns its version id in the current form.
+   */
+  String extract(SnapshotStore store, String acronym, Submission sub, Path loadable) throws Exception {
+    try (ExtractionContext context = ExtractionContext.offline(loadable)) {
+      return extract(store, acronym, sub, loadable, context);
     }
   }
 
-  /** Tally of a label backfill run. */
+  /** Extracts a retained download into {@code store} as ingest does, under {@code context}, and returns its version id. */
+  String extract(SnapshotStore store, String acronym, Submission sub, Path loadable, ExtractionContext context)
+      throws Exception {
+    return extractInto(store, acronym, sub, loadable, context).versionId();
+  }
+
+  private static boolean nonEmptyRelease(Path snapshot) throws SQLException {
+    try (SnapshotStore store = SnapshotStore.openForRead(snapshot.toString())) {
+      return store.isNonEmptyRelease();
+    }
+  }
+
+  /**
+   * Tally of a backfill run, by snapshot. {@code alreadyLabeled} counts snapshots already current, and
+   * {@code labelsAdded} the rows written. {@code rejectedArchive} counts retained downloads that failed verification
+   * against the snapshot's {@code file_hash}; {@code identityLabels} snapshots whose identity covers every name and
+   * which are therefore never given labels in place; {@code reprocessed} snapshots that held rows or an earlier
+   * marker and were processed again; {@code drifted} snapshots whose recomputed identity differed from the stored
+   * one; {@code sources} the sources considered.
+   */
   public record BackfillSummary(int filled, int alreadyLabeled, int otherBackend, int noSubmission,
-                                int mismatched, int failed, long labelsAdded) {}
+                                int mismatched, int failed, long labelsAdded, int rejectedArchive,
+                                int identityLabels, int reprocessed, int drifted, int sources,
+                                int unarchivedImports) {
+
+    public BackfillSummary(int filled, int alreadyLabeled, int otherBackend, int noSubmission, int mismatched,
+                           int failed, long labelsAdded) {
+      this(filled, alreadyLabeled, otherBackend, noSubmission, mismatched, failed, labelsAdded, 0, 0, 0, 0, 0, 0);
+    }
+
+    public BackfillSummary(int filled, int alreadyLabeled, int otherBackend, int noSubmission, int mismatched,
+                           int failed, long labelsAdded, int unarchivedImports) {
+      this(filled, alreadyLabeled, otherBackend, noSubmission, mismatched, failed, labelsAdded, 0, 0, 0, 0, 0,
+          unarchivedImports);
+    }
+  }
 
   /** Marks a snapshot whose labels have been backfilled, so a resume skips it. */
   private static final String BACKFILLED_MARKER = "labels_backfilled";
@@ -451,7 +591,7 @@ public class IngestJob {
    */
   public BackfillSummary backfillLabels(CatalogStore catalog, Path snapshotDir, Set<String> only)
       throws SQLException {
-    int filled = 0, already = 0, otherBackend = 0, noSub = 0, mismatched = 0, failed = 0;
+    int filled = 0, already = 0, otherBackend = 0, noSub = 0, mismatched = 0, failed = 0, unarchived = 0;
     long labelsAdded = 0;
     String myBackend = source().backendId();
     List<String> acronyms = new ArrayList<>();
@@ -508,9 +648,12 @@ public class IngestJob {
           Files.deleteIfExists(tempFile);
           List<SnapshotStore.LabelRow> labels;
           String recomputed;
-          try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString())) {
+          try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString());
+               ExtractionContext context = refetchContext(file, SourceKey.of(effectiveSourceSystem(), acronym), snap,
+                   prep.rawDir())) {
             tmp.initSchema();
-            recomputed = extractInto(tmp, acronym, sub, prep.loadable()).versionId();
+            recomputed = extractInto(tmp, acronym, sub, prep.loadable(), context).versionId();
+            refuseUnarchived(context);
             labels = tmp.allLabels();
           } finally {
             Files.deleteIfExists(tempFile);
@@ -532,107 +675,360 @@ public class IngestJob {
           log.info("[{}/{}] {} {}: +{} labels", idx, acronyms.size(), acronym, snap.versionId(), labels.size());
         } catch (Throwable e) {
           failed++;
+          if (unarchivedImports(e)) {
+            unarchived++;
+          }
           log.warn("[{}/{}] {} {}: backfill failed: {}", idx, acronyms.size(), acronym, snap.versionId(),
               e.toString());
           System.err.printf("FAIL %s %s: %s%n", acronym, snap.versionId(), e);
         }
       }
     }
-    return new BackfillSummary(filled, already, otherBackend, noSub, mismatched, failed, labelsAdded);
+    return new BackfillSummary(filled, already, otherBackend, noSub, mismatched, failed, labelsAdded, unarchived);
   }
 
   /**
+   * The context a refetched download of an existing snapshot is extracted under, read from that snapshot: the base
+   * it recorded, the imports it archived, and the form its identity is computed in. The snapshot's own file hash
+   * identifies them, whatever bytes the source handed back this time; the identity gate rejects any difference.
+   */
+  private ExtractionContext refetchContext(Path snapshotFile, SourceKey key, CatalogStore.SnapshotInfo snap,
+                                           Path rawDir) throws IOException, SQLException {
+    try (SnapshotStore existing = SnapshotStore.openForRead(snapshotFile.toString())) {
+      return replayContext(existing, key, snap.fileHash(), rawDir, legacyLiveImports);
+    }
+  }
+
+  /** Whether {@code e}, or anything that caused it, refused a legacy replay for its unarchived imports. */
+  private static boolean unarchivedImports(@Nullable Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof UnarchivedImportsException) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * One snapshot a maintenance job considers: its source, its catalog row, its file and the directory its retained
+   * downloads live in.
+   */
+  record MaintenanceTarget(SourceKey source, CatalogStore.SnapshotInfo snapshot, @Nullable Path file, Path rawDir) {}
+
+  /**
+   * The snapshots a maintenance job considers, source by source, in source order. Every source system is
+   * enumerated. A bare token in {@code only} names an acronym in every source system and {@code system:acronym} names
+   * one source; an empty set names every source. {@code currentOnly} keeps each source's latest release.
+   */
+  static List<MaintenanceTarget> maintenanceTargets(CatalogStore catalog, Path snapshotDir, Set<String> only,
+                                                    boolean currentOnly) throws SQLException {
+    java.util.Optional<Path> base = catalog.baseDir();
+    List<MaintenanceTarget> out = new ArrayList<>();
+    for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
+      SourceKey key = o.key();
+      if (!selects(only, key)) {
+        continue;
+      }
+      List<CatalogStore.SnapshotInfo> snapshots = currentOnly
+          ? catalog.resolveLatest(key.sourceSystem(), key.acronym()).map(List::of).orElse(List.of())
+          : catalog.listSnapshots(key.sourceSystem(), key.acronym());
+      Path rawDir = ontologyDirectory(snapshotDir, key.sourceSystem(), key.acronym()).resolve("raw");
+      for (CatalogStore.SnapshotInfo snap : snapshots) {
+        String path = snap.filePath();
+        Path file = path == null ? null : base.map(b -> b.resolve(path)).orElse(Path.of(path));
+        out.add(new MaintenanceTarget(key, snap, file, rawDir));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Whether a maintenance selection names a source. An empty selection names every source. A token
+   * {@code system:acronym} names exactly that source; a bare token names that acronym in every source system, so a
+   * selection written before sources other than BioPortal existed still reaches what it reached.
+   */
+  static boolean selects(Set<String> only, SourceKey key) {
+    if (only.isEmpty() || only.contains(key.acronym())) {
+      return true;
+    }
+    for (String token : only) {
+      int colon = token.indexOf(':');
+      if (colon > 0 && colon < token.length() - 1
+          && SourceKey.normalizeSystem(token.substring(0, colon)).equals(key.sourceSystem())
+          && token.substring(colon + 1).equals(key.acronym())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** How a retained download matched a snapshot's raw identity. */
+  enum ArchiveForm {
+    /** The bytes as downloaded, which may themselves be a compressed archive. */
+    ORIGINAL,
+    /** An uncompressed download that retention wrapped in one layer of gzip. */
+    ARCHIVAL_GZIP
+  }
+
+  /** A retained download verified against a snapshot's {@code file_hash}, and the file to extract from it. */
+  record VerifiedArchive(Path raw, ArchiveForm form, Path expanded) {}
+
+  /**
+   * Verifies that {@code raw} holds exactly the bytes a snapshot was built from, and expands it for extraction.
+   *
+   * <p>The bytes as downloaded hash to {@code fileHash}, whatever their compression: retention keeps a compressed
+   * download as it arrived. An uncompressed download is kept wrapped in one layer of gzip, so a {@code .gz} file
+   * whose single decompressed layer hashes to {@code fileHash} also matches. Nothing else does; a file is never
+   * trusted for its name. Every backfill that reads a retained download verifies it here first.
+   *
+   * @throws IOException when the file holds other bytes
+   */
+  static VerifiedArchive verifyRetainedArchive(Path raw, String fileHash, @Nullable String archiveRoot)
+      throws IOException {
+    if (sha256(raw).equals(fileHash)) {
+      return new VerifiedArchive(raw, ArchiveForm.ORIGINAL, decompress(raw, archiveRoot));
+    }
+    if (raw.getFileName().toString().endsWith(".gz") && fileHash.equals(sha256OfOneGzipLayer(raw))) {
+      return new VerifiedArchive(raw, ArchiveForm.ARCHIVAL_GZIP, decompress(raw, archiveRoot));
+    }
+    throw new IOException("Retained download " + raw.getFileName() + " does not hold the bytes with file_hash "
+        + fileHash);
+  }
+
+  /** The SHA-256 of a gzip file's single decompressed layer, or null when it is not gzip. */
+  static @Nullable String sha256OfOneGzipLayer(Path file) throws IOException {
+    try (InputStream in = new GZIPInputStream(Files.newInputStream(file))) {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      byte[] buf = new byte[1 << 16];
+      int n;
+      while ((n = in.read(buf)) > 0) {
+        digest.update(buf, 0, n);
+      }
+      StringBuilder sb = new StringBuilder();
+      for (byte b : digest.digest()) {
+        sb.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+      }
+      return sb.toString();
+    } catch (java.util.zip.ZipException notGzip) {
+      return null;
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * What one enrichment writes into an existing snapshot, inside the transaction that also records its marker.
+   * Returns the number of rows the snapshot holds afterwards.
+   */
+  @FunctionalInterface
+  private interface Enrichment {
+    long write(MaintenanceTarget target, VerifiedArchive archive, @Nullable String archiveRoot,
+               ExtractionContext context, SnapshotStore existing) throws Exception;
+  }
+
+  /** The tally of one raw-file backfill, by snapshot. */
+  private static final class RawTally {
+    int filled, current, noRaw, none, failed, rejectedArchive, identityLabels, reprocessed, drifted,
+        unarchivedImports;
+    long rows;
+    final java.util.Set<SourceKey> sources = new java.util.LinkedHashSet<>();
+
+    BackfillSummary summary(int mismatchedColumn) {
+      return new BackfillSummary(filled, current, 0, noRaw, mismatchedColumn, failed, rows, rejectedArchive,
+          identityLabels, reprocessed, drifted, sources.size(), unarchivedImports);
+    }
+  }
+
+  /**
+   * The loop every raw-file backfill shares. A snapshot is skipped only when its marker records the current
+   * revision for its own raw bytes; one that holds rows without that marker, or a marker from another revision, is
+   * processed again and counted as reprocessed. The retained download must verify against the snapshot's
+   * {@code file_hash}. The rows and the marker are written in one transaction, so a failure leaves the snapshot as
+   * it was. A snapshot whose identity covers every name is never given labels in place.
+   *
+   * <p>Every re-extraction reads the snapshot's recorded document base and replays its import manifest without the
+   * network, verifying each archived import before it is loaded. A snapshot extracted before manifests existed is
+   * replayed with every unbundled import refused; when any is met the snapshot is left as it was and counted, unless
+   * the job was told to fetch them ({@link #withLegacyLiveImports}).
+   */
+  private RawTally rawBackfill(String kind, CatalogStore catalog, Path snapshotDir, Set<String> only,
+                               boolean currentOnly, String marker, String revision, boolean labels,
+                               Enrichment enrichment) throws SQLException {
+    RawTally tally = new RawTally();
+    List<MaintenanceTarget> targets = maintenanceTargets(catalog, snapshotDir, only, currentOnly);
+    int idx = 0;
+    for (MaintenanceTarget target : targets) {
+      idx++;
+      CatalogStore.SnapshotInfo snap = target.snapshot();
+      tally.sources.add(target.source());
+      String current = revision + ":" + snap.fileHash();
+      Path file = target.file();
+      try {
+        if (file == null) {
+          throw new IOException("the catalog records no file for this snapshot");
+        }
+        boolean hadRows;
+        try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
+          existing.initSchema();
+          if (labels && "true".equals(existing.getMeta(SnapshotStore.HASH_ALL_NAMES).orElse(null))) {
+            // Every name is part of this release's identity: adding one in place would change what the pin means.
+            tally.identityLabels++;
+            continue;
+          }
+          String recorded = existing.getMeta(marker).orElse(null);
+          if (current.equals(recorded)) {
+            tally.current++;
+            continue;
+          }
+          hadRows = recorded != null || rowCount(kind, existing) > 0;
+        }
+        Path raw = findRawByHash(target.rawDir(), snap.fileHash());
+        if (raw == null) {
+          tally.noRaw++;
+          log.warn("[{}/{}] {} {}: no retained download matches file_hash {}", idx, targets.size(),
+              target.source().format(), snap.versionId(), snap.fileHash());
+          continue;
+        }
+        String archiveRoot;
+        try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
+          archiveRoot = existing.getMeta("archive_master_file").orElse(null);
+        }
+        VerifiedArchive archive;
+        try {
+          archive = verifyRetainedArchive(raw, snap.fileHash(), archiveRoot);
+        } catch (IOException mismatch) {
+          // A file can carry the expected name and other bytes. Another file in the directory may still hold them.
+          Path byContent = findRawByContent(target.rawDir(), snap.fileHash(), raw);
+          if (byContent == null) {
+            tally.rejectedArchive++;
+            tally.failed++;
+            log.warn("[{}/{}] {} {}: {}; nothing written", idx, targets.size(), target.source().format(),
+                snap.versionId(), mismatch.getMessage());
+            System.err.printf("FAIL %s %s: %s%n", target.source().format(), snap.versionId(), mismatch.getMessage());
+            continue;
+          }
+          archive = verifyRetainedArchive(byContent, snap.fileHash(), archiveRoot);
+        }
+        VerifiedArchive verified = archive;
+        long[] written = new long[1];
+        try (SnapshotStore existing = SnapshotStore.openFile(file.toString());
+             ExtractionContext context = replayContext(existing, target.source(), snap.fileHash(), target.rawDir(),
+                 legacyLiveImports)) {
+          existing.setBusyTimeoutMillis(60_000); // wait out the live server's brief read locks
+          existing.initSchema();
+          existing.inTransaction(() -> {
+            try {
+              written[0] = enrichment.write(target, verified, archiveRoot, context, existing);
+            } catch (SQLException e) {
+              throw e;
+            } catch (Exception e) {
+              throw new SQLException(kind + " extraction failed: " + e.getMessage(), e);
+            }
+            existing.setMeta(marker, current);
+          });
+        }
+        if (hadRows) {
+          tally.reprocessed++;
+        }
+        if (written[0] == 0) {
+          tally.none++;
+        } else {
+          tally.filled++;
+          tally.rows += written[0];
+        }
+        log.info("[{}/{}] {} {}: {} {} rows from the verified retained download", idx, targets.size(),
+            target.source().format(), snap.versionId(), written[0], kind);
+      } catch (Throwable e) {
+        tally.failed++;
+        if (unarchivedImports(e)) {
+          tally.unarchivedImports++;
+        }
+        log.warn("[{}/{}] {} {}: {} backfill failed: {}", idx, targets.size(), target.source().format(),
+            snap.versionId(), kind, e.toString());
+        System.err.printf("FAIL %s %s: %s%n", target.source().format(), snap.versionId(), e);
+      }
+    }
+    return tally;
+  }
+
+  /**
+   * Re-extracts a held snapshot from its verified retained download into {@code into}, under the document base the
+   * snapshot recorded and with its imports replayed as its manifest records them, without the network, and returns
+   * the recomputed version id in the snapshot's own canonical form. Nothing held is written.
+   *
+   * @throws IOException when no retained download verifies, an archived import is missing or holds other bytes, or a
+   *     legacy replay meets an import the download does not bundle
+   */
+  String replayInto(MaintenanceTarget target, SnapshotStore into) throws Exception {
+    CatalogStore.SnapshotInfo snap = target.snapshot();
+    Path file = target.file();
+    if (file == null) throw new IOException("the catalog records no file for this snapshot");
+    Path raw = findRawByHash(target.rawDir(), snap.fileHash());
+    if (raw == null) throw new IOException("no retained download matches file_hash " + snap.fileHash());
+    try (SnapshotStore existing = SnapshotStore.openForRead(file.toString());
+         ExtractionContext context = replayContext(existing, target.source(), snap.fileHash(), target.rawDir(),
+             legacyLiveImports)) {
+      String archiveRoot = existing.getMeta("archive_master_file").orElse(null);
+      VerifiedArchive archive = verifyRetainedArchive(raw, snap.fileHash(), archiveRoot);
+      into.initSchema();
+      String versionId = extractInto(into, target.source().acronym(),
+          new Submission(0, "", "", snap.format(), archiveRoot), stripOboImports(archive.expanded()), context)
+          .versionId();
+      refuseUnarchived(context);
+      return versionId;
+    }
+  }
+
+  private static long rowCount(String kind, SnapshotStore store) throws SQLException {
+    return switch (kind) {
+      case "label" -> store.labelCount();
+      case "definition" -> store.definitionCount();
+      default -> store.notationCount();
+    };
+  }
+
+  // Bump on changes to supported label predicates or extraction semantics.
+  private static final String LABEL_REVISION = "1";
+
+  /**
    * Like {@link #backfillLabels}, but re-extracts each snapshot's labels from the <b>retained local raw
-   * download</b> — the file under {@code <snapshotDir>/<acronym>/raw/} whose SHA-256 equals the
-   * snapshot's stored {@code file_hash} — instead of re-fetching from the source. This is the reliable
-   * path once a source has drifted: BioPortal no longer serves the exact bytes a snapshot was built from
-   * (its live submission moved on, or the ontology was withdrawn), so a re-download hashes to a different
-   * version and the identity gate declines it (the {@code hash-mismatch} case). The retained raw is by
-   * definition that exact content, so the recomputed hash matches and the labels attach. Needs no network
-   * and no source credentials. Resumable/idempotent (skips snapshots already labeled or marked);
-   * {@code only} limits the run to the given acronyms (empty = all).
+   * download</b>, the file under the source's {@code raw/} directory that verifies against the snapshot's stored
+   * {@code file_hash} ({@link #verifyRetainedArchive}), instead of re-fetching from the source. Labels attach by
+   * concept IRI and are outside content identity, so they are added even where today's extractor computes a
+   * different model hash than the stored one; such drift is counted. A snapshot whose identity covers every name is
+   * skipped and counted, since a label added in place would change what its pin means. Every source system is
+   * covered; {@code only} limits the run as {@link #maintenanceTargets} describes.
    */
   public BackfillSummary backfillLabelsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only)
       throws SQLException {
-    int filled = 0, already = 0, noRaw = 0, drifted = 0, failed = 0;
-    long labelsAdded = 0;
-    List<String> acronyms = new ArrayList<>();
-    for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
-      if (only.isEmpty() || only.contains(o.acronym())) {
-        acronyms.add(o.acronym());
-      }
-    }
-    java.util.Optional<Path> base = catalog.baseDir();
-    int idx = 0;
-    for (String acronym : acronyms) {
-      idx++;
-      for (CatalogStore.SnapshotInfo snap : catalog.listSnapshots(acronym)) {
-        Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));
-        try {
-          try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
-            existing.initSchema();
-            if (existing.labelCount() > 0 || existing.getMeta(BACKFILLED_MARKER).isPresent()) {
-              already++;
-              continue;
-            }
-          }
-          Path rawDir = snapshotDir.resolve(acronym).resolve("raw");
-          Path raw = findRawByHash(rawDir, snap.fileHash());
-          if (raw == null) {
-            noRaw++;
-            log.warn("[{}/{}] {}: no retained raw matches file_hash {}", idx, acronyms.size(),
-                acronym, snap.fileHash());
-            continue;
-          }
-          String archiveRoot;
-          try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
-            archiveRoot = existing.getMeta("archive_master_file").orElse(null);
-          }
-          Path loadable = stripOboImports(decompress(raw, archiveRoot));
-          // extractInto only reads the format off the Submission; the rest is display metadata we don't need.
-          Submission sub = new Submission(0, "", "", snap.format());
-          Path tempFile = rawDir.resolveSibling(snap.versionId() + ".rawbackfill.tmp");
-          Files.deleteIfExists(tempFile);
-          List<SnapshotStore.LabelRow> labels;
+    int[] drifted = new int[1];
+    RawTally tally = rawBackfill("label", catalog, snapshotDir, only, false, BACKFILLED_MARKER, LABEL_REVISION, true,
+        (target, archive, archiveRoot, context, existing) -> {
+          Path loadable = stripOboImports(archive.expanded());
+          Submission sub = new Submission(0, "", "", target.snapshot().format());
+          Path tempFile = Files.createTempFile(target.rawDir().getParent() == null ? target.rawDir()
+              : target.rawDir().getParent(), target.snapshot().versionId(), ".rawbackfill.tmp");
+          List<SnapshotStore.LabelRow> rows;
           String recomputed;
           try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString())) {
             tmp.initSchema();
-            recomputed = extractInto(tmp, acronym, sub, loadable).versionId();
-            labels = tmp.allLabels();
+            recomputed = extractInto(tmp, target.source().acronym(), sub, loadable, context).versionId();
+            refuseUnarchived(context);
+            rows = tmp.allLabels();
           } finally {
             Files.deleteIfExists(tempFile);
           }
-          // No version-id gate here (unlike the source-refetch path): the matched file_hash already
-          // proves this raw is the exact bytes the snapshot was built from, and labels are keyed by
-          // concept IRI (addLabels is INSERT-OR-IGNORE on c.iri), so authentic labels attach to the right
-          // concepts even when today's extractor derives a different model hash than the stored snapshot
-          // (extractor evolution since ingest). A drift is noted, not fatal.
-          if (!recomputed.equals(snap.versionId())) {
-            drifted++;
-            log.info("[{}/{}] {}: extractor drift (recomputed {} vs stored {}); labels still authentic "
-                + "(raw hash matched)", idx, acronyms.size(), acronym, recomputed, snap.versionId());
+          if (!recomputed.equals(target.snapshot().versionId())) {
+            drifted[0]++;
+            log.info("{}: extractor drift (recomputed {} vs stored {}); labels still authentic (raw verified)",
+                target.source().format(), recomputed, target.snapshot().versionId());
           }
-          try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
-            existing.setBusyTimeoutMillis(60_000); // wait out the live server's brief read locks
-            existing.initSchema();
-            existing.addLabels(labels);
-            existing.setMeta(BACKFILLED_MARKER, recomputed);
-          }
-          filled++;
-          labelsAdded += labels.size();
-          log.info("[{}/{}] {} {}: +{} labels (from local raw)", idx, acronyms.size(), acronym,
-              snap.versionId(), labels.size());
-        } catch (Throwable e) {
-          failed++;
-          log.warn("[{}/{}] {} {}: raw backfill failed: {}", idx, acronyms.size(), acronym,
-              snap.versionId(), e.toString());
-          System.err.printf("FAIL %s %s: %s%n", acronym, snap.versionId(), e);
-        }
-      }
-    }
-    // otherBackend is unused here (no source involved); noSubmission carries no-matching-raw, mismatched
-    // carries the drift count (those were still filled — informational only).
-    return new BackfillSummary(filled, already, 0, noRaw, drifted, failed, labelsAdded);
+          existing.addLabels(rows);
+          return existing.labelCount();
+        });
+    // mismatched carries the count whose recomputed identity drifted; they were filled all the same.
+    tally.drifted = drifted[0];
+    return tally.summary(tally.drifted);
   }
 
   /** Marks a snapshot whose definitions have been considered, so a resume skips it. */
@@ -641,13 +1037,14 @@ public class IngestJob {
   /**
    * Fills in definitions for snapshots already written, from the raw download each was built from.
    *
-   * The same route the label backfill takes, for the same reason: the raw matched by file hash is
+   * The same route the label backfill takes, for the same reason: the raw verified against the file hash is
    * the exact bytes the snapshot came from, so what is extracted from it is authentic even where
    * today's extractor computes a different model hash than the one stored. Definitions attach by
    * concept IRI, so a drift in the hierarchy does not misplace them.
    *
-   * Additive throughout — the definition table is outside content identity, so no version id moves
-   * and no pin is disturbed. Resumable: a snapshot that already holds definitions is skipped.
+   * The definition table is outside content identity, so no version id moves and no pin is disturbed. The
+   * extracted definitions replace those held, so a revision that narrows the predicates removes what it no longer
+   * admits. Resumable: a snapshot marked with the current revision for its raw bytes is skipped.
    */
   public BackfillSummary backfillDefinitionsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only)
       throws SQLException {
@@ -655,118 +1052,53 @@ public class IngestJob {
   }
 
   // Bump on changes to supported definition predicates or extraction semantics.
-  private static final String DEFINITION_REVISION = "6";
+  static final String DEFINITION_REVISION = "6";
 
   public BackfillSummary backfillDefinitionsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only,
                                                     boolean currentOnly) throws SQLException {
-    int filled = 0, already = 0, noRaw = 0, none = 0, failed = 0;
-    long added = 0;
-    List<String> acronyms = new ArrayList<>();
-    for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
-      if (only.isEmpty() || only.contains(o.acronym())) {
-        acronyms.add(o.acronym());
-      }
-    }
-    java.util.Optional<Path> base = catalog.baseDir();
-    int idx = 0;
-    for (String acronym : acronyms) {
-      idx++;
-      List<CatalogStore.SnapshotInfo> snapshots = currentOnly
-          ? catalog.resolveLatest(acronym).map(List::of).orElse(List.of())
-          : catalog.listSnapshots(acronym);
-      for (CatalogStore.SnapshotInfo snap : snapshots) {
-        String revision = DEFINITION_REVISION + ":" + snap.fileHash();
-        Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));
-        try {
-          try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
-            existing.initSchema();
-            if (existing.definitionCount() > 0 || revision.equals(existing.getMeta(DEFINED_MARKER).orElse(null))) {
-              already++;
-              continue;
-            }
-          }
-          Path rawDir = snapshotDir.resolve(acronym).resolve("raw");
-          Path raw = findRawByHash(rawDir, snap.fileHash());
-          if (raw == null) {
-            noRaw++;
-            continue;
-          }
-          String archiveRoot;
-          Optional<String> document;
-          try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
-            archiveRoot = existing.getMeta("archive_master_file").orElse(null);
-            document = existing.uniqueFileDocumentIri();
-          }
-          // Retention may wrap the original file in gzip. Never trust the filename alone.
-          boolean original = sha256(raw).equals(snap.fileHash());
-          if (!original && !raw.toString().endsWith(".gz")) {
-            throw new IOException("Retained download hash mismatch");
-          }
-          Path expanded = decompress(raw, archiveRoot);
-          if (!original && !sha256(expanded).equals(snap.fileHash())) {
-            throw new IOException("Expanded download hash mismatch");
-          }
-          Path loadable = stripOboImports(expanded);
-          Submission sub = new Submission(0, "", "", snap.format());
-          Path tempFile = Files.createTempFile(rawDir.getParent(), snap.versionId(), ".defbackfill.tmp");
+    RawTally tally = rawBackfill("definition", catalog, snapshotDir, only, currentOnly, DEFINED_MARKER,
+        DEFINITION_REVISION, false, (target, archive, archiveRoot, context, existing) -> {
+          Path loadable = stripOboImports(archive.expanded());
+          Submission sub = new Submission(0, "", "", target.snapshot().format());
+          Path tempFile = Files.createTempFile(target.rawDir().getParent() == null ? target.rawDir()
+              : target.rawDir().getParent(), target.snapshot().versionId(), ".defbackfill.tmp");
           List<SnapshotStore.DefinitionRow> definitions;
           try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString())) {
             tmp.initSchema();
-            HierarchyExtractor extractor = extractorFor(acronym, sub.format());
-            if (document.isPresent() && extractor instanceof OwlHierarchyExtractor owl) {
-              // The retained download can have a different name. Resolve relative RDF subjects
-              // against the original document IRI while reading only the hash-verified bytes.
-              owl.extractWithDocumentIri(loadable.toFile(), document.get(), tmp);
-            } else {
-              extractInto(tmp, acronym, sub, loadable);
-            }
+            // The context carries the snapshot's document base, so a relative subject in the retained download
+            // resolves as it did when the snapshot was extracted, whatever the download's file is called.
+            extractInto(tmp, target.source().acronym(), sub, loadable, context);
+            refuseUnarchived(context);
             definitions = tmp.allDefinitions();
           } finally {
             Files.deleteIfExists(tempFile);
           }
-          int written;
-          try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
-            existing.setBusyTimeoutMillis(60_000);
-            existing.initSchema();
-            existing.addDefinitions(definitions);
-            written = existing.definitionCount();
-            if (written == 0 && !definitions.isEmpty()) {
-              throw new IOException("No extracted definition matched a stored concept IRI");
-            }
-            // Marked either way, so an ontology that genuinely asserts none is not retried for ever.
-            existing.setMeta(DEFINED_MARKER, revision);
+          existing.replaceDefinitions(definitions);
+          long written = existing.definitionCount();
+          if (written == 0 && !definitions.isEmpty()) {
+            throw new IOException("No extracted definition matched a stored concept IRI");
           }
-          if (definitions.isEmpty()) {
-            none++;
-          } else {
-            filled++;
-            added += written;
-          }
-          log.info("[{}/{}] {} {}: +{} definitions ({} extracted from local raw)", idx, acronyms.size(), acronym,
-              snap.versionId(), written, definitions.size());
-        } catch (Throwable e) {
-          failed++;
-          log.warn("[{}/{}] {} {}: definition backfill failed: {}", idx, acronyms.size(), acronym,
-              snap.versionId(), e.toString());
-        }
-      }
-    }
+          return written;
+        });
     // noSubmission carries no-matching-raw; mismatched carries the count that legitimately have none.
-    return new BackfillSummary(filled, already, 0, noRaw, none, failed, added);
+    return tally.summary(tally.none);
   }
 
   /** Marks a snapshot whose notations have been considered, so a resume skips it. */
-  private static final String NOTATED_MARKER = "notationsBackfilled";
+  private static final String NOTATED_MARKER = SnapshotStore.META_LEGACY_NOTATION_BACKFILL;
 
   // Bump on changes to supported notation predicates or extraction semantics.
-  private static final String NOTATION_REVISION = "1";
+  static final String NOTATION_REVISION = "1";
 
   /**
    * Fills in declared notations ({@code skos:notation}, {@code oboInOwl:id}) for snapshots already
    * written, from the retained raw download each was built from.
    *
-   * Additive throughout — the notation table is outside content identity, so no version id moves
-   * and no pin is disturbed. Resumable via {@code notationsBackfilled} in {@code meta}.
+   * The notation table is outside content identity, so no version id moves. It is not outside code resolution: a
+   * code can name a different term once notations arrive. The extracted notations therefore replace the held map
+   * through {@link SnapshotStore#replaceNotations}, which archives the map it replaces, so a code resolution recorded
+   * under the earlier code mapping can still be replayed. Resumable: a snapshot marked with the current revision for
+   * its raw bytes is skipped; one that holds notations without that marker is processed again.
    */
   public BackfillSummary backfillNotationsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only)
       throws SQLException {
@@ -775,53 +1107,12 @@ public class IngestJob {
 
   public BackfillSummary backfillNotationsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only,
                                                   boolean currentOnly) throws SQLException {
-    int filled = 0, already = 0, noRaw = 0, none = 0, failed = 0;
-    long added = 0;
-    List<String> acronyms = new ArrayList<>();
-    for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
-      if (only.isEmpty() || only.contains(o.acronym())) {
-        acronyms.add(o.acronym());
-      }
-    }
-    java.util.Optional<Path> base = catalog.baseDir();
-    int idx = 0;
-    for (String acronym : acronyms) {
-      idx++;
-      List<CatalogStore.SnapshotInfo> snapshots = currentOnly
-          ? catalog.resolveLatest(acronym).map(List::of).orElse(List.of())
-          : catalog.listSnapshots(acronym);
-      for (CatalogStore.SnapshotInfo snap : snapshots) {
-        String revision = NOTATION_REVISION + ":" + snap.fileHash();
-        Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));
-        try {
-          try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
-            existing.initSchema();
-            if (existing.notationCount() > 0 || revision.equals(existing.getMeta(NOTATED_MARKER).orElse(null))) {
-              already++;
-              continue;
-            }
-          }
-          Path rawDir = snapshotDir.resolve(acronym).resolve("raw");
-          Path raw = findRawByHash(rawDir, snap.fileHash());
-          if (raw == null) {
-            noRaw++;
-            continue;
-          }
-          String archiveRoot;
-          Optional<String> document;
-          try (SnapshotStore existing = SnapshotStore.openForRead(file.toString())) {
-            archiveRoot = existing.getMeta("archive_master_file").orElse(null);
-            document = existing.uniqueFileDocumentIri();
-          }
-          boolean original = sha256(raw).equals(snap.fileHash());
-          if (!original && !raw.toString().endsWith(".gz")) {
-            throw new IOException("Retained download hash mismatch");
-          }
-          Path expanded = decompress(raw, archiveRoot);
-          if (!original && !sha256(expanded).equals(snap.fileHash())) {
-            throw new IOException("Expanded download hash mismatch");
-          }
-          Path loadable = stripOboImports(expanded);
+    String recordedAt = java.time.Instant.now().toString();
+    RawTally tally = rawBackfill("notation", catalog, snapshotDir, only, currentOnly, NOTATED_MARKER,
+        NOTATION_REVISION, false, (target, archive, archiveRoot, context, existing) -> {
+          CatalogStore.SnapshotInfo snap = target.snapshot();
+          Path loadable = stripOboImports(archive.expanded());
+          Path expanded = archive.expanded();
           boolean unpackedArchive = expanded.getParent() != null
               && expanded.getParent().getFileName() != null
               && expanded.getParent().getFileName().toString().endsWith(".unpacked");
@@ -831,38 +1122,21 @@ public class IngestJob {
           } else if (archiveRoot == null && !unpackedArchive && !NotationProperties.mayContainNotation(loadable)) {
             notations = List.of();
           } else {
-            notations = NotationProperties.extractFromFile(loadable, document.orElse(null));
+            notations = NotationProperties.extractFromFile(loadable, context);
+            refuseUnarchived(context);
           }
-          int written;
-          try (SnapshotStore existing = SnapshotStore.openFile(file.toString())) {
-            existing.setBusyTimeoutMillis(60_000);
-            existing.initSchema();
-            existing.addNotations(notations);
-            written = existing.notationCount();
-            if (written == 0 && !notations.isEmpty()) {
-              // Notation-only extraction reads every IRI subject (including headers/properties),
-              // so non-zero extracted rows can legitimately match zero stored concept IRIs.
-              log.warn("[{}/{}] {} {}: {} extracted notations matched no stored concept IRI",
-                  idx, acronyms.size(), acronym, snap.versionId(), notations.size());
-            }
-            existing.setMeta(NOTATED_MARKER, revision);
+          existing.replaceNotations(notations, "backfill:" + NOTATION_REVISION + ":" + snap.fileHash(),
+              existing.codeCaseSensitive(), recordedAt);
+          long written = existing.notationCount();
+          if (written == 0 && !notations.isEmpty()) {
+            // Notation-only extraction reads every IRI subject (including headers/properties),
+            // so non-zero extracted rows can legitimately match zero stored concept IRIs.
+            log.warn("{} {}: {} extracted notations matched no stored concept IRI", target.source().format(),
+                snap.versionId(), notations.size());
           }
-          if (written == 0) {
-            none++;
-          } else {
-            filled++;
-            added += written;
-          }
-          log.info("[{}/{}] {} {}: +{} notations ({} extracted from local raw)", idx, acronyms.size(), acronym,
-              snap.versionId(), written, notations.size());
-        } catch (Throwable e) {
-          failed++;
-          log.warn("[{}/{}] {} {}: notation backfill failed: {}", idx, acronyms.size(), acronym,
-              snap.versionId(), e.toString());
-        }
-      }
-    }
-    return new BackfillSummary(filled, already, 0, noRaw, none, failed, added);
+          return written;
+        });
+    return tally.summary(tally.none);
   }
 
   /**
@@ -943,6 +1217,21 @@ public class IngestJob {
     return null;
   }
 
+  /** A retained download other than {@code except} whose own bytes hash to {@code wantHash}, or null. */
+  private static @Nullable Path findRawByContent(Path rawDir, String wantHash, Path except) throws IOException {
+    if (!Files.isDirectory(rawDir)) {
+      return null;
+    }
+    try (java.util.stream.Stream<Path> entries = Files.list(rawDir)) {
+      for (Path p : (Iterable<Path>) entries.sorted()::iterator) {
+        if (!p.equals(except) && Files.isRegularFile(p) && wantHash.equals(sha256(p))) {
+          return p;
+        }
+      }
+    }
+    return null;
+  }
+
   /**
    * Fills in definitions by fetching the source again, where the download was not retained.
    *
@@ -961,7 +1250,7 @@ public class IngestJob {
    */
   public BackfillSummary refetchDefinitions(CatalogStore catalog, Path snapshotDir, Set<String> only,
                                             boolean currentOnly) throws SQLException {
-    int filled = 0, already = 0, otherBackend = 0, noSub = 0, drifted = 0, failed = 0;
+    int filled = 0, already = 0, otherBackend = 0, noSub = 0, drifted = 0, failed = 0, unarchived = 0;
     long added = 0;
     String myBackend = source().backendId();
     List<String> acronyms = new ArrayList<>();
@@ -1020,9 +1309,12 @@ public class IngestJob {
           Files.deleteIfExists(tempFile);
           List<SnapshotStore.DefinitionRow> definitions;
           String recomputed;
-          try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString())) {
+          try (SnapshotStore tmp = SnapshotStore.openFile(tempFile.toString());
+               ExtractionContext context = refetchContext(file, SourceKey.of(effectiveSourceSystem(), acronym), snap,
+                   prep.rawDir())) {
             tmp.initSchema();
-            recomputed = extractInto(tmp, acronym, sub, prep.loadable()).versionId();
+            recomputed = extractInto(tmp, acronym, sub, prep.loadable(), context).versionId();
+            refuseUnarchived(context);
             definitions = tmp.allDefinitions();
           } finally {
             Files.deleteIfExists(tempFile);
@@ -1046,11 +1338,14 @@ public class IngestJob {
               snap.versionId().substring(0, 12), definitions.size());
         } catch (Throwable e) {
           failed++;
+          if (unarchivedImports(e)) {
+            unarchived++;
+          }
           log.warn("[{}/{}] {}: refetch failed: {}", idx, acronyms.size(), acronym, e.toString());
         }
       }
     }
-    return new BackfillSummary(filled, already, otherBackend, noSub, drifted, failed, added);
+    return new BackfillSummary(filled, already, otherBackend, noSub, drifted, failed, added, unarchived);
   }
 
   /**
@@ -1100,28 +1395,44 @@ public class IngestJob {
   /** What the retention pass did, and what it saved. */
   public record RetainSummary(int renamed, int alreadyNamed, int failed, long bytesBefore, long bytesAfter) {}
 
-  /** Tally of a store integrity check. */
+  /**
+   * Tally of a store integrity check. {@code emptyConcepts} counts snapshots holding neither a concept nor a
+   * property ({@link SnapshotStore#isNonEmptyRelease}); {@code propertyOnly} counts releases holding properties and no
+   * concept, which are valid and were checked like any other; {@code notationMapMismatch} counts snapshots, checked
+   * deeply, holding a notation map whose rows no longer give its digest; {@code hashChecked} counts the snapshots
+   * whose identity a deep check recomputed.
+   */
   public record VerifySummary(int snapshots, int ok, int missingFile, int unreadable, int emptyConcepts,
-                              int hashMismatch, int unresolvableLatest, int orphanFiles) {
+                              int hashMismatch, int unresolvableLatest, int orphanFiles, int propertyOnly,
+                              int notationMapMismatch, int hashChecked, int currentForm) {
+
+    public VerifySummary(int snapshots, int ok, int missingFile, int unreadable, int emptyConcepts, int hashMismatch,
+                         int unresolvableLatest, int orphanFiles) {
+      this(snapshots, ok, missingFile, unreadable, emptyConcepts, hashMismatch, unresolvableLatest, orphanFiles, 0, 0,
+          0, 0);
+    }
+
     public boolean clean() {
-      return missingFile + unreadable + emptyConcepts + hashMismatch + unresolvableLatest + orphanFiles == 0;
+      return missingFile + unreadable + emptyConcepts + hashMismatch + unresolvableLatest + orphanFiles
+          + notationMapMismatch == 0;
     }
   }
 
   /**
    * Read-only integrity check of the store. The reproducibility guarantee is only as good as snapshot
    * retention, and nothing else verifies it: this confirms every catalog snapshot row resolves to a
-   * present, readable file that holds concepts; that every ontology's {@code latest} resolves to a
-   * present snapshot; and reports any snapshot {@code .sqlite} on disk no checked catalog references (an
-   * orphan). With {@code deep}, it also recomputes each snapshot's content hash and asserts it equals the
-   * stored {@code version_id} — this reads every snapshot in full (28&nbsp;GB+), so it is opt-in. Mutates
-   * nothing; problems are logged with a leading tag (MISSING FILE / UNREADABLE / EMPTY / HASH MISMATCH /
-   * NO LATEST / ORPHAN FILE) and tallied.
+   * present, readable file that holds a release by the definition ingest applies (a concept or a property); that
+   * every ontology's {@code latest} resolves to a present snapshot; and reports any snapshot {@code .sqlite} on disk
+   * no checked catalog references (an orphan). With {@code deep}, it also recomputes the content hash of every
+   * non-empty snapshot, property-only releases included, and asserts it equals the stored {@code version_id}, and
+   * checks that every notation map still gives its digest. This reads every snapshot in full (28&nbsp;GB+), so it is
+   * opt-in. Mutates nothing; problems are logged with a leading tag (MISSING FILE / UNREADABLE / EMPTY / HASH
+   * MISMATCH / NOTATION MAP / NO LATEST / ORPHAN FILE) and tallied.
    */
   public VerifySummary verifyStore(CatalogStore catalog, Path snapshotDir, boolean deep)
       throws SQLException, IOException {
     int total = 0, ok = 0, missingFile = 0, unreadable = 0, emptyConcepts = 0, hashMismatch = 0,
-        unresolvableLatest = 0;
+        unresolvableLatest = 0, propertyOnly = 0, notationMapMismatch = 0, hashChecked = 0, currentForm = 0;
     java.util.Optional<Path> base = catalog.baseDir();
     for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
       for (CatalogStore.SnapshotInfo snap : catalog.listSnapshots(o.sourceSystem(), o.acronym())) {
@@ -1132,18 +1443,34 @@ public class IngestJob {
           log.error("MISSING FILE   {} {} -> {}", o.key(), snap.versionId(), snap.filePath());
           continue;
         }
-        try (SnapshotStore s = SnapshotStore.openFile(file.toString())) {
-          if (s.conceptCount() == 0) { // throws below if the concept table is absent (malformed store)
+        try (SnapshotStore s = SnapshotStore.openForRead(file.toString())) {
+          // conceptCount throws below if the concept table is absent (malformed store).
+          if (!s.isNonEmptyRelease()) {
             emptyConcepts++;
-            log.warn("EMPTY          {} {} (0 concepts)", o.key(), snap.versionId());
+            log.warn("EMPTY          {} {} (0 concepts, 0 properties)", o.key(), snap.versionId());
             continue;
           }
+          if (s.conceptCount() == 0) {
+            propertyOnly++;
+          }
           if (deep) {
+            hashChecked++;
+            // Each snapshot is recomputed in the canonical form its metadata names, so both forms verify.
+            if (SnapshotStore.CURRENT_CONTENT_FORMAT.equals(s.contentFormat())) {
+              currentForm++;
+            }
             String recomputed = s.normalizedContentHash(true);
             if (!recomputed.equals(snap.versionId())) {
               hashMismatch++;
               log.error("HASH MISMATCH  {} recomputed {} != stored {}", o.key(), recomputed,
                   snap.versionId());
+              continue;
+            }
+            List<String> damaged = s.damagedNotationMaps();
+            if (!damaged.isEmpty()) {
+              notationMapMismatch++;
+              log.error("NOTATION MAP   {} {}: maps {} no longer give their digest", o.key(), snap.versionId(),
+                  damaged);
               continue;
             }
           }
@@ -1169,7 +1496,7 @@ public class IngestJob {
     }
     int orphanFiles = pruneOrphans(catalog, snapshotDir, false).orphans();
     return new VerifySummary(total, ok, missingFile, unreadable, emptyConcepts, hashMismatch,
-        unresolvableLatest, orphanFiles);
+        unresolvableLatest, orphanFiles, propertyOnly, notationMapMismatch, hashChecked, currentForm);
   }
 
   /** Shared files are counted separately from the active catalog and never enter the deletion list. */
@@ -1478,7 +1805,10 @@ public class IngestJob {
       "  Maintenance: --backfill-labels | --backfill-labels-from-raw | --backfill-definitions-from-raw [--current-only]",
       "               | --backfill-notations-from-raw [--current-only] | --backfill-source-systems [--apply]",
       "               | --refetch-definitions [--current-only] | --retain-raw-by-hash | --backfill-header-iri",
-      "               | --verify [--deep] | --prune-orphans [--apply] [--protect-catalog <file> ...]");
+      "               | --verify [--deep] | --prune-orphans [--apply] [--protect-catalog <file> ...]",
+      "               | --freeze-snapshot-identities [--apply]",
+      "               | --content-format-cutover --mapping <file.json> [--all-releases] [--apply]",
+      "  Raw backfills of snapshots extracted before import manifests: [--legacy-live-imports]");
 
   /**
    * An argument the options did not consume is an acronym, unless it looks like an option. Before
@@ -1515,6 +1845,11 @@ public class IngestJob {
     boolean verify = false;
     boolean deep = false;
     boolean pruneOrphans = false;
+    boolean freezeIdentities = false;
+    boolean contentFormatCutover = false;
+    boolean allReleases = false;
+    boolean legacyLiveImports = false;
+    String cutoverMapping = null;
     boolean apply = false;
     boolean includeExamples = false;
     boolean setLatest = false;
@@ -1555,6 +1890,16 @@ public class IngestJob {
           deep = true;
         } else if ("--prune-orphans".equals(args[i])) {
           pruneOrphans = true;
+        } else if ("--freeze-snapshot-identities".equals(args[i])) {
+          freezeIdentities = true;
+        } else if ("--content-format-cutover".equals(args[i])) {
+          contentFormatCutover = true;
+        } else if ("--all-releases".equals(args[i])) {
+          allReleases = true;
+        } else if ("--mapping".equals(args[i]) && i + 1 < args.length) {
+          cutoverMapping = args[++i];
+        } else if ("--legacy-live-imports".equals(args[i])) {
+          legacyLiveImports = true;
         } else if ("--protect-catalog".equals(args[i]) && i + 1 < args.length) {
           protectedCatalogs.add(Path.of(args[++i]));
         } else if ("--apply".equals(args[i])) {
@@ -1602,10 +1947,45 @@ public class IngestJob {
     // no source or credentials.
     boolean fhirPackageMode = "fhir-package".equalsIgnoreCase(sourceName);
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
-        || backfillSourceSystems || verify || pruneOrphans || fhirPackageMode)
+        || backfillSourceSystems || verify || pruneOrphans || fhirPackageMode || freezeIdentities
+        || contentFormatCutover)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     if (source instanceof EpaPfasSource) valuesets = true;
-    IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem);
+    IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem).withLegacyLiveImports(legacyLiveImports);
+    if (freezeIdentities || contentFormatCutover) {
+      if (freezeIdentities && contentFormatCutover) {
+        throw new IllegalArgumentException("Run --freeze-snapshot-identities and --content-format-cutover separately");
+      }
+      if (!Files.isRegularFile(catalogPath) || !Files.isDirectory(snapshotDir)) {
+        throw new IOException("This operation requires an existing catalog and snapshot directory");
+      }
+      try (CatalogStore catalog = apply ? CatalogStore.openFile(catalogPath.toString())
+          : CatalogStore.openForRead(catalogPath.toString())) {
+        catalog.setBusyTimeoutMillis(60_000);
+        if (freezeIdentities) {
+          CatalogStore.IdentityFreezeSummary f = catalog.freezeMissingSnapshotIdentities(apply);
+          System.out.printf("freeze-snapshot-identities %s: %d snapshots, %d already frozen, %d %s, "
+                  + "%d left to their source (no ontology IRI yet), %d without a source row%n", f.applied() ? "APPLIED" : "dry-run",
+              f.totalSnapshots(), f.alreadyFrozen(), f.newlyFrozen(), f.applied() ? "newly frozen" : "to freeze",
+              f.withoutIri(), f.unfreezable());
+          return;
+        }
+        if (cutoverMapping == null) {
+          throw new IllegalArgumentException("--content-format-cutover requires --mapping <file.json>");
+        }
+        ContentFormatCutover.Report r = new ContentFormatCutover(catalog, snapshotDir)
+            .run(new java.util.HashSet<>(acronyms), allReleases, apply, Path.of(cutoverMapping));
+        System.out.printf("content-format-cutover %s: %d snapshots considered, %d already current, %d %s, "
+                + "%d earlier cutovers kept, %d latest moved, %d failed; mapping %s (%d entries)%n",
+            r.applied() ? "APPLIED" : "dry-run", r.considered(), r.alreadyCurrent(), r.converted(),
+            r.applied() ? "converted" : "to convert", r.reused(), r.latestMoved(), r.failed(), cutoverMapping,
+            r.mapping().size());
+        if (r.failed() > 0) {
+          System.exit(1);
+        }
+      }
+      return;
+    }
     if (!protectedCatalogs.isEmpty() && !pruneOrphans && !verify) {
       throw new IllegalArgumentException("--protect-catalog requires --prune-orphans or --verify");
     }
@@ -1651,20 +2031,22 @@ public class IngestJob {
         IngestJob.BackfillSummary sum =
             job.backfillLabelsFromRaw(catalog, snapshotDir, new java.util.HashSet<>(acronyms));
         System.out.printf(
-            "backfill-labels-from-raw: %d filled (+%d labels; %d of them despite extractor-drift), "
-                + "%d already labeled, %d no-matching-raw, %d failed%n",
-            sum.filled(), sum.labelsAdded(), sum.mismatched(), sum.alreadyLabeled(),
-            sum.noSubmission(), sum.failed());
+            "backfill-labels-from-raw: %d sources; %d filled (+%d labels; %d of them despite extractor-drift), "
+                + "%d reprocessed, %d already current, %d names in identity (skipped), %d no-matching-raw, "
+                + "%d failed (%d rejected archive, %d unarchived imports)%n",
+            sum.sources(), sum.filled(), sum.labelsAdded(), sum.mismatched(), sum.reprocessed(),
+            sum.alreadyLabeled(), sum.identityLabels(), sum.noSubmission(), sum.failed(), sum.rejectedArchive(),
+            sum.unarchivedImports());
         return;
       }
       if (backfillDefinitionsFromRaw) {
         IngestJob.BackfillSummary sum =
             job.backfillDefinitionsFromRaw(catalog, snapshotDir, new java.util.HashSet<>(acronyms), currentOnly);
         System.out.printf(
-            "backfill-definitions-from-raw: %d filled (+%d definitions), %d already done, "
-                + "%d assert none, %d no-matching-raw, %d failed%n",
-            sum.filled(), sum.labelsAdded(), sum.alreadyLabeled(), sum.mismatched(),
-            sum.noSubmission(), sum.failed());
+            "backfill-definitions-from-raw: %d sources; %d filled (+%d definitions), %d reprocessed, %d already current, "
+                + "%d assert none, %d no-matching-raw, %d failed (%d rejected archive, %d unarchived imports)%n",
+            sum.sources(), sum.filled(), sum.labelsAdded(), sum.reprocessed(), sum.alreadyLabeled(),
+            sum.mismatched(), sum.noSubmission(), sum.failed(), sum.rejectedArchive(), sum.unarchivedImports());
         if (sum.failed() > 0) throw new IOException("Definition backfill incomplete");
         return;
       }
@@ -1672,10 +2054,10 @@ public class IngestJob {
         IngestJob.BackfillSummary sum =
             job.backfillNotationsFromRaw(catalog, snapshotDir, new java.util.HashSet<>(acronyms), currentOnly);
         System.out.printf(
-            "backfill-notations-from-raw: %d filled (+%d notations), %d already done, "
-                + "%d assert none, %d no-matching-raw, %d failed%n",
-            sum.filled(), sum.labelsAdded(), sum.alreadyLabeled(), sum.mismatched(),
-            sum.noSubmission(), sum.failed());
+            "backfill-notations-from-raw: %d sources; %d filled (+%d notations), %d reprocessed, %d already current, "
+                + "%d assert none, %d no-matching-raw, %d failed (%d rejected archive, %d unarchived imports)%n",
+            sum.sources(), sum.filled(), sum.labelsAdded(), sum.reprocessed(), sum.alreadyLabeled(),
+            sum.mismatched(), sum.noSubmission(), sum.failed(), sum.rejectedArchive(), sum.unarchivedImports());
         if (sum.failed() > 0) throw new IOException("Notation backfill incomplete");
         return;
       }
@@ -1699,10 +2081,12 @@ public class IngestJob {
       if (verify) {
         IngestJob.VerifySummary v = job.verifyStore(catalog, snapshotDir, deep);
         System.out.printf(
-            "verify%s: %d snapshots — %d ok, %d missing-file, %d unreadable, %d empty, %d hash-mismatch, "
+            "verify%s: %d snapshots — %d ok (%d property-only), %d missing-file, %d unreadable, %d empty, "
+                + "%d identities recomputed (%d in the current form), %d hash-mismatch, %d notation-map-mismatch, "
                 + "%d unresolvable-latest, %d orphan-files%n",
-            deep ? " (deep)" : "", v.snapshots(), v.ok(), v.missingFile(), v.unreadable(),
-            v.emptyConcepts(), v.hashMismatch(), v.unresolvableLatest(), v.orphanFiles());
+            deep ? " (deep)" : "", v.snapshots(), v.ok(), v.propertyOnly(), v.missingFile(), v.unreadable(),
+            v.emptyConcepts(), v.hashChecked(), v.currentForm(), v.hashMismatch(), v.notationMapMismatch(),
+            v.unresolvableLatest(), v.orphanFiles());
         if (!v.clean()) {
           System.err.println("STORE INTEGRITY: problems found (see the tagged lines above); exit 1.");
           System.exit(1);

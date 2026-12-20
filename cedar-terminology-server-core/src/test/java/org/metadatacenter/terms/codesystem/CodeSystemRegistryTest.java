@@ -399,6 +399,18 @@ class CodeSystemRegistryTest {
               "http://hl7.org/fhir/dup", CodeSystemEntry.VERSION_STYLE_FHIR, "9.9.9"));
       assertEquals("versionNotHeld", notHeldFhir.reason());
 
+      // A release observed again under a later declared version keeps one row; the later name, recorded on its
+      // release event, still names it.
+      catalog.recordIngestEvent(new CatalogStore.IngestEvent("renamed", "fhir-dup", "dup-h1", "ingest", "succeeded",
+          "fhir-package", null, "4.0.2", "2024-01-15", null, "2024-03-01T00:00:00Z", null, "2024-03-01T00:00:00Z",
+          null, "fd1b", null, "fhir"));
+      var byEventName = assertInstanceOf(CodeSystemVersionResolver.Resolved.class,
+          CodeSystemVersionResolver.resolve(catalog, org.metadatacenter.terms.store.SourceKey.of("fhir", "fhir-dup"),
+              "http://hl7.org/fhir/dup", CodeSystemEntry.VERSION_STYLE_FHIR, "4.0.2"));
+      assertEquals("dup-h1", byEventName.version().id());
+      assertEquals("declaredVersion", byEventName.matchKind());
+      assertFalse(byEventName.ambiguous());
+
       // SNOMED with US Edition + International Edition: edition-only URI, US edition URI, bare date, unknown edition, unknown date
       catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "SNOMEDCT", "SNOMED CT", null, "UMLS"));
       catalog.addSnapshot(new CatalogStore.SnapshotInfo("sct-us-2025", "SNOMEDCT", "US1000124_20250301", "2025-03-01",

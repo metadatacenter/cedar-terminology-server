@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.codesystem;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
 
@@ -145,7 +147,16 @@ public final class CodeSystemRegistry {
   public record FhirToCedarRequest(
       String system,
       @Nullable String version,
-      @Nullable String code) {}
+      @Nullable String code,
+      @Schema(description = "A code mapping a previous resolution returned, as its identifier or whole. The code is "
+          + "then resolved under that mapping, or reported unavailable when it is not held.", nullable = true,
+          implementation = Object.class, oneOf = {String.class, CodeMapping.class})
+      @Nullable JsonNode codeMapping) {
+
+    public FhirToCedarRequest(String system, @Nullable String version, @Nullable String code) {
+      this(system, version, code, null);
+    }
+  }
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record FhirToCedarResult(
@@ -167,7 +178,27 @@ public final class CodeSystemRegistry {
       @Nullable String notation,
       @Nullable Boolean termVerified,
       @Nullable String reason,
-      @Nullable String detail) {}
+      @Nullable String detail,
+      @Schema(description = "When the code names several terms: each of them, in IRI order.", nullable = true)
+      @Nullable List<String> candidates,
+      @Schema(description = "How the term was found: notation, notationIgnoringCase, derived or "
+          + "derivedIgnoringCase.", nullable = true)
+      @Nullable String matchedBy,
+      @Schema(description = "The code mapping the code was resolved under.", nullable = true)
+      @Nullable CodeMapping codeMapping) {
+
+    public FhirToCedarResult(String status, @Nullable String canonicalSystem, @Nullable String requestedVersion,
+                             @Nullable String code, @Nullable String sourceSystem, @Nullable String sourceAcronym,
+                             @Nullable String sourceIri, @Nullable String tier, boolean sourceHeld,
+                             @Nullable VersionTriple version, @Nullable Boolean versionAmbiguous,
+                             @Nullable String versionMatchKind, @Nullable List<VersionTriple> heldVersions,
+                             @Nullable String termIri, @Nullable String termLabel, @Nullable String notation,
+                             @Nullable Boolean termVerified, @Nullable String reason, @Nullable String detail) {
+      this(status, canonicalSystem, requestedVersion, code, sourceSystem, sourceAcronym, sourceIri, tier, sourceHeld,
+          version, versionAmbiguous, versionMatchKind, heldVersions, termIri, termLabel, notation, termVerified,
+          reason, detail, null, null, null);
+    }
+  }
 
   @JsonIgnoreProperties(ignoreUnknown = false)
   @Schema(additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
@@ -278,6 +309,22 @@ public final class CodeSystemRegistry {
     if (request == null) {
       return invalidFhir(null, null, null, "invalidRequest", "Request item must not be null.");
     }
+    CodeMapping.Requested mapping;
+    try {
+      mapping = CodeMapping.Requested.read(request.codeMapping());
+    } catch (IllegalArgumentException e) {
+      return invalidFhir(request.system(), request.version(), request.code(), "invalidCodeMapping",
+          String.valueOf(e.getMessage()));
+    }
+    return fhirToCedar(request, mapping);
+  }
+
+  /**
+   * As {@link #fhirToCedar(FhirToCedarRequest)}, under a code mapping already read. A whole mapping names the release
+   * when the request names none.
+   */
+  public FhirToCedarResult fhirToCedar(FhirToCedarRequest request, CodeMapping.@Nullable Requested mapping)
+      throws SQLException {
     String code = blankToNull(request.code());
     FhirCanonical.ParseResult parsed = FhirCanonical.parse(request.system(), request.version());
     if (parsed instanceof FhirCanonical.Invalid inv) {
@@ -286,6 +333,10 @@ public final class CodeSystemRegistry {
     FhirCanonical.Parsed canonical = (FhirCanonical.Parsed) parsed;
     String systemUri = canonical.system();
     String requestedVersion = canonical.version();
+    CodeMapping full = mapping == null ? null : mapping.full();
+    if (requestedVersion == null && full != null) {
+      requestedVersion = full.release();
+    }
 
     // Resolve candidate CodeSystem entries (Tier 1 curated, Tier 2 catalog, generic OBO)
     List<CodeSystemEntry> candidates = lookupBySystemUri(systemUri);
@@ -355,49 +406,68 @@ public final class CodeSystemRegistry {
     Boolean termVerified = null;
     String reason = null;
     String detail = null;
+    String status = "resolved";
+    List<String> termCandidates = null;
+    String matchedBy = null;
+    CodeMapping codeMapping = null;
     if (code != null) {
-      TermMatch match = resolveCodeInSnapshot(chosen, version.id(), code);
+      TermMatch match = resolveCodeInSnapshot(chosen, version.id(), code, mapping);
       termIri = match.termIri();
       termLabel = match.termLabel();
       notation = match.notation();
       termVerified = match.verified();
-      if (!match.verified()) {
+      matchedBy = match.matchedBy();
+      codeMapping = match.mapping();
+      if (match.outcome() == CodeResolver.Outcome.AMBIGUOUS) {
+        status = "ambiguous";
+        termCandidates = match.candidates();
+        reason = "codeAmbiguousInRelease";
+        detail = match.message();
+      } else if (match.outcome() == CodeResolver.Outcome.UNAVAILABLE) {
+        reason = match.mapping() == null && match.message().startsWith("Release") ? "snapshotUnavailable"
+            : "codeMappingUnavailable";
+        detail = match.message();
+      } else if (!match.verified()) {
         reason = "codeNotFoundInRelease";
         detail = "Code '" + code + "' was not found in release " + version.id() + " of " + chosen.sourceKey().format() + ".";
       }
     }
 
     return new FhirToCedarResult(
-        "resolved", chosen.canonicalSystem(), requestedVersion, code,
+        status, chosen.canonicalSystem(), requestedVersion, code,
         chosen.sourceSystem(), chosen.sourceAcronym(), chosen.sourceIri(), chosen.tier(),
         true, version, ambiguous, matchKind, null,
-        termIri, termLabel, notation, termVerified, reason, detail);
+        termIri, termLabel, notation, termVerified, reason, detail, termCandidates, matchedBy, codeMapping);
   }
 
-  private record TermMatch(String termIri, @Nullable String termLabel, @Nullable String notation, boolean verified) {}
+  private record TermMatch(CodeResolver.Outcome outcome, @Nullable String termIri, @Nullable String termLabel,
+                           @Nullable String notation, boolean verified, List<String> candidates,
+                           @Nullable String matchedBy, @Nullable CodeMapping mapping, String message) {}
 
-  private TermMatch resolveCodeInSnapshot(CodeSystemEntry entry, String versionId, String code) throws SQLException {
-    String fallbackIri = entry.codeToIri(code);
+  /**
+   * The term a code names in one release, by {@link CodeResolver}. A snapshot that cannot be opened is unavailable,
+   * not evidence that the code is absent.
+   */
+  private TermMatch resolveCodeInSnapshot(CodeSystemEntry entry, String versionId, String code,
+                                          CodeMapping.@Nullable Requested mapping) throws SQLException {
     try (OpenedSnapshot opened = openSnapshot(entry.sourceKey(), versionId)) {
       if (opened == null) {
-        return new TermMatch(fallbackIri, null, null, false);
+        return new TermMatch(CodeResolver.Outcome.UNAVAILABLE, null, null, null, false, List.of(), null, null,
+            "Release " + versionId + " of " + entry.sourceKey().format() + " could not be opened.");
       }
       SnapshotStore store = opened.store();
-      // 1. Authoritative notation lookup (uses idx_notation_value)
-      List<SnapshotStore.Concept> byNotation = store.findByNotation(code);
-      if (!byNotation.isEmpty()) {
-        SnapshotStore.Concept hit = byNotation.get(0);
-        String servedNotation = SnapshotStore.servedNotation(store.notations(hit.iri()));
-        return new TermMatch(hit.iri(), hit.prefLabel(), servedNotation != null ? servedNotation : code, true);
+      CodeResolver.Match match = CodeResolver.resolve(store, versionId, entry, code, mapping);
+      if (match.outcome() == CodeResolver.Outcome.RESOLVED && match.iri() != null) {
+        String iri = match.iri();
+        Optional<SnapshotStore.Concept> hit = store.get(iri);
+        String served = CodeResolver.codeFor(store, versionId, entry, iri);
+        return new TermMatch(match.outcome(), iri, hit.map(SnapshotStore.Concept::prefLabel).orElse(null),
+            served != null ? served : code.trim(), true, List.of(), match.matchedBy(), match.mapping(),
+            match.message());
       }
-      // 2. Deterministic candidate IRI lookup in snapshot
-      Optional<SnapshotStore.Concept> byIri = store.get(fallbackIri);
-      if (byIri.isPresent()) {
-        SnapshotStore.Concept hit = byIri.get();
-        String servedNotation = SnapshotStore.servedNotation(store.notations(hit.iri()));
-        return new TermMatch(hit.iri(), hit.prefLabel(), servedNotation, true);
-      }
-      return new TermMatch(fallbackIri, null, null, false);
+      String fallbackIri = match.outcome() == CodeResolver.Outcome.NOT_FOUND ? entry.codeToIri(code) : null;
+      return new TermMatch(match.outcome(), fallbackIri, null, null, false, match.candidates(), null, match.mapping(),
+          match.message());
     }
   }
 
@@ -437,6 +507,9 @@ public final class CodeSystemRegistry {
       if (snap.isPresent()) {
         resolvedVersionId = snap.get().versionId();
         fhirVersion = CodeSystemVersionResolver.toFhirVersion(entry.versionStyle(), snap.get().declaredVersion());
+      } else {
+        // A release that is not held is not read; no other release stands in for it.
+        resolvedVersionId = null;
       }
     }
 
@@ -444,24 +517,29 @@ public final class CodeSystemRegistry {
     String code = null;
     String display = null;
     Boolean fromNotation = null;
+    boolean readRelease = false;
     if (termIri != null) {
       if (resolvedVersionId != null) {
         try (OpenedSnapshot opened = openSnapshot(entry.sourceKey(), resolvedVersionId)) {
           if (opened != null) {
+            readRelease = true;
             SnapshotStore store = opened.store();
             Optional<SnapshotStore.Concept> concept = store.get(termIri);
             if (concept.isPresent()) {
               display = concept.get().prefLabel();
             }
-            String servedNotation = SnapshotStore.servedNotation(store.notations(termIri));
-            if (servedNotation != null && !servedNotation.isBlank()) {
-              code = servedNotation;
-              fromNotation = Boolean.TRUE;
+            // Only a code that resolves back to this term is offered; a code shared with another term is not.
+            String served = CodeResolver.codeFor(store, resolvedVersionId, entry, termIri);
+            if (served != null && !served.isBlank()) {
+              code = served;
+              fromNotation = store.notations(termIri).stream().anyMatch(n -> n.value().equals(served));
             }
           }
         }
       }
-      if (code == null) {
+      // Without a release to read, the code system's rule is the only evidence. With one, a code the release does
+      // not resolve back to the term is not offered.
+      if (code == null && !readRelease) {
         code = entry.iriToCode(termIri);
         if (code != null) {
           fromNotation = Boolean.FALSE;
@@ -623,7 +701,8 @@ public final class CodeSystemRegistry {
 
   private @Nullable OpenedSnapshot openSnapshot(SourceKey key, String versionId) throws SQLException {
     if (provider != null) {
-      Optional<SnapshotStore> opened = provider.forOntology(key.sourceSystem(), key.acronym(), versionId);
+      Optional<SnapshotStore> opened = provider.forRelease(key.sourceSystem(), key.acronym(),
+          ReleaseSelector.pin(versionId));
       if (opened.isPresent()) {
         return new OpenedSnapshot(opened.get(), false);
       }

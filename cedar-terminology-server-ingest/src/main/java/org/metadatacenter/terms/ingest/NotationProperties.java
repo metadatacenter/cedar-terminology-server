@@ -3,8 +3,6 @@ package org.metadatacenter.terms.ingest;
 import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
-import org.semanticweb.owlapi.io.FileDocumentSource;
-import org.semanticweb.owlapi.io.StreamDocumentSource;
 import org.semanticweb.owlapi.model.AxiomType;
 import org.semanticweb.owlapi.model.IRI;
 import org.semanticweb.owlapi.model.MissingImportHandlingStrategy;
@@ -76,24 +74,16 @@ final class NotationProperties {
 
   /**
    * Extracts only {@code skos:notation} and {@code oboInOwl:id} literals without running label,
-   * definition, edge, relation, source-order, or transitive-closure extraction.
+   * definition, edge, relation, source-order, or transitive-closure extraction. The document is read under the
+   * context's base, and its imports, whose notations are read too, are answered by the context's session.
    */
-  static List<SnapshotStore.NotationRow> extractFromFile(Path file, @Nullable String documentIri)
+  static List<SnapshotStore.NotationRow> extractFromFile(Path file, ExtractionContext context)
       throws OWLOntologyCreationException, IOException {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
     try {
-      OntologyArchive.configure(manager, file);
       OWLOntologyLoaderConfiguration config = new OWLOntologyLoaderConfiguration()
           .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
-      OWLOntology ont;
-      if (documentIri != null && !documentIri.isBlank()) {
-        try (InputStream input = Files.newInputStream(file)) {
-          ont = manager.loadOntologyFromOntologyDocument(
-              new StreamDocumentSource(input, IRI.create(documentIri)), config);
-        }
-      } else {
-        ont = manager.loadOntologyFromOntologyDocument(new FileDocumentSource(file.toFile()), config);
-      }
+      OWLOntology ont = context.imports().load(manager, file, context.base().documentIri(), config);
       List<SnapshotStore.NotationRow> out = new ArrayList<>();
       for (OWLAnnotationAssertionAxiom ax : ont.getAxioms(AxiomType.ANNOTATION_ASSERTION, Imports.INCLUDED)) {
         if (!(ax.getSubject() instanceof IRI subject) || !(ax.getValue() instanceof OWLLiteral literal)) {
