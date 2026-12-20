@@ -318,8 +318,6 @@ public final class ConstraintEvaluator {
         if (action == null || !Set.of("move", "delete").contains(Objects.toString(action.getAction(), ""))
             || action.getTermUri() == null || action.getSource() == null || action.getSource().isBlank()
             || action.getTermUri().isBlank()) throw new IllegalArgumentException();
-        // A move can depend on membership even when its target is outside the requested batch.
-        if (projection != null) projection.add(action.getTermUri());
       }
       if (state.sources.isEmpty() && composed == null) state.problems.add("No supported terminology constraint");
       if (composed != null) state.evaluate(composed, constraints, projection);
@@ -842,34 +840,16 @@ public final class ConstraintEvaluator {
       more.forEach((iri, hit) -> into.merge(iri, hit, Hit::or));
     }
 
-    void actions(ValueConstraints constraints) throws SQLException {
+    /**
+     * Removes every term a 'delete' action names. A stored 'move' is ignored, as integrated search,
+     * retrieval and the membership check ignore it: it neither adds a term nor overrides a 'delete'.
+     */
+    void actions(ValueConstraints constraints) {
       if (constraints.getActions() == null) return;
       for (var action : constraints.getActions()) {
-        String iri = action.getTermUri();
-        if (action.getAction().equals("delete")) {
-          actions.putIfAbsent(iri, "delete");
-          continue;
-        }
-        if ("move".equals(actions.put(iri, "move")) || members.containsKey(iri)) continue;
-        String name = action.getSource().substring(action.getSource().lastIndexOf('/') + 1);
-        var named = sources.stream().filter(s -> s.acronym.equals(name)).toList();
-        // One release of one vocabulary: the same acronym read from two systems is as ambiguous as two releases.
-        var releases = named.stream().map(s -> Arrays.asList(system(s.sourceSystem()), s.resolved())).distinct().toList();
-        String release = named.isEmpty() ? null : named.get(0).resolved();
-        if (releases.size() != 1 || release == null || unresolved) {
-          unavailable("Ambiguous or missing move source: " + name);
-          continue;
-        }
-        String system = system(named.get(0).sourceSystem());
-        Source moved = new Source("move", constraints.getActions().indexOf(action), name, null, release, iri, 0, null,
-            system);
-        var store = open(system, name, release);
-        if (store.isPresent() && admitted(store.get(), iri)) {
-          SnapshotStore held = store.get();
-          readOperand(true, () -> add(held, moved, List.of(iri)));
-        } else warnings.add("Moved identifier absent: " + iri);
+        if (action.getAction().equals("delete")) actions.put(action.getTermUri(), "delete");
       }
-      actions.forEach((iri, action) -> { if (action.equals("delete")) members.remove(iri); });
+      actions.keySet().forEach(members::remove);
     }
   }
 }

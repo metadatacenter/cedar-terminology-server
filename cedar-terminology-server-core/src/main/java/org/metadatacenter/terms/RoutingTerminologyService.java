@@ -1,6 +1,5 @@
 package org.metadatacenter.terms;
 
-import org.metadatacenter.cedar.terminology.validation.integratedsearch.Action;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.OntologyValueConstraint;
@@ -8,7 +7,6 @@ import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueCon
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueSetValueConstraint;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.*;
-import org.metadatacenter.terms.util.ObjectConverter;
 import org.metadatacenter.terms.util.Util;
 import org.metadatacenter.terms.util.ValueSetIds;
 
@@ -18,7 +16,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 
-import static org.metadatacenter.cedar.terminology.util.Constants.BP_TYPE_VALUE;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -406,13 +403,13 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   /**
-   * An integrated search answered by the local store, with the field's actions applied.
+   * An integrated search answered by the local store, with the field's 'delete' actions applied.
    *
    * The local store answers a constraint and knows nothing of actions, so a field served from it lost
-   * its exclusions and moves without any sign that it had. Actions are applied here as the BioPortal
-   * path applies them: the local results are read into the same window, the actions are applied to
-   * the whole of it, and the page is cut from what is left. A field without actions is paged by the
-   * local store directly, as before.
+   * its exclusions without any sign that it had. They are applied here as the BioPortal path applies
+   * them: the local results are read into the same window, the terms the actions name are removed
+   * from the whole of it, and the page is cut from what is left. A field without a 'delete', one
+   * carrying only stored moves included, is paged by the local store directly.
    */
   private PagedResults<SearchResult> localIntegratedSearch(ITerminologyService local, Optional<String> q, ValueConstraints valueConstraints,
                                                            int page, int pageSize, String apiKey, @Nullable String lang)
@@ -422,62 +419,12 @@ public class RoutingTerminologyService implements ITerminologyService {
     }
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(List.of(
         (p, size) -> local.integratedSearch(q, valueConstraints, p, size, apiKey, lang)));
-    // A local-only lookup must never consult the remote service, even for source identifiers.
-    String sourceBase = local instanceof SqliteTerminologyService sqlite ? sqlite.bioPortalBase()
-        : org.metadatacenter.cedar.terminology.util.Constants.DEFAULT_BP_API_BASE;
-    List<SearchResult> arranged = ResultActions.apply(window.results(), valueConstraints, sourceBase,
-        action -> localTerm(local, action, valueConstraints, apiKey, lang));
+    List<SearchResult> arranged = ResultActions.apply(window.results(), valueConstraints);
     PagedResults<SearchResult> results = Util.generatePaginatedResults(arranged, page, pageSize, Optional.empty());
     if (window.truncated()) {
       results.setCountCapped(true);
     }
     return results;
-  }
-
-  /**
-   * A moved term that is not among the local results, looked up in the local store, or null when the
-   * store does not hold it. A value lives in its collection's snapshot, so it is looked up there.
-   */
-  private @Nullable SearchResult localTerm(ITerminologyService local, Action action, ValueConstraints constraints, String apiKey,
-                                          @Nullable String lang) throws IOException {
-    String source = action.getSource();
-    if (source == null || action.getTermUri() == null) {
-      return null;
-    }
-    String acronym = BP_TYPE_VALUE.equals(action.getType())
-        ? vsCollectionAcronym(source) : Util.getShortIdentifier(source);
-    if (acronym == null) {
-      return null;
-    }
-    try {
-      String version = actionVersion(acronym, constraints);
-      OntologyClass found = isVersionPin(version)
-          ? local.findClassAtVersion(action.getTermUri(), acronym, version, apiKey, lang)
-          : local.findClass(action.getTermUri(), acronym, apiKey, lang);
-      return found == null ? null : ObjectConverter.toSearchResult(found);
-    } catch (UnsupportedOperationException notServedLocally) {
-      return null;
-    }
-  }
-
-  /** A fallback move inherits its source's constraint release, as exact membership does. */
-  private static @Nullable String actionVersion(@Nullable String acronym, ValueConstraints constraints) {
-    List<String> versions = new ArrayList<>();
-    for (var part : RetrievalSources.parts(constraints)) {
-      if (part.getOntologies() != null) for (var c : part.getOntologies())
-        if (java.util.Objects.equals(acronym, c.getAcronym())) versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
-      if (part.getBranches() != null) for (var c : part.getBranches())
-        if (java.util.Objects.equals(acronym, c.getAcronym())) versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
-      if (part.getValueSets() != null) for (var c : part.getValueSets())
-        if (java.util.Objects.equals(acronym, vsCollectionAcronym(c.getVsCollection()))) versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
-      if (part.getClasses() != null) for (var c : part.getClasses())
-        if (java.util.Objects.equals(acronym, c.getSource() == null ? null : Util.getShortIdentifier(c.getSource())))
-          versions.add(isVersionPin(c.getVersion()) ? c.getVersion() : "latest");
-    }
-    List<String> distinct = versions.stream().distinct().toList();
-    if (distinct.size() > 1)
-      throw new PinnedVersionUnavailableException("The moved term's source names multiple releases; no fallback release can be chosen.");
-    return distinct.isEmpty() ? null : distinct.get(0);
   }
 
   /**

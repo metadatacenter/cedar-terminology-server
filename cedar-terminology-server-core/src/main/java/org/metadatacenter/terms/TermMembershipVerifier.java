@@ -17,7 +17,9 @@ import org.jspecify.annotations.Nullable;
  * A term its source marks obsolete is admitted by no operand unless the field sets includeInactive,
  * and a branch admits what its operator states, as integrated search and retrieval read them.
  * A composed rule is decided for the one identifier, operand by operand, so an ontology or a branch
- * is never enumerated to answer whether one term is in it, out of it, or in an intersection with it. */
+ * is never enumerated to answer whether one term is in it, out of it, or in an intersection with it.
+ * Of a field's actions only a 'delete' counts, and it excludes the term it names. A stored 'move' is
+ * ignored: it neither admits a term outside the constraints nor overrides a 'delete'. */
 public final class TermMembershipVerifier {
   private final SqliteTerminologyService.@Nullable SnapshotProvider provider;
   private final @Nullable ITerminologyService remote;
@@ -57,30 +59,23 @@ public final class TermMembershipVerifier {
     LookupBudget budget = new LookupBudget();
     boolean inactive = constraints.isIncludeInactive();
     List<Check> checks = new ArrayList<>();
-    List<Scope> scopes = new ArrayList<>();
     for (OntologyValueConstraint c : list(constraints.getOntologies())) {
-      scopes.add(scope(c));
       checks.add(check(c, iri, inactive, apiKey, budget));
     }
     for (BranchValueConstraint c : list(constraints.getBranches())) {
-      scopes.add(scope(c));
       checks.add(check(c, iri, inactive, apiKey, budget));
     }
     for (ValueSetValueConstraint c : list(constraints.getValueSets())) {
-      scopes.add(scope(c));
       checks.add(check(c, iri, inactive, apiKey, budget));
     }
     for (ClassValueConstraint c : list(constraints.getClasses())) {
-      scopes.add(scope(c));
       checks.add(check(c, iri, inactive, apiKey, budget));
     }
 
-    List<Action> matchingActions = list(constraints.getActions()).stream()
-        .filter(a -> iri.equals(a.getTermUri())).toList();
-    boolean moved = matchingActions.stream().anyMatch(a -> "move".equals(a.getAction()));
-    boolean deleted = matchingActions.stream().anyMatch(a -> "delete".equals(a.getAction()));
-    if (deleted && !moved) return answer(iri, false, "The identifier is excluded by the field's actions.");
-    if (checks.isEmpty() && !moved) {
+    boolean deleted = list(constraints.getActions()).stream()
+        .anyMatch(a -> iri.equals(a.getTermUri()) && "delete".equals(a.getAction()));
+    if (deleted) return answer(iri, false, "The identifier is excluded by the field's actions.");
+    if (checks.isEmpty()) {
       return new TermVerification("notChecked", "semanticNotChecked",
           "The field declares no terminology membership constraint; term existence was not checked.", iri);
     }
@@ -88,20 +83,6 @@ public final class TermMembershipVerifier {
     List<String> unavailable = new ArrayList<>();
     for (Check check : checks) {
       admitted |= run(check, unavailable);
-    }
-    if (moved && !admitted && !ResultActions.excludedFromLookup(constraints, iri)) {
-      // Existing result actions can insert a named term. Inherit the field's version for that
-      // source; do not silently resolve an action against latest when the field is pinned.
-      Action action = matchingActions.stream().filter(a -> "move".equals(a.getAction())).findFirst().orElseThrow();
-      String source = acronym(action.getSource());
-      List<Scope> matching = scopes.stream().filter(s -> s.acronym().equals(source)).distinct().toList();
-      try {
-        if (matching.size() > 1) throw new UnsupportedOperationException("The moved term's source names multiple releases or identities.");
-        Scope scope = matching.isEmpty() ? new Scope(source, null, null, null) : matching.get(0);
-        admitted = contains(scope, iri, inactive, apiKey, budget);
-      } catch (IOException | SQLException | UnsupportedOperationException | HTTPException e) {
-        unavailable.add("The moved term could not be verified against its source.");
-      }
     }
     if (!unavailable.isEmpty()) return TermVerification.unavailable(iri, String.join(" ", new LinkedHashSet<>(unavailable)));
     return answer(iri, admitted, admitted ? "The exact identifier is permitted by the field's constraints."

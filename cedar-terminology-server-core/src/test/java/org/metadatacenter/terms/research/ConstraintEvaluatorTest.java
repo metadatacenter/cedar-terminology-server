@@ -98,14 +98,18 @@ class ConstraintEvaluatorTest {
         {"ontologies":[{"acronym":"EX"},{"acronym":"UNKNOWN"}]}
         """, """
         {"ontologies":[{"acronym":"EX"}],"branches":[{"acronym":"EX","uri":"missing"}]}
-        """, """
-        {"ontologies":[{"acronym":"EX"}],"actions":[{"action":"move","source":"UNKNOWN","termUri":"missing"}]}
         """)) {
       var projection = small.project(JSON.readTree(raw), versions, DESCENDANTS, List.of("a"));
       assertEquals("unresolved", projection.status());
       assertFalse(projection.diagnostics().isEmpty());
       assertNull(projection.included());
     }
+    // A stored move is ignored, so one naming a source the field does not have leaves nothing unresolved.
+    var moved = small.project(JSON.readTree("""
+        {"ontologies":[{"acronym":"EX"}],"actions":[{"action":"move","source":"UNKNOWN","termUri":"missing"}]}
+        """), versions, DESCENDANTS, List.of("a"));
+    assertNotEquals("unresolved", moved.status());
+    assertEquals(Set.of("a"), moved.included());
   }
 
   @Test void branchPolicyAndShortestPathsAreIndependentOfExactVerification() throws Exception {
@@ -202,17 +206,17 @@ class ConstraintEvaluatorTest {
     assertEquals("unresolved", run(json,"old").decision("other"));
   }
 
-  @Test void actionsOperateOnTheUnion() throws Exception {
+  @Test void deletesOperateOnTheUnionAndStoredMovesAreIgnored() throws Exception {
     String actions = """
         {"branches":[{"acronym":"EX","uri":"root"}],"actions":[
          {"action":"move","termUri":"other","type":"OntologyClass","source":"EX","to":0},
          {"action":"delete","termUri":"a","type":"OntologyClass","source":"EX"}]}
         """;
     var result = run(actions,"old");
-    assertEquals(Set.of("root","b","c","other"), result.members().keySet());
-    assertEquals("passed", requireNonNull(result.checks().get("other")).verification().status());
+    assertEquals(Set.of("root","b","c"), result.members().keySet());
+    assertEquals("failed", requireNonNull(result.checks().get("other")).verification().status());
     assertEquals("failed", requireNonNull(result.checks().get("a")).verification().status());
-    assertEquals("included", run(actions.replace("\"other\"","\"a\""), "old").decision("a"));
+    assertEquals("excluded", run(actions.replace("\"other\"","\"a\""), "old").decision("a"));
   }
 
   @Test void distinguishMissingCodesFromKnownExclusionsAndKeepOriginalFloatingPin() throws Exception {

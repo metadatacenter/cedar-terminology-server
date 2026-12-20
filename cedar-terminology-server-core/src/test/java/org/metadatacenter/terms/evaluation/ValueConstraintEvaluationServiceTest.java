@@ -194,11 +194,11 @@ class ValueConstraintEvaluationServiceTest {
   }
 
   @Test
-  void actionsDeleteAndMoveTermsOfTheUnion() throws Exception {
+  void actionsDeleteTermsOfTheUnionAndAStoredMoveAddsNone() throws Exception {
     var result = expand("{'branches':[{'acronym':'HP','uri':'" + B + "','operator':'descendant-of','version':'hp-1'}],"
         + "'actions':[{'action':'delete','termUri':'" + D + "','type':'OntologyClass','source':'HP'},"
         + "{'action':'move','termUri':'" + A + "','type':'OntologyClass','source':'HP','to':0}]}");
-    assertEquals(set(A, E), iris(result));
+    assertEquals(set(E), iris(result));
   }
 
   /* --- Composed rules. --- */

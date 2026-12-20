@@ -36,7 +36,7 @@ class LocalResultActionsTest {
 
   /** The ontology's terms, in the order the local store answers them. */
   private final List<SearchResult> terms = new ArrayList<>();
-  /** Terms the local store holds but that the constraint does not admit, for a move to reach. */
+  /** Terms the local store holds but that the constraint does not admit, which a stored move names. */
   private final Map<String, String> elsewhere = new java.util.HashMap<>();
   private final List<String> localCalls = new ArrayList<>();
 
@@ -123,31 +123,34 @@ class LocalResultActionsTest {
   }
 
   @Test
-  void aMoveLandsAtItsPositionOnWhicheverPageThatIs() throws Exception {
+  void aStoredMoveLeavesTheOrderAndIsPagedByTheLocalStoreDirectly() throws Exception {
     terms(25);
     ValueConstraints vc = constraints("[" + move(BASE + 0, 12) + "]");
 
-    List<SearchResult> walked = walk(router(), vc, 10);
+    PagedResults<SearchResult> second = router().integratedSearch(Optional.empty(), vc, 2, 10, "key", null);
+    assertEquals(List.of("integratedSearch:2:10"), localCalls, "a stored move read the window to reorder it");
+    assertEquals("Term 010", second.getCollection().get(0).getPrefLabel());
 
+    List<SearchResult> walked = walk(router(), vc, 10);
     assertEquals(25, walked.size());
-    assertEquals("Term 000", walked.get(12).getPrefLabel());
-    assertEquals("Term 001", walked.get(0).getPrefLabel());
+    assertEquals("Term 000", walked.get(0).getPrefLabel());
+    assertEquals("Term 012", walked.get(12).getPrefLabel());
   }
 
   @Test
-  void aMovedTermTheConstraintDoesNotAdmitIsLookedUpInTheLocalStore() throws Exception {
+  void aStoredMoveOfATermTheConstraintDoesNotAdmitIsNeitherLookedUpNorAdded() throws Exception {
     terms(5);
     elsewhere.put(BASE + "extra", "Extra term");
     ValueConstraints vc = constraints("[" + move(BASE + "extra", 1) + "]");
 
     List<SearchResult> walked = walk(router(), vc, 10);
 
-    assertEquals(List.of("Term 000", "Extra term", "Term 001", "Term 002", "Term 003", "Term 004"), labels(walked));
-    assertTrue(localCalls.contains("findClass:" + BASE + "extra:" + ONT));
+    assertEquals(List.of("Term 000", "Term 001", "Term 002", "Term 003", "Term 004"), labels(walked));
+    assertTrue(localCalls.stream().noneMatch(call -> call.startsWith("findClass:")), "looked up: " + localCalls);
   }
 
   @Test
-  void aMovedTermTheStoreDoesNotHoldCostsOnlyItsOwnMove() throws Exception {
+  void aStoredMoveBesideADeleteLeavesOnlyTheDeleteApplied() throws Exception {
     terms(5);
     ValueConstraints vc = constraints("[" + move(BASE + "gone", 0) + "," + delete(BASE + 2) + "]");
 

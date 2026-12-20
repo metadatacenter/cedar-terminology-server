@@ -11,10 +11,14 @@ import java.util.List;
 import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 
+/**
+ * Stored moves on a pinned field. A move no longer admits a term, so a term outside the branch is
+ * offered and verified at no release, and nothing is looked up to place it, locally or remotely.
+ */
 class PinnedMoveActionsTest {
   private static final String BASE = "http://moved/";
   @Test
-  void fallbackMovesUseTheSameReleaseAsMembershipIncludingRemovedTerms() throws Exception {
+  void storedMovesAdmitNoTermOutsideThePinnedConstraintAtAnyRelease() throws Exception {
     try (var old = snapshot("oldOnly", "Old label"); var latest = snapshot("newOnly", "New label")) {
       var provider = new SqliteTerminologyService.SnapshotProvider() {
         public Optional<SnapshotStore> forOntology(@Nullable String acronym) { return Optional.of(latest); }
@@ -32,27 +36,20 @@ class PinnedMoveActionsTest {
       for (String version : List.of("old", "new", "latest")) {
         var constraints = constraints(version);
         var page = router.integratedSearch(Optional.of("no label matches this"), constraints, 1, 1, "fixture", null);
-        String expected = version.equals("old") ? "oldOnly" : "newOnly";
-        assertEquals(List.of(BASE + expected), page.getCollection().stream().map(SearchResult::getLdId).toList());
-        assertEquals(version.equals("old") ? "Old label" : "New label", page.getCollection().get(0).getPrefLabel());
-        assertEquals(1, page.getTotalCount());
-        assertTrue(router.integratedSearch(Optional.of("no label matches this"), constraints, 2, 1, "fixture", null).getCollection().isEmpty());
-        assertEquals("passed", local.verifyTerm(BASE + expected, constraints, "fixture").status());
-        assertEquals("failed", local.verifyTerm(BASE + (version.equals("old") ? "newOnly" : "oldOnly"), constraints, "fixture").status());
+        assertEquals(List.of(), page.getCollection().stream().map(SearchResult::getLdId).toList());
+        assertEquals(0, page.getTotalCount());
+        assertEquals("failed", local.verifyTerm(BASE + "oldOnly", constraints, "fixture").status());
+        assertEquals("failed", local.verifyTerm(BASE + "newOnly", constraints, "fixture").status());
       }
       assertThrows(PinnedVersionUnavailableException.class,
           () -> router.integratedSearch(Optional.of("none"), constraints("missing"), 1, 1, "fixture", null));
-      var ambiguous = constraints("old");
-      ambiguous.getBranches().addAll(constraints("new").getBranches());
-      assertThrows(PinnedVersionUnavailableException.class,
-          () -> router.integratedSearch(Optional.of("none"), ambiguous, 1, 1, "fixture", null));
     }
   }
 
   private static SnapshotStore snapshot(String term, String label) throws Exception {
     var store = SnapshotStore.openInMemory(); store.initSchema();
     store.addConcept(BASE + "root", "Root"); store.addConcept(BASE + term, label);
-    // Deliberately outside the branch: the move action admits it only if that release holds it.
+    // Deliberately outside the branch, where only a move could once have placed it.
     store.materialize(); return store;
   }
 

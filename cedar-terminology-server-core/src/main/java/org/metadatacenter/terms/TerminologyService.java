@@ -125,7 +125,8 @@ public class TerminologyService implements ITerminologyService {
     requireAnswerableBranches(valueConstraints);
     boolean includeInactive = valueConstraints.isIncludeInactive();
     boolean multipleSources = IntegratedSearchUtil.hasMultipleSources(valueConstraints);
-    boolean hasActions = valueConstraints.getActions() != null && !valueConstraints.getActions().isEmpty();
+    // Only a 'delete' changes the results. A stored 'move' is accepted and ignored.
+    boolean hasActions = ResultActions.present(valueConstraints);
     boolean classesOnly = valueConstraints.getOntologies().isEmpty() && valueConstraints.getBranches().isEmpty()
         && valueConstraints.getValueSets().isEmpty();
 
@@ -136,7 +137,7 @@ public class TerminologyService implements ITerminologyService {
     }
 
     // Everything else is reordered: several sources are sorted together, a source listed without a
-    // query is sorted alphabetically, and actions remove and move terms. A page is cut from the
+    // query is sorted alphabetically, and 'delete' actions remove terms. A page is cut from the
     // whole reordered window, never from one upstream page. An inactive term the field does not admit
     // leaves the window before it is paged, so every page is full.
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(windowSources(q, valueConstraints, apiKey));
@@ -148,7 +149,7 @@ public class TerminologyService implements ITerminologyService {
       ordered = Util.sortByClosestMatch(q.get(), ordered);
     }
     if (hasActions) {
-      ordered = applyActions(ordered, valueConstraints, apiKey);
+      ordered = ResultActions.apply(ordered, valueConstraints);
     }
     PagedResults<SearchResult> results = Util.generatePaginatedResults(ordered, page, pageSize, Optional.empty());
     if (window.truncated()) {
@@ -223,7 +224,8 @@ public class TerminologyService implements ITerminologyService {
     int page, int pageSize, String apiKey) throws IOException
   {
     refuseComposed(valueConstraints);
-    if (valueConstraints.getActions() != null && !valueConstraints.getActions().isEmpty())
+    // Retrieval applies no action. A stored 'move' changes nothing and is accepted; a 'delete' would.
+    if (ResultActions.present(valueConstraints))
       throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
     requireAnswerableBranches(valueConstraints);
     boolean includeInactive = valueConstraints.isIncludeInactive();
@@ -359,72 +361,6 @@ public class TerminologyService implements ITerminologyService {
       page.setCollection(new ArrayList<>(ConstraintSemantics.admitted(page.getCollection(), false)));
     }
     return page;
-  }
-
-  /** The results with a field's actions applied, a moved term missing from them fetched from BioPortal. */
-  private List<SearchResult> applyActions(List<SearchResult> results, ValueConstraints valueConstraints,
-                                          String apiKey) throws IOException {
-    return ResultActions.apply(results, valueConstraints, bpApiBase, action -> bioPortalTerm(action, apiKey));
-  }
-
-  /**
-   * A moved term that is not among the results, fetched from its source, or null when the source no
-   * longer serves it.
-   *
-   * A constraint outlives the vocabulary it was written against: an ontology resubmitted under
-   * different identifiers leaves every arrangement naming a term that has gone. This used to relay
-   * BioPortal's failure for that term as the answer to the whole search, so one stale arrangement cost
-   * the field every value it offers rather than its own position.
-   */
-  private @Nullable SearchResult bioPortalTerm(Action action, String apiKey) throws IOException {
-    if (action.getType().equals(BP_TYPE_CLASS)) {
-      try {
-        OntologyClass found = findClass(action.getTermUri(), action.getSource(), apiKey);
-        return found == null ? null : ObjectConverter.toSearchResult(found);
-      } catch (HTTPException e) {
-        return nullIfTermIsGone(action, e);
-      }
-    } else if (action.getType().equals(BP_TYPE_VALUE)) {
-      try {
-        return ObjectConverter.toSearchResult(findValue(action.getTermUri(), action.getSource(), apiKey));
-      } catch (HTTPException e) {
-        return nullIfTermIsGone(action, e);
-      }
-    } else {
-      throw Util.badRequest("Invalid type: " + action.getType());
-    }
-  }
-
-  /**
-   * Null for a term the source does not have, and BioPortal's failure otherwise.
-   *
-   * The two are different problems and only one of them is the arrangement's. A refused
-   * API key or an outage is a fault the caller has to hear about, and answering it as
-   * though a constraint had gone stale would bury it. The statuses that count as a fault
-   * are the ones the resource layer already relays as one.
-   */
-  private @Nullable SearchResult nullIfTermIsGone(Action action, HTTPException failure) {
-    int status = failure.getStatusCode();
-    if (isFault(status)) {
-      throw failure;
-    }
-    // A class is looked up as a regular class and then as a provisional one, and findClass reports
-    // the provisional lookup's status, keeping the regular lookup's failure as suppressed. A term
-    // that is not provisional answers 404 there whatever became of the first lookup, so a fault in
-    // the first is the one reported.
-    for (Throwable earlier : failure.getSuppressed()) {
-      if (earlier instanceof HTTPException regular && isFault(regular.getStatusCode())) {
-        throw regular;
-      }
-    }
-    log.warn("The '{}' action on {} in {} names a term BioPortal answered {} for; that action is "
-        + "ignored and the rest of the search stands", action.getAction(), action.getTermUri(),
-        action.getSource(), status);
-    return null;
-  }
-
-  private static boolean isFault(int status) {
-    return status == 401 || status == 403 || status >= 500;
   }
 
   private PagedResults<SearchResult> integratedSearchSingleSource(Optional<String> q, ValueConstraints valueConstraints,

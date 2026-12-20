@@ -107,12 +107,16 @@ class RawTermIdentifiersResourceTest {
         retrieve.set("valueConstraints", constraints);
         JsonNode page = post("integrated-retrieve", retrieve);
         assertEquals(1, page.path("totalCount").asInt()); assertEquals(term, page.path("collection").get(0).path("@id").asText());
+        // A stored move is accepted and ignored: retrieval answers as before, and the move adds no term
+        // to a search nothing matches.
         constraints.putArray("actions").addObject().put("action", "move").put("termUri", encodedInput ? encoded(term) : term)
             .put("source", "RAW").put("type", "OntologyClass").put("to", 0);
+        page = post("integrated-retrieve", retrieve);
+        assertEquals(1, page.path("totalCount").asInt()); assertEquals(term, page.path("collection").get(0).path("@id").asText());
         ObjectNode search = MAPPER.createObjectNode().put("limit", 1).put("inputText", "no matching label");
         search.set("valueConstraints", constraints);
         page = post("integrated-search", search);
-        assertEquals(1, page.path("totalCount").asInt()); assertEquals(term, page.path("collection").get(0).path("@id").asText());
+        assertEquals(0, page.path("totalCount").asInt()); assertEquals(0, page.path("collection").size());
         if (!encodedInput) {
           ObjectNode verification = MAPPER.createObjectNode().put("termIri", term); verification.set("valueConstraints", constraints);
           assertEquals("passed", post("validate-term", verification).path("status").asText());
