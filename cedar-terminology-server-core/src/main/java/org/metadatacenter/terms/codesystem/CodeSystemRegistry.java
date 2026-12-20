@@ -5,6 +5,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.media.Schema;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -46,6 +48,7 @@ import java.util.regex.Pattern;
  */
 public final class CodeSystemRegistry {
 
+  private static final Logger LOG = LoggerFactory.getLogger(CodeSystemRegistry.class);
   public static final int MAX_BATCH_ITEMS = 200;
   private static final String RESOURCE_PATH = "/org/metadatacenter/terms/codesystem/registry.json";
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -611,7 +614,8 @@ public final class CodeSystemRegistry {
       if (owned) {
         try {
           store.close();
-        } catch (SQLException ignored) {
+        } catch (SQLException e) {
+          LOG.debug("Failed to close temporary snapshot store", e);
         }
       }
     }
