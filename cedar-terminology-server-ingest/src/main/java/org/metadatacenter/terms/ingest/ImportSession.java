@@ -266,7 +266,7 @@ final class ImportSession implements AutoCloseable {
   private Answer resolve(String iri) throws OWLOntologyCreationException {
     OntologyArchive.Bundle b = bundle;
     Path member = b == null ? null : b.resolve(iri);
-    if (member != null) {
+    if (b != null && member != null) {
       try {
         return new Answer(new Request(iri, "local", ImportArchive.sha256(member), b.member(member), null, null), member);
       } catch (IOException e) {

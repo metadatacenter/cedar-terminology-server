@@ -322,7 +322,7 @@ public final class CodeResolver {
     }
     String prefix = derivation.substring(space + 1);
     return new CodeSystemEntry(prefix, List.of(), prefix, "recorded", "recorded", "recorded", null, prefix, style,
-        null, null);
+        CodeSystemEntry.VERSION_STYLE_EXACT, CodeSystemEntry.TIER_CURATED);
   }
 
   /** Concepts declaring a code, exactly or ignoring ASCII case. */

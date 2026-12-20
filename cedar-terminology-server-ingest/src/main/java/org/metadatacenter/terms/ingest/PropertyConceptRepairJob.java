@@ -1,6 +1,5 @@
 package org.metadatacenter.terms.ingest;
 
-import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
@@ -102,7 +101,8 @@ public final class PropertyConceptRepairJob {
     CatalogStore.SnapshotInfo old = catalog.resolveLatest(acronym)
         .orElseThrow(() -> new IllegalArgumentException("No latest snapshot for " + acronym));
     Path served = base.resolve(old.filePath());
-    Path raw = PropertyBackfillJob.raw(base.resolve("snapshots").resolve(acronym).resolve("raw"), old.fileHash());
+    Path rawDir = base.resolve("snapshots").resolve(acronym).resolve("raw").toAbsolutePath();
+    Path raw = PropertyBackfillJob.raw(rawDir, old.fileHash());
     if (raw == null) {
       throw new IllegalArgumentException("No retained download matches " + old.fileHash());
     }
@@ -111,7 +111,6 @@ public final class PropertyConceptRepairJob {
       archiveRoot = existing.getMeta("archive_master_file").orElse(null);
     }
     Path loadable = IngestJob.stripOboImports(IngestJob.decompress(raw, archiveRoot));
-    Path rawDir = raw.toAbsolutePath().getParent();
     Set<String> declared;
     try (ExtractionContext context = replayContext(served, old, rawDir)) {
       declared = declaredProperties(loadable, context);
@@ -233,12 +232,11 @@ public final class PropertyConceptRepairJob {
    * replayed without the network (or every unbundled import answered as missing, for a release that predates
    * manifests), and the current canonical form, which the repaired release is identified in.
    */
-  private static ExtractionContext replayContext(Path served, CatalogStore.SnapshotInfo old, @Nullable Path rawDir)
+  private static ExtractionContext replayContext(Path served, CatalogStore.SnapshotInfo old, Path rawDir)
       throws Exception {
     try (SnapshotStore existing = SnapshotStore.openForRead(served.toString())) {
       DocumentBase base = DocumentBase.forReplay(existing, old.sourceSystem(), old.acronym(), old.fileHash());
-      ImportSession imports = ImportSession.forSnapshot(existing, rawDir == null ? served.getParent() : rawDir,
-          old.fileHash(), false, null);
+      ImportSession imports = ImportSession.forSnapshot(existing, rawDir, old.fileHash(), false, null);
       return new ExtractionContext(base, imports, SnapshotStore.CURRENT_CONTENT_FORMAT);
     }
   }
