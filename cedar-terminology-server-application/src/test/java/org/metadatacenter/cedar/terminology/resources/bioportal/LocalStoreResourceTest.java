@@ -317,7 +317,7 @@ public class LocalStoreResourceTest {
   }
 
   @Test
-  public void currentVersionRequiresExactlyOneSelectorAndAuthentication() {
+  public void currentVersionRequiresExactlyOneSelectorAndAllowsAnonymous() {
     String base = "http://localhost:" + RULE.getLocalPort();
     for (String query : List.of("", "?source_acronym=", "?source_acronym=" + ONT + "&collection=" + VS,
         "?term_iri=%20", "?sourceAcronym=" + ONT)) {
@@ -327,7 +327,11 @@ public class LocalStoreResourceTest {
       }
     }
     try (Response response = clientBuilder.build().target(base + "/versions/current?source_acronym=" + ONT)
-        .request().get()) { Assertions.assertEquals(401, response.getStatus()); }
+        .request().get()) {
+      Assertions.assertEquals(200, response.getStatus());
+      VersionTriple triple = response.readEntity(VersionTriple.class);
+      Assertions.assertEquals("v2", triple.id());
+    }
     for (String path : List.of("/bioportal/ontologies/" + ONT + "/versions/current",
         "/bioportal/classes/version-current?term_iri=x", "/bioportal/vs-collections/version-current?collection=" + VS)) {
       try (Response response = clientBuilder.build().target(base + path).request()

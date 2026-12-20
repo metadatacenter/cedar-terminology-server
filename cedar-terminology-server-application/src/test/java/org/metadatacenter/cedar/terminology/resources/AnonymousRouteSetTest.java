@@ -88,6 +88,7 @@ public class AnonymousRouteSetTest {
       "GET /resources/icons/bioportal.png",
       "GET /resources/revision",
       "GET /search/hierarchy",
+      "GET /versions/current",
       "POST /bioportal/integrated-retrieve",
       "POST /bioportal/integrated-search",
       "POST /bioportal/validate-term",

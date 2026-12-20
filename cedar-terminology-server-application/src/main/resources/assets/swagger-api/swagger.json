@@ -5033,16 +5033,6 @@
             },
             "description" : "Supply exactly one nonblank selector"
           },
-          "401" : {
-            "content" : {
-              "application/json" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CedarError"
-                }
-              }
-            },
-            "description" : "Unauthorized"
-          },
           "404" : {
             "content" : {
               "application/json" : {
@@ -5064,9 +5054,6 @@
             "description" : "Internal server error"
           }
         },
-        "security" : [ {
-          "api_key" : [ ]
-        } ],
         "summary" : "Resolve a current terminology version",
         "tags" : [ "Versions" ]
       }
