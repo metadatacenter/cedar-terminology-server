@@ -3,6 +3,7 @@ package org.metadatacenter.cedar.terminology.resources;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.terms.codesystem.CodeSystemRegistry;
 
@@ -12,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CodeSystemResourceTest {
 
+  @BeforeEach
   @AfterEach
   void reset() {
     CodeSystemResource.injectRegistry(null);
