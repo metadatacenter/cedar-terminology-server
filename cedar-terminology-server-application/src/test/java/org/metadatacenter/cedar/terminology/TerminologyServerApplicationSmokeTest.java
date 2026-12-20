@@ -235,9 +235,9 @@ public class TerminologyServerApplicationSmokeTest {
    * which call them from the browser with no credential. The class descendants route was opened for
    * CEDAR's public metadata viewer in 2019. Integrated retrieve has answered anonymous callers since it
    * was written, although the one CEDAR client that calls it sends a key. Exact term verification is
-   * also public for the embeddable components, and so are value-constraint expansion and diff, which
-   * read only the local store. The other class routes and {@code property-search} all assert
-   * {@code LoggedIn}.
+   * also public for the embeddable components, and so are value-constraint expansion and diff and the
+   * current-version lookup, which read only the local store. The other class routes and
+   * {@code property-search} all assert {@code LoggedIn}.
    *
    * <p>{@code LocalStoreResourceTest} calls the local routes without a credential, and
    * {@code AnonymousBioPortalRoutesTest} sends each of the four BioPortal routes an anonymous request
@@ -261,6 +261,9 @@ public class TerminologyServerApplicationSmokeTest {
       "POST /bioportal/validate-term",
       "POST /value-constraints/expand",
       "POST /value-constraints/diff",
+      // The current-version lookup reads only the local store and serves fill-time provenance in
+      // the embeddable components, which call it with no credential.
+      "GET /versions/current",
       "GET /bioportal/search",
       "GET /bioportal/ontologies/{acronym}/classes/{id}/descendants");
 
@@ -289,7 +292,6 @@ public class TerminologyServerApplicationSmokeTest {
         // the method body reaches the gate. It is probed with a query below instead.
         .filter(endpoint -> !endpoint.key().equals("GET /bioportal/property-search"))
         .toList();
-    // Three current-version routes are now one authenticated lookup.
     Assertions.assertTrue(gated.size() >= 31,
         "the gated terminology surface should be nearly the whole route list: " + gated);
     RouteSurface.assertEveryRouteAnswers("http://localhost:" + SERVER.getLocalPort(), gated, 401);
