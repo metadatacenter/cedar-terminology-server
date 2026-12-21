@@ -55,15 +55,6 @@
       <artifactId>httpclient-cache</artifactId>
     </dependency>
 
-    <!-- The Sesame RDF parser (HexBinaryAdapter) and the Semargl RDFa parser (DatatypeConverter) that
-         OWLAPI 4.5.16 brings use javax.xml.bind, which left the JDK in 11. jaxb-api 2.3.1 serves both
-         by itself, because it bundles DatatypeConverterImpl, so no JAXB runtime is needed. The
-         Jakarta jaxb-runtime that cedar-parent manages would not serve the javax namespace. -->
-    <dependency>
-      <groupId>javax.xml.bind</groupId>
-      <artifactId>jaxb-api</artifactId>
-    </dependency>
-
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>

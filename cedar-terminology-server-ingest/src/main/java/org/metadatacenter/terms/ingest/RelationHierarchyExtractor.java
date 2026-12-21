@@ -202,6 +202,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
       if (label == null) label = any.get(iri);
       if (label == null) label = fallbackEn.get(iri);
       if (label == null) label = fallbackAny.get(iri);
+      OwlHierarchyExtractor.requireNamedIdentifier(IRI.create(iri));
       store.addConcept(iri, label, deprecated.contains(iri), replacedBy.get(iri));
       classCount++;
     }

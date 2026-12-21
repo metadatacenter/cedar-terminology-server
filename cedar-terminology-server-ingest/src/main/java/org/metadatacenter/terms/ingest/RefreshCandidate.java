@@ -157,7 +157,7 @@ public final class RefreshCandidate {
     return frozen;
   }
 
-  private static String compatibility(Path original, Path next) throws SQLException {
+  static String compatibility(Path original, Path next) throws SQLException {
     try (var c = DriverManager.getConnection("jdbc:sqlite:" + next.toUri() + "?mode=ro")) {
       attach(c, original, "previous");
       try (Statement s = c.createStatement()) {

@@ -73,8 +73,8 @@ class ExtractionProvenanceTest {
     assertEquals("label-choice-" + LabelChoice.REVISION, first.provenance().path("labelPolicy").asText());
     assertEquals("OwlHierarchyExtractor", first.provenance().path("extractor").path("name").asText());
     assertEquals("closure", first.provenance().path("extractor").path("imports").asText());
-    assertTrue(first.provenance().path("parser").asText().matches("owlapi 4\\.5\\.\\d+"),
-        first.provenance().toString());
+    assertEquals("owlapi 5.5.1", first.provenance().path("parser").asText());
+    assertEquals("5.0.2", first.provenance().path("rdf4jVersion").asText());
   }
 
   @Test

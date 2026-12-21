@@ -77,7 +77,7 @@ public class IngestJobTest {
     }
   }
 
-  @Test void parseErrorIdentifiersPreventApprovalEvenForMatchingContent() throws Exception {
+  @Test void parseErrorIdentifiersPreventFreshIngestAndStaging() throws Exception {
     OWLOntologyManager manager = OWLManager.createOWLOntologyManager();
     var ontology = manager.loadOntologyFromOntologyDocument(sourceOwl.toFile());
     var data = manager.getOWLDataFactory();
@@ -88,16 +88,31 @@ public class IngestJobTest {
     }
     Path live = tempDir.resolve("catalog.sqlite");
     Path work = Files.createDirectory(tempDir.resolve("staging"));
-    String base;
     try (var c = CatalogStore.openFile(live.toString())) {
       c.initSchema();
-      base = new IngestJob(fakeSource()).ingestLatest(c, "EX", tempDir.resolve("snapshots")).versionId();
+      var error = assertThrows(IOException.class, () ->
+          new IngestJob(fakeSource()).ingestLatest(c, "EX", tempDir.resolve("snapshots")));
+      assertTrue(error.getCause() instanceof IllegalArgumentException);
+      assertTrue(error.getCause().getMessage().contains("Generated OWL identifier"));
+      assertTrue(c.resolveLatest("EX").isEmpty());
     }
-    var result = RefreshCandidate.stage(live, work, "EX", base, fakeSource(), submission(), "1");
-    assertEquals(base, result.version());
-    assertEquals("Review", result.status());
-    assertEquals("OWLAPI parse-error identifiers", result.detail());
-    assertEquals("", result.approval());
+    var failed = assertThrows(IOException.class, () ->
+        RefreshCandidate.stage(live, work, "EX", "0".repeat(64), fakeSource(), submission(), "1"));
+    assertTrue(failed.getCause().getMessage().contains("Generated OWL identifier"));
+    try (var files = Files.list(work)) {
+      assertTrue(files.findAny().isEmpty());
+    }
+  }
+
+  @Test void parseErrorIdentifiersPreventApprovalEvenForMatchingArchivedContent() throws Exception {
+    Path original = tempDir.resolve("old.sqlite");
+    Path candidate = tempDir.resolve("next.sqlite");
+    try (var s = SnapshotStore.openFile(original.toString())) {
+      s.initSchema();
+      s.addConcept("http://org.semanticweb.owlapi/error#Error1", "placeholder");
+    }
+    Files.copy(original, candidate);
+    assertEquals("OWLAPI parse-error identifiers", RefreshCandidate.compatibility(original, candidate));
   }
 
   @Test void candidatePublicationRequiresTheExactApprovalAndRollsBackBothDatabases() throws Exception {

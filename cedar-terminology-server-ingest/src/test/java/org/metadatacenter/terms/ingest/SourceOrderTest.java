@@ -82,6 +82,24 @@ class SourceOrderTest {
   }
 
   @Test
+  void manchesterTiesUseCodePointOrderBecauseAxiomsArriveInAnUnorderedBatch() throws Exception {
+    String expected = null;
+    for (boolean reversed : List.of(false, true)) {
+      var names = ordered(List.of("Zeta", "Alpha"), reversed);
+      Path file = Files.writeString(dir.resolve("labels.omn"), """
+          Prefix: : <http://ex/>
+          Ontology: <http://ex/ontology>
+          Class: :term
+            Annotations: rdfs:label "%s"@en, rdfs:label "%s"@en
+          """.formatted(names.get(0), names.get(1)));
+      assertEquals("Alpha", owlLabels(file).get("term"));
+      String hash = owlVersionId(file);
+      if (expected != null) assertEquals(expected, hash);
+      expected = hash;
+    }
+  }
+
+  @Test
   void anOboTermNamedTwiceIsServedUnderItsFirstName() throws Exception {
     // A term whose stanza is repeated is merged into one frame, holding both names in source order.
     for (boolean reversed : List.of(false, true)) {

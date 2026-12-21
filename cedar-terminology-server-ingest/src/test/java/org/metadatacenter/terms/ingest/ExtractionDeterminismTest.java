@@ -39,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -63,7 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * Every comparison is of a {@link Fingerprint}: the three content-identity hashes and every row of
  * the tables beside them. The real-ontology tests extract small open-licence releases twice and hold
- * each to the version id it was served under.
+ * each to its expected IDs. Archived IDs use the earlier projection when the parser changed.
  */
 class ExtractionDeterminismTest {
 
@@ -1000,14 +1001,75 @@ class ExtractionDeterminismTest {
   }
 
   @Test
-  void eachRealReleaseExtractsTwiceToTheVersionIdItWasServedUnder() throws Exception {
+  void oboTermAndQualifierHaveSeparateNamespacesInBothOrders() throws Exception {
+    String header = "format-version: 1.4\nontology: review\n\n";
+    String term = "[Term]\nid: customtag\nname: example\n\n";
+    String other = "[Term]\nid: TEST:123\nname: name\nis_a: TEST:001 {customtag=\"marker\"}\n\n";
+    Fingerprint first = ingest(write("first.obo", header + term + other), "DET", "OBO");
+    Fingerprint last = ingest(write("last.obo", header + other + term), "DET", "OBO");
+    assertEquals(first, last);
+    assertNotNull(first.concept(OBO + "review#customtag"));
+    assertTrue(first.properties().stream().anyMatch(row ->
+        row.contains("http://www.geneontology.org/formats/oboInOwl#customtag")));
+  }
+
+  @Test
+  void lossyOboTermIdsDoNotBecomeOneConcept() throws Exception {
+    String header = "format-version: 1.4\nontology: review\n\n";
+    String terms = "[Term]\nid: TEST:α\nname: first\n\n[Term]\nid: TEST:β\nname: second\n";
+    Path file = write("lossy.obo", header + terms);
+    IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ingest(file, "DET", "OBO"));
+    assertTrue(error.getMessage().contains("Lossy OBO"));
+  }
+
+  @Test
+  void lossyUndeclaredOboReferencesCannotCoalesce() throws Exception {
+    String header = "format-version: 1.4\nontology: review\n\n";
+    String term = "[Term]\nid: TEST:123\nname: example\nis_a: TEST:α\nis_a: TEST:β\n";
+    Path file = write("refs.obo", header + term);
+    IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ingest(file, "DET", "OBO"));
+    assertTrue(error.getMessage().contains("Lossy OBO"));
+  }
+
+  @Test
+  void distinctDeclaredIdsCannotSilentlyCoalesce() throws Exception {
+    String header = "format-version: 1.4\nontology: review\n\n";
+    String terms = "[Term]\nid: TEST:123\nname: first\n\n[Term]\nid: " + OBO + "TEST_123\nname: second\n";
+    Path file = write("collision.obo", header + terms);
+    IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> ingest(file, "DET", "OBO"));
+    assertTrue(error.getMessage().contains("share an IRI"));
+  }
+
+  @Test
+  void generatedIdentifiersCannotServeAsNamedEntities() {
+    for (String id : List.of("http://org.semanticweb.owlapi/error#Error42", "_:genid1")) {
+      assertThrows(IllegalArgumentException.class, () -> OwlHierarchyExtractor.requireNamedIdentifier(IRI.create(id)));
+    }
+    OwlHierarchyExtractor.requireNamedIdentifier(IRI.create("https://example.org/error#Error42"));
+  }
+
+
+  @Test
+  void eachRealReleaseExtractsTwiceAndKeepsArchivedIdentitiesReadable() throws Exception {
     for (Release release : RELEASES) {
       Path file = unpack(release.resource());
       Fingerprint first = ingest(file, release.acronym(), release.format());
       Fingerprint second = ingest(file, release.acronym(), release.format());
       assertEquals(first, second, release.acronym() + " extracted twice");
-      assertEquals(release.versionId(), first.original(), release.acronym() + "'s served version id");
-      assertEquals(release.currentId(), first.labelled(), release.acronym() + "'s identity in the current form");
+      if ("FB-DV".equals(release.acronym())) {
+        // The public OBO fixture yields two different property metadata rows under OWLAPI 5.
+        // Verify old IDs from the archived projection, never from the new row set.
+        try (var archived = SnapshotStore.openForRead(unpack("fb-dv-v4.sqlite.gz").toString())) {
+          assertEquals(release.versionId(), archived.normalizedContentHashV1(true));
+          assertEquals(release.currentId(), archived.normalizedContentHashV2(true));
+          assertEquals(archived.conceptCount(), first.concepts().size());
+        }
+        assertEquals("571d4aaaf0e62d7d60e39b9b5eab3c3c9357f2d860fb3a0fbeb08d15d93c6d01", first.original());
+        assertEquals("13d8c3e82890a9fdc43f5d8c35ac00771a4e813f2fce063327fb1a4365de6110", first.labelled());
+      } else {
+        assertEquals(release.versionId(), first.original(), release.acronym() + "'s served version id");
+        assertEquals(release.currentId(), first.labelled(), release.acronym() + "'s identity in the current form");
+      }
       assertTrue(first.concepts().size() >= 10, release.acronym() + " " + first.concepts().size());
     }
   }

@@ -497,8 +497,8 @@ final class ImportSession implements AutoCloseable {
     }
 
     @Override
-    public boolean canLoad(OWLOntologyDocumentSource documentSource) {
-      return documentSource instanceof IRIDocumentSource || delegate.canLoad(documentSource);
+    public boolean canAttemptLoading(OWLOntologyDocumentSource documentSource) {
+      return documentSource instanceof IRIDocumentSource || delegate.canAttemptLoading(documentSource);
     }
 
     @Override

@@ -5,12 +5,11 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.function.ToLongFunction;
 import org.metadatacenter.terms.store.SnapshotProperties;
-import org.openrdf.model.Literal;
-import org.openrdf.model.Statement;
-import org.openrdf.model.URI;
-import org.openrdf.rio.*;
-import org.openrdf.rio.helpers.RDFHandlerBase;
-import org.openrdf.rio.helpers.XMLParserSettings;
+import org.eclipse.rdf4j.model.Literal;
+import org.eclipse.rdf4j.model.Statement;
+import org.eclipse.rdf4j.rio.*;
+import org.eclipse.rdf4j.rio.helpers.AbstractRDFHandler;
+import org.eclipse.rdf4j.rio.helpers.XMLParserSettings;
 import org.semanticweb.owlapi.apibinding.OWLManager;
 import org.semanticweb.owlapi.model.*;
 
@@ -37,8 +36,7 @@ public final class PropertyExtractor {
       head =
           new String(in.readNBytes(8192), java.nio.charset.StandardCharsets.UTF_8).stripLeading();
     }
-    // The legacy Sesame RDF/XML reader trims literal whitespace. Keep OWLAPI's native
-    // RDF/XML path so existing property hashes and annotation text remain unchanged.
+    // Keep RDF/XML on the native OWLAPI path. Whitespace in annotation text affects property hashes.
     if (head.contains("<rdf:RDF") || head.contains("<RDF")) return extractOwl(file, documentIri);
     if (head.startsWith("@prefix")
         || head.startsWith("@base")
@@ -91,21 +89,23 @@ public final class PropertyExtractor {
     // Anonymous restriction identifiers must be identical across the two passes.
     parser.setPreserveBNodeIDs(true);
     parser.setValueFactory(
-        new org.openrdf.model.impl.ValueFactoryImpl() {
+        new org.eclipse.rdf4j.model.impl.SimpleValueFactory() {
           private long next;
 
           @Override
-          public synchronized org.openrdf.model.BNode createBNode() {
-            return new org.openrdf.model.impl.BNodeImpl("generated-" + next++);
+          public synchronized org.eclipse.rdf4j.model.BNode createBNode() {
+            return super.createBNode("generated-" + next++);
           }
 
           @Override
-          public org.openrdf.model.BNode createBNode(String id) {
-            return new org.openrdf.model.impl.BNodeImpl("named-" + id);
+          public org.eclipse.rdf4j.model.BNode createBNode(String id) {
+            return super.createBNode("named-" + id);
           }
         });
     parser.getParserConfig().set(XMLParserSettings.LOAD_EXTERNAL_DTD, false);
     parser.getParserConfig().set(XMLParserSettings.SECURE_PROCESSING, true);
+    parser.getParserConfig().set(org.eclipse.rdf4j.rio.helpers.BasicParserSettings.VERIFY_DATATYPE_VALUES, true);
+    parser.getParserConfig().set(org.eclipse.rdf4j.rio.helpers.BasicParserSettings.VERIFY_LANGUAGE_TAGS, true);
     parser.setRDFHandler(handler);
     try (InputStream in = Files.newInputStream(file)) {
       parser.parse(in, documentIri);
@@ -122,12 +122,12 @@ public final class PropertyExtractor {
       throws Exception {
     Set<String> properties = new HashSet<>();
     Map<String, Statement> witnesses = new HashMap<>();
-    Set<org.openrdf.model.Resource> witnessSubjects = new HashSet<>();
-    Set<org.openrdf.model.Resource> restrictions = new HashSet<>();
+    Set<org.eclipse.rdf4j.model.Resource> witnessSubjects = new HashSet<>();
+    Set<org.eclipse.rdf4j.model.Resource> restrictions = new HashSet<>();
     stream(
         file,
         format,
-        new RDFHandlerBase() {
+        new AbstractRDFHandler() {
           @Override
           public void handleStatement(Statement st) {
             String predicate = st.getPredicate().stringValue();
@@ -142,7 +142,7 @@ public final class PropertyExtractor {
               }
             }
             if (predicate.equals(RDF_TYPE)
-                && st.getSubject() instanceof URI
+                && st.getSubject() instanceof org.eclipse.rdf4j.model.IRI
                 && (object.equals(OWL + "ObjectProperty")
                     || object.equals(OWL + "DatatypeProperty")
                     || object.equals(OWL + "AnnotationProperty")
@@ -158,10 +158,10 @@ public final class PropertyExtractor {
             if (predicate.equals(SUBPROPERTY)
                 || predicate.equals(OWL + "inverseOf")
                 || predicate.equals(OWL + "equivalentProperty")) {
-              if (st.getSubject() instanceof URI) properties.add(st.getSubject().stringValue());
-              if (st.getObject() instanceof URI) properties.add(object);
+              if (st.getSubject() instanceof org.eclipse.rdf4j.model.IRI) properties.add(st.getSubject().stringValue());
+              if (st.getObject() instanceof org.eclipse.rdf4j.model.IRI) properties.add(object);
             }
-            if (predicate.equals(OWL + "onProperty") && st.getObject() instanceof URI) {
+            if (predicate.equals(OWL + "onProperty") && st.getObject() instanceof org.eclipse.rdf4j.model.IRI) {
               properties.add(object);
               // One restriction witness per property; its filler distinguishes data and object use.
               String key = predicate + object;
@@ -182,16 +182,16 @@ public final class PropertyExtractor {
             Rio.createWriter(
                 format.equals(RDFFormat.RDFXML) ? RDFFormat.RDFXML : RDFFormat.NTRIPLES, out);
         writer.startRDF();
-        var values = new org.openrdf.model.impl.ValueFactoryImpl();
-        var context = values.createURI("urn:cedar:property-extraction-context");
+        var values = org.eclipse.rdf4j.model.impl.SimpleValueFactory.getInstance();
+        var context = values.createIRI("urn:cedar:property-extraction-context");
         writer.handleStatement(
             values.createStatement(
-                context, values.createURI(RDF_TYPE), values.createURI(OWL + "Class")));
+                context, values.createIRI(RDF_TYPE), values.createIRI(OWL + "Class")));
         for (Statement st : witnesses.values()) {
           // Blank-node annotation axioms need their entire reification to be reparsed. Their
           // predicates can instead be witnessed as annotations on a synthetic class.
           writer.handleStatement(
-              st.getSubject() instanceof URI || vocabulary(st.getPredicate().stringValue())
+              st.getSubject() instanceof org.eclipse.rdf4j.model.IRI || vocabulary(st.getPredicate().stringValue())
                   ? st
                   : values.createStatement(context, st.getPredicate(), st.getObject()));
         }
@@ -199,32 +199,32 @@ public final class PropertyExtractor {
           writer.handleStatement(
               values.createStatement(
                   context,
-                  values.createURI("http://www.w3.org/2000/01/rdf-schema#subClassOf"),
+                  values.createIRI("http://www.w3.org/2000/01/rdf-schema#subClassOf"),
                   restriction));
         stream(
             file,
             format,
-            new RDFHandlerBase() {
+            new AbstractRDFHandler() {
               @Override
               public void handleStatement(Statement st) throws RDFHandlerException {
                 String predicate = st.getPredicate().stringValue();
                 boolean property =
-                    st.getSubject() instanceof URI
+                    st.getSubject() instanceof org.eclipse.rdf4j.model.IRI
                         && properties.contains(st.getSubject().stringValue())
                         && (st.getObject() instanceof Literal
-                            || (st.getObject() instanceof URI
+                            || (st.getObject() instanceof org.eclipse.rdf4j.model.IRI
                                 && (predicate.equals(RDF_TYPE)
                                     || predicate.equals(SUBPROPERTY)
                                     || predicate.equals(OWL + "inverseOf")
                                     || predicate.equals(OWL + "equivalentProperty"))));
                 boolean witnessType =
-                    st.getSubject() instanceof URI
+                    st.getSubject() instanceof org.eclipse.rdf4j.model.IRI
                         && witnessSubjects.contains(st.getSubject())
                         && predicate.equals(RDF_TYPE)
                         && !st.getObject().stringValue().equals(OWL + "Axiom");
                 boolean restriction =
                     restrictions.contains(st.getSubject())
-                        && (st.getObject() instanceof URI || st.getObject() instanceof Literal);
+                        && (st.getObject() instanceof org.eclipse.rdf4j.model.IRI || st.getObject() instanceof Literal);
                 if (property || witnessType || restriction) writer.handleStatement(st);
               }
             },
@@ -331,6 +331,7 @@ public final class PropertyExtractor {
             obsolete = true;
         }
       }
+      OwlHierarchyExtractor.requireNamedIdentifier(entity.getIRI());
       String iri = entity.getIRI().toString();
       String label =
           labelOf(iri, literals, l -> positions.getOrDefault(l, SourceOrder.UNKNOWN));

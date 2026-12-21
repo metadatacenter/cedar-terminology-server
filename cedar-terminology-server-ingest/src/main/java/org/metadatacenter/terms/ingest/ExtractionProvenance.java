@@ -42,11 +42,12 @@ final class ExtractionProvenance {
   private static final ObjectMapper JSON = new ObjectMapper();
 
   /** The OWLAPI release on the class path, which parses every RDF and OBO document, or {@code unknown}. */
-  static final String PARSER_VERSION = parserVersion();
+  static final String PARSER_VERSION = parserVersion(OWLOntology.class, "net.sourceforge.owlapi/owlapi-distribution");
+  private static final String RDF4J_VERSION = parserVersion(
+      org.eclipse.rdf4j.rio.turtle.TurtleParser.class, "org.eclipse.rdf4j/rdf4j-rio-turtle");
 
-  private static String parserVersion() {
-    try (var in = OWLOntology.class.getResourceAsStream(
-        "/META-INF/maven/net.sourceforge.owlapi/owlapi-distribution/pom.properties")) {
+  private static String parserVersion(Class<?> type, String artifact) {
+    try (var in = type.getResourceAsStream("/META-INF/maven/" + artifact + "/pom.properties")) {
       if (in == null) {
         return "unknown";
       }
@@ -71,8 +72,9 @@ final class ExtractionProvenance {
     record.put("format", FORMAT);
     record.put("extractor", extractor);
     record.put("labelPolicy", "label-choice-" + LabelChoice.REVISION);
-    record.put("tiedLabels", "first stated in the document");
+    record.put("tiedLabels", "first stated in the document when known, otherwise Unicode code-point order");
     record.put("parser", "owlapi " + PARSER_VERSION);
+    record.put("rdf4jVersion", RDF4J_VERSION);
     record.put("documentIri", base.documentIri());
     record.put("basePolicy", base.policy());
     record.put("fileSchemeConcepts", store.countConceptsWithIriPrefix("file:"));

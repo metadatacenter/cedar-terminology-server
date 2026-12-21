@@ -66,6 +66,19 @@ class ImportArchiveIngestTest {
     server.close();
   }
 
+  @Test
+  void readingRootDeclarationsNeverRequestsImports() throws Exception {
+    String root = "https://example.org/root";
+    String imported = server.url("peer.owl");
+    for (String source : List.of(
+        "Ontology(<" + root + "> Import(<" + imported + ">))",
+        "Ontology: <" + root + ">\nImport: <" + imported + ">")) {
+      Path file = Files.writeString(dir.resolve("root.owl"), source);
+      assertEquals(root, SourceDeclaration.read(file, "OWL", "EX").iri());
+    }
+    assertEquals(0, server.requests());
+  }
+
   private static String ontology(String iri, List<String> imports, String body) {
     StringBuilder out = new StringBuilder(PREFIXES).append("<").append(iri).append("> a owl:Ontology");
     for (String i : imports) out.append(" ; owl:imports <").append(i).append(">");

@@ -1,20 +1,17 @@
 package org.metadatacenter.terms.ingest;
 
 import org.obolibrary.obo2owl.OWLAPIObo2Owl;
-import java.nio.charset.StandardCharsets;
 import org.obolibrary.oboformat.model.Clause;
 import org.obolibrary.oboformat.model.Frame;
 import org.obolibrary.oboformat.model.OBODoc;
 import org.obolibrary.oboformat.parser.OBOFormatParser;
-import org.openrdf.model.Literal;
-import org.openrdf.model.Statement;
-import org.openrdf.rio.RDFHandler;
-import org.openrdf.rio.RDFHandlerException;
-import org.openrdf.rio.RDFParseException;
-import org.openrdf.rio.helpers.RDFHandlerWrapper;
+import org.eclipse.rdf4j.model.Literal;
+import org.eclipse.rdf4j.model.Statement;
+import org.eclipse.rdf4j.rio.RDFHandler;
+import org.eclipse.rdf4j.rio.RDFHandlerException;
+import org.eclipse.rdf4j.rio.helpers.RDFHandlerWrapper;
 import org.semanticweb.owlapi.annotations.HasPriority;
 import org.semanticweb.owlapi.formats.FunctionalSyntaxDocumentFormat;
-import org.semanticweb.owlapi.formats.ManchesterSyntaxDocumentFormat;
 import org.semanticweb.owlapi.formats.OBODocumentFormat;
 import org.semanticweb.owlapi.formats.OWLXMLDocumentFormat;
 import org.semanticweb.owlapi.formats.RDFXMLDocumentFormat;
@@ -22,6 +19,8 @@ import org.semanticweb.owlapi.formats.RioTurtleDocumentFormat;
 import org.semanticweb.owlapi.formats.RioTurtleDocumentFormatFactory;
 import org.semanticweb.owlapi.formats.TurtleDocumentFormat;
 import org.semanticweb.owlapi.io.OWLOntologyDocumentSource;
+import org.semanticweb.owlapi.io.DocumentSources;
+import org.semanticweb.owlapi.io.OWLOntologyInputSourceException;
 import org.semanticweb.owlapi.io.OWLParser;
 import org.semanticweb.owlapi.io.OWLParserException;
 import org.semanticweb.owlapi.io.OWLParserFactory;
@@ -63,10 +62,8 @@ import org.xml.sax.SAXException;
 import uk.ac.manchester.cs.owl.owlapi.OWLOntologyFactoryImpl;
 import uk.ac.manchester.cs.owl.owlapi.OWLOntologyImpl;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.Reader;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -87,10 +84,10 @@ import org.jspecify.annotations.Nullable;
  * while the document is read. A {@link Recorder} installed on a manager before it loads a file
  * replaces four of its parsers with copies that report every {@code rdfs:label} and
  * {@code skos:prefLabel} literal in the order the document states it: OWLAPI's RDF/XML parser, the
- * Sesame and OWLAPI Turtle parsers, and the OBO parser. The OWL/XML, functional and Manchester syntax
- * parsers add each axiom to the ontology as they read it, so for those the recorder takes the order
- * the axioms are added in, from ontologies it creates itself. A literal read by any other parser has
- * no position, and its labels fall back to code-point order.
+ * RDF4J and OWLAPI Turtle parsers, and the OBO parser. The OWL/XML and Functional Syntax parsers
+ * add axioms in document order, so for those the recorder uses the order of addition. OWLAPI 5's
+ * Manchester parser batches axioms in a HashSet. Its insertion callbacks cannot establish a
+ * position. Manchester and other untracked formats use the code-point fallback for tied labels.
  *
  * A position is counted within one document. Labels from the document loaded come before labels
  * from any document it imports, and imported documents are ordered among themselves by their
@@ -197,9 +194,7 @@ public final class SourceOrder {
         if (format instanceof RDFXMLDocumentFormat || format instanceof TurtleDocumentFormat
             || format instanceof RioTurtleDocumentFormat || format instanceof OBODocumentFormat) {
           inDocument = read.get(o);
-        } else if (format instanceof OWLXMLDocumentFormat
-            || format instanceof FunctionalSyntaxDocumentFormat
-            || format instanceof ManchesterSyntaxDocumentFormat) {
+        } else if (format instanceof OWLXMLDocumentFormat || format instanceof FunctionalSyntaxDocumentFormat) {
           inDocument = added.get(o);
         }
         if (inDocument != null) {
@@ -282,17 +277,17 @@ public final class SourceOrder {
     }
 
     @Override
-    public ChangeApplied applyChange(OWLOntologyChange change) {
+    public ChangeApplied applyDirectChange(OWLOntologyChange change) {
       recorder.added(this, change);
-      return super.applyChange(change);
+      return super.applyDirectChange(change);
     }
 
     @Override
-    public ChangeApplied applyChanges(List<? extends OWLOntologyChange> changes) {
+    public org.semanticweb.owlapi.model.ChangeDetails applyChangesAndGetDetails(List<? extends OWLOntologyChange> changes) {
       for (OWLOntologyChange change : changes) {
         recorder.added(this, change);
       }
-      return super.applyChanges(changes);
+      return super.applyChangesAndGetDetails(changes);
     }
   }
 
@@ -323,7 +318,7 @@ public final class SourceOrder {
 
     @Override
     public OWLDocumentFormat parse(OWLOntologyDocumentSource documentSource, OWLOntology ontology,
-                                   OWLOntologyLoaderConfiguration configuration) throws IOException {
+                                   OWLOntologyLoaderConfiguration configuration) {
       Map<Key, Long> into = recorder.begin(ontology);
       boolean parsed = false;
       InputSource is = null;
@@ -353,7 +348,7 @@ public final class SourceOrder {
         parser.parse(is, consumer);
         parsed = true;
         return format;
-      } catch (RDFParserException e) {
+      } catch (RDFParserException | IOException | OWLOntologyInputSourceException e) {
         throw new OWLRDFXMLParserException(e);
       } catch (SAXException e) {
         throw new OWLRDFXMLParserException(e);
@@ -361,10 +356,11 @@ public final class SourceOrder {
         if (!parsed) {
           recorder.abandon(ontology);
         }
-        if (is != null && is.getByteStream() != null) {
-          is.getByteStream().close();
-        } else if (is != null && is.getCharacterStream() != null) {
-          is.getCharacterStream().close();
+        if (is != null) {
+          try (InputStream bytes = is.getByteStream(); Reader chars = is.getCharacterStream()) {
+          } catch (IOException e) {
+            throw new OWLRDFXMLParserException(e);
+          }
         }
       }
     }
@@ -372,7 +368,7 @@ public final class SourceOrder {
 
   /**
    * {@link RioTurtleParserFactory}, reporting label literals to a recorder. A manager tries the
-   * Sesame Turtle parser before OWLAPI's own, so it is the one that reads a Turtle source.
+   * RDF4J Turtle parser before OWLAPI's own, so it is the one that reads a Turtle source.
    */
   @HasPriority(3)
   private static final class RioTurtleFactory extends RioTurtleParserFactory {
@@ -390,7 +386,7 @@ public final class SourceOrder {
   }
 
   /**
-   * {@link RioParserImpl}, with each statement the Sesame parser reads reported before it reaches
+   * {@link RioParserImpl}, with each statement the RDF4J parser reads reported before it reaches
    * OWLAPI's consumer.
    */
   private static final class RecordingRioParser extends RioParserImpl {
@@ -406,7 +402,7 @@ public final class SourceOrder {
 
     @Override
     public OWLDocumentFormat parse(OWLOntologyDocumentSource documentSource, OWLOntology ontology,
-                                   OWLOntologyLoaderConfiguration configuration) throws IOException {
+                                   OWLOntologyLoaderConfiguration configuration) {
       this.ontology = ontology;
       into = recorder.begin(ontology);
       boolean parsed = false;
@@ -423,8 +419,8 @@ public final class SourceOrder {
 
     @Override
     protected void parseDocumentSource(OWLOntologyDocumentSource documentSource, String baseUri,
-                                       RDFHandler handler)
-        throws IOException, RDFParseException, RDFHandlerException {
+                                       RDFHandler handler, OWLOntologyLoaderConfiguration config)
+        throws IOException, OWLOntologyInputSourceException {
       // parse sets both before it hands the document to this method.
       OWLOntology ontology = this.ontology;
       Map<Key, Long> into = this.into;
@@ -435,15 +431,15 @@ public final class SourceOrder {
         @Override
         public void handleStatement(Statement st) throws RDFHandlerException {
           // As RioOWLRDFConsumerAdapter passes a literal statement on to the consumer.
-          if (st.getSubject() instanceof org.openrdf.model.URI subject
+          if (st.getSubject() instanceof org.eclipse.rdf4j.model.IRI subject
               && st.getObject() instanceof Literal literal) {
             Recorder.triple(into, df, subject.stringValue(), st.getPredicate().stringValue(),
-                literal.stringValue(), literal.getLanguage(),
-                literal.getDatatype() == null ? null : literal.getDatatype().stringValue());
+                literal.stringValue(), literal.getLanguage().orElse(null),
+                literal.getLanguage().isPresent() ? null : literal.getDatatype().stringValue());
           }
           super.handleStatement(st);
         }
-      });
+      }, config);
     }
   }
 
@@ -477,15 +473,10 @@ public final class SourceOrder {
 
     @Override
     public OWLDocumentFormat parse(OWLOntologyDocumentSource documentSource, OWLOntology ontology,
-                                   OWLOntologyLoaderConfiguration configuration) throws IOException {
-      if (!documentSource.isReaderAvailable() && !documentSource.isInputStreamAvailable()) {
-        return super.parse(documentSource, ontology, configuration);
-      }
+                                   OWLOntologyLoaderConfiguration configuration) {
       Map<Key, Long> into = recorder.begin(ontology);
       boolean parsed = false;
-      Reader reader = null;
-      InputStream is = null;
-      try {
+      try (Reader reader = DocumentSources.wrapInputAsReader(documentSource, configuration)) {
         OWLRDFConsumerAdapter consumer = new OWLRDFConsumerAdapter(ontology, configuration) {
           @Override
           public void statementWithLiteralValue(IRI subject, IRI predicate, String object,
@@ -495,14 +486,7 @@ public final class SourceOrder {
             super.statementWithLiteralValue(subject, predicate, object, language, datatype);
           }
         };
-        TurtleParser parser;
-        if (documentSource.isReaderAvailable()) {
-          reader = documentSource.getReader();
-          parser = new TurtleParser(reader, consumer, documentSource.getDocumentIRI());
-        } else {
-          is = documentSource.getInputStream();
-          parser = new TurtleParser(is, consumer, documentSource.getDocumentIRI());
-        }
+        TurtleParser parser = new TurtleParser(reader, consumer, documentSource.getDocumentIRI());
         TurtleDocumentFormat format = new TurtleDocumentFormat();
         consumer.setOntologyFormat(format);
         consumer.startModel(documentSource.getDocumentIRI());
@@ -521,12 +505,6 @@ public final class SourceOrder {
       } finally {
         if (!parsed) {
           recorder.abandon(ontology);
-        }
-        if (is != null) {
-          is.close();
-        }
-        if (reader != null) {
-          reader.close();
         }
       }
     }
@@ -564,21 +542,18 @@ public final class SourceOrder {
 
     @Override
     public OWLDocumentFormat parse(OWLOntologyDocumentSource documentSource, OWLOntology ontology,
-                                   OWLOntologyLoaderConfiguration configuration) throws IOException {
-      if (!documentSource.isReaderAvailable() && !documentSource.isInputStreamAvailable()) {
-        return super.parse(documentSource, ontology, configuration);
-      }
+                                   OWLOntologyLoaderConfiguration configuration) {
       Map<Key, Long> into = recorder.begin(ontology);
       boolean parsed = false;
       // A malformed document throws OBOFormatParserException, an OWLParserException, which lets the
       // manager try another parser.
-      try {
-        OBODoc obodoc = new OBOFormatParser().parse(new BufferedReader(documentSource.isReaderAvailable()
-            ? documentSource.getReader()
-            : new InputStreamReader(documentSource.getInputStream(), StandardCharsets.UTF_8)));
+      try (Reader reader = DocumentSources.wrapInputAsReader(documentSource, configuration)) {
+        OBODoc obodoc = new OBOFormatParser().parse(reader);
         new RecordingObo2Owl(ontology.getOWLOntologyManager(), into).convert(obodoc, ontology);
         parsed = true;
         return new OBODocumentFormat();
+      } catch (IOException | OWLOntologyInputSourceException e) {
+        throw new OWLParserException(e);
       } finally {
         if (!parsed) {
           recorder.abandon(ontology);
@@ -597,8 +572,38 @@ public final class SourceOrder {
       this.into = into;
     }
 
+    // OWLAPI 5.5.1 caches both namespace choices under a single string key.
+    // A qualifier and an unprefixed term can have the same spelling.
+    @Override
+    public IRI oboIdToIRI(String id, boolean oboInOwlDefault) {
+      return oboInOwlDefault ? loadOboToIRI(id, true) : super.oboIdToIRI(id, false);
+    }
+
+    // Check references and qualifiers too. OWLAPI 5.5.1 URL-encodes local IDs
+    // with US-ASCII, replacing non-ASCII characters with a question mark.
+    @Override
+    public IRI loadOboToIRI(String id, boolean oboInOwlDefault) {
+      IRI resolved = super.loadOboToIRI(id, oboInOwlDefault);
+      String value = resolved.toString();
+      if (!value.equals(id) && value.contains("%3F")
+          && id.substring(id.indexOf(':') + 1).chars().anyMatch(ch -> ch > 127)) {
+        throw new IllegalArgumentException("Lossy OBO identifier conversion");
+      }
+      return resolved;
+    }
+
+    private final Map<IRI, String> declaredTerms = new HashMap<>();
+
     @Override
     public OWLClassExpression trTermFrame(Frame termFrame) {
+      String id = termFrame.getId();
+      if (id != null) {
+        IRI resolved = oboIdToIRI(id);
+        String previous = declaredTerms.putIfAbsent(resolved, id);
+        if (previous != null && !previous.equals(id)) {
+          throw new IllegalArgumentException("Two declared OBO term IDs share an IRI");
+        }
+      }
       report(termFrame);
       return super.trTermFrame(termFrame);
     }

@@ -48,6 +48,38 @@ class SourceOwnershipTest {
     return SourceDeclaration.read(Files.writeString(dir.resolve("source"), text), "OWL", "EX").iri();
   }
 
+  @Test void functionalAndManchesterClaimsCompeteWithRdfXmlInEitherOrder() throws Exception {
+    String xml = "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "
+        + "xmlns:owl='http://www.w3.org/2002/07/owl#'><owl:Ontology rdf:about='" + EX + "'/></rdf:RDF>";
+    var rdf = claim("IDOCOVID19", read(xml));
+    for (String source : List.of(
+        "# ignored\nPrefix(:=<https://example.org/terms#>)\nOntology(<" + EX + "> <urn:version> "
+            + "Declaration(Class(:Term)))",
+        "Prefix: : <https://example.org/terms#>\nOntology: <" + EX + ">\nClass: :Term")) {
+      var other = claim("IDO-COVID-19", read(source));
+      assertEquals(EX, other.declaration());
+      var decisions = SourceOwnership.resolve(List.of(rdf, other));
+      assertEquals(decisions, SourceOwnership.resolve(List.of(other, rdf)));
+      assertEquals(2, decisions.size());
+      for (var d : decisions) {
+        assertNull(d.iri());
+        assertEquals("sharedDeclaration", d.reason());
+        assertEquals(1, d.peers().size());
+      }
+    }
+  }
+
+  @Test void owlTextRequiresOneExplicitRootAndDoesNotMaskTurtle() throws Exception {
+    assertNull(read("Ontology(Import(<" + EX + ">))"));
+    assertNull(read("Ontology(<relative>)"));
+    assertNull(read("Ontology(<" + EX + ">"));
+    assertNull(read("Ontology(<" + EX + ">) Ontology(<" + GO + ">)"));
+    assertNull(read("Ontology: <" + EX + ">\nOntology: <" + GO + ">"));
+    assertNull(read("Prefix: : <" + EX + "#>\nClass: :Term"));
+    assertEquals(EX, read("Ontology(<" + EX + "> Annotation(<urn:label> \"Ontology(<urn:fake>)\"))"));
+    assertEquals(EX, read("PREFIX : <http://www.w3.org/2002/07/owl#>\n<" + EX + "> a :Ontology ."));
+  }
+
   @Test void skosRequiresOneDeclaredSchemeAndConsistentMembership() throws Exception {
     Path file = dir.resolve("vocab.ttl");
     String ttl = "@prefix s: <http://www.w3.org/2004/02/skos/core#> . <" + EX + "> a s:ConceptScheme . ";

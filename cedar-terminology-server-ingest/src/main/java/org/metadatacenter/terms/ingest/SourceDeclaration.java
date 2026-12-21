@@ -9,17 +9,30 @@ import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 import javax.xml.XMLConstants;
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
+import org.eclipse.rdf4j.model.Statement;
+import org.eclipse.rdf4j.rio.RDFHandlerException;
+import org.eclipse.rdf4j.rio.RDFParseException;
+import org.eclipse.rdf4j.rio.helpers.AbstractRDFHandler;
+import org.eclipse.rdf4j.rio.turtle.TurtleParser;
 import org.jspecify.annotations.Nullable;
-import org.openrdf.model.Statement;
-import org.openrdf.rio.RDFHandlerException;
-import org.openrdf.rio.RDFParseException;
-import org.openrdf.rio.helpers.RDFHandlerBase;
-import org.openrdf.rio.turtle.TurtleParser;
+import org.semanticweb.owlapi.apibinding.OWLManager;
+import org.semanticweb.owlapi.functional.parser.OWLFunctionalSyntaxOWLParser;
+import org.semanticweb.owlapi.io.FileDocumentSource;
+import org.semanticweb.owlapi.manchestersyntax.parser.ManchesterOWLSyntaxParserImpl;
+import org.semanticweb.owlapi.model.AddImport;
+import org.semanticweb.owlapi.model.AddOntologyAnnotation;
+import org.semanticweb.owlapi.model.IRI;
+import org.semanticweb.owlapi.model.OWLOntology;
+import org.semanticweb.owlapi.model.OWLOntologyCreationException;
+import org.semanticweb.owlapi.model.OWLOntologyID;
+import org.semanticweb.owlapi.model.OWLOntologyLoaderConfiguration;
+import org.semanticweb.owlapi.model.OntologyConfigurator;
 
 /**
  * Evidence from the root document only. Never treat a term namespace, an import, a
@@ -34,6 +47,9 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
   private static final SourceDeclaration MISSING = new SourceDeclaration(null, "missingDeclaration");
   private static final SourceDeclaration AMBIGUOUS = new SourceDeclaration(null, "ambiguousDeclaration");
   private static final SourceDeclaration INVALID = new SourceDeclaration(null, "invalidDeclaration");
+  private static final SourceDeclaration UNREADABLE = new SourceDeclaration(null, "declarationReadFailure");
+  private static final Pattern OWL_TEXT = Pattern.compile(
+      "(?:\\s++|#[^\\r\\n]*+)*+(?:Prefix|Ontology)(:|\\s*\\()", Pattern.CASE_INSENSITIVE);
 
   // A SKOS release can declare a scheme without declaring an OWL ontology. LC-MEDIA
   // explicitly extracts just the Library of Congress media scheme, even in a mixed file.
@@ -74,6 +90,8 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
     if (start.startsWith("format-version:") || "OBO".equalsIgnoreCase(format) && !start.startsWith("<")) {
       return obo(file);
     }
+    var text = OWL_TEXT.matcher(start);
+    if (text.lookingAt()) return owlText(file, text.group(1).equals(":"));
     Subjects declarations = new Subjects();
     try (var stream = Files.newInputStream(file)) {
       if (start.startsWith("<") && !start.startsWith("<http") || start.indexOf(0) >= 0) {
@@ -81,23 +99,59 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
       } else {
         // No default publisher base. A relative subject must have an explicit base.
         var parser = new TurtleParser();
-        parser.setRDFHandler(new RDFHandlerBase() {
+        parser.setRDFHandler(new AbstractRDFHandler() {
           @Override public void handleStatement(Statement s) {
             String predicate = s.getPredicate().stringValue();
-            if ((RDF + "type").equals(predicate) && s.getObject() instanceof org.openrdf.model.URI) {
+            if ((RDF + "type").equals(predicate) && s.getObject() instanceof org.eclipse.rdf4j.model.IRI) {
               declarations.add(s.getObject().stringValue(),
-                  s.getSubject() instanceof org.openrdf.model.URI ? s.getSubject().stringValue() : "");
+                  s.getSubject() instanceof org.eclipse.rdf4j.model.IRI ? s.getSubject().stringValue() : "");
             } else if ((SKOS + "inScheme").equals(predicate)) {
-              declarations.memberships.add(s.getObject() instanceof org.openrdf.model.URI ? s.getObject().stringValue() : "");
+              declarations.memberships.add(s.getObject() instanceof org.eclipse.rdf4j.model.IRI ? s.getObject().stringValue() : "");
             }
           }
         });
         parser.parse(stream, "urn:cedar:unresolved:");
       }
     } catch (XMLStreamException | RDFParseException | RDFHandlerException | IllegalArgumentException e) {
-      return new SourceDeclaration(null, "declarationReadFailure");
+      return UNREADABLE;
     }
     return declarations.result(format, acronym);
+  }
+
+  // A Functional or Manchester root can claim the same identity as an RDF/XML peer.
+  // Parse the whole root with its own grammar. Never fetch imports when collecting claims.
+  private static SourceDeclaration owlText(Path file, boolean manchester) throws IOException {
+    var manager = OWLManager.createOWLOntologyManager();
+    var rootOnly = new OWLOntologyLoaderConfiguration() {
+      @Override public boolean isIgnoredImport(IRI iri) { return true; }
+    };
+    try {
+      var root = manager.createOntology();
+      manager.getOntologyFactories().clear();
+      if (manchester) {
+        // The standard parser silently keeps the last of several Ontology: sections.
+        var parser = new ManchesterOWLSyntaxParserImpl(new OntologyConfigurator(), manager.getOWLDataFactory()) {
+          int declarations;
+          @Override protected OWLOntologyID handleOntology(OWLOntology ontology, Set<AddImport> imports,
+              Set<AddOntologyAnnotation> annotations) {
+            declarations++;
+            return super.handleOntology(ontology, imports, annotations);
+          }
+        };
+        parser.setOntologyLoaderConfiguration(rootOnly);
+        parser.setStringToParse(Files.readString(file).replaceFirst("^\ufeff", ""));
+        parser.parseOntology(root);
+        if (parser.declarations > 1) return AMBIGUOUS;
+      } else {
+        new OWLFunctionalSyntaxOWLParser().parse(new FileDocumentSource(file.toFile()), root, rootOnly);
+      }
+      var id = root.getOntologyID().getOntologyIRI();
+      if (id.isEmpty()) return MISSING;
+      String iri = id.get().toString();
+      return SourceOwnership.valid(iri) ? new SourceDeclaration(iri, null) : INVALID;
+    } catch (OWLOntologyCreationException | RuntimeException e) {
+      return UNREADABLE;
+    }
   }
 
   // Stream the entire document. A second declaration may follow the class definitions.
