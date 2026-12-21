@@ -29,6 +29,19 @@ import static org.junit.jupiter.api.Assertions.*;
 class FhirPackageCodeSystemIngestorTest {
 
   @Test
+  void malformedNonemptyCodeSystemsMustFailInsteadOfBeingSkipped() throws Exception {
+    for (String fields : List.of("\"count\":2", "\"concept\":{}", "\"concept\":[{}]")) {
+      String json = "{\"resourceType\":\"CodeSystem\",\"url\":\"http://hl7.org/fhir/bad\","
+          + "\"content\":\"complete\"," + fields + "}";
+      try (SnapshotStore store = SnapshotStore.openInMemory()) {
+        store.initSchema();
+        assertThrows(IllegalArgumentException.class, () ->
+            FhirCodeSystemExtractor.extract(json.getBytes(StandardCharsets.UTF_8), store, false));
+      }
+    }
+  }
+
+  @Test
   void extractsHierarchyNotationsDesignationsDefinitionsAndObsoleteFlags(@TempDir Path dir) throws Exception {
     String json = """
         {
@@ -166,6 +179,12 @@ class FhirPackageCodeSystemIngestorTest {
           "content": "not-present"
         }""");
 
+    files.put("package/CodeSystem-message-events.json", """
+        {"resourceType":"CodeSystem","url":"http://hl7.org/fhir/message-events","content":"complete"}
+        """);
+    files.put("package/CodeSystem-empty.json", """
+        {"resourceType":"CodeSystem","url":"http://hl7.org/fhir/empty","content":"complete","concept":[]}
+        """);
     Path tgz = dir.resolve("test-fhir.tgz");
     writeTgz(tgz, files);
 
@@ -193,10 +212,12 @@ class FhirPackageCodeSystemIngestorTest {
       var report = ingestor.ingestPackage(tgz);
       assertEquals("hl7.fhir.test.core", report.packageName());
       assertEquals("4.0.1", report.packageVersion());
-      assertEquals(4, report.scannedCodeSystems());
+      assertEquals(6, report.scannedCodeSystems());
       assertEquals(3, report.ingested());
       assertEquals(0, report.reused());
-      assertEquals(1, report.skipped());
+      assertEquals(3, report.skipped());
+      assertTrue(catalog.resolveLatest("fhir", "fhir-message-events").isEmpty());
+      assertTrue(catalog.resolveLatest("fhir", "fhir-empty").isEmpty());
       assertEquals(0, report.failed());
 
       // Re-ingesting the same package is idempotent (reuses snapshots)

@@ -13,11 +13,8 @@ import org.metadatacenter.terms.store.SnapshotStore;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -31,20 +28,22 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 class FhirPinnedCorpusVerificationTest {
 
-  private static final Path PACKAGES_DIR = Path.of("/Users/martin/CEDAR/.cedar/corpora/fhir/packages");
+  private static final Path PACKAGES_DIR = Path.of(System.getProperty("cedar.fhir.packages",
+      Path.of(System.getProperty("user.home"), "CEDAR", ".cedar", "corpora", "fhir", "packages").toString()));
+  private static final List<String> PACKAGE_HASHES = List.of(
+      "b090bf929e1f665cf2c91583720849695bc38d2892a7c5037c56cb00817fb091",
+      "74b27cd1bfce9e80eaceac431edf230b0945a443564fbf5512f82e5fa50a80d4",
+      "175504a170680c69e56a3449e091f6670c6a28e43b18e78c6c83d37ec16d655f",
+      "7a42cdfae8d47f0d39a2ad5c46ec9028ede4848655600e7deaff440b44d4d221",
+      "b3964eba08ee699bc121b905c4290641e54dd34f2cf3b5cd3edeb08a40a66979");
 
   @Test
   void replaysAllFivePinnedFhirPackagesAndResolvesCanonicalPins(@TempDir Path dir) throws Exception {
     Assumptions.assumeTrue(Files.isDirectory(PACKAGES_DIR),
         "Local FHIR packages directory not present; skipping workstation corpus replay");
 
-    List<Path> packages;
-    try (Stream<Path> s = Files.list(PACKAGES_DIR)) {
-      packages = s.filter(p -> p.getFileName().toString().endsWith(".tgz"))
-          .sorted(Comparator.comparing(p -> p.getFileName().toString()))
-          .toList();
-    }
-    Assumptions.assumeTrue(packages.size() >= 5, "Expected at least 5 pinned FHIR packages");
+    List<Path> packages = PACKAGE_HASHES.stream().map(hash -> PACKAGES_DIR.resolve(hash + ".tgz")).toList();
+    Assumptions.assumeTrue(packages.stream().allMatch(Files::isRegularFile), "Missing pinned FHIR package");
 
     Path catalogPath = dir.resolve("catalog.sqlite");
     Path snapDir = dir.resolve("snapshots");
@@ -95,10 +94,9 @@ class FhirPinnedCorpusVerificationTest {
       int totalIngested = 0;
       int totalReused = 0;
       int totalFailed = 0;
-      List<FhirPackageCodeSystemIngestor.Report> reports = new ArrayList<>();
       for (Path pkg : packages) {
+        assertEquals(pkg.getFileName().toString(), ImportArchive.sha256(pkg) + ".tgz");
         var r = ingestor.ingestPackage(pkg);
-        reports.add(r);
         totalIngested += r.ingested();
         totalReused += r.reused();
         totalFailed += r.failed();
@@ -108,8 +106,12 @@ class FhirPinnedCorpusVerificationTest {
       long fhirSourceCount = catalog.listOntologies().stream()
           .filter(o -> "fhir".equals(o.sourceSystem()))
           .count();
-      assertEquals(1301, fhirSourceCount, "All 1,301 canonical complete CodeSystems should be stored with 0 slug collisions");
-      assertTrue(totalIngested + totalReused >= 1500, "Expected ~1,514 complete CodeSystem resources across 5 packages");
+      // R4 and R5 message-events and R4 policyHolderRole declare complete content but supply no codes.
+      assertTrue(catalog.listSourcesByIri("http://hl7.org/fhir/message-events").isEmpty());
+      assertTrue(catalog.listSourcesByIri("http://terminology.hl7.org/CodeSystem/v3-policyHolderRole").isEmpty());
+      assertEquals(1299, fhirSourceCount);
+      assertEquals(1351, totalIngested);
+      assertEquals(1511, totalIngested + totalReused);
 
       // Shared DICOM IRI coexistence (bioportal:DCM + fhir copy)
       var dcmSources = catalog.listSourcesByIri("http://dicom.nema.org/resources/ontology/DCM");
