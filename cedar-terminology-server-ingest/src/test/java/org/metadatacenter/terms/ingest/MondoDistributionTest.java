@@ -13,12 +13,12 @@ class MondoDistributionTest {
   @TempDir Path temp;
 
   @Test void fullDistributionIsOnlyTheDefaultForBioPortalMondo() throws Exception {
-    assertTrue(IngestJob.preferFullMondo(true, null, "MONDO"));
-    assertTrue(IngestJob.preferFullMondo(true, "bioportal", "MONDO"));
-    assertFalse(IngestJob.preferFullMondo(false, null, "MONDO"));
-    assertFalse(IngestJob.preferFullMondo(true, "other", "MONDO"));
-    assertFalse(IngestJob.preferFullMondo(true, null, "MONDO-SIMPLE"));
-    var source = IngestJob.fullMondo();
+    assertNotNull(IngestJob.defaultPublisher(true, null, "MONDO"));
+    assertNotNull(IngestJob.defaultPublisher(true, "bioportal", "MONDO"));
+    assertNull(IngestJob.defaultPublisher(false, null, "MONDO"));
+    assertNull(IngestJob.defaultPublisher(true, "other", "MONDO"));
+    assertNull(IngestJob.defaultPublisher(true, null, "MONDO-SIMPLE"));
+    var source = IngestJob.defaultPublisher(true, null, "MONDO").source();
     assertEquals("obofoundry", source.backendId());
     assertEquals("bioportal", source.sourceSystem());
     assertEquals("https://purl.obolibrary.org/obo/mondo.owl",

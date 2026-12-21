@@ -107,6 +107,10 @@ final class ImportSession implements AutoCloseable {
   private final Path workDir;
   private final Map<String, Path> verified = new LinkedHashMap<>();
   private final Map<String, Answer> answers = new TreeMap<>();
+  // Scoped to the current manager load. Other extraction passes may reuse the same session.
+  private final Map<String, AnonymousImport> anonymous = new TreeMap<>();
+  private int importDepth;
+  private int importAttempts;
   private final List<ImportFetcher.Fetched> fetched = new ArrayList<>();
   private final TreeSet<String> refused = new TreeSet<>();
   private OntologyArchive.@Nullable Bundle bundle;
@@ -256,6 +260,7 @@ final class ImportSession implements AutoCloseable {
    */
   OWLOntology load(OWLOntologyManager manager, Path file, String documentIri, OWLOntologyLoaderConfiguration config)
       throws OWLOntologyCreationException {
+    anonymous.clear();
     install(manager, file);
     return manager.loadOntologyFromOntologyDocument(new LocatedDocumentSource(file, IRI.create(documentIri)), config);
   }
@@ -347,6 +352,19 @@ final class ImportSession implements AutoCloseable {
     return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
   }
 
+  private static Map<String, Object> loadedDocument(String document, @Nullable Request request,
+                                                     @Nullable OWLOntologyID id, int axioms) {
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("ontologyIri", id == null ? null : id.getOntologyIRI().map(IRI::toString).orElse(null));
+    row.put("versionIri", id == null ? null : id.getVersionIRI().map(IRI::toString).orElse(null));
+    row.put("document", document);
+    row.put("origin", request == null ? "unknown" : request.origin());
+    row.put("sha256", request == null ? null : request.sha256());
+    if (request != null && request.member() != null) row.put("member", request.member());
+    row.put("axioms", axioms);
+    return row;
+  }
+
   /**
    * Records in {@code store} what the extraction of {@code root} read ({@link ExtractionProvenance#META_IMPORTS}),
    * writing the manifest first when this session captured.
@@ -364,6 +382,7 @@ final class ImportSession implements AutoCloseable {
       manifestName = java.util.Objects.requireNonNull(manifest).name();
     }
     List<Map<String, Object>> loaded = new ArrayList<>();
+    var accounted = new TreeSet<String>();
     TreeMap<String, String> missing = new TreeMap<>();
     for (OWLOntology member : root.getImportsClosure()) {
       for (OWLImportsDeclaration declaration : member.getImportsDeclarations()) {
@@ -378,17 +397,29 @@ final class ImportSession implements AutoCloseable {
       String document = manager.getOntologyDocumentIRI(member).toString();
       Answer a = answers.get(document);
       if (a != null && "missing".equals(a.request().origin())) continue;
-      OWLOntologyID id = member.getOntologyID();
-      Map<String, Object> row = new LinkedHashMap<>();
-      row.put("ontologyIri", id.getOntologyIRI().isPresent() ? id.getOntologyIRI().get().toString() : null);
-      row.put("versionIri", id.getVersionIRI().isPresent() ? id.getVersionIRI().get().toString() : null);
-      row.put("document", document);
-      row.put("origin", a == null ? "unknown" : a.request().origin());
-      row.put("sha256", a == null ? null : a.request().sha256());
-      if (a != null && a.request().member() != null) row.put("member", a.request().member());
-      row.put("axioms", member.getAxiomCount());
-      loaded.add(row);
+      loaded.add(loadedDocument(document, a == null ? null : a.request(), member.getOntologyID(),
+          member.getAxiomCount()));
+      accounted.add(document);
     }
+    for (var entry : answers.entrySet()) {
+      String document = entry.getKey();
+      Answer answer = entry.getValue();
+      Request request = answer.request();
+      if ("missing".equals(request.origin())) {
+        missing.putIfAbsent(document, request.reason());
+      } else if (!accounted.contains(document)) {
+        AnonymousImport merge = anonymous.get(document);
+        if (merge == null || !merge.verifiedIn(root, answer.file(), request)) {
+          missing.putIfAbsent(document, "unconfirmed-load");
+          continue;
+        }
+        var row = loadedDocument(document, request, null, merge.axioms().size());
+        row.put("mergedInto", manager.getOntologyDocumentIRI(root).toString());
+        row.put("verification", "anonymous-leaf-v1");
+        loaded.add(row);
+      }
+    }
+    anonymous.clear();
     loaded.sort(Comparator.comparing(row -> String.valueOf(row.get("document"))));
     List<Map<String, Object>> requests = new ArrayList<>();
     for (Answer a : answers.values()) {
@@ -492,9 +523,22 @@ final class ImportSession implements AutoCloseable {
         throws OWLOntologyCreationException {
       if (documentSource instanceof IRIDocumentSource) {
         IRI document = documentSource.getDocumentIRI();
+        session.anonymous.remove(document.toString());
         Answer answer = session.answer(document.toString());
-        return delegate.loadOWLOntology(manager, new LocatedDocumentSource(answer.file(), document), handler,
-            configuration);
+        int attempt = ++session.importAttempts;
+        session.importDepth++;
+        try {
+          var parsed = delegate.loadOWLOntology(manager, new LocatedDocumentSource(answer.file(), document),
+              handler, configuration);
+          // A nested request can disappear during parsing too. Reject even a seemingly empty
+          // import list if a child load was attempted, and never credit a transitive merge to the root.
+          if (session.importDepth == 1 && attempt == session.importAttempts && AnonymousImport.isLeaf(parsed)) {
+            session.anonymous.put(document.toString(), new AnonymousImport(parsed.getAxioms()));
+          }
+          return parsed;
+        } finally {
+          session.importDepth--;
+        }
       }
       return delegate.loadOWLOntology(manager, documentSource, handler, configuration);
     }

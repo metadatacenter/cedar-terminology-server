@@ -28,14 +28,19 @@ public final class SourceOwnership {
   private static final Map<String, SourceKey> RESERVED = new HashMap<>();
   // Approved source ownership only. This does not register a FHIR code system or a code prefix.
   // Reserve against competing distributions even before the approved owner arrives.
-  private static final Map<SourceKey, String> SOURCE_BINDINGS = Map.of(
-      SourceKey.bioPortal("PO"), "http://purl.obolibrary.org/obo/po.owl",
-      SourceKey.bioPortal("CIDO"), "http://purl.obolibrary.org/obo/cido.owl",
-      SourceKey.bioPortal("PTO"), "http://purl.obolibrary.org/obo/to.owl",
-      SourceKey.bioPortal("FBbi"), "http://purl.obolibrary.org/obo/fbbi.owl",
-      SourceKey.bioPortal("FB-CV"), "http://purl.obolibrary.org/obo/fbcv.owl",
-      SourceKey.bioPortal("APOLLO-SV"), "http://purl.obolibrary.org/obo/apollo_sv.owl",
-      SourceKey.bioPortal("IDOCOVID19"), "http://purl.obolibrary.org/obo/ido-covid-19.owl");
+  private static final Map<SourceKey, String> SOURCE_BINDINGS = Map.ofEntries(
+      Map.entry(SourceKey.bioPortal("PO"), "http://purl.obolibrary.org/obo/po.owl"),
+      Map.entry(SourceKey.bioPortal("CIDO"), "http://purl.obolibrary.org/obo/cido.owl"),
+      Map.entry(SourceKey.bioPortal("PTO"), "http://purl.obolibrary.org/obo/to.owl"),
+      Map.entry(SourceKey.bioPortal("FBbi"), "http://purl.obolibrary.org/obo/fbbi.owl"),
+      Map.entry(SourceKey.bioPortal("FB-CV"), "http://purl.obolibrary.org/obo/fbcv.owl"),
+      Map.entry(SourceKey.bioPortal("APOLLO-SV"), "http://purl.obolibrary.org/obo/apollo_sv.owl"),
+      Map.entry(SourceKey.bioPortal("IDOCOVID19"), "http://purl.obolibrary.org/obo/ido-covid-19.owl"),
+      Map.entry(SourceKey.bioPortal("AIO"), "https://w3id.org/aio/aio-full.owl"),
+      Map.entry(SourceKey.bioPortal("FB-BT"), "http://purl.obolibrary.org/obo/fbbt.owl"),
+      Map.entry(SourceKey.bioPortal("GFF-M4M"), "http://purl.org/m4m"),
+      Map.entry(SourceKey.bioPortal("PSIMOD"), "http://purl.obolibrary.org/obo/mod.owl"),
+      Map.entry(SourceKey.bioPortal("VIVO"), "http://vivoweb.org/ontology/core"));
   private static final Map<String, SourceKey> SOURCE_RESERVATIONS = new HashMap<>();
   private static final Set<String> PLACEHOLDERS = Set.of("http://www.owl-ontologies.com/unnamed.owl",
       "http://www.co-ode.org/ontologies/ont.owl", "http://www.semanticweb.org/ontologies/Ontology.owl");

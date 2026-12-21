@@ -20,7 +20,9 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
@@ -225,6 +227,15 @@ public class IngestJob {
       throw new IOException("Expected the full MONDO ontology declaration from OBO Foundry");
     }
 
+    if (key.equals(SourceKey.bioPortal("MARC-LANGUAGES")) && "loc".equals(source().backendId())
+        && (!"SKOS".equals(sub.format()) || !MARC_SCHEME.equals(headerIri))) {
+      throw new IOException("Expected the Library of Congress MARC language scheme");
+    }
+    boolean vivoCore = key.equals(SourceKey.bioPortal("VIVO")) && "vivo-core".equals(source().backendId());
+    if (vivoCore && (!VIVO_SHA256.equals(rawHash) || !"http://vivoweb.org/ontology/core".equals(headerIri))) {
+      throw new IOException("Expected the reviewed VIVO Core 1.8.0 release");
+    }
+
     Path tempFile = Files.createTempFile(ontoDir, rawHash + "-", ".sqlite.tmp");
     HierarchyExtractor.Result extracted;
     String versionId;
@@ -237,7 +248,11 @@ public class IngestJob {
          ExtractionContext context = captureContext(sourceSystem, acronym, sub, prep)) {
       store.initSchema();
       Extraction ex = extractInto(store, acronym, sub, prep.loadable(), context);
-      observed = publisherMondo ? mondoRelease(sub, context.imports().rootVersionIri()) : sub;
+      if (vivoCore) {
+        observed = new Submission(sub.submissionId(), "1.8.0", sub.released(), sub.format(), sub.masterFileName());
+      } else {
+        observed = publisherMondo ? mondoRelease(sub, context.imports().rootVersionIri()) : sub;
+      }
       recordCurrentEnrichment(store, rawHash);
       long hazards = store.v1FramingHazards();
       if (hazards > 0) {
@@ -1761,9 +1776,26 @@ public class IngestJob {
   // value sets and other authorities retain their own distribution and provenance.
   static final String MONDO_PUBLISHER = "https://purl.obolibrary.org/obo/mondo.owl";
 
-  static boolean preferFullMondo(boolean defaultLatest, @Nullable String system, String acronym) {
-    return defaultLatest && "MONDO".equals(acronym)
-        && (system == null || system.isBlank() || SourceKey.DEFAULT_SYSTEM.equals(SourceKey.normalizeSystem(system)));
+  static final String MARC_SCHEME = "http://id.loc.gov/vocabulary/languages";
+  private static final String VIVO_SHA256 = "67ca3a9faff7c0f636d945020c479b2daf4c3ab187f3f98204194e1c92fb6d1c";
+
+  record Publisher(String url, String format, String backend) {
+    SubmissionSource source() {
+      return new DirectUrlSubmissionSource(url, format, backend);
+    }
+  }
+
+  static @Nullable Publisher defaultPublisher(boolean defaultLatest, @Nullable String system, String acronym) {
+    if (!defaultLatest || (system != null && !system.isBlank()
+        && !SourceKey.DEFAULT_SYSTEM.equals(SourceKey.normalizeSystem(system)))) return null;
+    return switch (acronym) {
+      case "MONDO" -> new Publisher(MONDO_PUBLISHER, "OWL", "obofoundry");
+      case "MARC-LANGUAGES" -> new Publisher("https://id.loc.gov/vocabulary/languages.rdf", "SKOS", "loc");
+      // The upstream development branch contains a snapshot. Review a new tag and digest together.
+      case "VIVO" -> new Publisher("https://raw.githubusercontent.com/vivo-ontologies/vivo-ontology/"
+          + "vivo-ontology-1.8.0/vivo.owl", "OWL", "vivo-core");
+      default -> null;
+    };
   }
 
   // Direct downloads have a synthetic submission number. Preserve the date only when
@@ -1776,10 +1808,6 @@ public class IngestJob {
     }
     return new Submission(sub.submissionId(), date, sub.released() == null ? date : sub.released(),
         sub.format(), sub.masterFileName());
-  }
-
-  static SubmissionSource fullMondo() {
-    return new DirectUrlSubmissionSource(MONDO_PUBLISHER, "OWL", "obofoundry");
   }
 
   /**
@@ -1844,7 +1872,8 @@ public class IngestJob {
       "  Ingest:      [--source bioportal|obofoundry|url|epa-pfas] [--source-system <name>] [--url <URL>]",
       "               [--format OWL|SKOS] [--backend <name>] [--base-url <ontoportal-api>] [--release <date>]",
       "               [--all] [--valuesets] [--submission <id>] [--presentation <public-resource-profile.json>]",
-      "  Default latest for MONDO uses the full OBO Foundry OWL release. Explicit sources retain their own editions.",
+      "  Default latest uses full MONDO, Library of Congress MARC-LANGUAGES and reviewed VIVO Core 1.8.0.",
+      "  Explicit sources retain their own editions.",
       "  Maintenance: --backfill-labels | --backfill-labels-from-raw | --backfill-definitions-from-raw [--current-only]",
       "               | --backfill-notations-from-raw [--current-only] | --backfill-source-systems [--apply]",
       "               | --refetch-definitions [--current-only] | --retain-raw-by-hash | --backfill-header-iri",
@@ -1993,13 +2022,18 @@ public class IngestJob {
     boolean defaultLatest = !explicitSource && baseUrl == null && backend == null && oboRelease == null
         && url == null && format == null && !all && !valuesets && submissionIds.isEmpty()
         && !backfillLabels && !refetchDefinitions && !retainRawByHash;
-    boolean onlyMondo = !acronyms.isEmpty() && acronyms.stream().allMatch("MONDO"::equals)
-        && preferFullMondo(defaultLatest, sourceSystem, "MONDO");
+    // A publisher-only batch must not require credentials for an unused BioPortal client.
+    Map<String, Publisher> publishers = new HashMap<>();
+    for (String key : acronyms) {
+      Publisher publisher = defaultPublisher(defaultLatest, sourceSystem, key);
+      if (publisher != null) publishers.put(key, publisher);
+    }
+    boolean publisherOnly = !acronyms.isEmpty() && publishers.keySet().containsAll(acronyms);
     boolean fhirPackageMode = "fhir-package".equalsIgnoreCase(sourceName);
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
         || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans || fhirPackageMode || freezeIdentities
-        || contentFormatCutover)
-        ? null : onlyMondo ? fullMondo() : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
+        || contentFormatCutover || publisherOnly)
+        ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     if (source instanceof EpaPfasSource) valuesets = true;
     IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem).withLegacyLiveImports(legacyLiveImports);
     if (freezeIdentities || contentFormatCutover) {
@@ -2241,8 +2275,9 @@ public class IngestJob {
                   .map(IngestResult::versionId).orElse("none"));
         } else {
           IngestJob selected = job;
-          if (!onlyMondo && preferFullMondo(defaultLatest, sourceSystem, acronym)) {
-            selected = new IngestJob(fullMondo()).withSourceSystem(sourceSystem);
+          Publisher publisher = publishers.get(acronym);
+          if (publisher != null) {
+            selected = new IngestJob(publisher.source()).withSourceSystem(sourceSystem);
             selected.presentationOverride = job.presentationOverride;
           }
           IngestResult r = valuesets

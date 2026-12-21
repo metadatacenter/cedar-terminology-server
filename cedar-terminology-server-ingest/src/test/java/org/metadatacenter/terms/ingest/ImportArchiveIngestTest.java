@@ -177,6 +177,54 @@ class ImportArchiveIngestTest {
     }
   }
 
+  private static final String ANONYMOUS = """
+      <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+               xmlns:owl="http://www.w3.org/2002/07/owl#"
+               xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+        <owl:Class rdf:about="http://example.org/imp#A">
+          <rdfs:label xml:lang="en">Alpha</rdfs:label>
+        </owl:Class>
+      </rdf:RDF>
+      """;
+
+  @Test
+  void directAnonymousLeafIsVerifiedAtCaptureAndAgainDuringOfflineReplay() throws Exception {
+    server.serve("leaf.rdf", ANONYMOUS);
+    String leaf = server.url("leaf.rdf");
+    root(ontology("http://example.org/root", List.of(leaf), labelledClass("R", "Root")));
+    var result = ingest();
+    var captured = meta(result.snapshotFile(), ExtractionProvenance.META_IMPORTS);
+    assertEquals(0, captured.path("missing").size(), captured.toString());
+    assertEquals(1, captured.path("loaded").size());
+    var row = captured.path("loaded").get(0);
+    assertEquals("anonymous-leaf-v1", row.path("verification").asText());
+    assertTrue(row.path("ontologyIri").isNull());
+    assertEquals(leaf, row.path("document").asText());
+    assertEquals(2, row.path("axioms").asInt());
+    assertFalse(row.path("mergedInto").asText().isBlank());
+    assertEquals(captured.path("requests").get(0).path("sha256"), row.path("sha256"));
+    int before = server.requests();
+    try (var into = SnapshotStore.openInMemory()) {
+      assertEquals(result.versionId(), job().replayInto(target(), into));
+      var replay = JSON.readTree(into.getMeta(ExtractionProvenance.META_IMPORTS).orElseThrow());
+      assertEquals(captured.path("loaded"), replay.path("loaded"));
+      assertEquals(0, replay.path("missing").size());
+      assertEquals(before, server.requests());
+    }
+  }
+
+  @Test
+  void transitiveMergeCannotBeCreditedToTheRootEvenIfItsAxiomsArePresent() throws Exception {
+    server.serve("leaf.rdf", ANONYMOUS);
+    String leaf = server.url("leaf.rdf");
+    server.serve("middle.ttl", ontology("http://example.org/middle", List.of(leaf), labelledClass("B", "Beta")));
+    root(ontology("http://example.org/root", List.of(server.url("middle.ttl")), labelledClass("A", "Alpha")));
+    var record = meta(ingest().snapshotFile(), ExtractionProvenance.META_IMPORTS);
+    assertEquals(1, record.path("missing").size(), record.toString());
+    assertEquals(leaf, record.path("missing").get(0).path("requestedIri").asText());
+    assertEquals("unconfirmed-load", record.path("missing").get(0).path("reason").asText());
+  }
+
   @Test
   void directAndTransitiveImportsAreFetchedArchivedAndListedInASortedManifest() throws Exception {
     server.serve("a.ttl", ontology("http://example.org/a", List.of(server.url("b.ttl")),

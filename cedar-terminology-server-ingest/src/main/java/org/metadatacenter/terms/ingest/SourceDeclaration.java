@@ -84,6 +84,14 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
     }
 
     SourceDeclaration result(@Nullable String format, String acronym) {
+      // The MARC distribution is a SKOS collection. An OWL header alone must never
+      // stand in for the scheme, or hide another scheme in the same file.
+      if ("MARC-LANGUAGES".equals(acronym) && "SKOS".equalsIgnoreCase(format)) {
+        if (schemes.isEmpty()) return MISSING;
+        if (schemes.size() != 1 || !schemes.containsAll(ontologies) || !schemes.containsAll(memberships)) {
+          return AMBIGUOUS;
+        }
+      }
       Set<String> ids = ontologies;
       if (ids.isEmpty() && "SKOS".equalsIgnoreCase(format)) {
         if (media && "LC-MEDIA".equalsIgnoreCase(acronym)) {

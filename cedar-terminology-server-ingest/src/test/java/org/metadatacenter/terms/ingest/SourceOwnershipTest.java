@@ -20,9 +20,11 @@ class SourceOwnershipTest {
 
   @Test void reserveApprovedPublisherRootsEvenWhenPeersAreSeenFirst() {
     for (String entry : List.of("PO po GRO-CPGA PAE PSDS", "CIDO cido INBANCIDO", "PTO to TO",
-        "FBbi fbbi FBBI", "FB-CV fbcv FBCV", "APOLLO-SV apollo_sv APOLLO_SV")) {
+        "FBbi fbbi FBBI", "FB-CV fbcv FBCV", "APOLLO-SV apollo_sv APOLLO_SV",
+        "FB-BT fbbt FBBT", "PSIMOD mod MOD", "AIO https://w3id.org/aio/aio-full.owl AI",
+        "GFF-M4M http://purl.org/m4m M4M-CHAR", "VIVO http://vivoweb.org/ontology/core VIVO-ISF")) {
       String[] fields = entry.split(" ");
-      String iri = "http://purl.obolibrary.org/obo/" + fields[1] + ".owl";
+      String iri = fields[1].startsWith("http") ? fields[1] : "http://purl.obolibrary.org/obo/" + fields[1] + ".owl";
       var root = claim(fields[0], iri);
       var selected = SourceOwnership.assess(root);
       assertEquals("approvedBinding", selected.reason());
