@@ -220,10 +220,15 @@ public class IngestJob {
     SourceKey key = SourceKey.of(sourceSystem, acronym);
     var declaration = SourceDeclaration.read(prep.loadable(), sub.format(), acronym);
     String headerIri = declaration.iri();
+    boolean publisherMondo = key.equals(SourceKey.bioPortal("MONDO")) && "obofoundry".equals(source().backendId());
+    if (publisherMondo && !"http://purl.obolibrary.org/obo/mondo.owl".equals(headerIri)) {
+      throw new IOException("Expected the full MONDO ontology declaration from OBO Foundry");
+    }
 
     Path tempFile = Files.createTempFile(ontoDir, rawHash + "-", ".sqlite.tmp");
     HierarchyExtractor.Result extracted;
     String versionId;
+    Submission observed;
     List<SnapshotStore.NotationRow> observedNotations = List.of();
     boolean observedCaptured = false;
     Boolean observedCaseSensitive = null;
@@ -232,6 +237,7 @@ public class IngestJob {
          ExtractionContext context = captureContext(sourceSystem, acronym, sub, prep)) {
       store.initSchema();
       Extraction ex = extractInto(store, acronym, sub, prep.loadable(), context);
+      observed = publisherMondo ? mondoRelease(sub, context.imports().rootVersionIri()) : sub;
       recordCurrentEnrichment(store, rawHash);
       long hazards = store.v1FramingHazards();
       if (hazards > 0) {
@@ -357,13 +363,13 @@ public class IngestJob {
           catalog.upsertOntology(new CatalogStore.OntologyInfo(sourceSystem, acronym, displayName, null, sub.format()));
         }
         catalog.addSnapshot(new CatalogStore.SnapshotInfo(
-            versionId, acronym, sub.version(), sub.released(), Instant.now().toString(),
+            versionId, acronym, observed.version(), observed.released(), Instant.now().toString(),
             sub.format(), "subsumption", extracted.classCount(), extracted.edgeCount(),
             catalogRelativePath(catalog, publishedFile[0]), rawHash,
             access.viewingRestriction() == null ? "public" : access.viewingRestriction(),
             sourceSystem),
             new CatalogStore.SnapshotProvenance(source().backendId(), sub.submissionId(),
-                CatalogStore.SnapshotProvenance.sourceDateFromDeclaredVersion(sub.version())));
+                CatalogStore.SnapshotProvenance.sourceDateFromDeclaredVersion(observed.version())));
         if (setAsLatest) {
           if (current.isEmpty() && incomingIri != null && held.isEmpty()) {
             // Current aliases can belong to a legacy peer even if the literal IRI is new.
@@ -380,7 +386,7 @@ public class IngestJob {
           catalog.recordSnapshotIdentity(sourceSystem, acronym, versionId,
               new CatalogStore.SnapshotIdentity(displayName, historical, null));
         }
-        catalog.recordIngestEvent(attempt.event(catalog, sourceSystem, acronym, sub, source().backendId(), versionId,
+        catalog.recordIngestEvent(attempt.event(catalog, sourceSystem, acronym, observed, source().backendId(), versionId,
             "succeeded", null));
         if (observedNotationDigestFinal != null) {
           catalog.recordEventNotationMap(attempt.id, observedNotationDigestFinal);
@@ -1751,6 +1757,31 @@ public class IngestJob {
     }
   }
 
+  // Only the default latest route changes. Explicit providers, historical submissions,
+  // value sets and other authorities retain their own distribution and provenance.
+  static final String MONDO_PUBLISHER = "https://purl.obolibrary.org/obo/mondo.owl";
+
+  static boolean preferFullMondo(boolean defaultLatest, @Nullable String system, String acronym) {
+    return defaultLatest && "MONDO".equals(acronym)
+        && (system == null || system.isBlank() || SourceKey.DEFAULT_SYSTEM.equals(SourceKey.normalizeSystem(system)));
+  }
+
+  // Direct downloads have a synthetic submission number. Preserve the date only when
+  // the root's own version IRI has the publisher's exact dated release form.
+  static Submission mondoRelease(Submission sub, @Nullable String versionIri) {
+    if (sub.version() != null || versionIri == null) return sub;
+    String date = CatalogStore.SnapshotProvenance.sourceDateFromDeclaredVersion(versionIri);
+    if (date == null || !versionIri.equals("http://purl.obolibrary.org/obo/mondo/releases/" + date + "/mondo.owl")) {
+      return sub;
+    }
+    return new Submission(sub.submissionId(), date, sub.released() == null ? date : sub.released(),
+        sub.format(), sub.masterFileName());
+  }
+
+  static SubmissionSource fullMondo() {
+    return new DirectUrlSubmissionSource(MONDO_PUBLISHER, "OWL", "obofoundry");
+  }
+
   /**
    * The ingest source named by {@code --source}: {@code bioportal} (default; needs
    * {@code BIOPORTAL_API_KEY}), {@code obofoundry} (public; {@code release} targets a dated PURL,
@@ -1813,6 +1844,7 @@ public class IngestJob {
       "  Ingest:      [--source bioportal|obofoundry|url|epa-pfas] [--source-system <name>] [--url <URL>]",
       "               [--format OWL|SKOS] [--backend <name>] [--base-url <ontoportal-api>] [--release <date>]",
       "               [--all] [--valuesets] [--submission <id>] [--presentation <public-resource-profile.json>]",
+      "  Default latest for MONDO uses the full OBO Foundry OWL release. Explicit sources retain their own editions.",
       "  Maintenance: --backfill-labels | --backfill-labels-from-raw | --backfill-definitions-from-raw [--current-only]",
       "               | --backfill-notations-from-raw [--current-only] | --backfill-source-systems [--apply]",
       "               | --refetch-definitions [--current-only] | --retain-raw-by-hash | --backfill-header-iri",
@@ -1866,6 +1898,7 @@ public class IngestJob {
     boolean setLatest = false;
     List<Path> fhirPackages = new ArrayList<>();
     String sourceName = "bioportal";
+    boolean explicitSource = false;
     String sourceSystem = null;
     String oboRelease = null;
     String url = null;
@@ -1926,6 +1959,7 @@ public class IngestJob {
         } else if ("--set-latest".equals(args[i])) {
           setLatest = true;
         } else if ("--source".equals(args[i]) && i + 1 < args.length) {
+          explicitSource = true;
           sourceName = args[++i];
         } else if ("--source-system".equals(args[i]) && i + 1 < args.length) {
           sourceSystem = args[++i];
@@ -1956,11 +1990,16 @@ public class IngestJob {
 
     // A raw-file backfill, the integrity check, and the orphan prune read only local files, so they need
     // no source or credentials.
+    boolean defaultLatest = !explicitSource && baseUrl == null && backend == null && oboRelease == null
+        && url == null && format == null && !all && !valuesets && submissionIds.isEmpty()
+        && !backfillLabels && !refetchDefinitions && !retainRawByHash;
+    boolean onlyMondo = !acronyms.isEmpty() && acronyms.stream().allMatch("MONDO"::equals)
+        && preferFullMondo(defaultLatest, sourceSystem, "MONDO");
     boolean fhirPackageMode = "fhir-package".equalsIgnoreCase(sourceName);
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
         || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans || fhirPackageMode || freezeIdentities
         || contentFormatCutover)
-        ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
+        ? null : onlyMondo ? fullMondo() : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     if (source instanceof EpaPfasSource) valuesets = true;
     IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem).withLegacyLiveImports(legacyLiveImports);
     if (freezeIdentities || contentFormatCutover) {
@@ -2201,9 +2240,14 @@ public class IngestJob {
               rs.stream().max(Comparator.comparingInt(IngestResult::submissionId))
                   .map(IngestResult::versionId).orElse("none"));
         } else {
+          IngestJob selected = job;
+          if (!onlyMondo && preferFullMondo(defaultLatest, sourceSystem, acronym)) {
+            selected = new IngestJob(fullMondo()).withSourceSystem(sourceSystem);
+            selected.presentationOverride = job.presentationOverride;
+          }
           IngestResult r = valuesets
-              ? job.ingestValueSetCollectionLatest(catalog, acronym, snapshotDir)
-              : job.ingestLatest(catalog, acronym, snapshotDir);
+              ? selected.ingestValueSetCollectionLatest(catalog, acronym, snapshotDir)
+              : selected.ingestLatest(catalog, acronym, snapshotDir);
           System.out.printf("%s%s: version %s, %d classes, %d edges -> %s%n",
               valuesets ? "[value-set collection] " : "", acronym, r.versionId(), r.classCount(),
               r.edgeCount(), r.snapshotFile());

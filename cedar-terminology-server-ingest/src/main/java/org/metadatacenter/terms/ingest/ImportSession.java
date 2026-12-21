@@ -99,6 +99,7 @@ final class ImportSession implements AutoCloseable {
   private record Answer(Request request, Path file) {}
 
   private final Mode mode;
+  private @Nullable String rootVersionIri;
   private final @Nullable ImportArchive archive;
   private final @Nullable ImportFetcher fetcher;
   private final @Nullable String rawFileHash;
@@ -212,6 +213,11 @@ final class ImportSession implements AutoCloseable {
     } catch (JsonProcessingException e) {
       return null;
     }
+  }
+
+  /** Only the parsed root supplies release metadata. Imports can have unrelated version IRIs. */
+  @Nullable String rootVersionIri() {
+    return rootVersionIri;
   }
 
   Mode mode() {
@@ -346,6 +352,8 @@ final class ImportSession implements AutoCloseable {
    * writing the manifest first when this session captured.
    */
   void record(OWLOntologyManager manager, OWLOntology root, SnapshotStore store) throws SQLException {
+    var version = root.getOntologyID().getVersionIRI();
+    rootVersionIri = version.isPresent() ? version.get().toString() : null;
     String manifestName = null;
     if (mode == Mode.CAPTURE) {
       // A manifest is kept only when an import needed the network, so a download that imports nothing, or only

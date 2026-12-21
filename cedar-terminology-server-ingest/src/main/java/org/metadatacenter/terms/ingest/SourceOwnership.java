@@ -26,6 +26,17 @@ public final class SourceOwnership {
   private static final String RESOURCE = "/org/metadatacenter/terms/codesystem/registry.json";
   private static final Map<SourceKey, String> CANONICAL = new HashMap<>();
   private static final Map<String, SourceKey> RESERVED = new HashMap<>();
+  // Approved source ownership only. This does not register a FHIR code system or a code prefix.
+  // Reserve against competing distributions even before the approved owner arrives.
+  private static final Map<SourceKey, String> SOURCE_BINDINGS = Map.of(
+      SourceKey.bioPortal("PO"), "http://purl.obolibrary.org/obo/po.owl",
+      SourceKey.bioPortal("CIDO"), "http://purl.obolibrary.org/obo/cido.owl",
+      SourceKey.bioPortal("PTO"), "http://purl.obolibrary.org/obo/to.owl",
+      SourceKey.bioPortal("FBbi"), "http://purl.obolibrary.org/obo/fbbi.owl",
+      SourceKey.bioPortal("FB-CV"), "http://purl.obolibrary.org/obo/fbcv.owl",
+      SourceKey.bioPortal("APOLLO-SV"), "http://purl.obolibrary.org/obo/apollo_sv.owl",
+      SourceKey.bioPortal("IDOCOVID19"), "http://purl.obolibrary.org/obo/ido-covid-19.owl");
+  private static final Map<String, SourceKey> SOURCE_RESERVATIONS = new HashMap<>();
   private static final Set<String> PLACEHOLDERS = Set.of("http://www.owl-ontologies.com/unnamed.owl",
       "http://www.co-ode.org/ontologies/ont.owl", "http://www.semanticweb.org/ontologies/Ontology.owl");
 
@@ -41,6 +52,14 @@ public final class SourceOwnership {
         reserve(key, iri);
         reserve(key, entry.required("canonicalSystem").asText());
         for (var alias : entry.path("aliases")) reserve(key, alias.asText());
+      }
+      for (var binding : SOURCE_BINDINGS.entrySet()) {
+        var key = binding.getKey();
+        String iri = binding.getValue();
+        if (CANONICAL.containsKey(key) || !valid(iri) || RESERVED.containsKey(comparisonKey(iri))
+            || SOURCE_RESERVATIONS.putIfAbsent(reservationKey(key, iri), key) != null) {
+          throw new IOException("Invalid or duplicate source binding " + key);
+        }
       }
       SourceKey epa = SourceKey.of("epa", EpaPfasSource.ACRONYM);
       CANONICAL.put(epa, EpaPfasSource.COLLECTION_IRI);
@@ -60,6 +79,10 @@ public final class SourceOwnership {
   // Treat variants as competitors, without rewriting the spelling declared by the publisher.
   static String comparisonKey(String iri) {
     return iri.replaceFirst("[/#]+$", "");
+  }
+
+  private static String reservationKey(SourceKey key, String iri) {
+    return key.sourceSystem() + "\u0000" + comparisonKey(iri);
   }
 
   // A previously published peer may still have one of the registry aliases frozen
@@ -108,8 +131,15 @@ public final class SourceOwnership {
     if (id == null || id.isBlank()) return new Decision(claim, null, "missingDeclaration", List.of());
     if (!valid(id)) return new Decision(claim, null, "invalidDeclaration", List.of());
     SourceKey owner = RESERVED.get(comparisonKey(id));
+    if (owner == null) owner = SOURCE_RESERVATIONS.get(reservationKey(claim.key(), id));
     if (owner != null && !owner.equals(claim.key())) {
       return new Decision(claim, null, "reservedForOtherSource", List.of(owner));
+    }
+    String binding = SOURCE_BINDINGS.get(claim.key());
+    if (binding != null) {
+      // Comparison variants reserve the name against peers. Only the exact declaration is approved.
+      return binding.equals(id) ? new Decision(claim, id, "approvedBinding", List.of())
+          : new Decision(claim, null, "bindingConflict", List.of());
     }
     var curated = CANONICAL.get(claim.key());
     if (curated != null) {
@@ -129,7 +159,7 @@ public final class SourceOwnership {
         throw new IllegalArgumentException("Expected a single fresh release per source: " + claim.key());
       }
       if (d.iri() != null) {
-        String group = claim.key().sourceSystem() + "\u0000" + comparisonKey(d.iri());
+        String group = reservationKey(claim.key(), d.iri());
         groups.computeIfAbsent(group, ignored -> new ArrayList<>()).add(claim.key());
       }
     }

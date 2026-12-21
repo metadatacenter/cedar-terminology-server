@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -15,7 +16,10 @@ import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
+import org.eclipse.rdf4j.model.Literal;
 import org.eclipse.rdf4j.model.Statement;
+import org.eclipse.rdf4j.model.Triple;
+import org.eclipse.rdf4j.model.Value;
 import org.eclipse.rdf4j.rio.RDFHandlerException;
 import org.eclipse.rdf4j.rio.RDFParseException;
 import org.eclipse.rdf4j.rio.helpers.AbstractRDFHandler;
@@ -50,6 +54,20 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
   private static final SourceDeclaration UNREADABLE = new SourceDeclaration(null, "declarationReadFailure");
   private static final Pattern OWL_TEXT = Pattern.compile(
       "(?:\\s++|#[^\\r\\n]*+)*+(?:Prefix|Ontology)(:|\\s*\\()", Pattern.CASE_INSENSITIVE);
+
+  // A hierarchical, non-retrievable base lets Turtle parse unused relative prefixes.
+  // Nothing resolved against it may appear in a statement, including a datatype or RDF-star term.
+  private static final String UNRESOLVED = "cedar-unresolved:";
+
+  private static boolean dependsOnBase(Value term) {
+    if (term instanceof org.eclipse.rdf4j.model.IRI id) return id.stringValue().startsWith(UNRESOLVED);
+    if (term instanceof Literal literal) return dependsOnBase(literal.getDatatype());
+    if (term instanceof Triple triple) {
+      return dependsOnBase(triple.getSubject()) || dependsOnBase(triple.getPredicate())
+          || dependsOnBase(triple.getObject());
+    }
+    return false;
+  }
 
   // A SKOS release can declare a scheme without declaring an OWL ontology. LC-MEDIA
   // explicitly extracts just the Library of Congress media scheme, even in a mixed file.
@@ -101,6 +119,9 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
         var parser = new TurtleParser();
         parser.setRDFHandler(new AbstractRDFHandler() {
           @Override public void handleStatement(Statement s) {
+            if (dependsOnBase(s.getSubject()) || dependsOnBase(s.getPredicate()) || dependsOnBase(s.getObject())) {
+              throw new RDFHandlerException("Statement depends on an undeclared document base");
+            }
             String predicate = s.getPredicate().stringValue();
             if ((RDF + "type").equals(predicate) && s.getObject() instanceof org.eclipse.rdf4j.model.IRI) {
               declarations.add(s.getObject().stringValue(),
@@ -110,7 +131,7 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
             }
           }
         });
-        parser.parse(stream, "urn:cedar:unresolved:");
+        parser.parse(stream, UNRESOLVED + "//base.invalid/");
       }
     } catch (XMLStreamException | RDFParseException | RDFHandlerException | IllegalArgumentException e) {
       return UNREADABLE;
@@ -154,15 +175,35 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
     }
   }
 
+  // Some publisher exports repeat short namespace entities once per term. Allow a bounded
+  // per-reader budget only for an entire, literal-only internal subset in the first 4 KiB.
+  // No parameter entities, references, inline markup, conditional sections or external subsets.
+  private static final Pattern NAMESPACE_DTD = Pattern.compile(
+      "\\s*+(?:<\\?xml\\s++[^?<>]*+\\?>\\s*+)?<!DOCTYPE\\s++rdf:RDF\\s*+\\[\\s*+"
+          + "(?:<!ENTITY\\s++[A-Za-z_][A-Za-z0-9_.-]{0,63}\\s++\"https?://[a-zA-Z0-9._:/#%+~-]{1,248}\"\\s*+>\\s*+){1,100}+"
+          + "\\]\\s*+>");
+
   // Stream the entire document. A second declaration may follow the class definitions.
-  private static void xml(InputStream stream, Subjects declarations) throws XMLStreamException {
+  private static void xml(InputStream stream, Subjects declarations) throws IOException, XMLStreamException {
     XMLInputFactory xml = XMLInputFactory.newDefaultFactory();
     xml.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
     xml.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
     xml.setXMLResolver((publicID, systemID, base, namespace) -> {
       throw new XMLStreamException("External identity dependency");
     });
-    XMLStreamReader reader = xml.createXMLStreamReader(stream);
+    var buffered = new BufferedInputStream(stream);
+    buffered.mark(4096);
+    String prolog = new String(buffered.readNBytes(4096), StandardCharsets.US_ASCII);
+    buffered.reset();
+    // Keep explicit JVM limits in force. The JDK counts ordinary escapes such as &gt;
+    // against the document entity too, so bound individual literals in the grammar above.
+    if (NAMESPACE_DTD.matcher(prolog).lookingAt()
+        && System.getProperty("jdk.xml.entityExpansionLimit") == null
+        && System.getProperty("jdk.xml.totalEntitySizeLimit") == null) {
+      xml.setProperty("jdk.xml.entityExpansionLimit", "500000");
+      xml.setProperty("jdk.xml.totalEntitySizeLimit", "32000000");
+    }
+    XMLStreamReader reader = xml.createXMLStreamReader(buffered);
     try {
       int depth = 0;
       String base = null;
