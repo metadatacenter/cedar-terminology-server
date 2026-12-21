@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ingest has and every published version id was made under, and check that the snapshot records what a replay needs
  * to reproduce it: the base its relative IRIs resolved against and the imports it read.
  */
+@Tag("integration")
 class ExtractionProvenanceTest {
 
   private static final ObjectMapper JSON = new ObjectMapper();

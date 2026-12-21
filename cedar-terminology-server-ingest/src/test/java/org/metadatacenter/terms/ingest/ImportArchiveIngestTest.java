@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -34,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Imports a download does not bundle are fetched once, at ingest, archived beside the download under their SHA-256,
  * and listed in a manifest; every later re-extraction reads the archived bytes without the network.
  */
+@Tag("integration")
 class ImportArchiveIngestTest {
 
   private static final ObjectMapper JSON = new ObjectMapper();

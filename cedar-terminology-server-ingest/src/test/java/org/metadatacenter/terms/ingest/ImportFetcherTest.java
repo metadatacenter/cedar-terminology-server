@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -15,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The fetcher reads only http and https, follows a bounded number of redirects and stops at a byte limit. */
+@Tag("integration")
 class ImportFetcherTest {
 
   @TempDir Path dir;

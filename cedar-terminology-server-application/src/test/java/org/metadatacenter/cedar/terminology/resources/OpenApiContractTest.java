@@ -116,6 +116,25 @@ class OpenApiContractTest {
         operation.at("/responses/400/description").asText());
   }
 
+  @ParameterizedTest
+  @CsvSource({
+      "/bioportal/validate-term,post,status code message",
+      "/search,post,sources results",
+      "/properties/search,post,totalCount request currentOffset items",
+      "/search/hierarchy,get,sourceSystem sourceAcronym source termIri descendantCount request totalCount currentOffset"
+  })
+  void pickerResponsesSpecifyTheirRequiredMembers(String path, String verb, String members) throws IOException {
+    JsonNode spec = readSpec();
+    String ref = spec.path("paths").path(path).path(verb).at("/responses/200/content/application~1json/schema/$ref").asText();
+    assertTrue(ref.startsWith("#/components/schemas/"));
+    var schema = spec.at(ref.substring(1));
+    Set<String> required = new TreeSet<>();
+    schema.path("required").forEach(member -> required.add(member.asText()));
+    assertTrue(required.containsAll(Set.of(members.split(" "))), required.toString());
+    required.forEach(member -> assertTrue(schema.path("properties").has(member), member));
+    if (path.endsWith("/hierarchy")) assertFalse(required.contains("path"), "roots have no ancestors");
+  }
+
   private static JsonNode readSpec() throws IOException {
     try (InputStream input = OpenApiContractTest.class.getResourceAsStream("/assets/swagger-api/swagger.json")) {
       assertNotNull(input, "generated OpenAPI document");

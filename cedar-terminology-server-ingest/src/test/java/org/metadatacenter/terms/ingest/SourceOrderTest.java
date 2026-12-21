@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.SnapshotProperties;
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
  * Each test writes the same tied labels in both orders and expects the first written to win, in
  * every syntax the order is recorded for, and expects one version id from two reads of one file.
  */
+@Tag("integration")
 class SourceOrderTest {
 
   private static final String EX = "http://ex/";

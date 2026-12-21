@@ -4,6 +4,7 @@ import org.metadatacenter.util.http.LinkHeaderUtil;
 import org.metadatacenter.util.http.PagedListResponse;
 import java.util.Map;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
 import org.jspecify.annotations.Nullable;
@@ -18,11 +19,13 @@ import org.jspecify.annotations.Nullable;
  * Keyed to the same names the search response uses, so a client reads one vocabulary throughout.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
+@Schema(requiredProperties = {"sourceSystem", "sourceAcronym", "source", "termIri", "descendantCount", "request", "totalCount", "currentOffset"})
 public record HierarchyResponse(
     String sourceSystem,
     String sourceAcronym,
     SearchResponse.SourceBlock source,
     /** Root first, ending at the term's parent. Absent where the term is a root. */
+    @Schema(description = "Ancestors from the root to the parent. Omitted for a root term.")
     @Nullable List<SearchResponse.TermRef> path,
     String termIri,
     @Nullable String termLabel,

@@ -6332,6 +6332,7 @@
           },
           "path" : {
             "type" : "array",
+            "description" : "Ancestors from the root to the parent. Omitted for a root term.",
             "items" : {
               "$ref" : "#/components/schemas/TermRef"
             }
@@ -6358,7 +6359,8 @@
             "type" : "integer",
             "format" : "int64"
           }
-        }
+        },
+        "required" : [ "currentOffset", "descendantCount", "request", "source", "sourceAcronym", "sourceSystem", "termIri", "totalCount" ]
       },
       "Hit" : {
         "type" : "object",
@@ -7699,7 +7701,8 @@
             "type" : "integer",
             "format" : "int64"
           }
-        }
+        },
+        "required" : [ "currentOffset", "items", "request", "totalCount" ]
       },
       "Roots" : {
         "type" : "object",
@@ -7805,7 +7808,8 @@
               "$ref" : "#/components/schemas/SourceBlock"
             }
           }
-        }
+        },
+        "required" : [ "results", "sources" ]
       },
       "SearchResult" : {
         "type" : "object",
@@ -8049,6 +8053,7 @@
       },
       "TermVerification" : {
         "type" : "object",
+        "description" : "Whether a value constraint admits a term. A semantic check, separate from structural validity and from any save policy. An unavailable release, an incomplete lookup or an outage answers unavailable, never failed.",
         "properties" : {
           "candidates" : {
             "type" : "array",
@@ -8059,7 +8064,8 @@
             "nullable" : true
           },
           "code" : {
-            "type" : "string"
+            "type" : "string",
+            "description" : "A code for the outcome, such as controlledTermVerified, controlledTermCodeNotFound, semanticNotChecked or semanticUnavailable."
           },
           "iri" : {
             "type" : "string",
@@ -8067,15 +8073,19 @@
             "nullable" : true
           },
           "message" : {
-            "type" : "string"
+            "type" : "string",
+            "description" : "A description of the outcome."
           },
           "resolution" : {
             "$ref" : "#/components/schemas/CodeEvidence"
           },
           "status" : {
-            "type" : "string"
+            "type" : "string",
+            "description" : "passed when the value constraint admits the term, failed when it does not, notChecked when it states no constraint, and unavailable when the answer could not be established.",
+            "enum" : [ "passed", "failed", "notChecked", "unavailable" ]
           }
-        }
+        },
+        "required" : [ "code", "message", "status" ]
       },
       "TermVerificationRequest" : {
         "type" : "object",

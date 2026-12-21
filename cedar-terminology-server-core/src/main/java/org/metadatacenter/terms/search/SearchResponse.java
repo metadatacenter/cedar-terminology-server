@@ -20,6 +20,7 @@ import org.jspecify.annotations.Nullable;
  * once per result and let the copies disagree.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
+@Schema(requiredProperties = {"sources", "results"})
 public record SearchResponse(String query, List<SourceBlock> sources, Map<String, TypeResults> results) {
 
   /** How one source answered: at which version, from where, and therefore whether it can be pinned. */
