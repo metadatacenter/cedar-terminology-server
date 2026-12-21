@@ -144,6 +144,51 @@ public class IngestJobTest {
     assertEquals("",hold.approval());
   }
 
+  @Test void refreshRechecksFrozenPeersEvenAfterApproval() throws Exception {
+    Path live = tempDir.resolve("live.sqlite"), search = tempDir.resolve("index.sqlite");
+    Path work = Files.createDirectory(tempDir.resolve("work"));
+    String base;
+    try (var c = CatalogStore.openFile(live.toString());
+         var idx = org.metadatacenter.terms.store.SearchIndexStore.openFile(search.toString())) {
+      c.initSchema();
+      idx.initSchema();
+      base = new IngestJob(fakeSource()).ingestLatest(c, "EX", tempDir.resolve("snapshots")).versionId();
+      c.freezeMissingSnapshotIdentities(true);
+      new SearchIndexJob(c, idx).indexOntology("EX", true, 0);
+    }
+    buildOntologyWithAnExtraClass(sourceOwl);
+    var staged = RefreshCandidate.stage(live, work, "EX", base, fakeSource(), submission(), "1");
+    assertEquals("Ready", staged.status(), staged.detail());
+    try (var c = CatalogStore.openFile(live.toString())) {
+      c.upsertOntology(new CatalogStore.OntologyInfo("PEER", "Peer", null, "OWL"));
+      c.addSnapshot(new CatalogStore.SnapshotInfo("v", "PEER", "v", null, "2026", "OWL", "flat",
+          1, 0, "peer.sqlite", "hash", "open"));
+      c.recordSnapshotIdentity("PEER", "v", new CatalogStore.SnapshotIdentity("Peer", BASE + "test", null));
+      c.setOntologyIri("PEER", BASE + "renamed", null);
+    }
+    assertThrows(IOException.class, () -> RefreshCandidate.activate(live, search, work, "EX", base, staged.approval()));
+    var held = RefreshCandidate.stage(live, work, "EX", base, fakeSource(), submission(), "1");
+    assertEquals("Review", held.status());
+    assertEquals("", held.approval());
+    try (var c = CatalogStore.openForRead(live.toString());
+         var idx = org.metadatacenter.terms.store.SearchIndexStore.openForRead(search.toString())) {
+      assertEquals(base, c.resolveLatest("EX").orElseThrow().versionId());
+      assertEquals(base, idx.indexedVersion("EX").orElseThrow());
+      assertEquals(BASE + "test", c.snapshotIdentity("EX", base).orElseThrow().iri());
+    }
+  }
+
+  @Test void absentOrChangedDeclarationCannotRelabelAHeldRelease() throws Exception {
+    Path dir = tempDir.resolve("snapshots");
+    var job = new IngestJob(fakeSource());
+    var first = job.ingestLatest(catalog, "EX", dir);
+    buildOntology(sourceOwl, null);
+    assertThrows(IOException.class, () -> job.ingestLatest(catalog, "EX", dir));
+    assertEquals(first.versionId(), catalog.resolveLatest("EX").orElseThrow().versionId());
+    assertEquals(BASE + "test", catalog.ontologyIri("EX").orElseThrow());
+    assertEquals(BASE + "test", catalog.snapshotIdentity("EX", first.versionId()).orElseThrow().iri());
+  }
+
   private SubmissionSource fakeSource() {
     return new SubmissionSource() {
       @Override
@@ -557,18 +602,67 @@ public class IngestJobTest {
   }
 
   @Test
-  public void derivesTheCanonicalIriAtIngest_andJoinsSourcesByIri() throws Exception {
-    // A6 derived iri via a later backfill; ingest now derives it inline (from this snapshot's dominant
-    // own namespace), so a fresh ingest is iri-identified immediately. The iri is content-derived, so
-    // the same ontology ingested under two acronyms — as two authorities might label it — shares one
-    // iri, and acronymsForIri joins them. The test ontology's namespace is http://ex/ -> iri http://ex.
+  public void sharedDeclarationsRequireReviewEvenForIdenticalContent() throws Exception {
     IngestJob job = new IngestJob(fakeSource());
-    job.ingestLatest(catalog, "EX", tempDir.resolve("a"));
-    assertEquals("http://ex", catalog.ontologyIri("EX").orElseThrow());
+    String id = job.ingestLatest(catalog, "EX", tempDir.resolve("a")).versionId();
+    assertEquals(BASE + "test", catalog.ontologyIri("EX").orElseThrow());
+    for (String other : List.of("EX_ALIAS", "EX_OTHER", "EX")) {
+      assertEquals(id, job.ingestLatest(catalog, other, tempDir.resolve(other)).versionId());
+      assertTrue(catalog.ontologyIri(other).isEmpty());
+      assertTrue(catalog.ontologyIri("EX").isEmpty());
+      assertTrue(catalog.acronymsForIri(BASE + "test").isEmpty());
+      assertTrue(catalog.listSourcesByHistoricalIri(BASE + "test").isEmpty());
+    }
+    assertEquals(0, catalog.freezeMissingSnapshotIdentities(true).newlyFrozen());
+  }
 
-    job.ingestLatest(catalog, "EX_ALIAS", tempDir.resolve("b")); // same bytes, a different acronym
-    assertEquals("http://ex", catalog.ontologyIri("EX_ALIAS").orElseThrow());
-    assertEquals(List.of("EX", "EX_ALIAS"), catalog.acronymsForIri("http://ex"));
+  @Test void aNewClaimCannotWithdrawAnAlreadyPublishedIdentity() throws Exception {
+    IngestJob job = new IngestJob(fakeSource());
+    String id = job.ingestLatest(catalog, "EX", tempDir).versionId();
+    catalog.freezeMissingSnapshotIdentities(true);
+    job.ingestLatest(catalog, "OTHER", tempDir);
+    assertTrue(catalog.ontologyIri("OTHER").isEmpty());
+    assertEquals(BASE + "test", catalog.ontologyIri("EX").orElseThrow());
+    assertEquals(BASE + "test", catalog.snapshotIdentity("EX", id).orElseThrow().iri());
+    buildOntology(sourceOwl, IRI.create(BASE + "renamed"));
+    assertThrows(IOException.class, () -> job.ingestLatest(catalog, "EX", tempDir));
+    assertThrows(IOException.class, () -> job.ingestSubmission(catalog, "EX", submission(), tempDir, false));
+    assertEquals(id, catalog.resolveLatest("EX").orElseThrow().versionId());
+    assertEquals(BASE + "test", catalog.snapshotIdentity("EX", id).orElseThrow().iri());
+  }
+
+  @Test void anAliasOnAHistoricalPeerBlocksANewClaimAndRefresh() throws Exception {
+    String iri = "http://purl.bioontology.org/ontology/MESH";
+    buildOntology(sourceOwl, IRI.create(iri));
+    var job = new IngestJob(fakeSource());
+    var old = job.ingestLatest(catalog, "MESH", tempDir);
+    catalog.freezeMissingSnapshotIdentities(true);
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("OTHER", "Other", null, "OWL"));
+    catalog.setOntologyIri("OTHER", "http://id.nlm.nih.gov/mesh", null);
+    assertThrows(IOException.class, () -> job.ingestLatest(catalog, "MESH", tempDir));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo("foreign", "OTHER", "v", null, "2026", "OWL",
+        "flat", 1, 0, old.snapshotFile().toString(), "h", "open"));
+    catalog.setOntologyIri("OTHER", "https://example.org/other", null);
+    assertThrows(IOException.class, () -> job.ingestLatest(catalog, "MESH", tempDir));
+    assertEquals(iri, catalog.snapshotIdentity("MESH", old.versionId()).orElseThrow().iri());
+  }
+
+  @Test void competingTermNamespacesDoNotChangePublisherIdentitiesInEitherOrder() throws Exception {
+    Path other = tempDir.resolve("other.owl");
+    buildOntology(other, IRI.create(BASE + "other"));
+    IngestJob job = new IngestJob(serving(Map.of("A", sourceOwl, "B", other), new ArrayList<>()));
+    for (String order : List.of("ABA", "BAB")) {
+      try (var c = CatalogStore.openInMemory()) {
+        c.initSchema();
+        for (String key : order.split("")) job.ingestLatest(c, key, tempDir.resolve(order));
+        assertEquals(2, c.freezeMissingSnapshotIdentities(true).newlyFrozen());
+        for (String a : List.of("A", "B")) {
+          String expected = BASE + (a.equals("A") ? "test" : "other");
+          assertEquals(expected, c.ontologyIri(a).orElseThrow());
+          assertEquals(expected, c.snapshotIdentity(a, c.resolveLatest(a).orElseThrow().versionId()).orElseThrow().iri());
+        }
+      }
+    }
   }
 
   /** Builds a source that serves each acronym the file given for it and records each download. */
@@ -600,38 +694,28 @@ public class IngestJobTest {
     };
   }
 
-  /**
-   * The header-IRI backfill gives an ontology the catalog holds by acronym alone the identity its
-   * owl:Ontology header declares. The header is read from a fresh download of the source's latest
-   * submission, not from anything already stored, and is written to the catalog and to the
-   * ontology's snapshot. An ontology that has an identity, or that the run does not name, is not
-   * fetched and does not change.
-   */
   @Test
-  public void backfillHeaderIris_restoresIdentityFromTheLatestSubmissionsHeader() throws Exception {
-    Path snapshotDir = tempDir.resolve("snapshots");
-    List<String> downloads = new ArrayList<>();
-    IngestJob job = new IngestJob(serving(
-        Map.of("EX", sourceOwl, "KEPT", sourceOwl, "OUTSIDE", sourceOwl), downloads));
-    IngestJob.IngestResult ex = job.ingestLatest(catalog, "EX", snapshotDir);
-    job.ingestLatest(catalog, "KEPT", snapshotDir);
-    job.ingestLatest(catalog, "OUTSIDE", snapshotDir);
+  public void backfillUsesTheVerifiedSubmissionAndNeverWritesIntoSnapshots() throws Exception {
+    Path dir = tempDir.resolve("snapshots");
+    var downloads = new ArrayList<String>();
+    var job = new IngestJob(serving(Map.of("EX", sourceOwl), downloads));
+    var ex = job.ingestLatest(catalog, "EX", dir);
+    String digest = IngestJob.sha256(ex.snapshotFile());
     catalog.clearOntologyIri("EX");
-    catalog.clearOntologyIri("OUTSIDE");
-    // The source's latest submission now declares a different ontology IRI from the snapshot's.
     buildOntology(sourceOwl, IRI.create(BASE + "renamed"));
     downloads.clear();
-
-    IngestJob.HeaderIriSummary summary = job.backfillHeaderIris(catalog, snapshotDir, Set.of("EX", "KEPT"));
-
-    assertEquals(List.of("EX:7"), downloads, "only the named ontology without an identity is fetched");
-    assertEquals(BASE + "renamed", catalog.ontologyIri("EX").orElseThrow());
-    try (SnapshotStore store = SnapshotStore.openFile(ex.snapshotFile().toString())) {
-      assertEquals(BASE + "renamed", store.getMeta("ontology_iri").orElseThrow());
-    }
-    assertEquals("http://ex", catalog.ontologyIri("KEPT").orElseThrow());
-    assertTrue(catalog.ontologyIri("OUTSIDE").isEmpty());
-    assertEquals(new IngestJob.HeaderIriSummary(1, 1, 0, 0, 1, 0), summary);
+    assertEquals(new IngestJob.HeaderIriSummary(1, 1, 0, 0, 1, 0),
+        job.backfillHeaderIris(catalog, dir, Set.of("EX")));
+    assertTrue(downloads.isEmpty());
+    assertEquals(BASE + "test", catalog.ontologyIri("EX").orElseThrow());
+    assertEquals(BASE + "test", catalog.snapshotIdentity("EX", ex.versionId()).orElseThrow().iri());
+    assertEquals(digest, IngestJob.sha256(ex.snapshotFile()));
+    catalog.clearOntologyIri("EX");
+    Path archive = Path.of(catalog.ingestHistory("EX").get(0).rawFilePath());
+    Files.writeString(archive, "corrupt");
+    assertThrows(IOException.class, () -> job.backfillHeaderIris(catalog, dir, Set.of("EX")));
+    assertTrue(catalog.ontologyIri("EX").isEmpty());
+    assertEquals(digest, IngestJob.sha256(ex.snapshotFile()));
   }
 
   /**

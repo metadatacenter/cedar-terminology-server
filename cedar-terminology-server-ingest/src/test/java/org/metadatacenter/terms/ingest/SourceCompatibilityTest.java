@@ -95,6 +95,7 @@ class SourceCompatibilityTest {
       catalog.initSchema();
       var job = job(source,"SKOS");
       var first = job.ingestLatest(catalog,"LC-MEDIA",dir.resolve("snapshots"));
+      assertEquals("http://id.loc.gov/vocabulary/mediaTypes", catalog.ontologyIri("LC-MEDIA").orElseThrow());
       assertEquals(2, first.classCount());
       try (var store = SnapshotStore.openForRead(first.snapshotFile().toString())) {
         assertEquals(Set.of("urn:audio","urn:video"),new HashSet<>(store.allConceptIris()));

@@ -1,9 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
-import static java.util.Objects.requireNonNull;
-
 import org.metadatacenter.terms.store.CatalogStore;
-import org.metadatacenter.terms.store.OntologyIri;
 import org.metadatacenter.terms.store.SnapshotLabelIndex;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SnapshotReferences;
@@ -172,20 +169,14 @@ public class IngestJob {
     List<Submission> submissions = new ArrayList<>(source().listSubmissions(acronym));
     submissions.sort(Comparator.comparingInt(Submission::submissionId));
     List<IngestResult> results = new ArrayList<>();
-    for (Submission sub : submissions) {
+    for (int n = 0; n < submissions.size(); n++) {
+      Submission sub = submissions.get(n);
       try {
-        results.add(ingestSubmission(catalog, acronym, sub, snapshotDir, false));
+        results.add(ingestSubmission(catalog, acronym, sub, snapshotDir, n == submissions.size() - 1));
       } catch (Exception e) {
         log.warn("Skipping {} submission {} (version {}): {}",
             acronym, sub.submissionId(), sub.version(), e.getMessage());
       }
-    }
-    if (!submissions.isEmpty()) {
-      Submission newest = submissions.get(submissions.size() - 1);
-      results.stream()
-          .filter(r -> r.submissionId() == newest.submissionId())
-          .findFirst()
-          .ifPresent(r -> setLatestQuietly(catalog, effectiveSourceSystem(), acronym, r.versionId()));
     }
     return results;
   }
@@ -226,16 +217,13 @@ public class IngestJob {
     Prepared prep = prepareSubmission(acronym, sub, ontoDir, attempt);
     OntologyAccess access = prep.access();
     String rawHash = prep.rawHash();     // hash of the archival download, kept as file_hash provenance
-    // The ontology's self-declared owl:Ontology IRI, read cheaply from the file head. A fallback
-    // identity for when the class namespace is a file/host base or a merely-imported namespace that
-    // de-confliction declines (VERSIONING item 6).
-    String headerIri = EpaPfasSource.FORMAT.equals(sub.format()) ? EpaPfasSource.COLLECTION_IRI
-        : OntologyHeaderIri.fromFile(prep.loadable()).orElse(null);
+    SourceKey key = SourceKey.of(sourceSystem, acronym);
+    var declaration = SourceDeclaration.read(prep.loadable(), sub.format(), acronym);
+    String headerIri = declaration.iri();
 
     Path tempFile = Files.createTempFile(ontoDir, rawHash + "-", ".sqlite.tmp");
     HierarchyExtractor.Result extracted;
     String versionId;
-    String ownNamespace; // this snapshot's dominant own ID-space, for the canonical iri
     List<SnapshotStore.NotationRow> observedNotations = List.of();
     boolean observedCaptured = false;
     Boolean observedCaseSensitive = null;
@@ -271,7 +259,6 @@ public class IngestJob {
           && catalog.resolveVersion(sourceSystem, acronym, versionId).isEmpty()) {
         store.buildLabelIndex();
       }
-      ownNamespace = ex.ownNamespace();
       observedNotations = store.allNotations();
       observedCaptured = store.notationsCaptured();
       observedCaseSensitive = store.codeCaseSensitive();
@@ -293,7 +280,9 @@ public class IngestJob {
     // first observation; later downloads live in the audit history. The writer reservation also
     // excludes orphan cleanup and competing ingests during the existence check and publication.
     Path[] publishedFile = {snapshotFile};
-    String ownNamespaceFinal = ownNamespace; // effectively-final copy for the transaction lambda
+    var decision = SourceOwnership.assess(new SourceOwnership.Claim(key, versionId, rawHash, headerIri, declaration.issue()));
+    String incomingIri = decision.iri();
+    if (incomingIri == null) log.warn("Captured {} without a publishable source identity: {}", key, decision.reason());
     List<SnapshotStore.NotationRow> observedNotationsFinal = observedNotations;
     boolean observedCapturedFinal = observedCaptured;
     Boolean observedCaseSensitiveFinal = observedCaseSensitive;
@@ -303,28 +292,36 @@ public class IngestJob {
     try {
       catalog.inSnapshotTransaction(() -> {
         var current = catalog.resolveLatest(sourceSystem, acronym);
-        String incomingIri = ownNamespaceFinal != null ? OntologyIri.canonical(ownNamespaceFinal)
-            : headerIri == null ? null : requireNonNull(OntologyIri.canonical(headerIri));
-        if (setAsLatest && current.isPresent() && !current.get().versionId().equals(versionId)) {
-          var previousIdentity = catalog.snapshotIdentity(sourceSystem, acronym, current.get().versionId());
-          var previousSource = catalog.snapshotProvenance(current.get().versionId(), sourceSystem, acronym);
-          if (previousSource.isPresent() && !source().backendId().equals(previousSource.get().backend())
-              && previousIdentity.isPresent() && previousIdentity.get().iri() != null && incomingIri != null
-              && !previousIdentity.get().iri().equals(incomingIri)) {
-            throw new IOException("Cross-provider ontology identity collision for " + SourceKey.of(sourceSystem, acronym)
-                + "; ingest an explicit submission for review and preserve historical identities before promotion");
-          }
-        }
-        if (setAsLatest && ownNamespaceFinal != null) {
-          var heldIri = catalog.ontologyIri(sourceSystem, acronym);
-          if (heldIri.isPresent() && !heldIri.get().isBlank()
-              && !heldIri.get().equals(OntologyIri.canonical(ownNamespaceFinal))) {
-            // The source is about to name another ontology. Its releases so far keep the name and IRI they have now,
-            // before this ingest renames the source.
-            catalog.freezeSnapshotIdentities(sourceSystem, acronym);
-          }
-        }
+        var held = catalog.ontologyIri(sourceSystem, acronym);
+        // A capture may keep an unresolved source for inspection. A refresh must never
+        // advance a bound source to an unverified identity, even on an equal-content retry.
         var existing = catalog.resolveVersion(sourceSystem, acronym, versionId);
+        if (setAsLatest && current.isEmpty() && held.isPresent()
+            && (!held.get().equals(incomingIri) || SourceOwnership.hasPeer(catalog, key, held.get()))) {
+          throw new IOException("Existing source identity requires review for " + key);
+        }
+        if (setAsLatest && current.isPresent()) {
+          var prior = catalog.snapshotIdentity(sourceSystem, acronym, current.get().versionId()).orElseThrow();
+          if (!java.util.Objects.equals(held.orElse(null), prior.iri())
+              || held.isEmpty() && !versionId.equals(current.get().versionId())
+              || held.isPresent() && (!held.get().equals(incomingIri) || SourceOwnership.hasPeer(catalog, key, held.get()))) {
+            throw new IOException("Ontology identity changed or disputed for " + key + ". Review before promotion");
+          }
+        }
+        if (setAsLatest && existing.isPresent()) {
+          var old = catalog.snapshotIdentity(sourceSystem, acronym, versionId).orElseThrow();
+          String expected = current.isEmpty() ? incomingIri : held.orElse(null);
+          if (!java.util.Objects.equals(expected, old.iri())) {
+            throw new IOException("Frozen identity disagrees with current source for " + key);
+          }
+        }
+        if (!setAsLatest) {
+          if (incomingIri == null || SourceOwnership.hasPeer(catalog, key, incomingIri)
+              || existing.isPresent() && !incomingIri.equals(
+                  catalog.snapshotIdentity(sourceSystem, acronym, versionId).orElseThrow().iri())) {
+            throw new IOException("Historical identity requires review for " + key);
+          }
+        }
         if (existing.isPresent()) {
           publishedFile[0] = Path.of(existing.get().filePath());
           if (!Files.isRegularFile(publishedFile[0]))
@@ -368,26 +365,20 @@ public class IngestJob {
             new CatalogStore.SnapshotProvenance(source().backendId(), sub.submissionId(),
                 CatalogStore.SnapshotProvenance.sourceDateFromDeclaredVersion(sub.version())));
         if (setAsLatest) {
-          catalog.setTag(sourceSystem, acronym, CatalogStore.TAG_LATEST, versionId);
-        }
-        if (ownNamespaceFinal != null && (setAsLatest || catalog.ontologyIri(sourceSystem, acronym).isEmpty())) {
-          String canonicalIri = requireNonNull(OntologyIri.canonical(ownNamespaceFinal));
-          var previousIri = catalog.ontologyIri(sourceSystem, acronym);
-          if (previousIri.isPresent() && !previousIri.get().isBlank() && !previousIri.get().equals(canonicalIri)) {
-            // The source now names another ontology. This release keeps the identity it arrived with; the releases
-            // before it keep theirs (CatalogStore.setOntologyIri).
-            catalog.recordSnapshotIdentityIfAbsent(sourceSystem, acronym, versionId,
-                new CatalogStore.SnapshotIdentity(displayName, canonicalIri, ownNamespaceFinal));
+          if (current.isEmpty() && incomingIri != null && held.isEmpty()) {
+            // Current aliases can belong to a legacy peer even if the literal IRI is new.
+            if (SourceOwnership.identifiers(key, incomingIri).size() == 1
+                || !SourceOwnership.hasPeer(catalog, key, incomingIri)) {
+              catalog.captureSourceClaim(key, versionId, incomingIri);
+            }
           }
-          catalog.setOntologyIri(sourceSystem, acronym, canonicalIri, ownNamespaceFinal);
-          IriDeconfliction.reconcile(catalog, canonicalIri);
-          catalog.pruneOrphanIdentities();
-        }
-        if (headerIri != null && catalog.ontologyIri(sourceSystem, acronym).isEmpty()) {
-          String headerCanonical = requireNonNull(OntologyIri.canonical(headerIri));
-          catalog.setOntologyIri(sourceSystem, acronym, headerCanonical, headerIri);
-          IriDeconfliction.reconcile(catalog, headerCanonical);
-          catalog.pruneOrphanIdentities();
+          catalog.setTag(sourceSystem, acronym, CatalogStore.TAG_LATEST, versionId);
+        } else if (existing.isEmpty()) {
+          // A historical import must neither establish the source's current identity
+          // nor inherit today's declaration. Store the one its own release declared.
+          String historical = java.util.Objects.requireNonNull(incomingIri);
+          catalog.recordSnapshotIdentity(sourceSystem, acronym, versionId,
+              new CatalogStore.SnapshotIdentity(displayName, historical, null));
         }
         catalog.recordIngestEvent(attempt.event(catalog, sourceSystem, acronym, sub, source().backendId(), versionId,
             "succeeded", null));
@@ -476,9 +467,7 @@ public class IngestJob {
     }
   }
 
-  /** The result of extracting a submission into a store: the counts, the content-hash version id, and
-   *  the ontology's dominant own ID-space (for the canonical iri). */
-  private record Extraction(HierarchyExtractor.Result result, String versionId, @Nullable String ownNamespace) {}
+  private record Extraction(HierarchyExtractor.Result result, String versionId) {}
 
   /**
    * Applies the licensing guard, downloads the submission, and expands/normalizes it to a parse-ready
@@ -515,7 +504,7 @@ public class IngestJob {
   /**
    * Extracts a prepared submission into {@code store} with the exact post-processing ingest applies —
    * prune dead-end import roots, then IRI-fragment fallback labels — and returns the counts, the
-   * content-hash version id, and the own ID-space. Shared so {@link #backfillLabels} reproduces a
+   * content-hash version id. Shared so {@link #backfillLabels} reproduces a
    * snapshot's identity byte-for-byte; the label backfill gates on the returned version id matching.
    */
   private Extraction extractInto(SnapshotStore store, String acronym, Submission sub, Path loadable,
@@ -525,7 +514,7 @@ public class IngestJob {
     store.selectContentFormat(context.contentFormat());
     if (EpaPfasSource.FORMAT.equals(sub.format())) {
       HierarchyExtractor.Result extracted = EpaPfasExtractor.extract(loadable, store);
-      return new Extraction(extracted, store.normalizedContentHash(true), EpaPfasSource.COLLECTION_IRI);
+      return new Extraction(extracted, store.normalizedContentHash(true));
     }
     if (sub.masterFileName() != null && !sub.masterFileName().isBlank()) {
       store.setMeta("archive_master_file", sub.masterFileName());
@@ -543,8 +532,7 @@ public class IngestJob {
     ExtractionProvenance.record(store, extractor.provenance(), context.base());
     // Identity includes the classes and properties of this ontology release.
     String versionId = store.normalizedContentHash(true);
-    String ownNamespace = store.dominantOwnIdspace(acronym).orElse(null);
-    return new Extraction(extracted, versionId, ownNamespace);
+    return new Extraction(extracted, versionId);
   }
 
   /**
@@ -1633,66 +1621,36 @@ public class IngestJob {
                                  int nowIdentified, int stillAcronymOnly) {}
 
   /**
-   * Restores identity for acronym-only ontologies (item 6) from the {@code owl:Ontology} header. For
-   * every ontology the catalog leaves without a canonical iri, downloads its latest submission, reads
-   * the declared header IRI ({@link OntologyHeaderIri}) — cheaply, a file-head scan, not a full parse —
-   * and sets it as the ontology's identity, also recording it in the served snapshot's {@code meta}.
-   * A single de-confliction pass then settles collisions (a header IRI two content-distinct ontologies
-   * both declare is still not a merge), so an ontology can end still acronym-only if it has no header or
-   * its header collides. The catalog is written in place; {@code only} limits the run to given acronyms.
+   * Restore an absent current identity only from its own verified capture. Examine peers
+   * before filtering targets. Never download a different release or edit historical files.
    */
   public HeaderIriSummary backfillHeaderIris(CatalogStore catalog, Path snapshotDir, Set<String> only)
-      throws SQLException {
-    List<String> targets = new ArrayList<>();
-    for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
-      if (!only.isEmpty() && !only.contains(o.acronym())) {
-        continue;
-      }
-      if (catalog.ontologyIri(o.acronym()).isEmpty()) {
-        targets.add(o.acronym());
-      }
-    }
-    int headerFound = 0, noHeader = 0, failed = 0, i = 0;
-    java.util.Optional<Path> base = catalog.baseDir();
-    for (String acronym : targets) {
-      i++;
-      try {
-        Submission sub = source().latestSubmission(acronym); // the header IRI is stable across versions
-        Prepared prep = prepareSubmission(acronym, sub, snapshotDir.resolve(acronym));
-        java.util.Optional<String> header = OntologyHeaderIri.fromFile(prep.loadable());
-        if (header.isEmpty()) {
-          noHeader++;
-          log.info("[{}/{}] {}: no owl:Ontology header IRI", i, targets.size(), acronym);
-          continue;
+      throws SQLException, IOException {
+    int targets = 0, found = 0, identified = 0;
+    var decisions = DeriveOntologyIriBackfill.review(catalog);
+    for (var decision : decisions) {
+      var claim = decision.claim();
+      var key = claim.key();
+      String sys = key.sourceSystem(), a = key.acronym();
+      if (!sys.equals(effectiveSourceSystem()) || !only.isEmpty() && !only.contains(a)
+          || catalog.ontologyIri(sys, a).isPresent()) continue;
+      targets++;
+      if (claim.declaration() != null) found++;
+      String iri = decision.iri();
+      if (iri == null) continue;
+      catalog.inSnapshotTransaction(() -> {
+        var latest = catalog.resolveLatest(sys, a).orElseThrow();
+        if (!latest.versionId().equals(claim.version()) || !latest.fileHash().equals(claim.fileHash())
+            || catalog.listSnapshots(sys, a).size() != 1 || catalog.ontologyIri(sys, a).isPresent()) {
+          throw new IOException("Source changed during review: " + key);
         }
-        catalog.setOntologyIri(acronym, requireNonNull(OntologyIri.canonical(header.get())), header.get());
-        // Persist the declared IRI in the served snapshot too, so a later re-derivation keeps it.
-        for (CatalogStore.SnapshotInfo snap : catalog.listSnapshots(acronym)) {
-          Path file = base.map(b -> b.resolve(snap.filePath())).orElse(Path.of(snap.filePath()));
-          try (SnapshotStore s = SnapshotStore.openFile(file.toString())) {
-            s.setBusyTimeoutMillis(60_000);
-            s.initSchema();
-            s.setMeta("ontology_iri", header.get());
-          }
-        }
-        headerFound++;
-        log.info("[{}/{}] {}: header IRI {}", i, targets.size(), acronym, header.get());
-      } catch (Throwable e) {
-        failed++;
-        log.warn("[{}/{}] {}: header backfill failed: {}", i, targets.size(), acronym, e.toString());
-        System.err.printf("FAIL %s: %s%n", acronym, e);
-      }
+        var frozen = catalog.snapshotIdentity(sys, a, latest.versionId()).orElseThrow();
+        if (SourceOwnership.hasPeer(catalog, key, iri) || frozen.iri() != null && !iri.equals(frozen.iri())) return;
+        catalog.setOntologyIri(sys, a, iri, null);
+      });
+      if (catalog.ontologyIri(sys, a).isPresent()) identified++;
     }
-    // Settle collisions among the newly-set header IRIs, and against existing identities.
-    IriDeconfliction.run(catalog, true);
-    int stillAcronymOnly = 0;
-    for (String acronym : targets) {
-      if (catalog.ontologyIri(acronym).isEmpty()) {
-        stillAcronymOnly++;
-      }
-    }
-    return new HeaderIriSummary(targets.size(), headerFound, noHeader, failed,
-        targets.size() - stillAcronymOnly, stillAcronymOnly);
+    return new HeaderIriSummary(targets, found, targets - found, 0, identified, targets - identified);
   }
 
   /**
@@ -1707,14 +1665,6 @@ public class IngestJob {
         .map(base -> base.toAbsolutePath().normalize().relativize(abs).toString()
             .replace(java.io.File.separatorChar, '/'))
         .orElse(abs.toString());
-  }
-
-  private static void setLatestQuietly(CatalogStore catalog, String sourceSystem, String acronym, String versionId) {
-    try {
-      catalog.setTag(sourceSystem, acronym, CatalogStore.TAG_LATEST, versionId);
-    } catch (SQLException e) {
-      throw new RuntimeException("Failed to set latest tag for " + SourceKey.of(sourceSystem, acronym), e);
-    }
   }
 
   /**
@@ -2008,7 +1958,7 @@ public class IngestJob {
     // no source or credentials.
     boolean fhirPackageMode = "fhir-package".equalsIgnoreCase(sourceName);
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
-        || backfillSourceSystems || verify || pruneOrphans || fhirPackageMode || freezeIdentities
+        || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans || fhirPackageMode || freezeIdentities
         || contentFormatCutover)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     if (source instanceof EpaPfasSource) valuesets = true;
@@ -2162,12 +2112,12 @@ public class IngestJob {
         return;
       }
       if (backfillHeaderIri) {
-        catalog.setBusyTimeoutMillis(60_000); // write identity while the server reads the catalog
+        catalog.setBusyTimeoutMillis(60_000);
         IngestJob.HeaderIriSummary sum =
             job.backfillHeaderIris(catalog, snapshotDir, new java.util.HashSet<>(acronyms));
         System.out.printf(
             "backfill-header-iri: %d acronym-only targets — %d header found, %d no header, %d failed; "
-                + "after de-confliction: %d now identified, %d still acronym-only%n",
+                + "after ownership review: %d now identified, %d still acronym-only%n",
             sum.targets(), sum.headerFound(), sum.noHeader(), sum.failed(),
             sum.nowIdentified(), sum.stillAcronymOnly());
         return;

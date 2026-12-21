@@ -350,8 +350,7 @@ public final class CodeSystemRegistry {
     }
 
     // Pick the best candidate: evaluate every candidate whose resolved release's frozen identity matches systemUri.
-    // A curated Tier 1 entry has authority precedence; otherwise prefer fhir sources over non-fhir catalog sources,
-    // and report explicit ambiguity when multiple peer sources in the same authority satisfy the request.
+    // Prefer the curated authority, then FHIR. Multiple matches within one authority are ambiguous.
     record CandidateMatch(CodeSystemEntry entry, CodeSystemVersionResolver.VersionResolution res) {}
     List<CandidateMatch> resolvedMatches = new ArrayList<>();
     CodeSystemEntry fallbackEntry = candidates.get(0);
@@ -397,7 +396,11 @@ public final class CodeSystemRegistry {
           .filter(m -> CodeSystemEntry.TIER_CURATED.equals(m.entry().tier())).toList();
       List<CandidateMatch> fhirHits = resolvedMatches.stream()
           .filter(m -> "fhir".equals(m.entry().sourceSystem())).toList();
-      List<CandidateMatch> selectedPool = !curatedHits.isEmpty() ? curatedHits
+      // A curated alias selects an authority. It cannot choose between two held
+      // releases in that authority, including a peer using the alias as its source IRI.
+      List<CandidateMatch> selectedPool = !curatedHits.isEmpty()
+          ? resolvedMatches.stream().filter(m -> m.entry().sourceSystem()
+              .equals(curatedHits.get(0).entry().sourceSystem())).toList()
           : (!fhirHits.isEmpty() ? fhirHits : resolvedMatches);
       if (selectedPool.size() > 1) {
         String competing = selectedPool.stream().map(m -> m.entry().sourceKey().format()).sorted()
@@ -629,6 +632,13 @@ public final class CodeSystemRegistry {
       fhirVersion = CodeSystemVersionResolver.toFhirVersion(effectiveEntry.versionStyle(), snap.get().declaredVersion());
     }
 
+    if (!(FhirCanonical.parse(effectiveEntry.canonicalSystem(), null) instanceof FhirCanonical.Parsed parsed)
+        || parsed.inlineVersion() || !parsed.system().equals(effectiveEntry.canonicalSystem())) {
+      return new CedarToFhirResult("invalid", effectiveEntry.sourceSystem(), effectiveEntry.sourceAcronym(),
+          effectiveSourceIri, null, null, null, null, null, null,
+          "invalidSystemUri", "The held source does not have a valid CodeSystem URI.");
+    }
+
     // Resolve code + display (preferring local snapshot notation + prefLabel).
     // When a catalog release was resolved, the snapshot MUST open; never fall back to derived codes on absent files.
     String code = null;
@@ -764,6 +774,7 @@ public final class CodeSystemRegistry {
 
     // 1. Tier 1 curated table (canonical URI or alias)
     CodeSystemEntry curated = data.bySystemUri().get(systemUri);
+    if (curated == null) curated = data.bySourceIri().get(systemUri);
     if (curated != null) {
       out.add(curated);
       seen.put(curated.sourceKey(), Boolean.TRUE);
@@ -856,13 +867,11 @@ public final class CodeSystemRegistry {
 
     // No acronym supplied — look up by sourceIri scoped to sourceSystem (if explicitly given).
     if (sourceIri != null) {
-      CodeSystemEntry byIri = data.bySourceIri().get(sourceIri);
-      if (byIri != null && (!explicitSystem || byIri.sourceSystem().equals(sourceSystem))) {
-        return CedarLookup.single(byIri);
-      }
-      CodeSystemEntry bySys = data.bySystemUri().get(sourceIri);
-      if (bySys != null && (!explicitSystem || bySys.sourceSystem().equals(sourceSystem))) {
-        return CedarLookup.single(bySys);
+      CodeSystemEntry curated = data.bySourceIri().get(sourceIri);
+      if (curated == null) curated = data.bySystemUri().get(sourceIri);
+      if (curated != null && explicitSystem && !curated.sourceSystem().equals(sourceSystem)) curated = null;
+      if (curated != null) {
+        return lookupCuratedSource(curated, sourceIri, versionId);
       }
       if (catalog != null) {
         List<CatalogStore.OntologyInfo> matches = new ArrayList<>();
@@ -910,6 +919,23 @@ public final class CodeSystemRegistry {
       }
     }
     return CedarLookup.single(null);
+  }
+
+  /** Check an alias against current and frozen peers before applying registry precedence. */
+  private CedarLookup lookupCuratedSource(CodeSystemEntry owner, String iri, @Nullable String versionId)
+      throws SQLException {
+    if (catalog == null) return CedarLookup.single(owner);
+    Map<SourceKey, CodeSystemEntry> held = new LinkedHashMap<>();
+    for (var candidate : lookupBySystemUri(iri)) {
+      if (!candidate.sourceSystem().equals(owner.sourceSystem())) continue;
+      var snap = versionId == null ? resolveLatest(candidate.sourceKey())
+          : catalog.resolveVersion(candidate.sourceSystem(), candidate.sourceAcronym(), versionId);
+      if (snap.isPresent() && releaseMatchesSystemUri(candidate, snap.get().versionId(), iri)) {
+        held.put(candidate.sourceKey(), candidate);
+      }
+    }
+    if (held.size() > 1) return CedarLookup.ambiguous(held.keySet().stream().map(SourceKey::format).sorted().toList());
+    return CedarLookup.single(held.isEmpty() ? owner : held.values().iterator().next());
   }
 
   private static @Nullable CodeSystemEntry genericOboEntry(String uri) {

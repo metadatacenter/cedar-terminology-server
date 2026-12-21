@@ -813,6 +813,36 @@ class CodeSystemRegistryTest {
   }
 
   @Test
+  void curatedAliasCannotHideAnEquallyQualifiedPeer(@TempDir Path dir) throws Exception {
+    String alias = "http://id.nlm.nih.gov/mesh";
+    try (var catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      for (String acronym : List.of("MESH", "MDM")) {
+        String id = (acronym.equals("MDM") ? "1" : "2").repeat(64);
+        catalog.upsertOntology(new CatalogStore.OntologyInfo(acronym, acronym, null, "OWL"));
+        catalog.setOntologyIri(acronym, acronym.equals("MDM") ? alias : "http://purl.bioontology.org/ontology/MESH", null);
+        catalog.addSnapshot(new CatalogStore.SnapshotInfo(id, acronym, "v", null, "2026", "OWL",
+            "flat", 1, 0, dir.resolve(acronym).toString(), "h", "open"));
+        catalog.setTag(acronym, "latest", id);
+      }
+      var registry = CodeSystemRegistry.withCatalog(catalog);
+      assertEquals("ambiguousSourceIri", registry.fhirToCedar(
+          new CodeSystemRegistry.FhirToCedarRequest(alias, null, null)).reason());
+      assertEquals("ambiguousSourceIri", registry.cedarToFhir(
+          new CodeSystemRegistry.CedarToFhirRequest("bioportal", null, alias, null, null)).reason());
+      for (String acronym : List.of("MESH", "MDM")) {
+        String id = catalog.resolveLatest(acronym).orElseThrow().versionId();
+        assertEquals(acronym, registry.fhirToCedar(
+            new CodeSystemRegistry.FhirToCedarRequest(alias, id, null)).sourceAcronym());
+        var reversed = registry.cedarToFhir(
+            new CodeSystemRegistry.CedarToFhirRequest("bioportal", null, alias, id, null));
+        assertEquals("resolved", reversed.status());
+        assertEquals(acronym, reversed.sourceAcronym());
+      }
+    }
+  }
+
+  @Test
   void ambiguousSharedIriAcrossSameAuthoritySourcesReturnsAmbiguousInsteadOfPickingFirst(@TempDir Path dir)
       throws Exception {
     String sharedIri = "https://example.org/shared-cs";
