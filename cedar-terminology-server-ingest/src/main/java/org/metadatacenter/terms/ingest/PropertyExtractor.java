@@ -18,6 +18,9 @@ import org.semanticweb.owlapi.model.*;
  * imports.
  */
 public final class PropertyExtractor {
+  // Earlier snapshots predate property policy tracking. This revision omits SWRL identity atoms.
+  static final String POLICY = "owl-properties-2";
+
   /**
    * Extracts the properties of {@code file} read under a URN of its own bytes. Ingest and every backfill call
    * {@link #extract(Path, String)} with the document base of the release instead ({@link DocumentBase}).
@@ -311,7 +314,7 @@ public final class PropertyExtractor {
               : entity.isOWLDataProperty()
                   ? "datatype"
                   : entity.isOWLAnnotationProperty() ? "annotation" : null;
-      if (kind == null || entity.isBuiltIn()) continue;
+      if (kind == null || entity.isBuiltIn() || isRuleIdentityPredicate(ontology, entity)) continue;
       List<SnapshotProperties.Literal> literals = new ArrayList<>();
       Map<SnapshotProperties.Literal, Long> positions = new HashMap<>();
       boolean obsolete = false;
@@ -365,5 +368,22 @@ public final class PropertyExtractor {
         Comparator.comparing(SnapshotProperties.Property::iri)
             .thenComparing(SnapshotProperties.Property::kind));
     return out;
+  }
+
+  // OWLAPI 5 includes the predicates of SWRL equality and inequality atoms in the signature.
+  // Only suppress those synthetic uses. An explicit declaration or property atom still counts.
+  private static boolean isRuleIdentityPredicate(OWLOntology ontology, OWLEntity entity) {
+    if (!entity.isOWLObjectProperty()) return false;
+    String iri = entity.getIRI().toString();
+    if (!iri.equals(OWL + "sameAs") && !iri.equals(OWL + "differentFrom")) return false;
+    var uses = ontology.getReferencingAxioms(entity);
+    if (uses.isEmpty()) return false;
+    for (var use : uses) {
+      if (!(use instanceof SWRLRule rule)) return false;
+      if (java.util.stream.Stream.concat(rule.body(), rule.head())
+          .anyMatch(atom -> atom instanceof SWRLObjectPropertyAtom property
+              && property.getPredicate().getNamedProperty().equals(entity))) return false;
+    }
+    return true;
   }
 }

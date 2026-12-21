@@ -72,6 +72,7 @@ final class ExtractionProvenance {
     record.put("format", FORMAT);
     record.put("extractor", extractor);
     record.put("labelPolicy", "label-choice-" + LabelChoice.REVISION);
+    record.put("propertyPolicy", PropertyExtractor.POLICY);
     record.put("tiedLabels", "first stated in the document when known, otherwise Unicode code-point order");
     record.put("parser", "owlapi " + PARSER_VERSION);
     record.put("rdf4jVersion", RDF4J_VERSION);

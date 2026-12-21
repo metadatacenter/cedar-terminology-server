@@ -14,6 +14,39 @@ class PropertyExtractorTest {
   @TempDir Path dir;
 
   @Test
+  void rioCanLoadTheJsonLdProviderDuringFormatDetection() throws Exception {
+    var document = new java.io.StringReader("""
+        {"@id":"urn:example","urn:label":[{"@value":"Example"}]}
+        """);
+    var graph = org.eclipse.rdf4j.rio.Rio.parse(
+        document, "urn:base", org.eclipse.rdf4j.rio.RDFFormat.JSONLD);
+    assertEquals(1, graph.size());
+    assertEquals("Example", graph.iterator().next().getObject().stringValue());
+  }
+
+  @Test
+  void identityAtomsDoNotIntroducePropertiesButDeclarationsAndPropertyAtomsDo() throws Exception {
+    var m = OWLManager.createOWLOntologyManager();
+    var o = m.createOntology();
+    var df = m.getOWLDataFactory();
+    var x = df.getSWRLVariable(IRI.create("urn:x"));
+    var y = df.getSWRLVariable(IRI.create("urn:y"));
+    var same = df.getOWLObjectProperty(IRI.create("http://www.w3.org/2002/07/owl#sameAs"));
+    var different = df.getOWLObjectProperty(IRI.create("http://www.w3.org/2002/07/owl#differentFrom"));
+    var other = df.getOWLObjectProperty(IRI.create("urn:p"));
+    var atom = df.getSWRLObjectPropertyAtom(other, x, y);
+    m.addAxiom(o, df.getSWRLRule(Set.of(df.getSWRLSameIndividualAtom(x, y), atom),
+        Set.of(df.getSWRLDifferentIndividualsAtom(x, y))));
+    var extractor = new PropertyExtractor();
+    assertEquals(List.of("urn:p"), extractor.extract(o).stream().map(p -> p.iri()).toList());
+
+    m.addAxiom(o, df.getOWLDeclarationAxiom(same));
+    m.addAxiom(o, df.getSWRLRule(Set.of(atom), Set.of(df.getSWRLObjectPropertyAtom(different, x, y))));
+    assertEquals(Set.of("urn:p", same.getIRI().toString(), different.getIRI().toString()),
+        new HashSet<>(extractor.extract(o).stream().map(p -> p.iri()).toList()));
+  }
+
+  @Test
   void malformedVersionInAnUnreviewedDocumentStillFails() throws Exception {
     String turtle = """
         @prefix owl: <http://www.w3.org/2002/07/owl#> .
