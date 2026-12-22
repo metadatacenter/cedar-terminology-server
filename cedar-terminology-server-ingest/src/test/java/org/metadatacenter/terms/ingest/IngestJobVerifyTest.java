@@ -44,6 +44,153 @@ class IngestJobVerifyTest {
     }
   }
 
+  private Path register(CatalogStore catalog, String system, String acronym, boolean latest) throws Exception {
+    String relative = "snapshots/" + system + "/" + acronym + "/release.sqlite";
+    Path file = emptySnapshotFile(dir.resolve(relative));
+    addConcept(file);
+    String id;
+    try (SnapshotStore store = SnapshotStore.openForRead(file.toString())) {
+      id = store.normalizedContentHash(true);
+    }
+    catalog.upsertOntology(new CatalogStore.OntologyInfo(system, acronym, acronym, null, "OWL"));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo(id, acronym, null, null, "2026-01-01T00:00:00Z",
+        "OWL", "subsumption", 1, 0, relative, "raw", "public", system));
+    if (latest) catalog.setTag(system, acronym, CatalogStore.TAG_LATEST, id);
+    return file;
+  }
+
+  @Test
+  void verifyCommandDoesNotCreateOrMigrateAStore() throws Exception {
+    Path file = dir.resolve("catalog.sqlite");
+    Path snapshots = dir.resolve("snapshots");
+    String[] args = {file.toString(), snapshots.toString(), "--verify", "--deep"};
+    assertThrows(IOException.class, () -> IngestJob.main(args));
+    assertFalse(Files.exists(file));
+    assertFalse(Files.exists(snapshots));
+    try (CatalogStore cat = CatalogStore.openFile(file.toString())) {
+      cat.initSchema();
+      register(cat, "bioportal", "GAZ", false);
+      register(cat, "bioportal-current", "GAZ", true);
+    }
+    try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + file);
+         Statement st = db.createStatement()) {
+      st.executeUpdate("DROP INDEX idx_snapshot_source");
+    }
+    byte[] before = Files.readAllBytes(file);
+    IngestJob.main(args);
+    assertThrows(IllegalArgumentException.class, () -> IngestJob.main(
+        new String[]{file.toString(), snapshots.toString(), "--verify", "--backfill-source-systems", "--apply"}));
+    org.junit.jupiter.api.Assertions.assertArrayEquals(before, Files.readAllBytes(file));
+  }
+
+  @Test
+  void retainedHistoryIsVerifiedWithoutRestoringAnOrdinaryLatest() throws Exception {
+    Path catalog = dir.resolve("catalog.sqlite");
+    Path snapshots = dir.resolve("snapshots");
+    IngestJob job = new IngestJob(null);
+    Path history;
+    try (CatalogStore cat = CatalogStore.openFile(catalog.toString())) {
+      cat.initSchema();
+      history = register(cat, "bioportal", "GAZ", false);
+      register(cat, "bioportal-current", "GAZ", true);
+      register(cat, "bioportal", "HHEARVS", false);
+      register(cat, "bioportal-current", "HHEARVS", true);
+    }
+    try (CatalogStore cat = CatalogStore.openForRead(catalog.toString())) {
+      for (boolean deep : new boolean[]{false, true}) {
+        IngestJob.VerifySummary result = job.verifyStore(cat, snapshots, deep);
+        assertTrue(result.clean(), result::toString);
+        assertEquals(4, result.ok());
+        assertTrue(cat.resolveLatest("GAZ").isEmpty());
+        assertTrue(cat.resolveLatest("HHEARVS").isEmpty());
+      }
+      Files.delete(history);
+      assertEquals(1, job.verifyStore(cat, snapshots, false).missingFile());
+    }
+  }
+
+  @Test
+  void exceptionRequiresMatchingApprovedProviderAndRealHistory() throws Exception {
+    try (CatalogStore cat = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      cat.initSchema();
+      register(cat, "bioportal", "DOID", false);
+      register(cat, "bioportal-current", "DOID", true);
+      register(cat, "other", "GAZ", false);
+      register(cat, "bioportal-current", "GAZ", true);
+      cat.upsertOntology(new CatalogStore.OntologyInfo("GAZ", "No retained releases", null, "OWL"));
+      register(cat, "bioportal", "HHEARVS", false);
+      register(cat, "other", "HHEARVS", true);
+      assertEquals(4, new IngestJob(null).verifyStore(cat, dir.resolve("snapshots"), true).unresolvableLatest());
+    }
+  }
+
+  @Test
+  void danglingOrdinaryTagIsNeverRetainedHistory() throws Exception {
+    Path catalog = dir.resolve("catalog.sqlite");
+    try (CatalogStore cat = CatalogStore.openFile(catalog.toString())) {
+      cat.initSchema();
+      register(cat, "bioportal", "GAZ", true);
+      register(cat, "bioportal-current", "GAZ", true);
+    }
+    try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + catalog);
+         Statement st = db.createStatement()) {
+      st.execute("PRAGMA foreign_keys=OFF");
+      assertEquals(1, st.executeUpdate("UPDATE version_tag SET version_id='missing' WHERE source_system='bioportal'"));
+    }
+    try (CatalogStore cat = CatalogStore.openForRead(catalog.toString())) {
+      assertEquals(1, new IngestJob(null).verifyStore(cat, dir.resolve("snapshots"), false).unresolvableLatest());
+    }
+  }
+
+  @Test
+  void earlierUsableDistributionCannotStandInForAPropertyOnlyLatest() throws Exception {
+    Path snapshots = dir.resolve("snapshots");
+    try (CatalogStore cat = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      cat.initSchema();
+      register(cat, "bioportal", "GAZ", false);
+      register(cat, "bioportal-current", "GAZ", false);
+      Path properties = emptySnapshotFile(snapshots.resolve("bioportal-current/GAZ/properties.sqlite"));
+      String id;
+      try (SnapshotStore store = SnapshotStore.openFile(properties.toString())) {
+        store.properties().write(java.util.List.of(new org.metadatacenter.terms.store.SnapshotProperties.Property(
+            "http://ex.org/p", "object", "has part", false, java.util.List.of(), java.util.List.of())));
+        id = store.normalizedContentHash(true);
+      }
+      cat.addSnapshot(new CatalogStore.SnapshotInfo(id, "GAZ", null, null, "2026-01-02T00:00:00Z",
+          "OWL", "flat", 0, 0, properties.toString(), "props", "public", "bioportal-current"));
+      cat.setTag("bioportal-current", "GAZ", CatalogStore.TAG_LATEST, id);
+      IngestJob.VerifySummary result = new IngestJob(null).verifyStore(cat, snapshots, true);
+      assertEquals(3, result.ok());
+      assertEquals(1, result.propertyOnly());
+      assertEquals(1, result.unresolvableLatest());
+    }
+  }
+
+  @Test
+  void invalidReplacementCannotJustifyMissingLatest() throws Exception {
+    Path snapshots = dir.resolve("snapshots");
+    IngestJob job = new IngestJob(null);
+    try (CatalogStore cat = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      cat.initSchema();
+      register(cat, "bioportal", "GAZ", false);
+      Path replacement = register(cat, "bioportal-current", "GAZ", false);
+      assertEquals(2, job.verifyStore(cat, snapshots, false).unresolvableLatest());
+      String id = cat.listSnapshots("bioportal-current", "GAZ").get(0).versionId();
+      cat.setTag("bioportal-current", "GAZ", CatalogStore.TAG_LATEST, id);
+      try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + replacement);
+           Statement st = db.createStatement()) {
+        st.executeUpdate("UPDATE concept SET pref_label='changed'");
+      }
+      IngestJob.VerifySummary corrupt = job.verifyStore(cat, snapshots, true);
+      assertEquals(1, corrupt.hashMismatch());
+      assertEquals(1, corrupt.unresolvableLatest());
+      Files.delete(replacement);
+      IngestJob.VerifySummary missing = job.verifyStore(cat, snapshots, false);
+      assertEquals(1, missing.missingFile());
+      assertEquals(2, missing.unresolvableLatest());
+    }
+  }
+
   @Test
   void verify_passesAValidStoreAndFlagsMissingEmptyAndOrphan() throws Exception {
     Path catFile = dir.resolve("catalog.sqlite");

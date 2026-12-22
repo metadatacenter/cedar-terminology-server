@@ -2535,6 +2535,23 @@ public class CatalogStore implements AutoCloseable {
     return resolve(sourceSystem, acronym, TAG_LATEST);
   }
 
+  /** Unlike resolveLatest, this also sees a dangling tag. Never join away a broken reference. */
+  public boolean hasLatestTag(SourceKey key) throws SQLException {
+    boolean scoped = hasSourceSystemSchema();
+    if (!scoped && !SourceKey.DEFAULT_SYSTEM.equals(key.sourceSystem())) return false;
+    String sql = scoped
+        ? "SELECT 1 FROM version_tag WHERE acronym = ? AND tag = ? AND source_system = ?"
+        : "SELECT 1 FROM version_tag WHERE acronym = ? AND tag = ?";
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      ps.setString(1, key.acronym());
+      ps.setString(2, TAG_LATEST);
+      if (scoped) ps.setString(3, key.sourceSystem());
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
   /**
    * Resolves a specific version of a BioPortal ontology by its {@code version_id}, scoped to the acronym.
    */
