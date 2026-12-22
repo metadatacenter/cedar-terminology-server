@@ -433,9 +433,10 @@ public final class SourceOrder {
           // As RioOWLRDFConsumerAdapter passes a literal statement on to the consumer.
           if (st.getSubject() instanceof org.eclipse.rdf4j.model.IRI subject
               && st.getObject() instanceof Literal literal) {
+            var language = literal.getLanguage();
             Recorder.triple(into, df, subject.stringValue(), st.getPredicate().stringValue(),
-                literal.stringValue(), literal.getLanguage().orElse(null),
-                literal.getLanguage().isPresent() ? null : literal.getDatatype().stringValue());
+                literal.stringValue(), language.orElse(""),
+                language.isPresent() ? null : literal.getDatatype().stringValue());
           }
           super.handleStatement(st);
         }

@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import org.jspecify.annotations.Nullable;
@@ -172,7 +173,8 @@ public final class SourceOwnership {
       if (group.size() < 2) continue;
       for (var key : group) {
         var peers = group.stream().filter(k -> !k.equals(key)).sorted().toList();
-        decisions.put(key, new Decision(decisions.get(key).claim(), null, "sharedDeclaration", peers));
+        var prior = Objects.requireNonNull(decisions.get(key), "Grouped source has no assessment");
+        decisions.put(key, new Decision(prior.claim(), null, "sharedDeclaration", peers));
       }
     }
     return List.copyOf(decisions.values());
