@@ -130,6 +130,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
       if (cls.isOWLThing() || cls.isOWLNothing()) {
         continue;
       }
+      requireNamedIdentifier(cls.getIRI());
       store.addConcept(cls.getIRI().toString(), label(cls, ont, order),
           isDeprecated(cls, ont, deprecated), replacedBy(cls, ont, replacedBy));
       captureLabels(cls, ont, labelRows);
@@ -520,5 +521,13 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
       }
     }
     return smallest;
+  }
+
+  /** Reject parser placeholders at the point where a named identifier would be stored. */
+  static void requireNamedIdentifier(IRI iri) {
+    String value = iri.toString();
+    if (value.startsWith("http://org.semanticweb.owlapi/error#") || value.startsWith("_:")) {
+      throw new IllegalArgumentException("Generated OWL identifier cannot be used as a named term");
+    }
   }
 }

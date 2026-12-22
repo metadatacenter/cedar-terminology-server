@@ -8,8 +8,8 @@ import org.semanticweb.owlapi.model.OWLOntology;
 
 /** LC-MEDIA moved from SKOS to MADS without changing BioPortal's format declaration. */
 final class LcMediaHierarchyExtractor extends RelationHierarchyExtractor {
-  private static final String MADS = "http://www.loc.gov/mads/rdf/v1#";
-  private static final IRI SCHEME = IRI.create("http://id.loc.gov/vocabulary/mediaTypes");
+  static final String MADS = "http://www.loc.gov/mads/rdf/v1#";
+  static final IRI SCHEME = IRI.create("http://id.loc.gov/vocabulary/mediaTypes");
 
   /** MADS names every authority with mads:authoritativeLabel, so no fallback label predicate is set. */
   LcMediaHierarchyExtractor() {

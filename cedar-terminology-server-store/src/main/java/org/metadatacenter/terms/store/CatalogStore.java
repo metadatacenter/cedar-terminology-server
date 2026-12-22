@@ -1282,6 +1282,91 @@ public class CatalogStore implements AutoCloseable {
   }
 
   /**
+   * Register a first release's declaration in an isolated capture, inside the snapshot transaction.
+   * Capture claims are provisional until the operator freezes the reviewed selection. A second or
+   * third claim withdraws every unfrozen candidate, even if the model hashes happen to agree.
+   * Neither a legacy source without a claim nor a recorded historical identity may be withdrawn.
+   */
+  public void captureSourceClaim(SourceKey key, String version, String iri) throws SQLException {
+    if (connection().getAutoCommit()) throw new SQLException("Capture requires a snapshot transaction");
+    String sys = key.sourceSystem();
+    if (resolveLatest(sys, key.acronym()).isPresent() || ontologyIri(sys, key.acronym()).isPresent()) {
+      throw new SQLException("Cannot replace an established source with a provisional claim: " + key);
+    }
+    try (var st = connection().createStatement()) {
+      st.executeUpdate("""
+          CREATE TABLE IF NOT EXISTS source_identity_claim (
+            source_system TEXT NOT NULL, acronym TEXT NOT NULL, version_id TEXT NOT NULL, iri TEXT NOT NULL,
+            PRIMARY KEY (source_system, acronym, version_id),
+            FOREIGN KEY (version_id,source_system,acronym) REFERENCES snapshot(version_id,source_system,acronym)
+              ON DELETE CASCADE
+          )""");
+    }
+    try (var ps = connection().prepareStatement("""
+        INSERT INTO source_identity_claim(source_system,acronym,version_id,iri) VALUES(?,?,?,?)""")) {
+      ps.setString(1, sys);
+      ps.setString(2, key.acronym());
+      ps.setString(3, version);
+      ps.setString(4, iri);
+      ps.executeUpdate();
+    }
+    var peers = new ArrayList<String>();
+    try (var ps = connection().prepareStatement("""
+        SELECT DISTINCT acronym FROM source_identity_claim
+        WHERE source_system=? AND rtrim(iri,'/#')=rtrim(?,'/#')""")) {
+      ps.setString(1, sys);
+      ps.setString(2, iri);
+      try (var rs = ps.executeQuery()) {
+        while (rs.next()) peers.add(rs.getString(1));
+      }
+    }
+    if (peers.size() == 1 && !identityHasPeer(key, iri)) {
+      setOntologyIri(sys, key.acronym(), iri, null);
+      return;
+    }
+    // clearOntologyIri deliberately freezes the old value. Here there was never an approved
+    // binding. Withdraw only a matching, single-release claim from this capture.
+    for (String acronym : peers) {
+      var rows = listSnapshots(sys, acronym);
+      if (rows.size() != 1 || snapshotIdentityRecorded(sys, acronym, rows.get(0).versionId())) continue;
+      try (var ps = connection().prepareStatement("""
+          UPDATE ontology_source SET iri=NULL, raw_namespace=NULL
+          WHERE source_system=? AND acronym=? AND rtrim(iri,'/#')=rtrim(?,'/#')
+            AND iri=(SELECT iri FROM source_identity_claim WHERE source_system=? AND acronym=? AND version_id=?)""")) {
+        ps.setString(1, sys);
+        ps.setString(2, acronym);
+        ps.setString(3, iri);
+        ps.setString(4, sys);
+        ps.setString(5, acronym);
+        ps.setString(6, rows.get(0).versionId());
+        ps.executeUpdate();
+      }
+    }
+    pruneOrphanIdentities();
+  }
+
+  /** Look at peers in this authority, including frozen releases even if their source was renamed. */
+  public boolean identityHasPeer(SourceKey key, String iri) throws SQLException {
+    List<String> tables = new ArrayList<>(List.of("ontology_source"));
+    if (hasSnapshotIdentities()) tables.add("snapshot_identity");
+    for (String table : tables) {
+      boolean scoped = tableHasColumn(table, "source_system");
+      if (!scoped && !key.isBioPortal()) continue;
+      String sql = "SELECT 1 FROM " + table + " WHERE acronym<>? AND rtrim(iri,'/#')=rtrim(?,'/#')"
+          + (scoped ? " AND source_system=?" : "") + " LIMIT 1";
+      try (var ps = connection().prepareStatement(sql)) {
+        ps.setString(1, key.acronym());
+        ps.setString(2, iri);
+        if (scoped) ps.setString(3, key.sourceSystem());
+        try (var rs = ps.executeQuery()) {
+          if (rs.next()) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
    * Records an ontology's canonical {@code iri} (its cross-source identity) and the raw term-ID
    * {@code rawNamespace} it was derived from (kept as provenance). Set at ingest and by the identity
    * backfills; a no-op when the acronym is unknown. Idempotent — re-deriving overwrites.

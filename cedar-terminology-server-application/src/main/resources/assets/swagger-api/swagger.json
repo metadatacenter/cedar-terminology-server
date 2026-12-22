@@ -3,7 +3,7 @@
   "info" : {
     "description" : "CEDAR Terminology Server API",
     "title" : "CEDAR Terminology Server API",
-    "version" : "3.0.10"
+    "version" : "3.0.11"
   },
   "paths" : {
     "/" : {
@@ -1878,6 +1878,13 @@
           "description" : "Source authority (defaults to bioportal).",
           "in" : "query",
           "name" : "source_system",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Exact saved version ID, including superseded extractions. Returns only that readable snapshot or an empty list. No tag or label resolution.",
+          "in" : "query",
+          "name" : "version_id",
           "schema" : {
             "type" : "string"
           }
@@ -4981,7 +4988,7 @@
     },
     "/versions/current" : {
       "get" : {
-        "description" : "Supply exactly one of source_acronym (ontology), term_iri (its owning ontology), or collection (value-set collection). Returns the latest local content-hash version triple. An unavailable or ambiguous source returns 404; no remote version is substituted.",
+        "description" : "Supply exactly one of source_acronym (ontology), term_iri (its owning ontology), or collection (value-set collection). Returns the latest local version triple or, for a reviewed unversioned source acronym, a distribution key and warning without a version ID. An unavailable or ambiguous source returns 404; no remote version is substituted.",
         "operationId" : "resolve",
         "parameters" : [ {
           "description" : "Source authority (defaults to bioportal)",
@@ -5017,11 +5024,15 @@
             "content" : {
               "application/json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/VersionTriple"
+                  "oneOf" : [ {
+                    "$ref" : "#/components/schemas/VersionTriple"
+                  }, {
+                    "$ref" : "#/components/schemas/CurrentDistribution"
+                  } ]
                 }
               }
             },
-            "description" : "Current local version triple"
+            "description" : "Current local release or unversioned distribution"
           },
           "400" : {
             "content" : {
@@ -6067,6 +6078,26 @@
         },
         "required" : [ "rdfs:label", "termUri" ]
       },
+      "CurrentDistribution" : {
+        "type" : "object",
+        "additionalProperties" : false,
+        "description" : "A reviewed current distribution. No version ID or replay guarantee.",
+        "properties" : {
+          "mode" : {
+            "type" : "string"
+          },
+          "sourceAcronym" : {
+            "type" : "string"
+          },
+          "sourceSystem" : {
+            "type" : "string"
+          },
+          "warning" : {
+            "type" : "string"
+          }
+        },
+        "required" : [ "mode", "sourceAcronym", "sourceSystem", "warning" ]
+      },
       "Detail" : {
         "type" : "object",
         "properties" : {
@@ -6332,6 +6363,7 @@
           },
           "path" : {
             "type" : "array",
+            "description" : "Ancestors from the root to the parent. Omitted for a root term.",
             "items" : {
               "$ref" : "#/components/schemas/TermRef"
             }
@@ -6358,7 +6390,8 @@
             "type" : "integer",
             "format" : "int64"
           }
-        }
+        },
+        "required" : [ "currentOffset", "descendantCount", "request", "source", "sourceAcronym", "sourceSystem", "termIri", "totalCount" ]
       },
       "Hit" : {
         "type" : "object",
@@ -7699,7 +7732,8 @@
             "type" : "integer",
             "format" : "int64"
           }
-        }
+        },
+        "required" : [ "currentOffset", "items", "request", "totalCount" ]
       },
       "Roots" : {
         "type" : "object",
@@ -7805,7 +7839,8 @@
               "$ref" : "#/components/schemas/SourceBlock"
             }
           }
-        }
+        },
+        "required" : [ "results", "sources" ]
       },
       "SearchResult" : {
         "type" : "object",
@@ -7833,6 +7868,9 @@
               "type" : "string"
             }
           },
+          "mode" : {
+            "type" : "string"
+          },
           "notation" : {
             "type" : "string",
             "nullable" : true
@@ -7855,6 +7893,9 @@
           },
           "version" : {
             "$ref" : "#/components/schemas/TermVersion"
+          },
+          "warning" : {
+            "type" : "string"
           }
         }
       },
@@ -7963,6 +8004,9 @@
           "links" : {
             "$ref" : "#/components/schemas/ConstraintLinks"
           },
+          "mode" : {
+            "type" : "string"
+          },
           "pinnable" : {
             "type" : "boolean"
           },
@@ -7999,6 +8043,9 @@
             "items" : {
               "$ref" : "#/components/schemas/VersionInfo"
             }
+          },
+          "warning" : {
+            "type" : "string"
           }
         }
       },
@@ -8049,6 +8096,7 @@
       },
       "TermVerification" : {
         "type" : "object",
+        "description" : "Whether a value constraint admits a term. A semantic check, separate from structural validity and from any save policy. An unavailable release, an incomplete lookup or an outage answers unavailable, never failed.",
         "properties" : {
           "candidates" : {
             "type" : "array",
@@ -8059,7 +8107,8 @@
             "nullable" : true
           },
           "code" : {
-            "type" : "string"
+            "type" : "string",
+            "description" : "A code for the outcome, such as controlledTermVerified, controlledTermCodeNotFound, semanticNotChecked or semanticUnavailable."
           },
           "iri" : {
             "type" : "string",
@@ -8067,15 +8116,19 @@
             "nullable" : true
           },
           "message" : {
-            "type" : "string"
+            "type" : "string",
+            "description" : "A description of the outcome."
           },
           "resolution" : {
             "$ref" : "#/components/schemas/CodeEvidence"
           },
           "status" : {
-            "type" : "string"
+            "type" : "string",
+            "description" : "passed when the value constraint admits the term, failed when it does not, notChecked when it states no constraint, and unavailable when the answer could not be established.",
+            "enum" : [ "passed", "failed", "notChecked", "unavailable" ]
           }
-        }
+        },
+        "required" : [ "code", "message", "status" ]
       },
       "TermVerificationRequest" : {
         "type" : "object",
@@ -9216,7 +9269,8 @@
           "id" : {
             "type" : "string"
           }
-        }
+        },
+        "required" : [ "id" ]
       }
     },
     "securitySchemes" : {

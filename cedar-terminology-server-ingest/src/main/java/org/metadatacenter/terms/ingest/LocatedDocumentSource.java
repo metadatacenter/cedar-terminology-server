@@ -1,9 +1,9 @@
 package org.metadatacenter.terms.ingest;
 
 import org.semanticweb.owlapi.io.OWLOntologyDocumentSourceBase;
-import org.semanticweb.owlapi.io.OWLOntologyInputSourceException;
 import org.semanticweb.owlapi.model.IRI;
 
+import java.util.Optional;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,38 +28,24 @@ final class LocatedDocumentSource extends OWLOntologyDocumentSourceBase {
   private final IRI documentIri;
 
   LocatedDocumentSource(Path file, IRI documentIri) {
-    super((org.semanticweb.owlapi.model.OWLDocumentFormat) null, (String) null);
+    super(documentIri, null, null);
     this.file = file;
     this.documentIri = documentIri;
   }
 
   @Override
-  public IRI getDocumentIRI() {
-    return documentIri;
-  }
-
-  @Override
-  public boolean isInputStreamAvailable() {
-    return true;
-  }
-
-  @Override
-  public InputStream getInputStream() {
+  public Optional<InputStream> getInputStream() {
     try {
-      return Files.newInputStream(file);
+      return Optional.of(Files.newInputStream(file));
     } catch (IOException e) {
-      throw new OWLOntologyInputSourceException(e);
+      throw new java.io.UncheckedIOException(e);
     }
   }
 
   @Override
-  public boolean isReaderAvailable() {
-    return true;
-  }
-
-  @Override
-  public Reader getReader() {
-    return new BufferedReader(new InputStreamReader(wrap(getInputStream()), StandardCharsets.UTF_8));
+  public Optional<Reader> getReader() {
+    return getInputStream().map(in -> new BufferedReader(new InputStreamReader(
+        org.semanticweb.owlapi.io.DocumentSources.wrap(in), StandardCharsets.UTF_8)));
   }
 
   @Override

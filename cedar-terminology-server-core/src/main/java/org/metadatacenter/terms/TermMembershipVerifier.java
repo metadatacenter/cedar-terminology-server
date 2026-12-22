@@ -316,6 +316,10 @@ public final class TermMembershipVerifier {
       // The release is resolved once, and the identity check reads the same catalog row the store was opened from.
       Optional<CatalogSnapshotProvider.OpenedRelease> opened =
           catalog.openRelease(scope.sourceSystem(), scope.acronym(), scope.release());
+      if (opened.isPresent() && org.metadatacenter.terms.store.UnversionedSource.current(opened.get().info().sourceSystem())) {
+        if (scope.iri() != null) throw new UnsupportedOperationException("Unverified vocabulary identity.");
+        return opened.map(CatalogSnapshotProvider.OpenedRelease::store);
+      }
       if (scope.iri() != null) {
         // Canonical identity is additive, but when present it must match; acronym coincidence is insufficient.
         boolean same = opened.isPresent() && catalog.catalog()
@@ -355,7 +359,11 @@ public final class TermMembershipVerifier {
   private boolean contains(Scope scope, String iri, boolean inactive, String apiKey, LookupBudget budget)
       throws SQLException, IOException {
     Optional<SnapshotStore> local = snapshot(scope);
-    if (local.isPresent()) return active(local.get(), iri, inactive);
+    if (local.isPresent()) {
+      boolean found = active(local.get(), iri, inactive);
+      if (!found && partial(scope)) throw new UnsupportedOperationException("HHEARVS coverage is incomplete.");
+      return found;
+    }
     ITerminologyService remote = requireRemote(scope);
     OntologyClass found = remoteClass(remote, scope, iri, apiKey, budget);
     return found != null && (inactive || !found.isObsolete());
@@ -425,10 +433,17 @@ public final class TermMembershipVerifier {
     if (local.isPresent()) {
       SnapshotStore store = local.get();
       if (!store.contains(root)) throw new UnsupportedOperationException("The constrained branch or value set is absent from its vocabulary release.");
-      if (!active(store, iri, inactive)) return false;
+      boolean partial = partial(scope);
+      if (partial && operator == BranchOperator.DESCENDANT_LEAF)
+        throw new UnsupportedOperationException("Incomplete HHEARVS coverage cannot establish leaf status.");
+      if (!active(store, iri, inactive)) {
+        if (partial) throw new UnsupportedOperationException("HHEARVS coverage is incomplete.");
+        return false;
+      }
       if (root.equals(iri)) return operator.admitsBase();
       boolean below = depth == 0 ? store.subsumes(root, iri)
           : reachesRoot(root, iri, depth, store::parents, Integer.MAX_VALUE);
+      if (!below && partial) throw new UnsupportedOperationException("HHEARVS parent links are incomplete.");
       return below && (operator != BranchOperator.DESCENDANT_LEAF || store.isLeaf(iri));
     }
     if (operator == BranchOperator.DESCENDANT_LEAF) {
@@ -484,6 +499,12 @@ public final class TermMembershipVerifier {
     int slash = source.lastIndexOf('/');
     return slash < 0 ? source : source.substring(slash + 1);
   }
+  private boolean partial(Scope scope) {
+    return "HHEARVS".equals(scope.acronym()) && !pinned(scope.release())
+        && provider instanceof CatalogSnapshotProvider catalog
+        && catalog.currentDistribution(scope.sourceSystem(), scope.acronym());
+  }
+
   private static boolean pinned(ReleaseSelector release) { return !(release instanceof ReleaseSelector.Latest); }
   private static boolean nonBioPortal(@Nullable String system) { return system != null && !system.isBlank() && !"bioportal".equalsIgnoreCase(system); }
   private static <T> List<T> list(@Nullable List<T> value) { return value == null ? List.of() : value; }

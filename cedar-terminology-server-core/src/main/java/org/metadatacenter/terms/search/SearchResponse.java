@@ -20,6 +20,7 @@ import org.jspecify.annotations.Nullable;
  * once per result and let the copies disagree.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
+@Schema(requiredProperties = {"sources", "results"})
 public record SearchResponse(String query, List<SourceBlock> sources, Map<String, TypeResults> results) {
 
   /** How one source answered: at which version, from where, and therefore whether it can be pinned. */
@@ -74,7 +75,18 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
       };
     }
 
-    /** Served from the local store at an exact snapshot, and therefore pinnable. */
+    @com.fasterxml.jackson.annotation.JsonProperty("mode")
+    public @Nullable String mode() {
+      return SERVED_LOCAL.equals(served) && org.metadatacenter.terms.store.UnversionedSource.current(sourceSystem)
+          ? "unversioned" : null;
+    }
+
+    @com.fasterxml.jackson.annotation.JsonProperty("warning")
+    public @Nullable String warning() {
+      return mode() == null ? null : org.metadatacenter.terms.store.UnversionedSource.warning(sourceAcronym);
+    }
+
+    /** Locally served. Consult pinnable before offering releases. */
     public static final String SERVED_LOCAL = "local";
     /** Served from BioPortal at whatever it currently holds; no content hash, never pinnable. */
     public static final String SERVED_PROXIED = "proxied";

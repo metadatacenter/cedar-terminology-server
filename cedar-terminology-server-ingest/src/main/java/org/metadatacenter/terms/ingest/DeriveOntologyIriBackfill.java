@@ -1,110 +1,68 @@
 package org.metadatacenter.terms.ingest;
 
-import static java.util.Objects.requireNonNull;
-
-import org.metadatacenter.terms.store.CatalogStore;
-import org.metadatacenter.terms.store.OntologyIri;
-import org.metadatacenter.terms.store.SnapshotStore;
-
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Optional;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SourceKey;
 
 /**
- * One-off backfill: derive and store each ontology's canonical {@code iri} (its cross-source
- * identity, VERSIONING-ROADMAP "The Model" §6.4) from concepts already on disk — no re-ingest, no re-download.
- *
- * For every ontology in the catalog, opens its {@code latest} snapshot, takes the acronym-keyed
- * dominant own ID-space ({@link SnapshotStore#dominantOwnIdspace} — the roots-prune logic, which
- * correctly ignores bulk-imported namespaces), and normalizes it to the canonical form
- * ({@link OntologyIri#canonical}). The canonical IRI is stored as identity and the raw namespace it
- * was folded from is kept as provenance. Snapshots with no concepts (the empty LC-CARRIERS) are left
- * without an iri and reported.
- *
- * Usage: {@code DeriveOntologyIriBackfill <catalogPath> [acronym...]}. With acronyms, derives only
- * those; otherwise every ontology in the catalog.
+ * Read-only source ownership review for a fresh capture. The old namespace backfill could
+ * assign one source's identity to another or overwrite a previously reviewed binding.
+ * Output is evidence for assembling a new catalog, never permission to rewrite the input.
  */
 public final class DeriveOntologyIriBackfill {
+  private DeriveOntologyIriBackfill() {}
 
   public static void main(String[] args) throws Exception {
-    if (args.length < 1) {
-      System.err.println("Usage: DeriveOntologyIriBackfill <catalogPath> [acronym...]");
-      System.exit(2);
+    if (args.length < 1) throw new IllegalArgumentException("Expected catalog.sqlite [acronym...]");
+    var only = Arrays.stream(args).skip(1).map(SourceKey::parse).toList();
+    try (var catalog = CatalogStore.openForRead(args[0])) {
+      var decisions = review(catalog).stream()
+          .filter(d -> only.isEmpty() || only.contains(d.claim().key())).toList();
+      System.out.println(new ObjectMapper().writerWithDefaultPrettyPrinter().writeValueAsString(decisions));
     }
-    Path catalogPath = Path.of(args[0]);
-    java.util.Set<String> only = new java.util.HashSet<>(java.util.Arrays.asList(args).subList(1, args.length));
-
-    int derived = 0;
-    int empty = 0;
-    int skipped = 0;
-    try (CatalogStore catalog = CatalogStore.openFile(catalogPath.toString())) {
-      catalog.initSchema(); // ensures the iri / raw_namespace columns exist on an older catalog
-      for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
-        String acronym = o.acronym();
-        if (!only.isEmpty() && !only.contains(acronym)) {
-          continue;
-        }
-        Optional<CatalogStore.SnapshotInfo> latest = catalog.resolveLatest(acronym);
-        if (latest.isEmpty()) {
-          skipped++;
-          System.out.printf("%-24s SKIPPED: no latest snapshot%n", acronym);
-          continue;
-        }
-        try (SnapshotStore store = SnapshotStore.openFile(latest.get().requireFilePath())) {
-          Optional<String> namespace = store.dominantOwnIdspace(acronym);
-          if (namespace.isEmpty()) {
-            empty++;
-            System.out.printf("%-24s EMPTY: no concepts to derive from%n", acronym);
-            continue;
-          }
-          String canonical = requireNonNull(OntologyIri.canonical(namespace.get()));
-          catalog.setOntologyIri(acronym, canonical, namespace.get());
-          derived++;
-          System.out.printf("%-24s %s  (raw %s)%n", acronym, canonical, namespace.get());
-        } catch (Exception e) {
-          skipped++;
-          System.out.printf("%-24s SKIPPED: %s%n", acronym, e.getMessage());
-        }
-      }
-      // Enforce the identity invariant across the whole corpus: a canonical iri shared by
-      // content-distinct ontologies (a placeholder/host base, or a namespace an ontology only imports)
-      // is a false merge — keep it for its OBO owner, decline it for the rest.
-      IriDeconfliction.Result d = IriDeconfliction.run(catalog, true);
-      System.out.printf("de-confliction: %d shared iris — %d duplicates kept, %d owner-resolved, "
-              + "%d ownerless; %d acronyms declined, %d orphan identities pruned%n",
-          d.sharedIris(), d.duplicates(), d.conflictsWithOwner(), d.conflictsNoOwner(),
-          d.acronymsDeclined(), d.orphanIdentitiesPruned());
-
-      // Header-IRI fallback (item 6): anything the class namespace left acronym-only (a file/host base,
-      // or a namespace it only imports) gets its identity from the declared owl:Ontology IRI recorded in
-      // the snapshot meta at ingest — no re-download. Settle collisions with a second de-confliction pass.
-      int headerRestored = 0;
-      for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
-        if (!only.isEmpty() && !only.contains(o.acronym())) {
-          continue;
-        }
-        if (catalog.ontologyIri(o.acronym()).isPresent()) {
-          continue;
-        }
-        Optional<CatalogStore.SnapshotInfo> latest = catalog.resolveLatest(o.acronym());
-        if (latest.isEmpty()) {
-          continue;
-        }
-        try (SnapshotStore store = SnapshotStore.openFile(latest.get().requireFilePath())) {
-          store.initSchema();
-          Optional<String> header = store.getMeta("ontology_iri");
-          if (header.isPresent()) {
-            catalog.setOntologyIri(o.acronym(), requireNonNull(OntologyIri.canonical(header.get())), header.get());
-            headerRestored++;
-          }
-        }
-      }
-      if (headerRestored > 0) {
-        IriDeconfliction.run(catalog, true);
-      }
-      System.out.printf("header-iri fallback: %d identities restored from snapshot meta%n", headerRestored);
-    }
-    System.out.printf("%nbackfill done: %d derived, %d empty, %d skipped%n", derived, empty, skipped);
   }
 
-  private DeriveOntologyIriBackfill() {}
+  static List<SourceOwnership.Decision> review(CatalogStore catalog) throws SQLException, IOException {
+    var claims = new ArrayList<SourceOwnership.Claim>();
+    for (var source : catalog.listOntologies()) {
+      var key = source.key();
+      var rows = catalog.listSnapshots(key.sourceSystem(), key.acronym());
+      if (rows.size() != 1 || catalog.resolveLatest(key.sourceSystem(), key.acronym()).isEmpty()) {
+        throw new IOException("Expected one fresh, current release for " + key);
+      }
+      claims.add(readClaim(catalog, rows.get(0)));
+    }
+    return SourceOwnership.resolve(claims);
+  }
+
+  static SourceOwnership.Claim readClaim(CatalogStore catalog, CatalogStore.SnapshotInfo info)
+      throws IOException, SQLException {
+    var key = info.sourceKey();
+    var event = catalog.ingestHistory(key.sourceSystem(), key.acronym()).stream()
+        .filter(e -> "succeeded".equals(e.status()) && info.versionId().equals(e.versionId())
+            && info.fileHash().equals(e.rawFileHash()) && e.rawFilePath() != null)
+        .findFirst().orElseThrow(() -> new IOException("Missing retained submission for " + key));
+    Path archive = Path.of(java.util.Objects.requireNonNull(event.rawFilePath()));
+    if (!Files.isRegularFile(archive)) throw new IOException("Missing archive for " + key);
+    Path work = Files.createTempDirectory("source-declaration-");
+    try (var snapshot = SnapshotStore.openForRead(info.requireFilePath())) {
+      var raw = Files.copy(archive, work.resolve(archive.getFileName()));
+      var doc = IngestJob.verifyRetainedArchive(raw, info.fileHash(), snapshot.getMeta("archive_master_file").orElse(null));
+      var declaration = SourceDeclaration.read(doc.expanded(), info.format(), key.acronym());
+      return new SourceOwnership.Claim(key, info.versionId(), info.fileHash(), declaration.iri(), declaration.issue());
+    } finally {
+      try (var files = Files.walk(work)) {
+        for (var file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
+      }
+    }
+  }
 }

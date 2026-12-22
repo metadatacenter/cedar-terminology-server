@@ -94,18 +94,70 @@ public final class RefreshCandidate {
         }
       }
       hold = compatibility(Path.of(original.requireFilePath()), Path.of(next.requireFilePath()));
-      if (!old.ontologyIri(sys, a).equals(stage.ontologyIri(sys, a))) hold = "Ontology identity changed";
+      if (!identityApproved(old, stage, key, base)) hold = "Ontology identity missing, changed or disputed";
       if (!original.licenseTier().equals(next.licenseTier())) hold = "License changed";
       if (!base.equals(version) && old.resolveVersion(sys, a, version).isPresent()) hold = "Already in history";
     }
-    if (source.backendId().equals("epa") && version.equals(base))
+    if (hold.isEmpty() && source.backendId().equals("epa") && version.equals(base))
       return new Outcome(version, "Current", "Unchanged", "");
     String id = fingerprint(work, key, base);
     Files.move(work, root.resolve(id), StandardCopyOption.ATOMIC_MOVE);
     return new Outcome(version, hold.isEmpty() ? "Ready" : "Review", hold, hold.isEmpty() ? id : "");
   }
 
-  private static String compatibility(Path original, Path next) throws SQLException {
+  private static boolean identityApproved(CatalogStore live, CatalogStore candidate, SourceKey key, String base)
+      throws SQLException {
+    String system = key.sourceSystem(), acronym = key.acronym();
+    String iri = candidate.ontologyIri(system, acronym).orElse(null);
+    if (iri == null || !SourceOwnership.valid(iri) || !live.ontologyIri(system, acronym).filter(iri::equals).isPresent()
+        || SourceOwnership.hasPeer(live, key, iri)) return false;
+    var next = candidate.resolveLatest(system, acronym).orElseThrow();
+    try (var store = SnapshotStore.openForRead(next.requireFilePath())) {
+      var claim = new SourceOwnership.Claim(key, next.versionId(), next.fileHash(),
+          store.getMeta("ontology_iri").orElse(null));
+      if (!iri.equals(SourceOwnership.assess(claim).iri())) return false;
+    }
+    return live.snapshotIdentity(system, acronym, base).filter(i -> iri.equals(i.iri())).isPresent()
+        && candidate.snapshotIdentity(system, acronym, next.versionId()).filter(i -> iri.equals(i.iri())).isPresent();
+  }
+
+  /** Recheck the live claims in the same SQLite transaction that moves the tag and index. */
+  private static boolean checkBindings(Connection connection, SourceKey key, String base, String iri)
+      throws SQLException {
+    boolean frozen;
+    try (var st = connection.createStatement();
+         var rs = st.executeQuery("SELECT 1 FROM served.sqlite_master WHERE type='table' AND name='snapshot_identity'")) {
+      frozen = rs.next();
+    }
+    String sql = """
+        SELECT 1 FROM served.ontology_source s
+        WHERE s.source_system=? AND s.acronym=? AND s.iri=?
+          AND NOT EXISTS (SELECT 1 FROM served.ontology_source o WHERE o.source_system=s.source_system
+            AND o.acronym<>s.acronym AND rtrim(o.iri,'/#')=?)
+        """ + (frozen ? """
+          AND NOT EXISTS (SELECT 1 FROM served.snapshot_identity i WHERE i.source_system=s.source_system AND
+            ((i.acronym<>s.acronym AND rtrim(i.iri,'/#')=?)
+              OR (i.acronym=s.acronym AND i.version_id=? AND i.iri IS NOT s.iri)))
+        """ : "");
+    try (var st = connection.prepareStatement(sql)) {
+      st.setString(1, key.sourceSystem());
+      st.setString(2, key.acronym());
+      st.setString(3, iri);
+      for (var id : SourceOwnership.identifiers(key, iri)) {
+        st.setString(4, id);
+        if (frozen) {
+          st.setString(5, id);
+          st.setString(6, base);
+        }
+        try (var rs = st.executeQuery()) {
+          if (!rs.next()) throw new SQLException("Source identity changed during activation: " + key);
+        }
+      }
+    }
+    return frozen;
+  }
+
+  static String compatibility(Path original, Path next) throws SQLException {
     try (var c = DriverManager.getConnection("jdbc:sqlite:" + next.toUri() + "?mode=ro")) {
       attach(c, original, "previous");
       try (Statement s = c.createStatement()) {
@@ -172,6 +224,8 @@ public final class RefreshCandidate {
          var index = SearchIndexStore.openFile(indexFile.toString())) {
       if (!index.indexedVersion(sys, a).filter(base::equals).isPresent()) throw new IOException("Index changed");
       var snapshot = stage.resolveLatest(sys, a).orElseThrow();
+      if (!identityApproved(served, stage, key, base)) throw new IOException("Disputed source identity: " + key);
+      String approvedIri = stage.ontologyIri(sys, a).orElseThrow();
       // A candidate with the served content keeps the served file, whose labels, definitions, notations and
       // presentation can differ from the candidate's: none of them is part of content identity. The index must
       // describe the file that is served, so it is rebuilt from the served catalog, not from the candidate.
@@ -200,6 +254,7 @@ public final class RefreshCandidate {
               throw new SQLException("Publication requires DELETE journal and FULL synchronization");
           }
         }
+        boolean freeze = checkBindings(connection, key, base, approvedIri);
         Path parent = requireNonNull(live.toAbsolutePath().getParent());
         if (!sameContent) {
           one(connection, """
@@ -209,6 +264,13 @@ public final class RefreshCandidate {
                 class_count,edge_count,?,file_hash,license_tier,backend,submission_id,source_date
               FROM candidate.snapshot WHERE source_system=? AND acronym=?
               """, parent.relativize(file).toString(), sys, a);
+          if (freeze) {
+            one(connection, """
+                INSERT INTO served.snapshot_identity(source_system,acronym,version_id,name,iri,raw_namespace)
+                SELECT source_system,acronym,?,coalesce(name,acronym),iri,raw_namespace
+                FROM served.ontology_source WHERE source_system=? AND acronym=? AND iri=?
+                """, snapshot.versionId(), sys, a, approvedIri);
+          }
         }
         one(connection, """
             INSERT INTO served.ingest_event(id,source_system,acronym,version_id,kind,status,backend,submission_id,

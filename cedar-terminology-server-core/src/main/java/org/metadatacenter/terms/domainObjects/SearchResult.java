@@ -134,6 +134,19 @@ public class SearchResult {
     this.source = source;
   }
 
+  @JsonProperty("mode")
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public @Nullable String mode() {
+    return org.metadatacenter.terms.store.UnversionedSource.current(sourceSystem) ? "unversioned" : null;
+  }
+
+  @JsonProperty("warning")
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public @Nullable String warning() {
+    return mode() != null && source != null && org.metadatacenter.terms.store.UnversionedSource.approved(source)
+        ? org.metadatacenter.terms.store.UnversionedSource.warning(source) : null;
+  }
+
   public @Nullable String getSourceSystem() {
     return sourceSystem;
   }

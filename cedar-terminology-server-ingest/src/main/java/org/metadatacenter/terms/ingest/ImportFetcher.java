@@ -25,13 +25,13 @@ import java.util.zip.InflaterInputStream;
  * <p>OWLAPI fetches an import from whatever its IRI names, through any scheme the JVM supports and without a size
  * limit. Ingest instead fetches every import it does not find in the download through this class: only {@code http}
  * and {@code https}, with connect and read timeouts, a bounded number of redirects, each of which must again be
- * {@code http} or {@code https}, and a ceiling on the bytes read. The request asks for RDF as OWLAPI's own request
- * does, so a server that negotiates content serves what OWLAPI was served. A compressed transfer encoding is
+ * {@code http} or {@code https}, and a ceiling on the bytes read. The request keeps the original RDF preferences
+ * across parser upgrades so content negotiation stays stable. A compressed transfer encoding is
  * decoded, so the bytes kept are the document's own.
  */
 final class ImportFetcher {
 
-  /** The {@code Accept} header OWLAPI 4 sends for an import, so content negotiation serves the same document. */
+  /** Preserve the {@code Accept} header used when CEDAR first captured imports with OWLAPI 4. */
   static final String ACCEPT = "application/rdf+xml, application/xml; q=0.7, text/xml; q=0.6, "
       + "text/turtle; q=0.5, text/plain; q=0.1, */*; q=0.09";
 

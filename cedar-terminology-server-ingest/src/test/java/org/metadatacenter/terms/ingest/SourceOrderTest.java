@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.ingest;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.SnapshotProperties;
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
  * Each test writes the same tied labels in both orders and expects the first written to win, in
  * every syntax the order is recorded for, and expects one version id from two reads of one file.
  */
+@Tag("integration")
 class SourceOrderTest {
 
   private static final String EX = "http://ex/";
@@ -76,6 +78,24 @@ class SourceOrderTest {
         assertEquals(reversed ? LAST : FIRST, labels, context);
         assertEquals(owlVersionId(file), owlVersionId(file), context + ": one file has one version id");
       }
+    }
+  }
+
+  @Test
+  void manchesterTiesUseCodePointOrderBecauseAxiomsArriveInAnUnorderedBatch() throws Exception {
+    String expected = null;
+    for (boolean reversed : List.of(false, true)) {
+      var names = ordered(List.of("Zeta", "Alpha"), reversed);
+      Path file = Files.writeString(dir.resolve("labels.omn"), """
+          Prefix: : <http://ex/>
+          Ontology: <http://ex/ontology>
+          Class: :term
+            Annotations: rdfs:label "%s"@en, rdfs:label "%s"@en
+          """.formatted(names.get(0), names.get(1)));
+      assertEquals("Alpha", owlLabels(file).get("term"));
+      String hash = owlVersionId(file);
+      if (expected != null) assertEquals(expected, hash);
+      expected = hash;
     }
   }
 

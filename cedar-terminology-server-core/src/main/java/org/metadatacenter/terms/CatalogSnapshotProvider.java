@@ -8,6 +8,7 @@ import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.UnversionedSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -87,7 +88,9 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   public Optional<ServedSnapshot> serve(@Nullable String sourceSystem, @Nullable String ontology,
                                         @Nullable String version) {
     return opened(SourceKey.normalizeSystem(sourceSystem), ontology, version)
-        .map(opened -> new ServedSnapshot(opened.store(), sourceIriOf(opened.info()),
+        .map(opened -> UnversionedSource.current(opened.info().sourceSystem())
+            ? new ServedSnapshot(opened.store(), null, null, true)
+            : new ServedSnapshot(opened.store(), sourceIriOf(opened.info()),
             TermVersion.of(toTriple(opened.info()))));
   }
 
@@ -98,6 +101,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     }
     String sys = SourceKey.normalizeSystem(sourceSystem);
     try {
+      if (UnversionedSource.current(sys)) return Optional.empty();
       return catalog.ontologyIri(sys, ontology).filter(iri -> !iri.isBlank());
     } catch (SQLException e) {
       log.warn("Catalog iri lookup failed for {}", SourceKey.of(sys, ontology), e);
@@ -157,7 +161,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
       return Optional.empty();
     }
     try {
-      Optional<CatalogStore.ResolvedRelease> resolved = catalog.resolveRelease(sys, ontology, selector);
+      Optional<CatalogStore.ResolvedRelease> resolved = selected(sys, ontology, selector);
       if (resolved.isEmpty()) {
         return Optional.empty();
       }
@@ -195,6 +199,30 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     return ontology != null && !ontology.isBlank() && serves(SourceKey.bioPortal(ontology));
   }
 
+  /** An explicitly configured distribution can answer legacy floating sources only.
+   * No release, alias or failed lookup can redirect a pin into this namespace. */
+  public boolean currentDistribution(@Nullable String system, String acronym) {
+    if (!UnversionedSource.approved(acronym) ||
+        !allowedKeys.contains(SourceKey.of(UnversionedSource.SYSTEM, acronym))) return false;
+    if (UnversionedSource.current(system)) return true;
+    if (!SourceKey.DEFAULT_SYSTEM.equals(SourceKey.normalizeSystem(system))) return false;
+    try {
+      return catalog.resolveLatest(UnversionedSource.SYSTEM, acronym).isPresent()
+          && catalog.resolveLatest(SourceKey.DEFAULT_SYSTEM, acronym).isEmpty();
+    } catch (SQLException ex) {
+      throw new IllegalStateException("Unable to check current vocabulary distribution", ex);
+    }
+  }
+
+  private Optional<CatalogStore.ResolvedRelease> selected(String system, String acronym, ReleaseSelector selector)
+      throws SQLException {
+    if (selector instanceof ReleaseSelector.Latest && currentDistribution(system, acronym)) {
+      return catalog.resolveRelease(UnversionedSource.SYSTEM, acronym, selector);
+    }
+    if (UnversionedSource.current(system) || !serves(SourceKey.of(system, acronym))) return Optional.empty();
+    return catalog.resolveRelease(system, acronym, selector);
+  }
+
   /** Whether this provider is allowed to serve {@code (sourceSystem, ontology)}. */
   public boolean serves(@Nullable String sourceSystem, @Nullable String ontology) {
     if (ontology == null || ontology.isBlank()) {
@@ -202,13 +230,15 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     }
     String sys = SourceKey.normalizeSystem(sourceSystem);
     if (SourceKey.DEFAULT_SYSTEM.equals(sys)) {
-      return serves(ontology);
+      return serves(ontology) || currentDistribution(sys, ontology);
     }
     return serves(SourceKey.of(sys, ontology));
   }
 
   /** Whether this provider is allowed to serve {@code key}. */
   public boolean serves(SourceKey key) {
+    if (UnversionedSource.current(key.sourceSystem()))
+      return UnversionedSource.approved(key.acronym()) && allowedKeys.contains(key);
     return allowedKeys.contains(key) || allowedSystems.contains(key.sourceSystem());
   }
 
@@ -286,7 +316,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
    */
   private Optional<CatalogStore.SnapshotInfo> resolveInfo(String sourceSystem, String ontology,
                                                           ReleaseSelector selector) throws SQLException {
-    Optional<CatalogStore.ResolvedRelease> resolved = catalog.resolveRelease(sourceSystem, ontology, selector);
+    Optional<CatalogStore.ResolvedRelease> resolved = selected(sourceSystem, ontology, selector);
     if (resolved.isPresent() && resolved.get().ambiguous()) {
       CatalogStore.SnapshotInfo chosen = resolved.get().snapshot();
       log.warn("{} of {} is ambiguous: {} releases match; serving the newest ({}, released {}). "
@@ -304,7 +334,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     if (!serves(sys, ontology)) {
       return Optional.empty();
     }
-    return catalog.resolveRelease(sys, ontology, selector);
+    return selected(sys, ontology, selector);
   }
 
   /** The snapshot a selector resolves to within one served source, without opening it. */
@@ -329,7 +359,9 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   public Optional<ServedSnapshot> serveRelease(@Nullable String sourceSystem, @Nullable String ontology,
                                                ReleaseSelector selector) {
     return opened(SourceKey.normalizeSystem(sourceSystem), ontology, selector)
-        .map(opened -> new ServedSnapshot(opened.store(), sourceIriOf(opened.info()),
+        .map(opened -> UnversionedSource.current(opened.info().sourceSystem())
+            ? new ServedSnapshot(opened.store(), null, null, true)
+            : new ServedSnapshot(opened.store(), sourceIriOf(opened.info()),
             TermVersion.of(toTriple(opened.info()))));
   }
 
@@ -378,7 +410,8 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
       return Optional.empty();
     }
     try {
-      return catalog.sourceKeyForNamespace(SnapshotStore.idspace(conceptIri)).filter(this::serves);
+      return catalog.sourceKeyForNamespace(SnapshotStore.idspace(conceptIri))
+          .filter(key -> !UnversionedSource.current(key.sourceSystem())).filter(this::serves);
     } catch (SQLException e) {
       log.warn("Catalog namespace lookup failed for concept {}", conceptIri, e);
       return Optional.empty();
@@ -397,6 +430,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     }
     String sys = SourceKey.normalizeSystem(sourceSystem);
     try {
+      if (UnversionedSource.current(sys)) return Optional.empty();
       return catalog.resolveLatest(sys, ontology).map(CatalogSnapshotProvider::toTriple);
     } catch (SQLException e) {
       log.warn("Catalog current-version lookup failed for {}", SourceKey.of(sys, ontology), e);
@@ -417,7 +451,7 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     }
     String sys = SourceKey.normalizeSystem(sourceSystem);
     try {
-      if (!catalog.isValueSetCollection(sys, vsCollection)) {
+      if (UnversionedSource.current(sys) || !catalog.isValueSetCollection(sys, vsCollection)) {
         return Optional.empty();
       }
       return catalog.resolveLatest(sys, vsCollection).map(CatalogSnapshotProvider::toTriple);
@@ -438,20 +472,48 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   }
 
   @Override
+  public List<OntologyVersion> pinnedVersion(@Nullable String sourceSystem, String ontology, String versionId) {
+    String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (ontology.isBlank() || UnversionedSource.current(sys) || !serves(SourceKey.of(sys, ontology))
+        || versionId.isBlank() || !versionId.equals(versionId.strip()) || "latest".equalsIgnoreCase(versionId))
+      return List.of();
+    try {
+      // Release discovery drops older extractions of the same submission. A saved ID
+      // may still refer to any of them. Verify it through the exact serving path.
+      var snapshot = catalog.resolveVersion(sys, ontology, versionId);
+      if (snapshot.isEmpty() || !hasFile(snapshot.get())
+          || opened(sys, ontology, new ReleaseSelector.Exact(versionId)).isEmpty()) return List.of();
+      var s = snapshot.get();
+      boolean latest = catalog.resolveLatest(sys, ontology).map(v -> versionId.equals(v.versionId())).orElse(false);
+      return List.of(new OntologyVersion(versionId, s.declaredVersion(), s.releasedAt(), s.effectiveDate(), latest));
+    } catch (SQLException failure) {
+      log.warn("Catalog pin check failed for {}", SourceKey.of(sys, ontology), failure);
+      return List.of();
+    }
+  }
+
+  private static boolean hasFile(CatalogStore.SnapshotInfo snapshot) {
+    String path = snapshot.filePath();
+    if (path == null) return false;
+    var file = new java.io.File(path);
+    return file.isFile() && file.length() > 0;
+  }
+
+  @Override
   public List<OntologyVersion> versions(String ontology) {
     return versions(SourceKey.DEFAULT_SYSTEM, ontology);
   }
 
   @Override
   public List<OntologyVersion> versions(@Nullable String sourceSystem, String ontology) {
-    if (ontology == null || ontology.isBlank() || !serves(sourceSystem, ontology)) {
-      return List.of();
-    }
+    if (ontology == null || ontology.isBlank()) return List.of();
     String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (UnversionedSource.current(sys) || !serves(SourceKey.of(sys, ontology))) return List.of();
     try {
       String latest = catalog.resolveLatest(sys, ontology).map(CatalogStore.SnapshotInfo::versionId).orElse(null);
       List<OntologyVersion> out = new ArrayList<>();
       for (CatalogStore.SnapshotInfo s : catalog.listCurrentSnapshots(sys, ontology)) {
+        if (!hasFile(s)) continue;
         out.add(new OntologyVersion(
             s.versionId(), s.declaredVersion(), s.releasedAt(), s.effectiveDate(), s.versionId().equals(latest)));
       }

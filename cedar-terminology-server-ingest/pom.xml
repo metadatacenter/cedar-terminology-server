@@ -5,7 +5,7 @@
   <parent>
     <groupId>org.metadatacenter</groupId>
     <artifactId>cedar-terminology-server</artifactId>
-    <version>3.0.10</version>
+    <version>3.0.11</version>
   </parent>
 
   <groupId>org.metadatacenter</groupId>
@@ -43,25 +43,73 @@
     <dependency>
       <groupId>net.sourceforge.owlapi</groupId>
       <artifactId>owlapi-distribution</artifactId>
+      <exclusions>
+        <!-- The distribution jar holds the classes of every OWLAPI module. owlapi-compatibility
+             brings the module jars, which hold the same classes again. -->
+        <exclusion>
+          <groupId>net.sourceforge.owlapi</groupId>
+          <artifactId>owlapi-compatibility</artifactId>
+        </exclusion>
+        <!-- rdf4j-rio-jsonld 5.0.2 registers the GlassFish provider by name. Its jar
+             already includes the JSON-P 2.0 API that this parser needs. -->
+        <exclusion>
+          <groupId>jakarta.json</groupId>
+          <artifactId>jakarta.json-api</artifactId>
+        </exclusion>
+        <!-- jcl-over-slf4j, which OWLAPI brings, supplies the Commons Logging classes. -->
+        <exclusion>
+          <groupId>commons-logging</groupId>
+          <artifactId>commons-logging</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
 
-    <!-- Without HttpClient 4, resolving an http(s) ontology import throws NoClassDefFoundError
-         (org.apache.http.*), and ingesting an import-heavy ontology produces an empty snapshot. The
-         classes that need it belong to jsonld-java, which OWLAPI pulls in. jsonld-java uses HttpClient
-         and its caching layer, but its own copies arrive only through the OSGi bundles cedar-parent
-         excludes. httpclient-cache brings httpclient, httpcore, commons-codec and commons-logging. -->
+    <!-- OWLAPI's classes need javax.inject, which the owlapi-compatibility exclusion removes. -->
+    <dependency>
+      <groupId>javax.inject</groupId>
+      <artifactId>javax.inject</artifactId>
+    </dependency>
+
+    <!-- The RDF4J modules this module uses directly. -->
+    <dependency>
+      <groupId>org.eclipse.rdf4j</groupId>
+      <artifactId>rdf4j-model-api</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>org.eclipse.rdf4j</groupId>
+      <artifactId>rdf4j-model</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>org.eclipse.rdf4j</groupId>
+      <artifactId>rdf4j-rio-api</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>org.eclipse.rdf4j</groupId>
+      <artifactId>rdf4j-rio-turtle</artifactId>
+    </dependency>
+
+    <!-- Rio finds the N-Triples parser through its service registry. -->
+    <dependency>
+      <groupId>org.eclipse.rdf4j</groupId>
+      <artifactId>rdf4j-rio-ntriples</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+
+    <!-- jsonld-java and RDF4J's JSON-LD parser need HttpClient 4 and its caching layer.
+         cedar-parent excludes the OSGi bundles that jsonld-java names for them. -->
     <dependency>
       <groupId>org.apache.httpcomponents</groupId>
       <artifactId>httpclient-cache</artifactId>
-    </dependency>
-
-    <!-- The Sesame RDF parser (HexBinaryAdapter) and the Semargl RDFa parser (DatatypeConverter) that
-         OWLAPI 4.5.16 brings use javax.xml.bind, which left the JDK in 11. jaxb-api 2.3.1 serves both
-         by itself, because it bundles DatatypeConverterImpl, so no JAXB runtime is needed. The
-         Jakarta jaxb-runtime that cedar-parent manages would not serve the javax namespace. -->
-    <dependency>
-      <groupId>javax.xml.bind</groupId>
-      <artifactId>jaxb-api</artifactId>
+      <exclusions>
+        <!-- jcl-over-slf4j supplies the Commons Logging classes. -->
+        <exclusion>
+          <groupId>commons-logging</groupId>
+          <artifactId>commons-logging</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
 
     <dependency>

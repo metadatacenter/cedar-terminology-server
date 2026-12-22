@@ -117,6 +117,10 @@ public class SqliteTerminologyService implements ITerminologyService {
       return List.of();
     }
 
+    default List<OntologyVersion> pinnedVersion(@Nullable String sourceSystem, String ontology, String versionId) {
+      return List.of();
+    }
+
     /** Source-explicit counterpart of {@link #versions(String)}. */
     default List<OntologyVersion> versions(@Nullable String sourceSystem, String ontology) {
       String sys = SourceKey.normalizeSystem(sourceSystem);
@@ -251,6 +255,12 @@ public class SqliteTerminologyService implements ITerminologyService {
 
   /** The size this instance routes above, which is {@link #INDEX_ROUTING_TERMS} unless given. */
   private final long routeAbove;
+
+  @Override
+  public boolean servesUnversioned(@Nullable String system, String acronym) {
+    return provider instanceof CatalogSnapshotProvider catalog && catalog.currentDistribution(system, acronym)
+        && isAvailable(org.metadatacenter.terms.store.UnversionedSource.SYSTEM, acronym);
+  }
 
   /** Whether this backend currently serves the given BioPortal ontology. */
   public boolean isAvailable(@Nullable String ontology) {
@@ -518,6 +528,12 @@ public class SqliteTerminologyService implements ITerminologyService {
     return new PagedResults<>(total, page < pageCount, slice);
   }
 
+  private static void requireSupportedBranch(ServedSnapshot served, BranchValueConstraint branch) {
+    if (served.unversioned() && "HHEARVS".equals(branch.getAcronym())
+        && ConstraintSemantics.operator(branch) == org.metadatacenter.terms.store.BranchOperator.DESCENDANT_LEAF)
+      throw new UnsupportedConstraintException("Incomplete HHEARVS coverage cannot establish leaf status.");
+  }
+
   private static void requireRoot(SnapshotStore snapshot, @Nullable String ontology, @Nullable String iri) throws SQLException {
     if (snapshot.get(iri).isEmpty()) throw new UnresolvedConstraintException(ontology, iri);
   }
@@ -547,6 +563,11 @@ public class SqliteTerminologyService implements ITerminologyService {
   /* --------------------------------------------------------------------------------------------
    * Bucket A — implemented from the snapshot store.
    * ------------------------------------------------------------------------------------------ */
+
+  @Override
+  public List<OntologyVersion> getPinnedVersion(@Nullable String sourceSystem, String ontology, String versionId) {
+    return provider.pinnedVersion(sourceSystem, ontology, versionId);
+  }
 
   @Override
   public List<OntologyVersion> getVersions(String ontology) {
@@ -945,6 +966,7 @@ public class SqliteTerminologyService implements ITerminologyService {
       try {
         ServedSnapshot served = served(sys, branch.getAcronym(), ConstraintReleases.of(branch));
         SnapshotStore st = served.store();
+        requireSupportedBranch(served, branch);
         requireRoot(st, branch.getAcronym(), decodeIri(branch.getUri()));
         List<SnapshotStore.Concept> rows = st.searchBranchByLabel(decodeIri(branch.getUri()), query, false, 0,
             ConstraintSemantics.maxDepth(branch), ConstraintSemantics.operator(branch),
@@ -1168,12 +1190,22 @@ public class SqliteTerminologyService implements ITerminologyService {
    */
   private List<ClassValueConstraint> admittedClasses(List<ClassValueConstraint> classes, boolean includeInactive)
       throws IOException {
-    if (includeInactive) {
-      return classes;
-    }
     List<ClassValueConstraint> admitted = new ArrayList<>();
     for (ClassValueConstraint c : classes) {
-      if (!knownObsolete(c)) {
+      String acronym = c.getSource() == null ? null : Util.getShortIdentifier(c.getSource());
+      var release = ConstraintReleases.of(c);
+      if (!(release instanceof ReleaseSelector.Latest)
+          || org.metadatacenter.terms.store.UnversionedSource.current(c.getSourceSystem())
+          || (acronym != null && servesUnversioned(c.getSourceSystem(), acronym))) {
+        var snapshot = retrievalServed(c.getSourceSystem(), acronym, release);
+        try {
+          if (snapshot.unversioned() && (c.getUri() == null || !snapshot.store().contains(decodeIri(c.getUri()))))
+            throw new UnsupportedConstraintException("The selected class is absent from the current distribution.");
+        } catch (SQLException e) {
+          throw new IOException(e);
+        }
+      }
+      if (includeInactive || !knownObsolete(c)) {
         admitted.add(c);
       }
     }
@@ -1391,6 +1423,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         st = served.store();
         String root = decodeIri(c.getUri());
         requireRoot(st, acronym, root);
+        requireSupportedBranch(served, c);
         rows = st.branchMembers(root, ConstraintSemantics.maxDepth(c), ConstraintSemantics.operator(c), includeInactive);
       } else {
         var c = part.getValueSets().get(0); acronym = vsCollectionAcronym(c.getVsCollection());

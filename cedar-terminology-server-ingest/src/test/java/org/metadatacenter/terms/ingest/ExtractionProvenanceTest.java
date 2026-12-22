@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ingest has and every published version id was made under, and check that the snapshot records what a replay needs
  * to reproduce it: the base its relative IRIs resolved against and the imports it read.
  */
+@Tag("integration")
 class ExtractionProvenanceTest {
 
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -69,10 +71,11 @@ class ExtractionProvenanceTest {
     assertEquals(first.versionId(), second.versionId());
     assertEquals(ExtractionProvenance.FORMAT, first.provenance().path("format").asText());
     assertEquals("label-choice-" + LabelChoice.REVISION, first.provenance().path("labelPolicy").asText());
+    assertEquals("owl-properties-2", first.provenance().path("propertyPolicy").asText());
     assertEquals("OwlHierarchyExtractor", first.provenance().path("extractor").path("name").asText());
     assertEquals("closure", first.provenance().path("extractor").path("imports").asText());
-    assertTrue(first.provenance().path("parser").asText().matches("owlapi 4\\.5\\.\\d+"),
-        first.provenance().toString());
+    assertEquals("owlapi 5.5.1", first.provenance().path("parser").asText());
+    assertEquals("5.0.2", first.provenance().path("rdf4jVersion").asText());
   }
 
   @Test

@@ -147,8 +147,17 @@ public final class FhirCodeSystemExtractor {
     List<String[]> edges = new ArrayList<>(); // [childIri, parentIri]
 
     JsonNode concepts = root.get("concept");
-    if (concepts != null && concepts.isArray()) {
-      walkConcepts(canonicalUrl, concepts, null, conceptStates, edges, notations, definitions, labels);
+    // Some HL7 packages declare complete systems without publishing any codes. A zero-row
+    // snapshot fails store verification and must never replace a held release.
+    if ((concepts == null || (concepts.isArray() && concepts.isEmpty())) && root.path("count").asInt() == 0) {
+      return Optional.empty();
+    }
+    if (concepts == null || !concepts.isArray()) {
+      throw new IllegalArgumentException("Missing or invalid concept array for " + canonicalUrl);
+    }
+    walkConcepts(canonicalUrl, concepts, null, conceptStates, edges, notations, definitions, labels);
+    if (conceptStates.isEmpty()) {
+      throw new IllegalArgumentException("No valid concept codes for " + canonicalUrl);
     }
     // Every concept is written before any edge, since an edge joins on both of its concepts.
     for (Map.Entry<String, ConceptState> concept : conceptStates.entrySet()) {

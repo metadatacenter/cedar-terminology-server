@@ -18,6 +18,7 @@ import org.metadatacenter.cedar.util.dw.AnonymousAccess;
 import org.metadatacenter.config.CedarConfig;
 import org.metadatacenter.exception.CedarException;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
+import org.metadatacenter.terms.store.UnversionedSource;
 import org.metadatacenter.util.http.CedarError;
 import org.metadatacenter.util.http.CedarResponse;
 import org.metadatacenter.util.json.JsonMapper;
@@ -35,16 +36,22 @@ import org.jspecify.annotations.Nullable;
 public class CurrentVersionResource extends AbstractTerminologyServerResource {
   public CurrentVersionResource(CedarConfig config) { super(config); }
 
+  @Schema(description = "A reviewed current distribution. No version ID or replay guarantee.",
+      requiredProperties = {"mode", "sourceSystem", "sourceAcronym", "warning"},
+      additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
+  public record CurrentDistribution(String mode, String sourceSystem, String sourceAcronym, String warning) {}
+
   @AnonymousAccess
   @GET
   @Timed
   @Operation(summary = "Resolve a current terminology version",
       description = "Supply exactly one of source_acronym (ontology), term_iri (its owning ontology), "
-          + "or collection (value-set collection). Returns the latest local content-hash version triple. "
+          + "or collection (value-set collection). Returns the latest local version triple or, for a reviewed "
+          + "unversioned source acronym, a distribution key and warning without a version ID. "
           + "An unavailable or ambiguous source returns 404; no remote version is substituted.")
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "Current local version triple",
-          content = @Content(schema = @Schema(implementation = VersionTriple.class))),
+      @ApiResponse(responseCode = "200", description = "Current local release or unversioned distribution",
+          content = @Content(schema = @Schema(oneOf = {VersionTriple.class, CurrentDistribution.class}))),
       @ApiResponse(responseCode = "400", description = "Supply exactly one nonblank selector",
           content = @Content(schema = @Schema(implementation = CedarError.class))),
       @ApiResponse(responseCode = "404", description = "Source is not resolvable locally",
@@ -64,6 +71,10 @@ public class CurrentVersionResource extends AbstractTerminologyServerResource {
           .build();
     }
     try {
+      if (source != null && terminologyService().servesUnversioned(sourceSystem, source)) {
+        return Response.ok(new CurrentDistribution("unversioned", UnversionedSource.SYSTEM,
+            source, UnversionedSource.warning(source))).build();
+      }
       VersionTriple triple = source != null ? terminologyService().resolveCurrentVersion(sourceSystem, source)
           : term != null ? terminologyService().resolveCurrentVersionForClass(term)
           : collection != null ? terminologyService().resolveCurrentVersionForValueSetCollection(sourceSystem, collection) : null;

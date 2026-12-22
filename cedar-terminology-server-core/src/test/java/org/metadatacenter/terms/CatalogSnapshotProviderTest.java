@@ -170,6 +170,7 @@ public class CatalogSnapshotProviderTest {
     Files.delete(v1);
 
     assertTrue(provider.forOntology("EX").isEmpty(), "a missing snapshot must reach the remote fallback");
+    assertFalse(provider.versions("EX").stream().anyMatch(v -> v.versionId().equals("v1")));
     assertFalse(Files.exists(v1), "resolving the snapshot created its missing file");
     assertFalse(new SqliteTerminologyService(provider).isAvailable("EX"));
   }
@@ -185,6 +186,7 @@ public class CatalogSnapshotProviderTest {
     Files.write(v1, new byte[0]);
 
     assertTrue(provider.forOntology("EX").isEmpty(), "an empty snapshot must reach the remote fallback");
+    assertTrue(provider.pinnedVersion(null, "EX", "v1").isEmpty());
     assertFalse(new SqliteTerminologyService(provider).isAvailable("EX"));
   }
 
@@ -217,6 +219,21 @@ public class CatalogSnapshotProviderTest {
     assertEquals(1, vs.stream().filter(OntologyVersion::latest).count());
     assertTrue(vs.stream().anyMatch(v -> v.versionId().equals("v1") && v.latest()));
     assertTrue(vs.stream().anyMatch(v -> v.versionId().equals("v2") && !v.latest()));
+  }
+
+  @Test
+  public void exactPinSurvivesAnotherExtractionOfTheSameSubmission() throws Exception {
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo("v3", "EX", "1.0", "2025-01-01", "2025-07-02T00:00:00Z",
+        "OWL", "subsumption", 6, 6, tempDir.resolve("EX_v1.sqlite").toString(), "v1", "open"));
+    assertFalse(provider.versions("EX").stream().anyMatch(v -> v.versionId().equals("v1")));
+    var service = new SqliteTerminologyService(provider);
+    assertEquals("v1", service.getPinnedVersion(null, "EX", "v1").get(0).versionId());
+    for (String invalid : List.of("1.0", "latest", "LATEST", " v1 ", "absent", ""))
+      assertTrue(service.getPinnedVersion("bioportal", "EX", invalid).isEmpty());
+    assertTrue(service.getPinnedVersion("agroportal", "EX", "v1").isEmpty());
+    assertTrue(service.getPinnedVersion("bioportal-current", "EX", "v1").isEmpty());
+    Files.delete(tempDir.resolve("EX_v1.sqlite"));
+    assertTrue(service.getPinnedVersion(null, "EX", "v1").isEmpty());
   }
 
   @Test

@@ -7,18 +7,13 @@ import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.CatalogStore.OntologyInfo;
 import org.metadatacenter.terms.store.CatalogStore.SnapshotInfo;
 
-import java.util.LinkedHashMap;
+import org.metadatacenter.terms.store.SourceKey;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * The identity invariant: a canonical iri identifies at most one content-distinct ontology. Covers
- * the pure decision ({@link IriDeconfliction#toDecline}) and a full pass over an in-memory catalog.
- */
 public class IriDeconflictionTest {
 
   private CatalogStore catalog;
@@ -34,40 +29,6 @@ public class IriDeconflictionTest {
     catalog.close();
   }
 
-  // ---- pure policy --------------------------------------------------------------------------
-
-  @Test
-  public void toDecline_trueDuplicateKeepsAll() {
-    Map<String, String> sharers = new LinkedHashMap<>();
-    sharers.put("INCENTIVE", "hashX");
-    sharers.put("INCENTIVE-VARS", "hashX"); // identical content
-    assertEquals(List.of(), IriDeconfliction.toDecline("http://x/incentive", sharers));
-  }
-
-  @Test
-  public void toDecline_oboConflictKeepsOwnerDeclinesImporters() {
-    Map<String, String> sharers = new LinkedHashMap<>();
-    sharers.put("PO", "hashPO");
-    sharers.put("GRO-CPGA", "hashGro");
-    sharers.put("NMDCO", "hashNmd"); // larger, but still an importer
-    // Only PO owns obo/po; the importers are declined regardless of size.
-    assertEquals(List.of("GRO-CPGA", "NMDCO"),
-        IriDeconfliction.toDecline("http://purl.obolibrary.org/obo/po", sharers));
-  }
-
-  @Test
-  public void toDecline_placeholderBaseWithNoOwnerDeclinesAll() {
-    Map<String, String> sharers = new LinkedHashMap<>();
-    sharers.put("NIST_GEL", "h1");
-    sharers.put("COPDO", "h2");
-    sharers.put("CSO", "h3");
-    // Non-OBO base, no derivable owner ⇒ none may claim it.
-    assertEquals(List.of("COPDO", "CSO", "NIST_GEL"),
-        IriDeconfliction.toDecline("http://webprotege.stanford.edu", sharers));
-  }
-
-  // ---- full pass over a catalog -------------------------------------------------------------
-
   /** Registers an ontology with a latest snapshot and a derived iri. */
   private void ontology(String acronym, String iri, String versionId) throws Exception {
     catalog.upsertOntology(new OntologyInfo(acronym, acronym, null, "OWL"));
@@ -78,57 +39,35 @@ public class IriDeconflictionTest {
   }
 
   @Test
-  public void run_resolvesEveryShapeAndPrunesOrphans() throws Exception {
+  public void sharedDeclarationsAlwaysRequireReviewAndAreNeverCleared() throws Exception {
     String po = "http://purl.obolibrary.org/obo/po";
     String wp = "http://webprotege.stanford.edu";
     String inc = "http://x/incentive";
-    String doid = "http://purl.obolibrary.org/obo/doid";
-
-    ontology("PO", po, "vPO");             // OBO owner
-    ontology("GRO-CPGA", po, "vGro");      // imports PO — content-distinct
-    ontology("NIST_GEL", wp, "vN1");       // placeholder base, no owner
+    ontology("PO", po, "vPO");
+    ontology("GRO-CPGA", po + "/", "vGro");
+    ontology("NIST_GEL", wp, "vN1");
     ontology("COPDO", wp, "vN2");
-    ontology("INCENTIVE", inc, "vShared"); // true duplicate pair (same content)
+    ontology("INCENTIVE", inc, "vShared");
     ontology("INCENTIVE-VARS", inc, "vShared");
-    ontology("DOID", doid, "vDOID");       // sole holder, untouched
-
-    IriDeconfliction.Result r = IriDeconfliction.run(catalog, true);
-
-    assertEquals(3, r.sharedIris());            // po, webprotege, incentive
-    assertEquals(1, r.duplicates());            // incentive
-    assertEquals(1, r.conflictsWithOwner());    // po
-    assertEquals(1, r.conflictsNoOwner());      // webprotege
-    assertEquals(3, r.acronymsDeclined());      // GRO-CPGA, NIST_GEL, COPDO
-
-    // PO keeps obo/po; its importer is now acronym-only.
-    assertEquals(po, catalog.ontologyIri("PO").orElseThrow());
-    assertTrue(catalog.ontologyIri("GRO-CPGA").isEmpty());
-    // The placeholder base is claimed by nobody.
-    assertTrue(catalog.ontologyIri("NIST_GEL").isEmpty());
-    assertTrue(catalog.ontologyIri("COPDO").isEmpty());
-    assertEquals(List.of(), catalog.acronymsForIri(wp));
-    // The true duplicate is preserved.
+    ontology("DOID", "http://purl.obolibrary.org/obo/doid", "vDOID");
+    var expected = List.of(
+        new IriDeconfliction.Group(po, List.of(SourceKey.bioPortal("GRO-CPGA"), SourceKey.bioPortal("PO"))),
+        new IriDeconfliction.Group(wp, List.of(SourceKey.bioPortal("COPDO"), SourceKey.bioPortal("NIST_GEL"))),
+        new IriDeconfliction.Group(inc, List.of(SourceKey.bioPortal("INCENTIVE"), SourceKey.bioPortal("INCENTIVE-VARS"))));
+    assertEquals(expected, IriDeconfliction.report(catalog));
+    assertEquals(po + "/", catalog.ontologyIri("GRO-CPGA").orElseThrow());
+    assertEquals(List.of("COPDO", "NIST_GEL"), catalog.acronymsForIri(wp));
     assertEquals(List.of("INCENTIVE", "INCENTIVE-VARS"), catalog.acronymsForIri(inc));
-    // The sole holder is untouched.
-    assertEquals(doid, catalog.ontologyIri("DOID").orElseThrow());
-
-    // Identity rows: po, incentive, doid survive; the webprotege orphan is pruned.
-    assertTrue(r.orphanIdentitiesPruned() >= 1);
-    assertEquals(List.of(doid, po, inc), catalog.listOntologyIdentities()); // ascending by iri string
+    catalog.setOntologyIri("PO", "https://example.org/renamed", null);
+    assertEquals(expected, IriDeconfliction.report(catalog), "the historical pin still refers to PO");
+    assertThrows(IllegalArgumentException.class, () -> IriDeconfliction.main(new String[]{"unused", "--apply"}));
   }
 
   @Test
-  public void run_dryRunReportsWithoutMutating() throws Exception {
-    String po = "http://purl.obolibrary.org/obo/po";
-    ontology("PO", po, "vPO");
-    ontology("GRO-CPGA", po, "vGro");
-
-    IriDeconfliction.Result r = IriDeconfliction.run(catalog, false);
-    assertEquals(1, r.conflictsWithOwner());
-    assertEquals(1, r.acronymsDeclined());
-    assertEquals(0, r.orphanIdentitiesPruned());
-    // Nothing changed.
-    assertEquals(po, catalog.ontologyIri("GRO-CPGA").orElseThrow());
-    assertFalse(catalog.acronymsForIri(po).isEmpty());
+  public void crossAuthoritySharingIsNotAPeerConflict() throws Exception {
+    ontology("LOCAL", "https://example.org/shared", "vLocal");
+    catalog.upsertOntology(new OntologyInfo("fhir", "LOCAL", "Other", null, "FHIR"));
+    catalog.setOntologyIri("fhir", "LOCAL", "https://example.org/shared", null);
+    assertTrue(IriDeconfliction.report(catalog).isEmpty());
   }
 }

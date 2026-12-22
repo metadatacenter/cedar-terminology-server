@@ -52,6 +52,7 @@ public final class VersionedPropertyService {
    * {@code currentOffset} state the page as CEDAR's paging does. A POST has no URL to link to, so
    * there are no links: the next page is asked for by sending the offset.
    */
+  @Schema(requiredProperties = {"totalCount", "request", "currentOffset", "items"})
   public record Result(List<PropertySearchIndex.Hit> items, long totalCount, PagedListResponse.PageRequest request,
                        long currentOffset) {
 
