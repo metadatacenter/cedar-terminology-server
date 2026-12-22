@@ -1387,6 +1387,12 @@ paths:
         name: source_system
         schema:
           type: string
+      - description: "Exact saved version ID, including superseded extractions. Returns\
+          \ only that readable snapshot or an empty list. No tag or label resolution."
+        in: query
+        name: version_id
+        schema:
+          type: string
       responses:
         "200":
           content:
@@ -3641,8 +3647,9 @@ paths:
     get:
       description: "Supply exactly one of source_acronym (ontology), term_iri (its\
         \ owning ontology), or collection (value-set collection). Returns the latest\
-        \ local content-hash version triple. An unavailable or ambiguous source returns\
-        \ 404; no remote version is substituted."
+        \ local version triple or, for a reviewed unversioned source acronym, a distribution\
+        \ key and warning without a version ID. An unavailable or ambiguous source\
+        \ returns 404; no remote version is substituted."
       operationId: resolve
       parameters:
       - description: Source authority (defaults to bioportal)
@@ -3670,8 +3677,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/VersionTriple"
-          description: Current local version triple
+                oneOf:
+                - $ref: "#/components/schemas/VersionTriple"
+                - $ref: "#/components/schemas/CurrentDistribution"
+          description: Current local release or unversioned distribution
         "400":
           content:
             application/json:
@@ -4789,6 +4798,24 @@ components:
       required:
       - rdfs:label
       - termUri
+    CurrentDistribution:
+      type: object
+      additionalProperties: false
+      description: A reviewed current distribution. No version ID or replay guarantee.
+      properties:
+        mode:
+          type: string
+        sourceAcronym:
+          type: string
+        sourceSystem:
+          type: string
+        warning:
+          type: string
+      required:
+      - mode
+      - sourceAcronym
+      - sourceSystem
+      - warning
     Detail:
       type: object
       properties:
@@ -6205,6 +6232,8 @@ components:
           type: array
           items:
             type: string
+        mode:
+          type: string
         notation:
           type: string
           nullable: true
@@ -6221,6 +6250,8 @@ components:
           type: string
         version:
           $ref: "#/components/schemas/TermVersion"
+        warning:
+          type: string
     SelectionEventRequest:
       type: object
       additionalProperties: false
@@ -6318,6 +6349,8 @@ components:
           type: string
         links:
           $ref: "#/components/schemas/ConstraintLinks"
+        mode:
+          type: string
         pinnable:
           type: boolean
         reason:
@@ -6343,6 +6376,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/VersionInfo"
+        warning:
+          type: string
     SourceSelector:
       type: object
       properties:
@@ -7317,6 +7352,8 @@ components:
           nullable: true
         id:
           type: string
+      required:
+      - id
   securitySchemes:
     api_key:
       description: "Your CEDAR API key, using the format 'apiKey <yourApiKey>'"

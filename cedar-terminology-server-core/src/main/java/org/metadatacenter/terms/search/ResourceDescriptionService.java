@@ -6,6 +6,7 @@ import org.metadatacenter.http.CedarResponseStatus;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.UnversionedSource;
 import org.metadatacenter.terms.store.SourcePresentation;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.util.http.CedarError;
@@ -161,6 +162,10 @@ public final class ResourceDescriptionService {
     // separate lookups could pair a term from one release with another release's identity.
     String selector = pinned ? Objects.requireNonNull(version) : CatalogStore.TAG_LATEST;
     String requestedSystem = SourceKey.normalizeSystem(requested.sourceSystem());
+    boolean currentOnly = provider.currentDistribution(requestedSystem, acronym);
+    if (UnversionedSource.current(requestedSystem) && (!currentOnly || version != null))
+      throw new NotFoundException("The requested release is unavailable");
+    if (currentOnly && !pinned) requestedSystem = UnversionedSource.SYSTEM;
     String catalogSystem = requestedSystem;
     Metadata metadata = cached(requestedSystem, acronym, selector);
     CatalogStore.SnapshotInfo resolvedInfo;
@@ -168,14 +173,14 @@ public final class ResourceDescriptionService {
     if (metadata != null) {
       resolvedInfo = metadata.info();
       catalogSystem = resolvedInfo.sourceSystem();
-      snapshot = provider.forOntology(catalogSystem, acronym, resolvedInfo.versionId())
+      snapshot = provider.forOntology(catalogSystem, acronym, UnversionedSource.current(catalogSystem) ? null : resolvedInfo.versionId())
           .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
     } else {
       // Hash-shaped text resolves exactly or not at all; other text is a selector (see ReleaseSelector.parse).
       var directInfo = provider.snapshotInfo(requestedSystem, acronym, selector);
       if (directInfo.isPresent()) {
         resolvedInfo = directInfo.get();
-        snapshot = provider.forOntology(requestedSystem, acronym, resolvedInfo.versionId())
+        snapshot = provider.forOntology(requestedSystem, acronym, UnversionedSource.current(requestedSystem) ? null : resolvedInfo.versionId())
             .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
       } else if (!SourceKey.DEFAULT_SYSTEM.equals(requestedSystem)) {
         // Pre-backfill catalog compatibility: a snapshot stored under bioportal whose stored
@@ -214,9 +219,9 @@ public final class ResourceDescriptionService {
     if (requested.sourceIri() != null && !requested.sourceIri().equals(sourceIri))
       throw new NotFoundException("The source identity does not match");
     var info = metadata.info();
-    var resolved = new SearchResponse.VersionInfo(info.versionId(), info.effectiveDate(), info.declaredVersion());
+    var resolved = UnversionedSource.current(catalogSystem) ? null : new SearchResponse.VersionInfo(info.versionId(), info.effectiveDate(), info.declaredVersion());
     var constraint = new ResourceDescription.Reference(type,
-        profile.map(SourcePresentation::sourceSystem).orElse(requested.sourceSystem()), acronym, sourceIri,
+        UnversionedSource.current(catalogSystem) ? catalogSystem : profile.map(SourcePresentation::sourceSystem).orElse(requested.sourceSystem()), acronym, sourceIri,
         requested.termIri(), requested.termBaseIri(), resolved);
     if (type.equals("property")) {
       boolean found = false;

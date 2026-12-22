@@ -17,7 +17,12 @@ import java.util.List;
  * @param sourceIri the canonical IRI of the vocabulary the snapshot holds, or null where the catalog records none
  * @param version   the snapshot's release, or null where the provider does not know it
  */
-public record ServedSnapshot(SnapshotStore store, @Nullable String sourceIri, @Nullable TermVersion version) {
+public record ServedSnapshot(SnapshotStore store, @Nullable String sourceIri, @Nullable TermVersion version,
+                             boolean unversioned) {
+
+  public ServedSnapshot(SnapshotStore store, @Nullable String sourceIri, @Nullable TermVersion version) {
+    this(store, sourceIri, version, false);
+  }
 
   /** A snapshot whose source and release are unknown. */
   public static ServedSnapshot unattributed(SnapshotStore store) {
@@ -33,6 +38,12 @@ public record ServedSnapshot(SnapshotStore store, @Nullable String sourceIri, @N
 
   /** As {@link #attribute(List)}, for one hit. */
   public void attribute(SearchResult hit) {
+    if (unversioned) {
+      hit.setSourceSystem(org.metadatacenter.terms.store.UnversionedSource.SYSTEM);
+      hit.setSourceIri(null);
+      hit.setVersion(null);
+      return;
+    }
     if (sourceIri != null) {
       hit.setSourceIri(sourceIri);
     }

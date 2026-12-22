@@ -312,7 +312,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
           return false;
         }
         SourceKey key = SourceKey.of(sourceSystem, ontology);
-        boolean permitted = allowedKeys.contains(key) || allowedSystems.contains(key.sourceSystem());
+        boolean permitted = allowedKeys.contains(key) || allowedSystems.contains(key.sourceSystem())
+            || key.isBioPortal() && local.servesUnversioned(sourceSystem, ontology);
         return permitted && local.isAvailable(key.sourceSystem(), key.acronym());
       }
     };

@@ -101,6 +101,11 @@ class CodeSystemResourceIntegrationTest {
             "2026-01-02T00:00:00Z", "OWL", "subsumption", 2, 1, bpSnap.toString(), "fbp", "open", "bioportal"));
         catalog.setTag("bioportal", "EX", CatalogStore.TAG_LATEST, BP_EX_VERSION);
 
+        catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal-current", "GAZ", "Gazetteer", null, "OWL"));
+        catalog.addSnapshot(new CatalogStore.SnapshotInfo("internal-only", "GAZ", null, null, "2026-01-01",
+            "OWL", "subsumption", 2, 1, bpSnap.toString(), "fgaz", "open", "bioportal-current"));
+        catalog.setTag("bioportal-current", "GAZ", CatalogStore.TAG_LATEST, "internal-only");
+
         catalog.upsertOntology(new CatalogStore.OntologyInfo("agroportal", "EX", "AgroPortal EX", null, "OWL"));
         catalog.addSnapshot(new CatalogStore.SnapshotInfo(AGRO_EX_VERSION, "EX", "2.0-agro", "2026-02-01",
             "2026-02-02T00:00:00Z", "OWL", "subsumption", 2, 1, agroSnap.toString(), "fagro", "open", "agroportal"));
@@ -114,7 +119,7 @@ class CodeSystemResourceIntegrationTest {
       }
 
       System.setProperty("terminologyStore.catalogPath", CATALOG.toString());
-      System.setProperty("terminologyStore.localOntologies", "EX,agroportal:EX,fhir:*");
+      System.setProperty("terminologyStore.localOntologies", "EX,agroportal:EX,fhir:*,bioportal-current:GAZ");
     } catch (Exception e) {
       throw new ExceptionInInitializerError(e);
     }
@@ -228,6 +233,48 @@ class CodeSystemResourceIntegrationTest {
         .header("Content-Type", "text/plain")
         .POST(HttpRequest.BodyPublishers.ofString("{}")).build());
     assertEquals(415, wrongMedia.statusCode(), wrongMedia.body());
+  }
+
+  @Test
+  void currentOnlyServiceIsExplicitOverHttpAndCannotSupplyARelease() throws Exception {
+    for (String query : java.util.List.of("source_acronym=GAZ", "source_system=bioportal-current&source_acronym=GAZ")) {
+      var current = TestHttpClient.send(HttpRequest.newBuilder(URI.create(baseUrl() + "/versions/current?" + query))
+          .header("Authorization", authorization).GET().build());
+      assertEquals(200, current.statusCode(), current.body());
+      var body = JsonMapper.STRICT_MAPPER.readTree(current.body());
+      assertEquals("unversioned", body.path("mode").asText());
+      assertEquals("bioportal-current", body.path("sourceSystem").asText());
+      assertEquals("GAZ", body.path("sourceAcronym").asText());
+      assertTrue(body.path("warning").asText().contains("subclasses"));
+      assertFalse(body.has("id"));
+      assertFalse(current.body().contains("internal-only"));
+    }
+    var history = TestHttpClient.send(HttpRequest.newBuilder(
+            URI.create(baseUrl() + "/bioportal/ontologies/GAZ/versions?source_system=bioportal-current"))
+        .header("Authorization", authorization).GET().build());
+    assertEquals(200, history.statusCode(), history.body());
+    var versions = JsonMapper.STRICT_MAPPER.readTree(history.body());
+    assertTrue(versions.isArray() && versions.isEmpty());
+  }
+
+  @Test
+  void exactVersionChecksAreScopedAndCannotExposeInternalIds() throws Exception {
+    for (String request : List.of("GAZ/versions?source_system=bioportal-current&version_id=internal-only",
+        "EX/versions?version_id=latest", "EX/versions?version_id=missing",
+        "EX/versions?source_system=agroportal&version_id=" + BP_EX_VERSION)) {
+      var unavailable = TestHttpClient.send(HttpRequest.newBuilder(
+              URI.create(baseUrl() + "/bioportal/ontologies/" + request))
+          .header("Authorization", authorization).GET().build());
+      assertEquals(200, unavailable.statusCode());
+      assertEquals("[]", JsonMapper.STRICT_MAPPER.readTree(unavailable.body()).toString());
+    }
+    var pinned = TestHttpClient.send(HttpRequest.newBuilder(URI.create(baseUrl()
+            + "/bioportal/ontologies/EX/versions?source_system=agroportal&version_id=" + AGRO_EX_VERSION))
+        .header("Authorization", authorization).GET().build());
+    assertEquals(200, pinned.statusCode());
+    var result = JsonMapper.STRICT_MAPPER.readTree(pinned.body());
+    assertEquals(1, result.size());
+    assertEquals(AGRO_EX_VERSION, result.path(0).path("versionId").asText());
   }
 
   @Test

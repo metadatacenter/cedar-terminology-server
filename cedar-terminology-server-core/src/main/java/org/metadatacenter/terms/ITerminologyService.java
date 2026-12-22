@@ -12,6 +12,9 @@ import org.jspecify.annotations.Nullable;
 
 public interface ITerminologyService {
 
+  /** Positive confirmation for an installed, reviewed, current-only distribution. */
+  default boolean servesUnversioned(@Nullable String system, String acronym) { return false; }
+
   /** Base for BioPortal source identifiers returned by this service. */
   default String bioPortalBase() {
     return org.metadatacenter.cedar.terminology.util.Constants.DEFAULT_BP_API_BASE;
@@ -73,6 +76,12 @@ public interface ITerminologyService {
    * served locally (BioPortal has no equivalent). Each carries the content-hash id that pins it.
    */
   List<OntologyVersion> getVersions(String ontology) throws IOException;
+
+  /** The exact saved extraction, including superseded IDs. Remote providers have no pinned snapshots. */
+  default List<OntologyVersion> getPinnedVersion(@Nullable String sourceSystem, String ontology, String versionId)
+      throws IOException {
+    return List.of();
+  }
 
   /** Source-explicit counterpart of {@link #getVersions(String)}. */
   default List<OntologyVersion> getVersions(@Nullable String sourceSystem, String ontology) throws IOException {

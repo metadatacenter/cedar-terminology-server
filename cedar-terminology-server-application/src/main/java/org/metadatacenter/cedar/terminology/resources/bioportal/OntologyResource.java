@@ -48,6 +48,7 @@ import static org.metadatacenter.constant.CedarQueryParameters.QP_FROM_VERSION;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_SYSTEM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TO;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TO_VERSION;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_VERSION_ID;
 import org.jspecify.annotations.Nullable;
 
 @Path("/bioportal")
@@ -133,11 +134,16 @@ public class OntologyResource extends AbstractTerminologyServerResource {
       @Parameter(description = "Ontology acronym. Examples: DOID, INCENTIVE.", required = true)
       @PathParam(PP_ACRONYM) String id,
       @Parameter(description = "Source authority (defaults to bioportal).")
-      @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem) throws CedarException {
+      @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
+      @Parameter(description = "Exact saved version ID, including superseded extractions. Returns only that "
+          + "readable snapshot or an empty list. No tag or label resolution.")
+      @QueryParam(QP_VERSION_ID) @Nullable String versionId) throws CedarException {
     CedarRequestContext ctx = buildRequestContext();
     ctx.must(ctx.user()).be(LoggedIn);
     try {
-      List<OntologyVersion> versions = terminologyService().getVersions(sourceSystem, id);
+      List<OntologyVersion> versions = versionId == null
+          ? terminologyService().getVersions(sourceSystem, id)
+          : terminologyService().getPinnedVersion(sourceSystem, id, versionId);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(versions)).build();
     } catch (IOException e) {
       throw bioPortalUnusable(e);

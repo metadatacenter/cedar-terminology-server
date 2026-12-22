@@ -14,6 +14,7 @@ import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.UnversionedSource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -251,7 +252,7 @@ public final class CodeSystemRegistry {
     int catalogAdded = 0;
     if (includeCatalog && catalog != null) {
       for (CatalogStore.OntologyInfo info : catalog.listOntologies()) {
-        if (seenKeys.containsKey(info.key())) {
+        if (UnversionedSource.current(info.sourceSystem()) || seenKeys.containsKey(info.key())) {
           continue;
         }
         Optional<String> iri = catalog.ontologyIri(info.sourceSystem(), info.acronym());
@@ -569,6 +570,9 @@ public final class CodeSystemRegistry {
     }
     boolean explicitSystem = blankToNull(request.sourceSystem()) != null;
     String sys = SourceKey.normalizeSystem(request.sourceSystem());
+    if (UnversionedSource.current(sys))
+      return new CedarToFhirResult("unavailable", sys, acronym, null, null, null, null, null, null, null,
+          "unversioned", "An unversioned vocabulary cannot verify a code mapping.");
     String versionId = request.versionId();
     if (versionId != null && (versionId.isBlank() || !versionId.equals(versionId.strip()))) {
       return new CedarToFhirResult("invalid", sys, acronym, sourceIri, null, null, null, null, null, null,
@@ -796,7 +800,7 @@ public final class CodeSystemRegistry {
         return cmp != 0 ? cmp : a.key().compareTo(b.key());
       });
       for (CatalogStore.OntologyInfo info : catalogMatches) {
-        if (!seen.containsKey(info.key())) {
+        if (!UnversionedSource.current(info.sourceSystem()) && !seen.containsKey(info.key())) {
           out.add(CodeSystemEntry.fromCatalog(systemUri, info.sourceSystem(), info.acronym(), info.name()));
           seen.put(info.key(), Boolean.TRUE);
         }

@@ -56,6 +56,42 @@ public class VersionAwareSearchServiceTest {
   }
 
   @Test
+  public void reviewedCurrentDistributionsNeverDiscloseOrAcceptPrivateReleaseIds() throws Exception {
+    String system = "bioportal-current";
+    var path = catalog.resolveVersion("EX", "hash-v1").orElseThrow().filePath();
+    for (String name : List.of("GAZ", "HHEARVS", "EX")) {
+      catalog.upsertOntology(new CatalogStore.OntologyInfo(system, name, name, null, "OWL"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("private-" + name, name, null, null, "2026-12-01", "OWL",
+          "subsumption", 6, 4, path, "f1", "open", system));
+      catalog.setTag(system, name, CatalogStore.TAG_LATEST, "private-" + name);
+    }
+    try (var held = new CatalogSnapshotProvider(catalog,
+        Set.of("bioportal-current:GAZ", "bioportal-current:HHEARVS", "bioportal-current:EX", "EX"))) {
+      var search = new VersionAwareSearchService(held, null);
+      assertFalse(held.serves(system, "EX"));
+      assertTrue(held.currentVersion(system, "GAZ").isEmpty());
+      assertTrue(held.versions(system, "GAZ").isEmpty());
+      assertTrue(held.forOntology(system, "GAZ", "private-GAZ").isEmpty());
+      for (String name : List.of("GAZ", "HHEARVS")) {
+        for (String sys : List.of(system, "bioportal")) {
+          var response = search.search(request("cat", List.of("class"), List.of(new SourceSelector(sys, name, null))));
+          var block = response.sources().get(0);
+          assertEquals("unversioned", block.mode());
+          assertEquals(system, block.sourceSystem());
+          assertFalse(block.pinnable());
+          assertNull(block.version());
+          assertNull(block.sourceIri());
+          assertEquals(1, requireNonNull(response.results().get("class")).totalCount());
+          assertFalse(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(response).contains("private-"));
+          var pinned = search.search(request("cat", List.of("class"),
+              List.of(new SourceSelector(sys, name, new VersionSelector("private-" + name)))));
+          assertEquals(SourceBlock.SERVED_UNAVAILABLE, pinned.sources().get(0).served());
+        }
+      }
+    }
+  }
+
+  @Test
   public void existingAlternativeAuthoritySelectorsKeepTheirResolutionBehavior() throws Exception {
     // A BioPortal-only EX must NOT silently answer an agroportal request.
     var wrongAuthority = service.search(request("cat", List.of("class"),

@@ -24,7 +24,7 @@ import org.jspecify.annotations.Nullable;
  * value-set entry inherits its ontology's triple — the snapshot is pinned per ontology, not per sub-entry.
  */
 public record VersionTriple(
-    String id,
+    @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String id,
     @Schema(nullable = true) @Nullable String effectiveDate,
     @Schema(nullable = true) @Nullable String declaredVersion) {
 }

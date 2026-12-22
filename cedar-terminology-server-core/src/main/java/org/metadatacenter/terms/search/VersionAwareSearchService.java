@@ -24,6 +24,7 @@ import org.metadatacenter.terms.util.OffsetPaging;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.UnversionedSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -461,6 +462,21 @@ public class VersionAwareSearchService {
     boolean explicitSystem = selector.sourceSystem() != null && !selector.sourceSystem().isBlank();
     String requestedSystem = explicitSystem ? SourceKey.normalizeSystem(selector.sourceSystem()) : SourceKey.DEFAULT_SYSTEM;
     String catalogSystem = requestedSystem;
+    if (provider.currentDistribution(requestedSystem, acronym) && pinned == null) {
+      String system = UnversionedSource.SYSTEM;
+      String name = provider.catalog().ontologyName(system, acronym);
+      var held = provider.forRelease(system, acronym, ReleaseSelector.LATEST);
+      if (held.isEmpty()) return unavailable(system, system, acronym, name, null,
+          SourceBlock.REASON_SOURCE_NOT_SERVED, null);
+      SourceBlock block = new SourceBlock(system, acronym, name, null, SourceBlock.SERVED_LOCAL,
+          null, false, null, null, null, null, null);
+      return new Resolved(block, system, acronym, held.get());
+    }
+    if (UnversionedSource.current(requestedSystem)) {
+      return unavailable(requestedSystem, catalogSystem, acronym, null, null,
+          pinned == null ? SourceBlock.REASON_SOURCE_NOT_SERVED : SourceBlock.REASON_VERSION_NOT_HELD,
+          selector.version());
+    }
 
     CatalogStore catalog = provider.catalog();
     // Pre-backfill catalog compatibility: if a non-BioPortal system was explicitly requested and
@@ -1062,6 +1078,7 @@ public class VersionAwareSearchService {
    */
   private Resolved currentRelease(@Nullable String sourceSystem, String acronym) throws SQLException {
     String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (provider.currentDistribution(sys, acronym)) return resolveSource(new SourceSelector(sys, acronym, null));
     Optional<String> indexed = index == null ? Optional.empty() : index.indexedVersion(sys, acronym);
     if (indexed.isEmpty() && index != null && !SourceKey.DEFAULT_SYSTEM.equals(sys)) {
       indexed = index.indexedVersion(SourceKey.DEFAULT_SYSTEM, acronym);
@@ -1094,6 +1111,14 @@ public class VersionAwareSearchService {
   private Map<SourceKey, CatalogStore.IndexedRelease> servedIndexReleases() throws SQLException {
     var versions = index().indexedVersionsByKey();
     versions.keySet().removeIf(key -> !provider.servesForCorpusSearch(key));
+    // Never serve a stale current-only index under a new distribution's description.
+    for (var iterator = versions.entrySet().iterator(); iterator.hasNext();) {
+      var entry = iterator.next();
+      var key = entry.getKey();
+      if (UnversionedSource.current(key.sourceSystem()) && provider.catalog()
+          .resolveLatest(key.sourceSystem(), key.acronym()).filter(i -> i.versionId().equals(entry.getValue())).isEmpty())
+        iterator.remove();
+    }
     var releases = provider.catalog().indexedReleasesByKey(versions);
     releases.values().removeIf(release -> !readableSnapshot(release.snapshot().filePath()));
     return releases;
@@ -1119,6 +1144,8 @@ public class VersionAwareSearchService {
     var snapshot = release.snapshot();
     String catalogSystem = snapshot.sourceSystem();
     String acronym = snapshot.acronym();
+    if (UnversionedSource.current(catalogSystem))
+      return resolveSource(new SourceSelector(catalogSystem, acronym, null)).block();
     var held = provider.forOntology(catalogSystem, acronym, snapshot.versionId());
     var profile = held.isEmpty() ? Optional.<org.metadatacenter.terms.store.SourcePresentation>empty()
         : ResourceDescriptionService.presentation(held.get());

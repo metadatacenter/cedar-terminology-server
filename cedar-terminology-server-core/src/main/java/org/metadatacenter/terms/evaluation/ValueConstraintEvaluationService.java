@@ -28,6 +28,7 @@ import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.UnversionedSource;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -499,6 +500,10 @@ public final class ValueConstraintEvaluationService {
    */
   private CodeResolution inSource(SourceKey key, @Nullable String release, String code,
                                   CodeMapping.@Nullable Requested codeMapping, String system) throws SQLException {
+    if (UnversionedSource.current(key.sourceSystem()) ||
+        release == null && provider.currentDistribution(key.sourceSystem(), key.acronym()))
+      return new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null,
+          "An unversioned vocabulary cannot verify a code mapping.");
     // Code requests carry publisher versions or exact identities. Tag discovery belongs to search.
     CodeSystemVersionResolver.Resolved observation = null;
     if (release != null) {
@@ -694,6 +699,10 @@ public final class ValueConstraintEvaluationService {
     if (info.isEmpty()) {
       problems.add(pinned ? "The pinned release " + label + "@" + selector.requestText() + " is not held locally."
           : "No release of " + label + " is held locally.");
+      return null;
+    }
+    if (UnversionedSource.current(info.get().sourceSystem())) {
+      problems.add("A complete, reproducible expansion is unavailable for unversioned " + acronym + ".");
       return null;
     }
     return info.get().versionId();

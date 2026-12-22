@@ -262,6 +262,7 @@ public class RoutingTerminologyService implements ITerminologyService {
       try {
         return localIntegratedSearch(local, q, valueConstraints, page, pageSize, apiKey, lang);
       } catch (UnsupportedOperationException notImplementedLocally) {
+        if (notImplementedLocally instanceof UnsupportedConstraintException) throw notImplementedLocally;
         // The local backend cannot serve this search *shape* (e.g. multi-source or mixed constraints).
         // Routing to the remote adapter is fine for an unpinned request, but never for a pinned one:
         // BioPortal serves latest, which would silently break the freeze. (A pinned *version* miss is a
@@ -374,6 +375,11 @@ public class RoutingTerminologyService implements ITerminologyService {
     if (vc == null) {
       return false;
     }
+    if (vc.getClasses() != null) {
+      for (ClassValueConstraint c : vc.getClasses()) {
+        if (isNonBioPortalSource(c.getSourceSystem())) return true;
+      }
+    }
     if (vc.getOntologies() != null) {
       for (OntologyValueConstraint o : vc.getOntologies()) {
         if (isNonBioPortalSource(o.getSourceSystem())) {
@@ -410,6 +416,11 @@ public class RoutingTerminologyService implements ITerminologyService {
   private static boolean hasExplicitVersionPin(ValueConstraints vc) {
     if (vc == null) {
       return false;
+    }
+    if (vc.getClasses() != null) {
+      for (ClassValueConstraint c : vc.getClasses()) {
+        if (!(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) return true;
+      }
     }
     if (vc.getOntologies() != null) {
       for (OntologyValueConstraint o : vc.getOntologies()) {
@@ -591,6 +602,14 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   @Override
+  public List<OntologyVersion> getPinnedVersion(@Nullable String sourceSystem, String ontology, String versionId)
+      throws IOException {
+    // A retained exact pin does not depend on availability of a latest release. The local
+    // provider checks the exact source allowlist and opens the specified snapshot.
+    return local == null ? List.of() : local.getPinnedVersion(sourceSystem, ontology, versionId);
+  }
+
+  @Override
   public List<OntologyVersion> getVersions(String ontology) throws IOException {
     // Versions are a local-store concept; a locally-served ontology reports its versions, everything
     // else reports none (the remote backend returns an empty list).
@@ -607,6 +626,13 @@ public class RoutingTerminologyService implements ITerminologyService {
       return local.getVersions(sourceSystem, ontology);
     }
     return List.of();
+  }
+
+  @Override
+  public boolean servesUnversioned(@Nullable String system, String acronym) {
+    ITerminologyService target = local;
+    return target != null && availability.isLocal(org.metadatacenter.terms.store.UnversionedSource.SYSTEM, acronym)
+        && target.servesUnversioned(system, acronym);
   }
 
   @Override
