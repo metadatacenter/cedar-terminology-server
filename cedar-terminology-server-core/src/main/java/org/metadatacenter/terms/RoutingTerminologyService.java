@@ -662,6 +662,15 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   @Override
+  public @Nullable VersionTriple resolveCurrentVersionForClass(@Nullable String sourceSystem, String ontology,
+                                                               String classIri) throws IOException {
+    // Never dispatched to the remote backend: a term BioPortal finds is not evidence about a local release.
+    ITerminologyService local = this.local;
+    return local != null && availability.isLocal(SourceKey.normalizeSystem(sourceSystem), ontology)
+        ? local.resolveCurrentVersionForClass(sourceSystem, ontology, classIri) : null;
+  }
+
+  @Override
   public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) throws IOException {
     // Only the local store has content-hash snapshots of value-set collections; BioPortal has none.
     // The collection is not one of the routed ontologies, so this bypasses dispatch(ontology).

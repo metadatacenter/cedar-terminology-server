@@ -4988,7 +4988,7 @@
     },
     "/versions/current" : {
       "get" : {
-        "description" : "Supply exactly one of source_acronym (ontology), term_iri (its owning ontology), or collection (value-set collection). Returns the latest local version triple or, for a reviewed unversioned source acronym, a distribution key and warning without a version ID. An unavailable or ambiguous source returns 404; no remote version is substituted.",
+        "description" : "Supply one of source_acronym (ontology), term_iri (its owning ontology), or collection (value-set collection). Returns the latest local version triple or, for a reviewed unversioned source acronym, a distribution key and warning without a version ID. Supply source_acronym with term_iri to resolve the named source's latest local version only when that version holds exactly that term. A term it lacks, or an unversioned source, returns 404. An unavailable or ambiguous source returns 404; no remote version is substituted.",
         "operationId" : "resolve",
         "parameters" : [ {
           "description" : "Source authority (defaults to bioportal)",
@@ -5005,7 +5005,7 @@
             "type" : "string"
           }
         }, {
-          "description" : "IRI of a term whose ontology should be resolved",
+          "description" : "IRI of a term whose ontology should be resolved, or that source_acronym must hold",
           "in" : "query",
           "name" : "term_iri",
           "schema" : {
@@ -5042,7 +5042,7 @@
                 }
               }
             },
-            "description" : "Supply exactly one nonblank selector"
+            "description" : "Supply one nonblank selector, or source_acronym with term_iri"
           },
           "404" : {
             "content" : {

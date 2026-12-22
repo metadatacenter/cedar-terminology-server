@@ -249,6 +249,12 @@ class CodeSystemResourceIntegrationTest {
       assertFalse(body.has("id"));
       assertFalse(current.body().contains("internal-only"));
     }
+    for (String system : List.of("bioportal", "bioportal-current")) {
+      var term = TestHttpClient.send(HttpRequest.newBuilder(URI.create(baseUrl() + "/versions/current?source_system="
+          + system + "&source_acronym=GAZ&term_iri=http://bioportal.example/EX/root")).GET().build());
+      assertEquals(404, term.statusCode(), "an unversioned source holds the term but has no release to return");
+      assertFalse(term.body().contains("internal-only"));
+    }
     var history = TestHttpClient.send(HttpRequest.newBuilder(
             URI.create(baseUrl() + "/bioportal/ontologies/GAZ/versions?source_system=bioportal-current"))
         .header("Authorization", authorization).GET().build());

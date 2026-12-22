@@ -320,7 +320,9 @@ public class LocalStoreResourceTest {
   public void currentVersionRequiresExactlyOneSelectorAndAllowsAnonymous() {
     String base = "http://localhost:" + RULE.getLocalPort();
     for (String query : List.of("", "?source_acronym=", "?source_acronym=" + ONT + "&collection=" + VS,
-        "?term_iri=%20", "?sourceAcronym=" + ONT)) {
+        "?term_iri=%20", "?sourceAcronym=" + ONT, "?source_acronym=" + ONT + "&term_iri=",
+        "?source_acronym=%20&term_iri=" + BASE + "cancer", "?term_iri=" + BASE + "cancer&collection=" + VS,
+        "?source_acronym=" + ONT + "&term_iri=" + BASE + "cancer&collection=" + VS)) {
       try (Response response = clientBuilder.build().target(base + "/versions/current" + query).request()
           .header(HTTP_HEADER_AUTHORIZATION, authHeader).get()) {
         Assertions.assertEquals(400, response.getStatus(), query);
@@ -389,9 +391,9 @@ public class LocalStoreResourceTest {
 
   @Test
   public void classCurrentVersionServedForLocalConceptIri() {
-    // A class-valued constraint names a term IRI but not its ontology. The IRI's namespace is mapped
-    // back to LOCALTEST, whose current triple (v2) is returned — the freeze-on-publish path for a
-    // class constraint. This is the only endpoint that resolves an ontology from a bare term IRI.
+    // A caller holding a term IRI but no source. The IRI's namespace is mapped back to LOCALTEST, whose
+    // current triple (v2) is returned. This is the only endpoint that resolves an ontology from a bare
+    // term IRI. Publication names the selected source as well.
     String url = "http://localhost:" + RULE.getLocalPort() + "/versions/current?term_iri="
         + URLEncoder.encode(BASE + "melanoma", StandardCharsets.UTF_8);
     Response response = clientBuilder.build().target(url).request()
@@ -416,6 +418,29 @@ public class LocalStoreResourceTest {
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
     response.close();
     Assertions.assertEquals(Status.NOT_FOUND.getStatusCode(), response.getStatus());
+  }
+
+  @Test
+  public void aNamedSourceResolvesATermOnlyWhenItsCurrentVersionHoldsIt() {
+    // LOCALTEST owns the namespace of every term here. LOCALVS's current version holds "melanoma" too, and
+    // its unpromoted version alone holds "infection".
+    String base = "http://localhost:" + RULE.getLocalPort() + "/versions/current?source_acronym=";
+    Map<String, String> versions = Map.of(
+        ONT + "&term_iri=" + BASE + "melanoma", "v2",
+        ONT + "&source_system=BioPortal&term_iri=" + BASE + "infection", "v2",
+        VS + "&term_iri=" + BASE + "melanoma", "vs1");
+    versions.forEach((query, version) -> {
+      try (var client = clientBuilder.build(); Response response = client.target(base + query).request().get()) {
+        Assertions.assertEquals(200, response.getStatus(), query);
+        Assertions.assertEquals(version, response.readEntity(VersionTriple.class).id(), query);
+      }
+    });
+    for (String query : List.of(VS + "&term_iri=" + BASE + "infection", "NOPE&term_iri=" + BASE + "melanoma",
+        ONT + "&source_system=agroportal&term_iri=" + BASE + "melanoma")) {
+      try (var client = clientBuilder.build(); Response response = client.target(base + query).request().get()) {
+        Assertions.assertEquals(404, response.getStatus(), query);
+      }
+    }
   }
 
   @Test

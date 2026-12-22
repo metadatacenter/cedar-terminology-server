@@ -110,12 +110,24 @@ public interface ITerminologyService {
   }
 
   /**
-   * The version triple of the ontology that owns a class/term IRI — the freeze capability for a
-   * class-valued constraint, which names a term but not its ontology. Maps the IRI to its ontology by
+   * The version triple of the ontology that owns a class/term IRI. Maps the IRI to its ontology by
    * namespace, then resolves that ontology's current triple. {@code null} when the ontology cannot be
-   * determined unambiguously or is not served locally.
+   * determined unambiguously or is not served locally. The owner need not be the source a constraint
+   * selects, so a class-valued constraint is frozen with
+   * {@link #resolveCurrentVersionForClass(String, String, String)} instead.
    */
   @Nullable VersionTriple resolveCurrentVersionForClass(String classIri) throws IOException;
+
+  /**
+   * The version triple of a named source's current local release, only when that release holds exactly
+   * {@code classIri}. A class imported by the source resolves to the source's own release, never to the
+   * release of the ontology whose namespace the IRI has. {@code null} when the source has no versioned local
+   * release or the release lacks the class. A backend without local releases answers {@code null}.
+   */
+  default @Nullable VersionTriple resolveCurrentVersionForClass(@Nullable String sourceSystem, String ontology,
+                                                                String classIri) throws IOException {
+    return null;
+  }
 
   /**
    * The version triple of a value-set collection's current ("latest") snapshot — the freeze capability

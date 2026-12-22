@@ -598,6 +598,25 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   @Override
+  public @Nullable VersionTriple resolveCurrentVersionForClass(@Nullable String sourceSystem, String ontology,
+                                                               String classIri) throws IOException {
+    // The store and its release come from one catalog row, so a refresh between two reads cannot pair the
+    // term of one release with the ID of another.
+    ServedSnapshot served = provider.serveRelease(SourceKey.normalizeSystem(sourceSystem), ontology,
+        ReleaseSelector.LATEST).orElse(null);
+    TermVersion release = served == null || served.unversioned() ? null : served.version();
+    if (served == null || release == null) {
+      return null;
+    }
+    try {
+      return served.store().contains(classIri)
+          ? new VersionTriple(release.id(), release.effectiveDate(), release.declaredVersion()) : null;
+    } catch (SQLException e) {
+      throw new IOException(e);
+    }
+  }
+
+  @Override
   public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) {
     return resolveCurrentVersionForValueSetCollection(SourceKey.DEFAULT_SYSTEM, vsCollection);
   }
