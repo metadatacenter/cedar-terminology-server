@@ -430,6 +430,9 @@ public class VersionAwareSearchService {
     List<Resolved> out = new ArrayList<>();
     java.util.Set<String> seen = new java.util.LinkedHashSet<>();
     for (SourceSelector selector : selectors) {
+      if (selector == null) {
+        throw new BadSearchRequestException("A source must not be null.");
+      }
       // One version per source per request. A hit names its source with the system and acronym pair
       // and nothing else, so the same acronym at two versions would leave every hit from it unable to
       // say which of the two it came from. Refused rather than collapsed, because collapsing would
@@ -1395,7 +1398,7 @@ public class VersionAwareSearchService {
 
   private static List<String> validatedTypes(List<String> types) {
     for (String type : types) {
-      if (!SearchRequest.ALL_TYPES.contains(type)) {
+      if (type == null || !SearchRequest.ALL_TYPES.contains(type)) {
         throw new BadSearchRequestException(
             "Unknown type '" + type + "'. Accepted: " + String.join(", ", SearchRequest.ALL_TYPES) + ".");
       }

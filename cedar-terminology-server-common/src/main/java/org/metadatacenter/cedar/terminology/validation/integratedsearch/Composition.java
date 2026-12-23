@@ -43,9 +43,16 @@ final class Composition {
     }
   }
 
-  private static void resolved(List<CodedOperand> operands) {
+  private static void resolved(@Nullable List<CodedOperand> operands) {
+    if (operands == null) {
+      return;
+    }
     for (CodedOperand operand : operands) {
-      for (AtomicCodedOperand atom : operand.atoms()) {
+      List<AtomicCodedOperand> atoms = operand.atoms();
+      if (atoms == null) {
+        throw CodedCompositionException.invalidRule("An intersection lists at least two operands");
+      }
+      for (AtomicCodedOperand atom : atoms) {
         ResolvedRules rules = atom instanceof ReferenceOperand reference ? reference.getResolved() : null;
         if (rules != null) {
           if (rules.getValues() == null) {

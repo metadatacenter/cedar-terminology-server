@@ -659,4 +659,16 @@ public class VersionAwareSearchRulesTest {
       assertEquals(false, cats.distinctLabelCountCapped());
     }
   }
+
+  @Test
+  public void aNullSearchTypeOrNullSourceIsRejectedAsBadRequest() {
+    VersionAwareSearchService service = service();
+    SearchRequest badType = new SearchRequest("cat", java.util.Arrays.asList((String) null), List.of(), null);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        VersionAwareSearchService.BadSearchRequestException.class, () -> service.search(badType));
+    SearchRequest badSource = new SearchRequest("cat", List.of(),
+        java.util.Arrays.asList((SourceSelector) null), null);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        VersionAwareSearchService.BadSearchRequestException.class, () -> service.search(badSource));
+  }
 }

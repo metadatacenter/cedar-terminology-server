@@ -58,4 +58,11 @@ class ValueConstraintEvaluationRequestTest {
     assertEquals(400, resource.expand(json("{'valueConstraints':{},'filter':3}")).getStatus());
     assertEquals(400, resource.expand(json("{'valueConstraints':{},'offset':1.5}")).getStatus());
   }
+
+  @Test
+  void anIntersectionWithoutOfIsRefusedWithBadRequest() throws Exception {
+    assertEquals(400, resource.expand(json("{'valueConstraints':{'values':[{'type':'intersection'}]}}")).getStatus());
+    assertEquals(400, resource.diff(json(
+        "{'before':{'values':[{'type':'intersection'}]},'after':{'ontologies':[{'acronym':'HP'}]}}")).getStatus());
+  }
 }
