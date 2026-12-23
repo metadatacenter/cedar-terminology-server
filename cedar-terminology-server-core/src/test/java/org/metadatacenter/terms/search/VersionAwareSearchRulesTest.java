@@ -432,6 +432,103 @@ public class VersionAwareSearchRulesTest {
     assertNull(byLabel.matchedLabels());
   }
 
+  private static SnapshotStore.LabelRow synonym(String iri, String value) {
+    return new SnapshotStore.LabelRow(iri, "oboInOwl:hasExactSynonym", "en", value);
+  }
+
+  private static @Nullable List<String> matchedNames(ClassHit hit) {
+    return hit.matchedLabels() == null ? null : hit.matchedLabels().stream().map(MatchedLabel::label).toList();
+  }
+
+  @Test
+  public void separatedWordsAreExplainedAlikeByTheIndexAndAPinnedRelease() throws Exception {
+    ontology("EX", "Example", "hash-e", store -> {
+      store.addConcept("http://ex/idc", "IDC");
+      store.addConcept("http://ex/ductal", "Breast Ductal Carcinoma");
+      store.addLabels(List.of(synonym("http://ex/idc", "Breast ductal carcinoma"),
+          synonym("http://ex/idc", "Canalicular tumour"),
+          synonym("http://ex/ductal", "Ductal breast carcinoma")));
+    });
+    try (SearchIndexStore index = SearchIndexStore.openInMemory()) {
+      index.initSchema();
+      index.replaceOntology("EX", "hash-e", "2026-08-13T00:00:00Z", List.of(
+          new SearchIndexStore.IndexedTerm("EX", "http://ex/idc", "IDC", false, null, false, 0),
+          new SearchIndexStore.IndexedTerm("EX", "http://ex/ductal", "Breast Ductal Carcinoma", false, null, false, 0)),
+          Map.of("http://ex/idc", List.of(
+                  new SearchIndexStore.IndexedName("synonym", "en", "Breast ductal carcinoma"),
+                  new SearchIndexStore.IndexedName("synonym", "en", "Canalicular tumour")),
+              "http://ex/ductal", List.of(
+                  new SearchIndexStore.IndexedName("synonym", "en", "Ductal breast carcinoma"))));
+      index.rebuildFullText();
+      VersionAwareSearchService service = service(index);
+
+      for (SourceSelector source : List.of(source("EX"), source("EX", "hash-e"))) {
+        List<ClassHit> found = hits(service.search(request("breast carcinoma", SearchRequest.TYPE_CLASS,
+            List.of(source))), SearchRequest.TYPE_CLASS);
+        assertEquals(List.of("http://ex/ductal", "http://ex/idc"), found.stream().map(ClassHit::termIri).toList());
+        // The label shown holds both words, so a synonym holding them side by side explains nothing.
+        assertEquals(SearchResponse.MATCH_TERM_LABEL, found.get(0).matchType());
+        assertNull(matchedNames(found.get(0)));
+        assertEquals(SearchResponse.MATCH_SYNONYM, found.get(1).matchType());
+        assertEquals(List.of("Breast ductal carcinoma"), matchedNames(found.get(1)));
+      }
+    }
+  }
+
+  @Test
+  public void aSynonymHoldingTheQueryDoesNotDemoteATermWhoseLabelHoldsItsWords() throws Exception {
+    ontology("APLAIN", "Plain", "hash-a", store -> store.addConcept("http://a/ductal", "Breast Ductal Carcinoma"));
+    ontology("BNAMED", "Named", "hash-b", store -> {
+      store.addConcept("http://b/ductal", "Breast Ductal Carcinoma");
+      store.addLabels(List.of(synonym("http://b/ductal", "Ductal breast carcinoma")));
+      store.addDefinitions(List.of(
+          new SnapshotStore.DefinitionRow("http://b/ductal", "IAO:0000115", "en", "A carcinoma of the ducts.")));
+    });
+
+    List<ClassHit> found = hits(service().search(request("breast carcinoma", SearchRequest.TYPE_CLASS,
+        List.of(source("APLAIN"), source("BNAMED", "hash-b")))), SearchRequest.TYPE_CLASS);
+    // Both labels match alike, so the definition decides.
+    assertEquals(List.of("http://b/ductal", "http://a/ductal"), found.stream().map(ClassHit::termIri).toList());
+    assertTrue(found.stream().allMatch(hit -> SearchResponse.MATCH_TERM_LABEL.equals(hit.matchType())));
+  }
+
+  @Test
+  public void aSynonymHoldingTheWordsApartIsNotRankedAsALabelMatch() throws Exception {
+    ontology("APART", "Apart", "hash-a", store -> {
+      store.addConcept("http://a/idc", "IDC");
+      store.addLabels(List.of(synonym("http://a/idc", "Breast ductal carcinoma")));
+    });
+    ontology("BESIDE", "Beside", "hash-b", store -> {
+      store.addConcept("http://b/idc", "IDC");
+      store.addLabels(List.of(synonym("http://b/idc", "Breast carcinoma of the ducts")));
+      store.addDefinitions(List.of(
+          new SnapshotStore.DefinitionRow("http://b/idc", "IAO:0000115", "en", "A carcinoma of the ducts.")));
+    });
+
+    List<ClassHit> found = hits(service().search(request("breast carcinoma", SearchRequest.TYPE_CLASS,
+        List.of(source("APART", "hash-a"), source("BESIDE")))), SearchRequest.TYPE_CLASS);
+    // Both are synonym matches, so the definition decides.
+    assertEquals(List.of("http://b/idc", "http://a/idc"), found.stream().map(ClassHit::termIri).toList());
+    assertTrue(found.stream().allMatch(hit -> SearchResponse.MATCH_SYNONYM.equals(hit.matchType())));
+  }
+
+  @Test
+  public void theLabelShownIsNeverListedAsTheNameThatMatched() throws Exception {
+    // Capital sigma lowers differently at the end of a word, so Java does not find the query in the
+    // label although SQLite does, and the label's own captured row matches.
+    String label = "\u039F\u0394\u039F\u03A3\u0391\u039D";
+    ontology("EX", "Example", "hash-e", store -> {
+      store.addConcept("http://ex/term", label);
+      store.addLabels(List.of(new SnapshotStore.LabelRow("http://ex/term", "rdfs:label", "el", label)));
+    });
+
+    List<ClassHit> found = hits(service().search(request("\u0394\u039F\u03A3", SearchRequest.TYPE_CLASS,
+        List.of(source("EX")))), SearchRequest.TYPE_CLASS);
+    assertEquals(1, found.size());
+    assertEquals(SearchResponse.MATCH_TERM_LABEL, found.get(0).matchType());
+    assertNull(matchedNames(found.get(0)));
+  }
+
   @Test
   public void aSourceBlockNamesTheAuthorityItsReleaseCameFrom() throws Exception {
     ontology("EX", "Example", "hash-e", store -> store.addConcept("http://ex/cat", "Cat"));

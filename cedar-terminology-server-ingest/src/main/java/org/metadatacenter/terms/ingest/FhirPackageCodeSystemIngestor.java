@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.TagHistory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -214,7 +215,8 @@ public final class FhirPackageCodeSystemIngestor {
       }
 
       if (setLatest || catalog.resolveLatest(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug()).isEmpty()) {
-        catalog.setTag(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), CatalogStore.TAG_LATEST, ex.versionId());
+        catalog.setTag(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), CatalogStore.TAG_LATEST, ex.versionId(),
+            TagHistory.Reason.INGEST);
       }
 
       String sourceRef = packageVersion == null

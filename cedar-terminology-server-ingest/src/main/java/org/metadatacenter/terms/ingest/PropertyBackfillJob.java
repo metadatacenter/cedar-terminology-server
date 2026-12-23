@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.*;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.TagHistory;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -138,7 +139,8 @@ public final class PropertyBackfillJob {
             catalog.recordPropertyEnrichment(sys, old.acronym(), old.versionId(), version);
             var current = catalog.resolveLatest(sys, old.acronym());
             if (current.isPresent() && current.get().versionId().equals(old.versionId()))
-              catalog.setTag(sys, old.acronym(), CatalogStore.TAG_LATEST, version);
+              catalog.setTag(sys, old.acronym(), CatalogStore.TAG_LATEST, version,
+                  TagHistory.Reason.PROPERTY_BACKFILL);
             catalog.recordIngestEvent(new CatalogStore.IngestEvent(UUID.randomUUID().toString(),
                 old.acronym(), version, "reextract", "succeeded", provenance.backend(),
                 provenance.submissionId(), old.declaredVersion(), old.releasedAt(), provenance.sourceDate(),

@@ -39,6 +39,34 @@ class SnapshotLabelRankTest {
   }
 
   @Test
+  void aNameIsReportedAsMatchingExactlyWhenTheSearchFindsTheConceptByIt() throws Exception {
+    try (var store = SnapshotStore.openInMemory()) {
+      store.initSchema();
+      // Each name labels one concept and is another name of a second.
+      for (int i = 0; i < LABELS.size(); i++) {
+        store.addConcept("urn:label:" + i, LABELS.get(i));
+        store.addConcept("urn:named:" + i, "Zz");
+        store.addLabels(List.of(
+            new SnapshotStore.LabelRow("urn:named:" + i, "oboInOwl:hasExactSynonym", "en", LABELS.get(i))));
+      }
+      store.materialize();
+      for (String query : List.of("cell", "T", "stem cell", "cell stem", "breast carcinoma", "Carcinoma, Breast",
+          "hiv_1 cell", "100% cell", "100%", "a/b", "it's", "[cell]", "-", "cell line", "t cell", "breast cell")) {
+        Set<String> found = store.searchByLabel(query, false, 0).stream().map(SnapshotStore.Concept::iri)
+            .collect(java.util.stream.Collectors.toSet());
+        for (int i = 0; i < LABELS.size(); i++) {
+          String context = query + " / " + LABELS.get(i);
+          assertEquals(found.contains("urn:label:" + i), SnapshotStore.labelHolds(LABELS.get(i), query), context);
+          assertEquals(found.contains("urn:named:" + i) ? List.of(LABELS.get(i)) : List.of(),
+              store.matchingLabels("urn:named:" + i, query).stream().map(SnapshotStore.LabelEntry::value).toList(),
+              context);
+        }
+      }
+      assertFalse(SnapshotStore.labelHolds(null, "cell"));
+    }
+  }
+
+  @Test
   void eachWindowReportsTheNamesEqualToTheQuery() throws Exception {
     try (var store = SnapshotStore.openInMemory()) {
       store.initSchema();

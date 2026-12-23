@@ -2,6 +2,8 @@ package org.metadatacenter.terms.ingest;
 
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.TagHistory;
 import org.semanticweb.owlapi.apibinding.OWLManager;
 import org.semanticweb.owlapi.model.MissingImportHandlingStrategy;
 import org.semanticweb.owlapi.model.OWLOntology;
@@ -273,7 +275,8 @@ public final class PropertyConceptRepairJob {
           base.relativize(target).toString(), old.fileHash(), old.licenseTier()), provenance);
       var current = catalog.resolveLatest(old.acronym());
       if (current.isPresent() && current.get().versionId().equals(old.versionId())) {
-        catalog.setTag(old.acronym(), CatalogStore.TAG_LATEST, version);
+        catalog.setTag(SourceKey.DEFAULT_SYSTEM, old.acronym(), CatalogStore.TAG_LATEST, version,
+            TagHistory.Reason.PROPERTY_CONCEPT_REPAIR);
       }
       catalog.recordIngestEvent(new CatalogStore.IngestEvent(UUID.randomUUID().toString(), old.acronym(),
           version, "reextract", "succeeded", provenance.backend(), provenance.submissionId(),

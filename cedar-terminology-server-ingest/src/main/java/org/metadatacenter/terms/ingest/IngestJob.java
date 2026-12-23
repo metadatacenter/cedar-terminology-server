@@ -5,6 +5,7 @@ import org.metadatacenter.terms.store.SnapshotLabelIndex;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SnapshotReferences;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.TagHistory;
 import org.metadatacenter.terms.store.UnversionedSource;
 import org.semanticweb.owlapi.model.IRI;
 import org.slf4j.Logger;
@@ -395,7 +396,7 @@ public class IngestJob {
               catalog.captureSourceClaim(key, versionId, incomingIri);
             }
           }
-          catalog.setTag(sourceSystem, acronym, CatalogStore.TAG_LATEST, versionId);
+          catalog.setTag(sourceSystem, acronym, CatalogStore.TAG_LATEST, versionId, TagHistory.Reason.INGEST);
         } else if (existing.isEmpty()) {
           // A historical import must neither establish the source's current identity
           // nor inherit today's declaration. Store the one its own release declared.

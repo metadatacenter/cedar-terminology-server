@@ -89,6 +89,23 @@ class SnapshotStoreEdgeCaseTest {
   }
 
   @Test
+  void matchingLabelsHoldEveryWordOfTheQueryInOneNameShortestFirst() throws Exception {
+    try (SnapshotStore s = store()) {
+      s.addConcept("http://ex/idc", "IDC");
+      s.addLabels(java.util.stream.Stream.of("Breast ductal carcinoma", "Carcinoma of breast", "Breast lump",
+              "Carcinoma", "Breast, 50% dense", "Breast, 50 dense")
+          .map(name -> new SnapshotStore.LabelRow("http://ex/idc", "skos:altLabel", "en", name)).toList());
+      assertEquals(List.of("Carcinoma of breast", "Breast ductal carcinoma"), values(s, "breast carcinoma"));
+      assertEquals(List.of("Breast, 50% dense"), values(s, "50% breast"), "% is matched literally in each word");
+      assertTrue(values(s, "lump carcinoma").isEmpty(), "two names cannot supply one match");
+    }
+  }
+
+  private static List<String> values(SnapshotStore store, String query) throws Exception {
+    return store.matchingLabels("http://ex/idc", query).stream().map(SnapshotStore.LabelEntry::value).toList();
+  }
+
+  @Test
   void anUnmatchedAcronymFallsBackToTheLargestNamespaceThatIsNotAnImport() throws Exception {
     try (SnapshotStore s = store()) {
       for (int i = 0; i < 5; i++) {

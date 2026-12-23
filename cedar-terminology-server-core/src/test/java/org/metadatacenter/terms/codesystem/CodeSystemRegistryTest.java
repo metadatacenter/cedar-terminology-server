@@ -1,5 +1,8 @@
 package org.metadatacenter.terms.codesystem;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
@@ -1112,5 +1115,136 @@ class CodeSystemRegistryTest {
     assertTrue(mixed.acceptsTerm(purl + "FBbt_0001"));
     assertFalse(mixed.acceptsTerm(purl + "FBBT_0001"));
     assertEquals("FBbt:0001", mixed.iriToCode(purl + "FBbt_0001"));
+  }
+
+  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final String SWAPPED = "https://vocab.example.org/swapped";
+  private static final String ALPHA = SWAPPED + "#alpha";
+  private static final String BETA = SWAPPED + "#beta";
+  private static final String OLDER = "3".repeat(64);
+  private static final String NEWER = "4".repeat(64);
+
+  /**
+   * Two releases of one CodeSystem with the same declared version, or none. Code 10 names Alpha in the older release
+   * and Beta in the newer one, which is the latest, so the term returned for code 10 identifies the release used.
+   */
+  private static CodeSystemRegistry swappedCodes(CatalogStore catalog, Path dir, @Nullable String declared)
+      throws Exception {
+    catalog.initSchema();
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("fhir", "swapped", "Swapped", null, "FHIR-JSON"));
+    catalog.setOntologyIri("fhir", "swapped", SWAPPED, null);
+    for (String id : List.of(OLDER, NEWER)) {
+      boolean older = id.equals(OLDER);
+      Path file = dir.resolve((older ? "older-" : "newer-") + declared + ".sqlite");
+      try (SnapshotStore s = SnapshotStore.openFile(file.toString())) {
+        s.initSchema();
+        s.addConcept(ALPHA, "Alpha");
+        s.addConcept(BETA, "Beta");
+        s.addNotations(List.of(
+            new SnapshotStore.NotationRow(ALPHA, "skos:notation", older ? "10" : "20"),
+            new SnapshotStore.NotationRow(BETA, "skos:notation", older ? "20" : "10")));
+        s.materialize();
+      }
+      String released = older ? "2025-01-01" : "2026-01-01";
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo(id, "swapped", declared, released, released + "T12:00:00Z",
+          "FHIR-JSON", "flat", 2, 0, file.toString(), "file-" + id, "open", "fhir"));
+    }
+    catalog.setTag("fhir", "swapped", CatalogStore.TAG_LATEST, NEWER);
+    return CodeSystemRegistry.withCatalog(catalog);
+  }
+
+  /** Exports Alpha from the older release and returns the code mapping a consumer keeps with the FHIR coding. */
+  private static CodeMapping exportAlpha(CodeSystemRegistry registry, @Nullable String declared) throws Exception {
+    var exported = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+        "fhir", "swapped", null, OLDER, ALPHA));
+    assertEquals("resolved", exported.status());
+    assertEquals(SWAPPED, exported.canonicalSystem());
+    assertEquals(declared, exported.version());
+    assertEquals("10", exported.code());
+    CodeMapping saved = java.util.Objects.requireNonNull(exported.codeMapping());
+    assertEquals(OLDER, saved.release(), "the mapping carries the pin");
+    return saved;
+  }
+
+  @Test
+  void savedCodeMappingRoundTripsAPinThatThePublisherVersionCannotIdentify(@TempDir Path dir) throws Exception {
+    for (String declared : java.util.Arrays.asList(null, "1.0")) {
+      try (CatalogStore catalog = CatalogStore.openInMemory()) {
+        var registry = swappedCodes(catalog, dir, declared);
+        String context = "publisher version " + declared;
+        CodeMapping saved = exportAlpha(registry, declared);
+        assertEquals(BETA, registry.fhirToCedar(
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, NEWER, "10")).termIri(), context);
+
+        // The FHIR triple alone may be refused. An answer must say that it is not an exact pin. Which release it
+        // comes from is deliberately not asserted.
+        var triple = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, declared, "10"));
+        if ("resolved".equals(triple.status())) {
+          assertTrue(declared == null ? "latest".equals(triple.versionMatchKind())
+              : Boolean.TRUE.equals(triple.versionAmbiguous()), context);
+        }
+
+        JsonNode whole = JSON.readTree(JSON.writeValueAsString(saved));
+        JsonNode id = JSON.valueToTree(saved.id());
+        for (var request : List.of(
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, null, "10", whole),
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, saved.release(), "10", whole),
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, saved.release(), "10", id))) {
+          var imported = registry.fhirToCedar(request);
+          assertEquals("resolved", imported.status(), context);
+          assertEquals("fhir", imported.sourceSystem(), context);
+          assertEquals("swapped", imported.sourceAcronym(), context);
+          assertEquals(OLDER, java.util.Objects.requireNonNull(imported.version()).id(), context);
+          assertEquals(Boolean.FALSE, imported.versionAmbiguous(), context);
+          assertEquals(ALPHA, imported.termIri(), context);
+          assertEquals(Boolean.TRUE, imported.termVerified(), context);
+          assertEquals(saved, imported.codeMapping(), context);
+        }
+      }
+    }
+  }
+
+  /**
+   * The term an answer gives, or null for a refusal. A refusal may be an item status or an
+   * IllegalArgumentException. These tests do not prefer one form.
+   */
+  private static @Nullable String termUnlessRefused(
+      CodeSystemRegistry registry, CodeSystemRegistry.FhirToCedarRequest request) throws Exception {
+    try {
+      var result = registry.fhirToCedar(request);
+      assertEquals("resolved".equals(result.status()), result.termIri() != null, request.toString());
+      return result.termIri();
+    } catch (IllegalArgumentException refused) {
+      return null;
+    }
+  }
+
+  @Test
+  void savedCodeMappingNeverYieldsATermFromAConflictingVersion(@TempDir Path dir) throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      var registry = swappedCodes(catalog, dir, "1.0");
+      CodeMapping saved = exportAlpha(registry, "1.0");
+      JsonNode whole = JSON.valueToTree(saved);
+      JsonNode id = JSON.valueToTree(saved.id());
+
+      assertEquals("conflictingVersion", registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+          SWAPPED + "|" + NEWER, OLDER, "10", whole)).reason());
+      for (JsonNode mapping : List.of(whole, id)) {
+        // Another held release, given separately or inline, and a version that is not held.
+        for (var request : List.of(
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, NEWER, "10", mapping),
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED + "|" + NEWER, null, "10", mapping),
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, "9.9", "10", mapping))) {
+          assertNull(termUnlessRefused(registry, request), request.toString());
+        }
+        // The shared publisher version does not contradict the mapping. Refusal and the exact term are both safe.
+        String term = termUnlessRefused(registry,
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, "1.0", "10", mapping));
+        assertTrue(term == null || ALPHA.equals(term), "shared version returned " + term);
+      }
+      // An identifier alone does not carry its release.
+      String term = termUnlessRefused(registry, new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, null, "10", id));
+      assertTrue(term == null || ALPHA.equals(term), "identifier alone returned " + term);
+    }
   }
 }

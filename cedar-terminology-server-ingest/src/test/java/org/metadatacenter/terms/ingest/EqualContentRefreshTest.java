@@ -32,7 +32,6 @@ import java.util.TreeMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -140,33 +139,43 @@ class EqualContentRefreshTest {
   }
 
   @Test
-  void aLegacyCandidateWithoutABindingStaysUnboundWithEqualContent() throws Exception {
-    activateUnbound(false, "DROP TABLE ingest_event_mapping");
+  void equalContentWithNoBindingTableIsRefusedBeforePublication() throws Exception {
+    refuseCandidate(false, "DROP TABLE ingest_event_mapping");
   }
 
   @Test
-  void aLegacyCandidateWithoutABindingStaysUnboundWithNewContent() throws Exception {
-    activateUnbound(true, "DELETE FROM ingest_event_mapping");
+  void newContentWithNoBindingRowIsRefusedBeforePublication() throws Exception {
+    refuseCandidate(true, "DELETE FROM ingest_event_mapping");
   }
 
-  private void activateUnbound(boolean newContent, String unbind) throws Exception {
+  @Test
+  void aDifferentObservationMapIsRefusedBeforePublication() throws Exception {
+    refuseCandidate(true, "UPDATE ingest_event_mapping SET notation_map_digest=lower(hex(zeroblob(32)))");
+  }
+
+  @Test
+  void anEventForAnotherReleaseCannotSupplyTheApprovedArchive() throws Exception {
+    Live store = serve();
+    var staged = stage(store, RECODED, true);
+    Path candidate = store.work().resolve(staged.approval());
+    execute(candidate.resolve("catalog.sqlite"), "UPDATE ingest_event SET raw_file_hash='wrong'");
+    assertThrows(IOException.class, () -> RefreshCandidate.fingerprint(candidate, SourceKey.bioPortal("EX"), store.base()));
+  }
+
+  private void refuseCandidate(boolean newContent, String change) throws Exception {
     Live store = serve();
     var staged = stage(store, RECODED, newContent);
     Path candidate = store.work().resolve(staged.approval());
-    execute(candidate.resolve("catalog.sqlite"), unbind);
+    execute(candidate.resolve("catalog.sqlite"), change);
+    // Re-approve the damaged candidate to exercise the semantic checks independently of file identity.
     String approval = RefreshCandidate.fingerprint(candidate, SourceKey.bioPortal("EX"), store.base());
     Files.move(candidate, store.work().resolve(approval));
-    Map<String, String> bindings = bindings(store.catalog());
+    State before = state(store);
+    List<String> files = files(store);
 
-    activate(store, approval);
-
-    assertEquals(bindings, bindings(store.catalog()), "no binding is invented, and the earlier one is kept");
-    try (var catalog = CatalogStore.openForRead(store.catalog().toString())) {
-      assertEquals(staged.version(), catalog.resolveLatest("EX").orElseThrow().versionId());
-      assertEquals(2, catalog.ingestHistory("EX").size());
-      assertNull(catalog.resolveRelease("bioportal", "EX", new ReleaseSelector.Declared("v8")).orElseThrow()
-          .notationMapDigest());
-    }
+    assertThrows(IOException.class, () -> activate(store, approval));
+    assertEquals(before, state(store));
+    assertEquals(files, files(store));
   }
 
   @Test

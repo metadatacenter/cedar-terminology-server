@@ -894,7 +894,7 @@ public class VersionAwareSearchService {
       // the outer one, because matching folds diacritics: `aquifere` reaches a term labelled
       // `aquifère`, whose label does not contain the query but whose matched names include itself.
       List<MatchedLabel> matched = new ArrayList<>();
-      if (!containsIgnoreCase(label, query)) {
+      if (!SnapshotStore.labelHolds(label, query)) {
         for (SearchIndexStore.IndexedName name : hit.matched()) {
           if (name.value() != null && !name.value().equalsIgnoreCase(label)) {
             matched.add(new MatchedLabel(name.value(), blankToNull(name.lang())));
@@ -1261,16 +1261,18 @@ public class VersionAwareSearchService {
   /**
    * What matched, when it was not the label on screen. A search reaches a concept through any
    * captured name, so a row labelled "melanoma" can be a French or synonym hit; without this the
-   * result reads as a defect rather than as recall.
+   * result reads as a defect rather than as recall. The label on screen is never listed.
    */
   private static List<MatchedLabel> matchedLabels(SnapshotStore store, SnapshotStore.Concept concept,
                                                   String query, String shown) throws SQLException {
-    if (query.isEmpty() || containsIgnoreCase(shown, query)) {
+    if (query.isEmpty() || SnapshotStore.labelHolds(shown, query)) {
       return List.of();
     }
     List<MatchedLabel> out = new ArrayList<>();
     for (SnapshotStore.LabelEntry entry : store.matchingLabels(concept.iri(), query)) {
-      out.add(new MatchedLabel(entry.value(), entry.lang()));
+      if (!entry.value().equalsIgnoreCase(shown)) {
+        out.add(new MatchedLabel(entry.value(), entry.lang()));
+      }
     }
     return out;
   }
@@ -1404,9 +1406,5 @@ public class VersionAwareSearchService {
   /** Every type but {@code ontology}, which reads the catalog rather than a snapshot. */
   private static boolean needsASource(List<String> types) {
     return types.stream().anyMatch(t -> !SearchRequest.TYPE_ONTOLOGY.equals(t));
-  }
-
-  private static boolean containsIgnoreCase(String haystack, String needle) {
-    return haystack != null && haystack.toLowerCase(Locale.ROOT).contains(needle.toLowerCase(Locale.ROOT));
   }
 }

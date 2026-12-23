@@ -1644,9 +1644,8 @@ paths:
   /bioportal/search:
     get:
       description: "Search for ontology classes, value sets, and values. <br /> <br\
-        \ />A credential is optional. The route serves anonymous callers because the\
-        \ CEDAR Embeddable Designer searches it from the browser and holds no CEDAR\
-        \ credential to send."
+        \ />A credential is optional. This legacy route serves the Template Editor\
+        \ and anonymous callers."
       operationId: search_1
       parameters:
       - description: "Search query. Example: melanoma."

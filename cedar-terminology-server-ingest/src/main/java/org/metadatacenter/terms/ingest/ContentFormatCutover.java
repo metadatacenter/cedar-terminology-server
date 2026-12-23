@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.TagHistory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -351,7 +352,8 @@ public final class ContentFormatCutover {
   private int moveLatest(SourceKey key, String from, String to) throws SQLException {
     Optional<CatalogStore.SnapshotInfo> latest = catalog.resolveLatest(key.sourceSystem(), key.acronym());
     if (latest.isPresent() && latest.get().versionId().equals(from)) {
-      catalog.setTag(key.sourceSystem(), key.acronym(), CatalogStore.TAG_LATEST, to);
+      catalog.setTag(key.sourceSystem(), key.acronym(), CatalogStore.TAG_LATEST, to,
+          TagHistory.Reason.CONTENT_FORMAT_CUTOVER);
       return 1;
     }
     return 0;

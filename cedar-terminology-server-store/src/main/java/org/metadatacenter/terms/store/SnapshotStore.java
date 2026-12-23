@@ -2425,21 +2425,27 @@ public class SnapshotStore implements AutoCloseable {
    * {@link #searchByLabel} matches a concept through any captured name — a label in any language, a
    * synonym — so a hit's served {@code pref_label} often has no visible relation to what was typed.
    * This answers what did match, which is what lets a result say so rather than looking like a
-   * defect. Empty when {@code query} is null or empty, when no captured label matches, or when the
-   * snapshot carries no label table.
+   * defect. A label matches by the rule that search applies outside type-ahead, so a query of several
+   * words matches a label holding each of them anywhere. Empty when {@code query} is null or empty,
+   * when no captured label matches, or when the snapshot carries no label table.
    */
   public List<LabelEntry> matchingLabels(String conceptIri, String query) throws SQLException {
     if (query == null || query.isEmpty() || !hasLabelTable()) {
       return List.of();
     }
-    List<LabelEntry> out = new ArrayList<>();
-    try (PreparedStatement ps = connection().prepareStatement("""
+    List<Object> params = new ArrayList<>();
+    params.add(conceptIri);
+    String sql = """
         SELECT l.property, l.lang, l.value FROM label l
         JOIN concept c ON c.id = l.concept_id
-        WHERE c.iri = ? AND l.value LIKE ? ESCAPE '\\'
-        ORDER BY LENGTH(l.value), l.value""")) {
-      ps.setString(1, conceptIri);
-      ps.setString(2, "%" + escapeLike(query) + "%");
+        WHERE c.iri = ? AND
+        """ + allLike("l.value", searchWords(query), "%" + escapeLike(query) + "%", params)
+        + "\nORDER BY LENGTH(l.value), l.value";
+    List<LabelEntry> out = new ArrayList<>();
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      for (int i = 0; i < params.size(); i++) {
+        ps.setObject(i + 1, params.get(i));
+      }
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           out.add(new LabelEntry(rs.getString(1), rs.getString(2), rs.getString(3)));
@@ -2939,8 +2945,22 @@ public class SnapshotStore implements AutoCloseable {
     if (!words.isEmpty() && words.stream().allMatch(word -> form.contains(" " + word + " "))) return RANK_WHOLE_WORDS;
     if (name.startsWith(needle)) return RANK_PREFIX;
     if (!words.isEmpty() && words.stream().allMatch(word -> form.contains(" " + word))) return RANK_WORD_STARTS;
-    boolean within = words.size() > 1 ? words.stream().allMatch(name::contains) : name.contains(needle);
-    return within ? RANK_WITHIN : RANK_OTHER_NAME;
+    return holds(name, needle, words) ? RANK_WITHIN : RANK_OTHER_NAME;
+  }
+
+  /**
+   * Whether a label answers a query by the rule {@link #searchByLabel} matches a name with outside
+   * type-ahead: it holds every word of a query of several words, or else the query as typed. Case folds
+   * beyond ASCII here, which SQLite's {@code LIKE} does not do.
+   */
+  public static boolean labelHolds(@Nullable String label, String query) {
+    if (label == null) return false;
+    String needle = query.toLowerCase(Locale.ROOT);
+    return holds(label.toLowerCase(Locale.ROOT), needle, searchWords(needle));
+  }
+
+  private static boolean holds(String name, String needle, List<String> words) {
+    return words.size() > 1 ? words.stream().allMatch(name::contains) : name.contains(needle);
   }
 
   /** Exact raw IRI, boundary-delimited local identifier (CURIEs use the OBO underscore form), or declared notation. */

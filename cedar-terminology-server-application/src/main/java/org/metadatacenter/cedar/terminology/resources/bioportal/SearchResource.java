@@ -67,8 +67,8 @@ public class SearchResource extends AbstractTerminologyServerResource {
   @Timed
   @Path("/search")
   @Operation(summary = "Search", description = "Search for ontology classes, value sets, and values. <br /> <br />"
-      + "A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Designer "
-      + "searches it from the browser and holds no CEDAR credential to send.", tags = {"Classes", "Value sets", "Values"})
+      + "A credential is optional. This legacy route serves the Template Editor "
+      + "and anonymous callers.", tags = {"Classes", "Value sets", "Values"})
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of matching classes, value sets and values" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedSearchResults.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),

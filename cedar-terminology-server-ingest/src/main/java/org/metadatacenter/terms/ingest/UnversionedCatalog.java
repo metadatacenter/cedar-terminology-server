@@ -4,6 +4,7 @@ import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.TagHistory;
 import org.metadatacenter.terms.store.UnversionedSource;
 
 import java.nio.file.Files;
@@ -92,7 +93,7 @@ public final class UnversionedCatalog {
             review.getProperty(name + ".raw"), "public", system),
             new CatalogStore.SnapshotProvenance(input.backend(), null, null)))
           throw new IllegalStateException("Existing snapshot for " + name);
-        catalog.setTag(system, name, CatalogStore.TAG_LATEST, id);
+        catalog.setTag(system, name, CatalogStore.TAG_LATEST, id, TagHistory.Reason.UNVERSIONED_INSTALL);
         var outcome = job.indexOntology(SourceKey.of(system, name), true, 0);
         if (!outcome.indexed() || outcome.terms() != input.concepts()
             || !index.indexedVersion(system, name).orElse("").equals(id))

@@ -99,7 +99,7 @@ public class BioPortalService implements IBioPortalService {
 
     /** Add sources **/
     if (sources.size() > 0) {
-      url += "&ontologies=" + (sources.stream().map(String::valueOf).collect(Collectors.joining(",")));
+      url += "&ontologies=" + sources.stream().map(Util::encodePathSegment).collect(Collectors.joining(","));
     }
 
     /** Add suggest **/
@@ -109,7 +109,7 @@ public class BioPortalService implements IBioPortalService {
 
     /** Add source **/
     if (source != null) {
-      url += "&ontology=" + source;
+      url += "&ontology=" + Util.encodePathSegment(source);
       /** Add subtreeRootId **/
       if (subtreeRootId != null) {
         url += "&subtree_root_id=" + Util.encodeIfNeeded(subtreeRootId);
@@ -162,7 +162,7 @@ public class BioPortalService implements IBioPortalService {
 
     /** Add sources **/
     if (sources.size() > 0) {
-      url += "&ontologies=" + (sources.stream().map(String::valueOf).collect(Collectors.joining(",")));
+      url += "&ontologies=" + sources.stream().map(Util::encodePathSegment).collect(Collectors.joining(","));
     }
 
     /** Add exactMatch **/
