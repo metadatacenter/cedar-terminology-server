@@ -14,6 +14,7 @@ import org.metadatacenter.config.CedarConfig;
 import org.metadatacenter.config.environment.CedarEnvironmentSource;
 import org.metadatacenter.config.environment.CedarEnvironmentVariableProvider;
 import org.metadatacenter.model.SystemComponent;
+import org.metadatacenter.terms.codesystem.CodeMapping;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotProperties;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -221,6 +222,30 @@ class CodeSystemResourceIntegrationTest {
     assertEquals("http://terminology.hl7.org/CodeSystem/v2-0006", back.path("canonicalSystem").asText());
     assertEquals("2.1", back.path("version").asText());
     assertEquals("B", back.path("code").asText());
+
+    // A valid mapping for a different release is a bad item, not a bad HTTP request.
+    CodeMapping saved = JsonMapper.STRICT_MAPPER.treeToValue(back.path("codeMapping"), CodeMapping.class);
+    CodeMapping other = CodeMapping.of(BP_EX_VERSION, saved.notations(), saved.notationsCaptured(),
+        saved.caseSensitive(), saved.policy(), saved.derivation());
+    String mixed = """
+        {
+          "fhirToCedar": [
+            { "system": "http://terminology.hl7.org/CodeSystem/v2-0006|2.1", "code": "B", "codeMapping": %s },
+            { "system": "http://terminology.hl7.org/CodeSystem/v2-0006|2.1", "code": "B", "codeMapping": %s }
+          ]
+        }
+        """.formatted(JsonMapper.STRICT_MAPPER.writeValueAsString(other), back.path("codeMapping"));
+    var mixedResponse = TestHttpClient.send(HttpRequest.newBuilder(URI.create(baseUrl() + "/code-systems/resolve"))
+        .header("Content-Type", "application/json")
+        .POST(HttpRequest.BodyPublishers.ofString(mixed)).build());
+    assertEquals(200, mixedResponse.statusCode(), mixedResponse.body());
+    JsonNode items = JsonMapper.STRICT_MAPPER.readTree(mixedResponse.body()).path("fhirToCedar");
+    assertEquals(2, items.size());
+    assertEquals("invalid", items.get(0).path("status").asText());
+    assertEquals("invalidCodeMapping", items.get(0).path("reason").asText());
+    assertTrue(items.get(0).path("termIri").isNull() || items.get(0).path("termIri").isMissingNode());
+    assertEquals("resolved", items.get(1).path("status").asText());
+    assertEquals(hit.path("termIri"), items.get(1).path("termIri"));
 
     // 400 on empty batch
     var empty = TestHttpClient.send(HttpRequest.newBuilder(URI.create(baseUrl() + "/code-systems/resolve"))

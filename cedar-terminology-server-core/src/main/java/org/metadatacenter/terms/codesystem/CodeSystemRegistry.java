@@ -482,6 +482,13 @@ public final class CodeSystemRegistry {
       matchKind = "latest";
     }
 
+    // Compare resolved IDs so a publisher version that selects the same release remains valid.
+    // A contradictory mapping is an item error. Keep the other batch results in request order.
+    if (full != null && !full.release().equals(version.id())) {
+      return invalidFhir(systemUri, requestedVersion, code, "invalidCodeMapping",
+          "The code mapping belongs to a different release from the resolved version.");
+    }
+
     String frozenIri = frozenIdentityIri(chosen.sourceKey(), version.id());
     CodeSystemEntry effectiveEntry = chosen;
     if (frozenIri != null && CodeSystemEntry.TIER_CATALOG.equals(chosen.tier())

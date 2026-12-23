@@ -1204,19 +1204,33 @@ class CodeSystemRegistryTest {
     }
   }
 
-  /**
-   * The term an answer gives, or null for a refusal. A refusal may be an item status or an
-   * IllegalArgumentException. These tests do not prefer one form.
-   */
+  @Test
+  void mismatchedReleaseIsInvalidOnlyForItsOwnBatchItem(@TempDir Path dir) throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      var registry = swappedCodes(catalog, dir, "1.0");
+      JsonNode saved = JSON.valueToTree(exportAlpha(registry, "1.0"));
+      var batch = registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(List.of(
+          new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, OLDER, "10", saved),
+          new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, NEWER, "10", saved),
+          new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, NEWER, "10")),
+          List.of(new CodeSystemRegistry.CedarToFhirRequest("fhir", "swapped", null, OLDER, ALPHA))));
+      var results = batch.fhirToCedar();
+      assertEquals(3, results.size());
+      assertEquals(ALPHA, results.get(0).termIri());
+      assertEquals("invalid", results.get(1).status());
+      assertEquals("invalidCodeMapping", results.get(1).reason());
+      assertNull(results.get(1).termIri());
+      assertEquals(BETA, results.get(2).termIri());
+      assertEquals("10", batch.cedarToFhir().get(0).code());
+    }
+  }
+
+  /** A refused item has a status and no term. It must not abort the batch. */
   private static @Nullable String termUnlessRefused(
       CodeSystemRegistry registry, CodeSystemRegistry.FhirToCedarRequest request) throws Exception {
-    try {
-      var result = registry.fhirToCedar(request);
-      assertEquals("resolved".equals(result.status()), result.termIri() != null, request.toString());
-      return result.termIri();
-    } catch (IllegalArgumentException refused) {
-      return null;
-    }
+    var result = registry.fhirToCedar(request);
+    assertEquals("resolved".equals(result.status()), result.termIri() != null, request.toString());
+    return result.termIri();
   }
 
   @Test
