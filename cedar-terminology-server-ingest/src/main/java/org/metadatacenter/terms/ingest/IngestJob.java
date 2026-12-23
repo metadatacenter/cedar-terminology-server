@@ -1270,7 +1270,7 @@ public class IngestJob {
    * directory for downloads retained before that was the rule — those keep working, and the
    * migration renames them.
    */
-  private static @Nullable Path findRawByHash(Path rawDir, String wantHash) throws IOException {
+  static @Nullable Path findRawByHash(Path rawDir, String wantHash) throws IOException {
     if (wantHash == null || wantHash.isBlank() || !Files.isDirectory(rawDir)) {
       return null;
     }
