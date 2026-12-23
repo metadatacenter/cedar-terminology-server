@@ -754,6 +754,42 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  public boolean hasArchivedNotationEntries() throws SQLException {
+    return hasTable("notation_map_entry");
+  }
+
+  /** Query one archived map without materializing every code of the release on each lookup. */
+  public List<String> archivedConceptsWithNotation(String digest, String code, boolean fold) throws SQLException {
+    if (!hasTable("notation_map_entry")) return List.of();
+    try (var ps = connection().prepareStatement(
+        "SELECT DISTINCT concept_iri FROM notation_map_entry WHERE digest=? AND value=? COLLATE NOCASE"
+            + (fold ? "" : " AND value=?") + " ORDER BY concept_iri")) {
+      ps.setString(1, digest);
+      ps.setString(2, code);
+      if (!fold) ps.setString(3, code);
+      List<String> iris = new ArrayList<>();
+      try (var rs = ps.executeQuery()) {
+        while (rs.next()) iris.add(rs.getString(1));
+      }
+      return iris;
+    }
+  }
+
+  /** The properties and values on one concept in a superseded or separately captured map. */
+  public List<NotationEntry> archivedNotations(String digest, String iri) throws SQLException {
+    if (!hasTable("notation_map_entry")) return List.of();
+    try (var ps = connection().prepareStatement(
+        "SELECT property, value FROM notation_map_entry WHERE digest=? AND concept_iri=?")) {
+      ps.setString(1, digest);
+      ps.setString(2, iri);
+      List<NotationEntry> out = new ArrayList<>();
+      try (var rs = ps.executeQuery()) {
+        while (rs.next()) out.add(new NotationEntry(rs.getString(1), rs.getString(2)));
+      }
+      return out;
+    }
+  }
+
   /** The case setting recorded with an archived map, or the current setting for the current map. */
   public @Nullable Boolean notationMapCaseSensitive(String digest) throws SQLException {
     if (digest.equals(notationMapDigest())) {
@@ -833,6 +869,7 @@ public class SnapshotStore implements AutoCloseable {
             CREATE TABLE IF NOT EXISTS notation_map_entry (
               digest TEXT NOT NULL, concept_iri TEXT NOT NULL, property TEXT NOT NULL, value TEXT NOT NULL,
               PRIMARY KEY (digest, concept_iri, property, value)) WITHOUT ROWID""");
+        s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_archived_code ON notation_map_entry(digest, value COLLATE NOCASE)");
       }
       boolean wasCaptured = notationsCaptured();
       Boolean previousCase = codeCaseSensitive();
@@ -937,6 +974,7 @@ public class SnapshotStore implements AutoCloseable {
             CREATE TABLE IF NOT EXISTS notation_map_entry (
               digest TEXT NOT NULL, concept_iri TEXT NOT NULL, property TEXT NOT NULL, value TEXT NOT NULL,
               PRIMARY KEY (digest, concept_iri, property, value)) WITHOUT ROWID""");
+        s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_archived_code ON notation_map_entry(digest, value COLLATE NOCASE)");
       }
       try (PreparedStatement map = connection().prepareStatement(
                "INSERT OR IGNORE INTO notation_map (digest, captured, case_sensitive, entries, capture, recorded_at) "

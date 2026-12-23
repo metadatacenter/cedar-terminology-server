@@ -316,7 +316,7 @@ class CodeSystemRegistryTest {
     CodeSystemEntry oboEntry = new CodeSystemEntry(
         "http://purl.obolibrary.org/obo/hp.owl", List.of(), "HP", "OBO", "bioportal", "HP", null,
         "http://purl.obolibrary.org/obo/HP_", CodeSystemEntry.CODE_STYLE_OBO_CURIE, CodeSystemEntry.VERSION_STYLE_OBO_DATE, "curated");
-    assertEquals("NCBITaxon:9606", oboEntry.iriToCode("http://purl.obolibrary.org/obo/NCBITaxon_9606")); // /obo/ fallback
+    assertNull(oboEntry.iriToCode("http://purl.obolibrary.org/obo/NCBITaxon_9606"));
     assertNull(oboEntry.iriToCode("http://example.org/not-obo"));
     assertNull(oboEntry.iriToCode("http://purl.obolibrary.org/obo/notail_"));
 
@@ -1089,5 +1089,28 @@ class CodeSystemRegistryTest {
         }
       }
     }
+  }
+
+  @Test
+  void oboConversionRequiresTheOwningSourceEvenWhenUnheld() throws Exception {
+    var registry = CodeSystemRegistry.withCatalog(null);
+    String purl = "http://purl.obolibrary.org/obo/";
+    for (String code : List.of("NCBITaxon:9606", "NCBITaxon_9606", "HP:", "HP:NCBITaxon:9606")) {
+      var wrong = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(purl + "hp.owl", null, code));
+      assertNull(wrong.termIri());
+      assertEquals("unmapped", wrong.status());
+    }
+    assertNull(registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+        "bioportal", "HP", null, null, purl + "NCBITaxon_9606")).code());
+    assertEquals("NCBITaxon:9606", registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+        "bioportal", "NCBITAXON", null, null, purl + "NCBITaxon_9606")).code());
+    var fbbt = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+        purl + "fbbt.owl", null, "FBbt:0001"));
+    assertEquals("FB-BT", fbbt.sourceAcronym());
+    assertEquals(purl + "FBbt_0001", fbbt.termIri());
+    var mixed = registry.entryFor("bioportal", "FB-BT", purl + "fbbt.owl").orElseThrow();
+    assertTrue(mixed.acceptsTerm(purl + "FBbt_0001"));
+    assertFalse(mixed.acceptsTerm(purl + "FBBT_0001"));
+    assertEquals("FBbt:0001", mixed.iriToCode(purl + "FBbt_0001"));
   }
 }

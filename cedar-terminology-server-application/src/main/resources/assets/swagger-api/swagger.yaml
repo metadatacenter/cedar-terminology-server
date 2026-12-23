@@ -4286,6 +4286,16 @@ components:
       type: object
       additionalProperties: false
       properties:
+        codeMapping:
+          type: object
+          description: Mapping identifier or complete mapping for this pinned release.
+          oneOf:
+          - type: string
+          - $ref: "#/components/schemas/CodeMapping"
+        includeCodeMappings:
+          type: boolean
+          description: List held mappings for versionId. Omit termIri and codeMapping
+            when listing.
         sourceAcronym:
           type: string
         sourceIri:
@@ -4299,12 +4309,18 @@ components:
     CedarToFhirResult:
       type: object
       properties:
+        availableCodeMappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/MappingOption"
         canonicalSystem:
           type: string
         code:
           type: string
         codeFromNotation:
           type: boolean
+        codeMapping:
+          $ref: "#/components/schemas/CodeMapping"
         detail:
           type: string
         display:
@@ -5616,6 +5632,18 @@ components:
         predicate:
           type: string
         value:
+          type: string
+    MappingOption:
+      type: object
+      properties:
+        codeMapping:
+          $ref: "#/components/schemas/CodeMapping"
+        current:
+          type: boolean
+        entries:
+          type: integer
+          format: int32
+        origin:
           type: string
     MatchedLabel:
       type: object
