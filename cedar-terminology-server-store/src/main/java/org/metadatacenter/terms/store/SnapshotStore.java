@@ -1521,6 +1521,45 @@ public class SnapshotStore implements AutoCloseable {
    * snapshot by that alone. An IRI the snapshot does not hold is ignored.
    */
   public void removeConcepts(java.util.Collection<String> iris) throws SQLException {
+    removeConcepts(iris, false);
+  }
+
+  /** Remove only OWLAPI error concepts on a disposable copy. Refuse any change to
+   * reachability or subsumption between surviving concepts, including paths through cycles. */
+  public int removeParserErrors() throws SQLException {
+    List<String> errors = new ArrayList<>();
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("""
+             SELECT iri FROM concept WHERE iri GLOB 'http://org.semanticweb.owlapi/error#*'
+                OR iri GLOB 'https://org.semanticweb.owlapi/error#*'""")) {
+      while (rs.next()) errors.add(rs.getString(1));
+    }
+    if (!errors.isEmpty()) removeConcepts(errors, true);
+    return errors.size();
+  }
+
+  // Include the root itself. The active-only walk must also stop at obsolete intermediates.
+  private static String browseSet(boolean activeOnly) {
+    String filter = activeOnly ? " WHERE c.obsolete=0" : "";
+    return "WITH RECURSIVE browse(id) AS ("
+        + "SELECT c.id FROM root r JOIN concept c ON c.id=r.concept_id" + filter
+        + " UNION SELECT c.id FROM browse b JOIN edge e ON e.parent_id=b.id"
+        + " JOIN concept c ON c.id=e.child_id" + filter
+        + ") SELECT id FROM browse WHERE id NOT IN (SELECT id FROM removed_concept)";
+  }
+
+  private static void checkSameSet(Statement s, String expected, String actual, String label) throws SQLException {
+    String original = "SELECT * FROM " + expected;
+    String current = "SELECT * FROM (" + actual + ")";
+    for (String difference : List.of(original + " EXCEPT " + current, current + " EXCEPT " + original)) {
+      try (ResultSet rs = s.executeQuery(difference + " LIMIT 1")) {
+        if (rs.next()) throw new SQLException("Parser error removal changed " + label);
+      }
+    }
+    s.executeUpdate("DROP TABLE " + expected);
+  }
+
+  private void removeConcepts(java.util.Collection<String> iris, boolean preservePaths) throws SQLException {
     Connection c = connection();
     boolean autoCommit = c.getAutoCommit();
     c.setAutoCommit(false);
@@ -1534,10 +1573,23 @@ public class SnapshotStore implements AutoCloseable {
         }
         ps.executeBatch();
       }
+      if (preservePaths) {
+        s.executeUpdate("CREATE TEMP TABLE old_browse AS " + browseSet(false));
+        s.executeUpdate("CREATE TEMP TABLE old_active AS " + browseSet(true));
+        s.executeUpdate("""
+            CREATE TEMP TABLE old_closure AS
+            SELECT ancestor_id, descendant_id FROM closure
+            WHERE ancestor_id NOT IN (SELECT id FROM removed_concept)
+              AND descendant_id NOT IN (SELECT id FROM removed_concept)""");
+      }
       s.executeUpdate("CREATE TEMP TABLE orphan_candidate (id INTEGER PRIMARY KEY)");
       s.executeUpdate("INSERT OR IGNORE INTO orphan_candidate (id) SELECT child_id FROM edge"
           + " WHERE parent_id IN (SELECT id FROM removed_concept)"
           + " AND child_id NOT IN (SELECT id FROM removed_concept)");
+      if (preservePaths) {
+        // A deliberately hidden branch must not become visible when it loses a parent.
+        s.executeUpdate("DELETE FROM orphan_candidate WHERE id NOT IN (SELECT id FROM old_browse)");
+      }
       if (hasTable("label")) {
         s.executeUpdate("DELETE FROM label WHERE concept_id IN (SELECT id FROM removed_concept)");
       }
@@ -1559,8 +1611,13 @@ public class SnapshotStore implements AutoCloseable {
           WHERE c.obsolete = 0
             AND NOT EXISTS (SELECT 1 FROM edge e WHERE e.child_id = c.id)""");
       s.executeUpdate("DROP TABLE orphan_candidate");
-      s.executeUpdate("DROP TABLE removed_concept");
       materializeClosure(s);
+      if (preservePaths) {
+        checkSameSet(s, "old_browse", browseSet(false), "reachable concepts");
+        checkSameSet(s, "old_active", browseSet(true), "active paths");
+        checkSameSet(s, "old_closure", "SELECT ancestor_id, descendant_id FROM closure", "subsumption");
+      }
+      s.executeUpdate("DROP TABLE removed_concept");
       c.commit();
     } catch (SQLException e) {
       c.rollback();
