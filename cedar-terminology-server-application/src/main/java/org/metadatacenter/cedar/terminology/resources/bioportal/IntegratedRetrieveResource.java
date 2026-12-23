@@ -71,7 +71,8 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
           "release since it was introduced in 2024. " +
           "<br /> <br />Each result identifies the system its vocabulary is addressed in as sourceSystem, and the " +
           "vocabulary's canonical IRI as sourceIri where the server's catalog records one. A result read from a " +
-          "local snapshot also carries version, the release of that snapshot: its content hash as id, its release " +
+          "reviewed unversioned distribution carries mode=unversioned and a warning, with no version. Other " +
+          "local snapshots supply version, the release of that snapshot: its content hash as id, its release " +
           "date as effectiveDate and the version its source declares as declaredVersion. The last two are present " +
           "only when known. A result proxied from BioPortal carries no version, since BioPortal identifies no " +
           "release. notation is null when the term has none. " +
@@ -92,7 +93,7 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request, including a composed rule that cannot be read"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "The request Content-Type is not application/json"),
-      @ApiResponse(responseCode = "422", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A pinned release cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"),
+      @ApiResponse(responseCode = "422", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A pinned release or an explicitly named non-BioPortal source cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
   @AnonymousAccess

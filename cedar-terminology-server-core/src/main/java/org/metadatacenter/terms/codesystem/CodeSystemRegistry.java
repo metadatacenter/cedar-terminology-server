@@ -46,7 +46,7 @@ import java.util.regex.Pattern;
  * </ol>
  *
  * <p>When a local snapshot is held, code ↔ IRI translation prefers captured
- * {@code skos:notation}/{@code oboInOwl:id} rows before falling back to deterministic IRI rules.
+ * declared notation rows before falling back to deterministic IRI rules.
  * Explicit unheld release pins never downgrade to {@code latest} and never fabricate content hashes.
  */
 public final class CodeSystemRegistry {

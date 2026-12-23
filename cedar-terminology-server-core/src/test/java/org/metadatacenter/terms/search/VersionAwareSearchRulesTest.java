@@ -133,7 +133,7 @@ public class VersionAwareSearchRulesTest {
   /* Ordering */
 
   @Test
-  public void hitsFromSeveralSourcesLeadWithAnExactLabelThenAPrefixThenTheShortestAndEndWithObsoleteTerms()
+  public void hitsFromSeveralSourcesLeadWithAnExactLabelThenAWholeWordThenAPrefixAndEndWithObsoleteTerms()
       throws Exception {
     ontology("ORDA", "Ordering A", "hash-a", store -> {
       parent(store, "http://a/cat", "Cat", true);
@@ -151,10 +151,10 @@ public class VersionAwareSearchRulesTest {
     List<SourceSelector> both = List.of(source("ORDA"), source("ORDB"));
 
     // Each source answers in its own order and the answers are joined, so only the service's own
-    // ordering can interleave them: the exact live label, then the labels that start with the query
-    // by length and then by IRI, then the labels that merely contain it by length and then
-    // alphabetically, and the obsolete exact label last of all.
-    List<String> expected = List.of("http://b/cat", "http://a/catalog", "http://a/catfood", "http://b/catfood",
+    // ordering can interleave them: the exact live label, then the labels holding the query as a whole
+    // word by IRI, then the label that only starts with it, then the labels that merely contain it by
+    // length and then alphabetically, and the obsolete exact label last of all.
+    List<String> expected = List.of("http://b/cat", "http://a/catfood", "http://b/catfood", "http://a/catalog",
         "http://b/bobcat", "http://a/tomcat", "http://b/wildcat", "http://a/cat");
 
     List<ClassHit> classes = hits(service.search(request("cat", SearchRequest.TYPE_CLASS, both)),

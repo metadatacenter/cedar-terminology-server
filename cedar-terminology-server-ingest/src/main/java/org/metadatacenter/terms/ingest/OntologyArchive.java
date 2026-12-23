@@ -48,6 +48,12 @@ final class OntologyArchive {
         files.add(root.relativize(target).toString().replace(File.separatorChar, '/'));
       }
     }
+    // macOS adds Finder metadata named like the ontology. Keep the files on disk and count their
+    // bytes, but exclude verified AppleDouble companions from both root selection and import lookup.
+    Set<String> members = Set.copyOf(files);
+    for (Iterator<String> it = files.iterator(); it.hasNext();) {
+      if (appleDoubleCompanion(root, it.next(), members)) it.remove();
+    }
     List<String> documents = files.stream().filter(OntologyArchive::ontologyFile).sorted().toList();
     String selected;
     if (masterFile != null && !masterFile.isBlank()) {
@@ -67,6 +73,33 @@ final class OntologyArchive {
       Files.move(temporary, root.resolve(MANIFEST), StandardCopyOption.REPLACE_EXISTING);
     } finally { Files.deleteIfExists(temporary); }
     return root.resolve(selected);
+  }
+
+  private static boolean appleDoubleCompanion(Path root, String name, Set<String> members) throws IOException {
+    if (!name.startsWith("__MACOSX/")) return false;
+    Path relative = Path.of(name.substring("__MACOSX/".length()));
+    String basename = relative.getFileName().toString();
+    if (!basename.startsWith("._") || basename.length() == 2) return false;
+    String original = relative.resolveSibling(basename.substring(2)).toString().replace(File.separatorChar, '/');
+    if (!members.contains(original)) return false;
+    Path file = member(root, name);
+    long size = Files.size(file);
+    if (size < 26) return false;
+    try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
+      // AppleDouble v2 magic, version, 16 bytes of filler, then the entry count and descriptors.
+      if (in.readInt() != 0x00051607 || in.readInt() != 0x00020000) return false;
+      in.skipNBytes(16);
+      int count = in.readUnsignedShort();
+      int headerSize = 26 + 12 * count;
+      if (count == 0 || headerSize > size) return false;
+      for (int i = 0; i < count; i++) {
+        int id = in.readInt();
+        long offset = Integer.toUnsignedLong(in.readInt());
+        long length = Integer.toUnsignedLong(in.readInt());
+        if (id == 1 || offset < headerSize || offset + length > size) return false;
+      }
+      return true;
+    }
   }
 
   private static boolean ontologyFile(String name) {

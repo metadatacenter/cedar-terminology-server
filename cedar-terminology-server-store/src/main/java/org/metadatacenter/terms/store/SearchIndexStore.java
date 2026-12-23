@@ -710,6 +710,35 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Whether the index holds something a search of {@code key} can match: a term, with full-text entries in the
+   * index, or an ontology property. Each lookup stops at its first row, so this is cheap enough for startup.
+   */
+  public boolean hasSearchableContent(SourceKey key, String version) throws SQLException {
+    // A different source's full-text entries do not make this one searchable. Include the
+    // document-size table because querying the external-content virtual table reads name itself.
+    boolean scoped = hasSourceSystemSchema();
+    if (!scoped && !SourceKey.DEFAULT_SYSTEM.equals(key.sourceSystem())) return false;
+    String sql = """
+        SELECT 1 FROM term t JOIN name n ON n.term_id = t.term_id
+        JOIN name_fts_docsize f ON f.id = n.name_id
+        WHERE t.acronym = ?
+        """ + (scoped ? "AND t.source_system = ? " : "") + "LIMIT 1";
+    if (scoped ? exists(sql, key.acronym(), key.sourceSystem()) : exists(sql, key.acronym())) return true;
+    return properties().hasSearchableContent(key, version);
+  }
+
+  private boolean exists(String sql, String... arguments) throws SQLException {
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      for (int i = 0; i < arguments.length; i++) {
+        ps.setString(i + 1, arguments[i]);
+      }
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
   public long termCount() throws SQLException {
     try (Statement st = connection().createStatement();
          ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM term")) {
@@ -1164,12 +1193,21 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   // All the inputs to the SQL. The ranking snapshot and cap only affect how a caller
-  // consumes the rows. The single-type and paired queries have separate in-flight maps.
-  private record PageKey(String query, List<SourceKey> scope, MatchPlan plan, int offset, int limit,
-                         boolean branchesOnly, boolean classVotes, boolean branchVotes, boolean vocabulary) {}
+  // consumes the rows. The single-type, paired and facet queries have separate in-flight maps.
+  record PageKey(String query, List<SourceKey> scope, MatchPlan plan, int offset, int limit,
+                 boolean branchesOnly, boolean classVotes, boolean branchVotes, boolean vocabulary) {}
 
   private final ConcurrentPages<PageKey, PageRows> singlePages = new ConcurrentPages<>();
   private final ConcurrentPages<PageKey, PairedRows> pairedPages = new ConcurrentPages<>();
+  final ConcurrentPages<PageKey, List<VocabularyMatch>> facets = new ConcurrentPages<>();
+
+  /**
+   * The facet always counts the whole scope. A caller pages the ontologies afterwards, so
+   * requests for different ontology pages have the same key.
+   */
+  static PageKey facetKey(String query, @Nullable Collection<SourceKey> keys, MatchPlan plan) {
+    return new PageKey(query, keys == null ? List.of() : List.copyOf(keys), plan, 0, 0, false, false, false, true);
+  }
 
   @FunctionalInterface
   interface PageRead<T> {
@@ -1542,9 +1580,10 @@ public class SearchIndexStore implements AutoCloseable {
       }
       Comparator<IndexHit> byLabel = Comparator.comparingInt((IndexHit h) -> order.getOrDefault(
           h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE));
+      // A supplied order may end at the acronym and IRI, which two authorities can share.
       Comparator<IndexHit> withinLabel = intraFoldOrder != null
-          ? intraFoldOrder
-          : Comparator.comparing((IndexHit h) -> h.term().obsolete())
+          ? intraFoldOrder.thenComparing(h -> h.term().sourceSystem())
+          :Comparator.comparing((IndexHit h) -> h.term().obsolete())
               .thenComparing(h -> h.term().sourceSystem())
               .thenComparing(h -> h.term().acronym())
               .thenComparing(h -> h.term().iri());
@@ -1946,11 +1985,12 @@ public class SearchIndexStore implements AutoCloseable {
           searchLabelPagesByKey(query, keys, 0, 1, 1, null, null, true).vocabulary());
     }
     MatchPlan plan = planForByKey(query, keys);
-    String match = plan.match();
-    if (match.isEmpty()) {
+    if (plan.match().isEmpty()) {
       return List.of();
     }
-    return withFoldSource(source -> vocabularyFacet(plan, keys, source));
+    PageKey key = facetKey(query, keys, plan);
+    // Simultaneous callers can receive the same rows. Give each its own list, as a separate read would.
+    return new ArrayList<>(groupedRead(facets, key, source -> vocabularyFacet(key.plan(), key.scope(), source)));
   }
 
   private List<VocabularyMatch> vocabularyFacet(MatchPlan plan, Collection<SourceKey> keys, FoldSource source)

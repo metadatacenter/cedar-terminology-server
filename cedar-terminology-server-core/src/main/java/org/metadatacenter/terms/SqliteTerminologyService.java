@@ -1216,19 +1216,24 @@ public class SqliteTerminologyService implements ITerminologyService {
       if (!(release instanceof ReleaseSelector.Latest)
           || org.metadatacenter.terms.store.UnversionedSource.current(c.getSourceSystem())
           || (acronym != null && servesUnversioned(c.getSourceSystem(), acronym))) {
-        var snapshot = retrievalServed(c.getSourceSystem(), acronym, release);
-        try {
-          if (snapshot.unversioned() && (c.getUri() == null || !snapshot.store().contains(decodeIri(c.getUri()))))
-            throw new UnsupportedConstraintException("The selected class is absent from the current distribution.");
-        } catch (SQLException e) {
-          throw new IOException(e);
-        }
+        requireHeldByCurrentDistribution(c, retrievalServed(c.getSourceSystem(), acronym, release));
       }
       if (includeInactive || !knownObsolete(c)) {
         admitted.add(c);
       }
     }
     return admitted;
+  }
+
+  /** Refuses a listed class its current distribution does not hold; a versioned snapshot is not checked. */
+  private static void requireHeldByCurrentDistribution(ClassValueConstraint c, ServedSnapshot snapshot)
+      throws IOException {
+    try {
+      if (snapshot.unversioned() && (c.getUri() == null || !snapshot.store().contains(decodeIri(c.getUri()))))
+        throw new UnsupportedConstraintException("The selected class is absent from the current distribution.");
+    } catch (SQLException e) {
+      throw new IOException(e);
+    }
   }
 
   /** Whether the snapshot an enumerated class names marks it obsolete; false when no snapshot is served. */
@@ -1402,6 +1407,10 @@ public class SqliteTerminologyService implements ITerminologyService {
         for (ClassValueConstraint c : part.getClasses()) {
           String sys = SourceKey.normalizeSystem(c.getSourceSystem());
           if (!RetrievalSources.pinned(c.getVersion())) {
+            if (org.metadatacenter.terms.store.UnversionedSource.current(sys)) {
+              requireHeldByCurrentDistribution(c, retrievalServed(sys,
+                  c.getSource() == null ? null : Util.getShortIdentifier(c.getSource()), ConstraintReleases.of(c)));
+            }
             if (!includeInactive && knownObsolete(c)) {
               continue;
             }

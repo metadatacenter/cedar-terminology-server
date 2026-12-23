@@ -76,6 +76,12 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
    * labels by the order of the source the ontology was read from.
    */
   public Result extract(OWLOntology ont, SourceOrder order, SnapshotStore store) throws SQLException {
+    return extract(ont, order, store, NotationProperties.STANDARD);
+  }
+
+  // Both entry points dispatch through this method so source-specific readers can select their hierarchy.
+  Result extract(OWLOntology ont, SourceOrder order, SnapshotStore store,
+                 NotationProperties properties) throws SQLException {
     Set<String> concepts = new LinkedHashSet<>();
     Labels en = new Labels();
     Labels any = new Labels();
@@ -105,7 +111,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
         if (curie != null && text != null && !text.isEmpty()) {
           definitionRows.add(new SnapshotStore.DefinitionRow(s, curie, defLiteral.getLang(), text));
         }
-        String notationCurie = NotationProperties.curieFor(prop);
+        String notationCurie = properties.curieFor(prop);
         if (notationCurie != null) {
           String notation = defLiteral.getLiteral().trim();
           if (!notation.isEmpty()) {
@@ -212,7 +218,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
     store.addDefinitions(definitionRows);
     for (var ax : ont.getAxioms(AxiomType.DATA_PROPERTY_ASSERTION)) {
       if (ax.getSubject().isAnonymous() || ax.getProperty().isAnonymous()) continue;
-      String notationCurie = NotationProperties.curieFor(ax.getProperty().asOWLDataProperty().getIRI());
+      String notationCurie = properties.curieFor(ax.getProperty().asOWLDataProperty().getIRI());
       if (notationCurie == null) continue;
       String text = ax.getObject().getLiteral().trim();
       if (!text.isEmpty()) {
@@ -256,7 +262,7 @@ public class RelationHierarchyExtractor implements HierarchyExtractor {
         .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
     SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
     OWLOntology ont = context.imports().load(manager, file.toPath(), context.base().documentIri(), config);
-    Result result = extract(ont, recorder.orderOf(ont), store);
+    Result result = extract(ont, recorder.orderOf(ont), store, context.notationProperties());
     context.imports().record(manager, ont, store);
     return result;
   }

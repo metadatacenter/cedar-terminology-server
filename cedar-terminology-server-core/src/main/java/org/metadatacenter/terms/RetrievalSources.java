@@ -1,8 +1,10 @@
 package org.metadatacenter.terms;
 
+import org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.SearchResult;
+import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.util.OffsetPaging;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -26,6 +28,41 @@ final class RetrievalSources {
     for (var source : list(constraints.getValueSets()))
       parts.add(ValueConstraints.part(List.of(), List.of(), List.of(source), List.of(), inactive));
     return parts;
+  }
+
+  /**
+   * Whether any entry names a system other than BioPortal, which BioPortal can never answer for. The system is read
+   * as {@link SourceKey} reads it, so an absent or blank one is BioPortal.
+   */
+  static boolean namesAnotherSystem(ValueConstraints constraints) {
+    return list(constraints.getClasses()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()))
+        || list(constraints.getOntologies()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()))
+        || list(constraints.getBranches()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()))
+        || list(constraints.getValueSets()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()));
+  }
+
+  private static boolean anotherSystem(@Nullable String system) {
+    return !SourceKey.DEFAULT_SYSTEM.equals(SourceKey.normalizeSystem(system));
+  }
+
+  /**
+   * One part of {@link #parts}, divided so that each piece names only BioPortal or only other systems. Only listed
+   * classes can mix the two. They are divided where the kind of system changes, so the pieces keep the list's order.
+   */
+  static List<ValueConstraints> bySystem(ValueConstraints part) {
+    List<ClassValueConstraint> classes = list(part.getClasses());
+    if (classes.isEmpty()) return List.of(part);
+    List<ValueConstraints> pieces = new ArrayList<>();
+    int from = 0;
+    for (int i = 1; i <= classes.size(); i++) {
+      if (i == classes.size() || anotherSystem(classes.get(i).getSourceSystem())
+          != anotherSystem(classes.get(from).getSourceSystem())) {
+        pieces.add(ValueConstraints.part(List.of(), List.of(), List.of(), classes.subList(from, i),
+            part.isIncludeInactive()));
+        from = i;
+      }
+    }
+    return pieces;
   }
 
   static boolean restricted(ValueConstraints constraints) {

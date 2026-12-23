@@ -4,8 +4,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.store.SourcePresentation;
 import org.semanticweb.owlapi.apibinding.OWLManager;
 import org.semanticweb.owlapi.model.IRI;
@@ -19,6 +21,8 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -26,12 +30,19 @@ import java.util.Map;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A refresh whose candidate has the served release's content, but differs in something content identity leaves out,
  * keeps the served file. Search, a pinned lookup, code resolution and a clean rebuild of the index then all describe
  * that file: activation must not index the candidate it discarded.
+ *
+ * <p>The refresh is still recorded as an event. Its notation map binding is carried only when the held file has that
+ * map, and activation is refused otherwise.
  */
 class EqualContentRefreshTest {
 
@@ -42,6 +53,15 @@ class EqualContentRefreshTest {
   private record Enrichment(String notation, String synonym, String definition, boolean french, String authority) {}
 
   private static final Enrichment SERVED = new Enrichment("C-100", "hound", "A domesticated canid.", false, "Example");
+  /** {@link #SERVED} with another code for the same concept, and so another notation map. */
+  private static final Enrichment RECODED = new Enrichment("C-200", "hound", "A domesticated canid.", false, "Example");
+
+  /** A served store holding one release, and the directory its candidates are staged in. */
+  private record Live(Path catalog, Path search, Path work, String base, Path servedFile) {}
+
+  /** What a refused or rolled-back activation must leave as it was. */
+  private record State(String latest, int events, Map<String, String> bindings, Map<String, String> index,
+                       String servedBytes) {}
 
   private Path tempDir;
   private Path sourceOwl;
@@ -63,8 +83,90 @@ class EqualContentRefreshTest {
   }
 
   @Test
-  void aNotationOnlyChangeKeepsTheServedNotations() throws Exception {
-    refreshWith(new Enrichment("C-200", "hound", "A domesticated canid.", false, "Example"));
+  void aNotationOnlyChangeKeepsTheServedNotationsWhenTheServedFileArchivesItsMap() throws Exception {
+    refreshWith(RECODED, true);
+  }
+
+  @Test
+  void aNotationOnlyChangeIsRefusedUntilTheServedFileArchivesItsMap() throws Exception {
+    Live store = serve();
+    var staged = stage(store, RECODED, false);
+    assertEquals(store.base(), staged.version());
+    State before = state(store);
+    List<String> files = files(store);
+
+    assertThrows(IOException.class, () -> activate(store, staged.approval()));
+    assertEquals(before, state(store));
+    assertEquals(files, files(store), "a refused activation publishes no file");
+
+    archiveObservedMap(candidateFile(store.work(), staged.approval()), store.servedFile());
+    activate(store, staged.approval());
+    assertBound(store, staged.approval(), 2);
+    assertObserved(store, "v8", "C-200");
+  }
+
+  @Test
+  void aDamagedArchivedMapIsNotBound() throws Exception {
+    Live store = serve();
+    var staged = stage(store, RECODED, false);
+    archiveObservedMap(candidateFile(store.work(), staged.approval()), store.servedFile());
+    execute(store.servedFile(), "UPDATE notation_map_entry SET value='C-999'");
+    State before = state(store);
+
+    assertThrows(IOException.class, () -> activate(store, staged.approval()));
+    assertEquals(before, state(store));
+  }
+
+  @Test
+  void newContentCarriesItsBindingInTheSameTransactionAsItsEvent() throws Exception {
+    Live store = serve();
+    // A served catalog from before bindings were recorded has no table for them.
+    execute(store.catalog(), "DROP TABLE ingest_event_mapping");
+    var staged = stage(store, RECODED, true);
+    assertNotEquals(store.base(), staged.version());
+    State before = state(store);
+
+    // The tag moves last, after the event and its binding are written.
+    execute(store.catalog(),
+        "CREATE TRIGGER abort_switch BEFORE UPDATE ON version_tag BEGIN SELECT RAISE(ABORT,'stop'); END");
+    assertThrows(SQLException.class, () -> activate(store, staged.approval()));
+    assertEquals(before, state(store));
+    assertFalse(hasBindings(store.catalog()), "the table created for the binding is rolled back with it");
+    execute(store.catalog(), "DROP TRIGGER abort_switch");
+
+    activate(store, staged.approval());
+    assertBound(store, staged.approval(), 1);
+    assertObserved(store, "v8", "C-200");
+  }
+
+  @Test
+  void aLegacyCandidateWithoutABindingStaysUnboundWithEqualContent() throws Exception {
+    activateUnbound(false, "DROP TABLE ingest_event_mapping");
+  }
+
+  @Test
+  void aLegacyCandidateWithoutABindingStaysUnboundWithNewContent() throws Exception {
+    activateUnbound(true, "DELETE FROM ingest_event_mapping");
+  }
+
+  private void activateUnbound(boolean newContent, String unbind) throws Exception {
+    Live store = serve();
+    var staged = stage(store, RECODED, newContent);
+    Path candidate = store.work().resolve(staged.approval());
+    execute(candidate.resolve("catalog.sqlite"), unbind);
+    String approval = RefreshCandidate.fingerprint(candidate, SourceKey.bioPortal("EX"), store.base());
+    Files.move(candidate, store.work().resolve(approval));
+    Map<String, String> bindings = bindings(store.catalog());
+
+    activate(store, approval);
+
+    assertEquals(bindings, bindings(store.catalog()), "no binding is invented, and the earlier one is kept");
+    try (var catalog = CatalogStore.openForRead(store.catalog().toString())) {
+      assertEquals(staged.version(), catalog.resolveLatest("EX").orElseThrow().versionId());
+      assertEquals(2, catalog.ingestHistory("EX").size());
+      assertNull(catalog.resolveRelease("bioportal", "EX", new ReleaseSelector.Declared("v8")).orElseThrow()
+          .notationMapDigest());
+    }
   }
 
   @Test
@@ -96,11 +198,13 @@ class EqualContentRefreshTest {
     current = SERVED;
     writeOntology(sourceOwl, SERVED);
     String base;
+    Path servedFile;
     try (var catalog = CatalogStore.openFile(live.toString());
          var index = SearchIndexStore.openFile(search.toString())) {
       catalog.initSchema();
       index.initSchema();
       base = new IngestJob(source()).ingestLatest(catalog, "EX", snaps).versionId();
+      servedFile = file(catalog, base);
       String agroBase = new IngestJob(source()).withSourceSystem("agroportal").ingestLatest(catalog, "EX", snaps).versionId();
       assertEquals(base, agroBase, "both authorities share identical base content hash");
       new SearchIndexJob(catalog, index).indexOntology(org.metadatacenter.terms.store.SourceKey.bioPortal("EX"), true, 0);
@@ -112,6 +216,7 @@ class EqualContentRefreshTest {
     writeOntology(sourceOwl, current);
     var staged = RefreshCandidate.stage(live, work, "EX", base, source(), new Submission(8, "v8", "2025-01-02", "OWL"), "2");
     assertEquals("Ready", staged.status(), staged.detail());
+    archiveObservedMap(candidateFile(work, staged.approval()), servedFile);
     RefreshCandidate.activate(live, search, work, "EX", base, staged.approval());
 
     try (var catalog = CatalogStore.openForRead(live.toString());
@@ -125,21 +230,16 @@ class EqualContentRefreshTest {
   }
 
   private void refreshWith(Enrichment candidate) throws Exception {
-    Path live = tempDir.resolve("catalog.sqlite");
-    Path search = tempDir.resolve("index.sqlite");
-    Path work = Files.createDirectory(tempDir.resolve("staging"));
-    current = SERVED;
-    writeOntology(sourceOwl, SERVED);
-    String base;
-    Path servedFile;
-    try (var catalog = CatalogStore.openFile(live.toString());
-         var index = SearchIndexStore.openFile(search.toString())) {
-      catalog.initSchema();
-      index.initSchema();
-      base = new IngestJob(source()).ingestLatest(catalog, "EX", tempDir.resolve("snapshots")).versionId();
-      new SearchIndexJob(catalog, index).indexOntology("EX", true, 0);
-      servedFile = file(catalog, base);
-    }
+    refreshWith(candidate, false);
+  }
+
+  private void refreshWith(Enrichment candidate, boolean archiveMap) throws Exception {
+    Live served = serve();
+    Path live = served.catalog();
+    Path search = served.search();
+    Path work = served.work();
+    String base = served.base();
+    Path servedFile = served.servedFile();
     String servedBytes = IngestJob.sha256(servedFile);
     Map<String, String> servedIndex = indexed(search);
 
@@ -155,7 +255,13 @@ class EqualContentRefreshTest {
           "the candidate differs outside content identity");
     }
 
+    if (archiveMap) {
+      archiveObservedMap(candidateFile(work, staged.approval()), servedFile);
+      servedBytes = IngestJob.sha256(servedFile);
+    }
+
     RefreshCandidate.activate(live, search, work, "EX", base, staged.approval());
+    assertBound(served, staged.approval(), 2);
 
     try (var catalog = CatalogStore.openForRead(live.toString())) {
       assertEquals(base, catalog.resolveLatest("EX").orElseThrow().versionId());
@@ -186,6 +292,118 @@ class EqualContentRefreshTest {
   }
 
   // -- fixtures
+
+  /** Ingests and indexes {@link #SERVED} as EX. */
+  private Live serve() throws Exception {
+    Path live = tempDir.resolve("catalog.sqlite");
+    Path search = tempDir.resolve("index.sqlite");
+    Path work = Files.createDirectory(tempDir.resolve("staging"));
+    current = SERVED;
+    writeOntology(sourceOwl, SERVED);
+    try (var catalog = CatalogStore.openFile(live.toString());
+         var index = SearchIndexStore.openFile(search.toString())) {
+      catalog.initSchema();
+      index.initSchema();
+      String base = new IngestJob(source()).ingestLatest(catalog, "EX", tempDir.resolve("snapshots")).versionId();
+      new SearchIndexJob(catalog, index).indexOntology("EX", true, 0);
+      return new Live(live, search, work, base, file(catalog, base));
+    }
+  }
+
+  /** Stages {@code candidate} as release v8, with a further class when it must have new content. */
+  private RefreshCandidate.Outcome stage(Live store, Enrichment candidate, boolean newContent) throws Exception {
+    current = candidate;
+    writeOntology(sourceOwl, candidate, newContent);
+    var staged = RefreshCandidate.stage(store.catalog(), store.work(), "EX", store.base(), source(),
+        new Submission(8, "v8", "2025-01-02", "OWL"), "1");
+    assertEquals("Ready", staged.status(), staged.detail());
+    return staged;
+  }
+
+  private static void activate(Live store, String approval) throws Exception {
+    RefreshCandidate.activate(store.catalog(), store.search(), store.work(), "EX", store.base(), approval);
+  }
+
+  private static Path candidateFile(Path work, String approval) throws Exception {
+    try (var stage = CatalogStore.openForRead(work.resolve(approval).resolve("catalog.sqlite").toString())) {
+      return Path.of(stage.resolveLatest("EX").orElseThrow().requireFilePath());
+    }
+  }
+
+  /** Archives the candidate's notation map in the served file, as a separate step before activation. */
+  private static void archiveObservedMap(Path candidateFile, Path servedFile) throws Exception {
+    try (var candidate = SnapshotStore.openForRead(candidateFile.toString());
+         var held = SnapshotStore.openFile(servedFile.toString())) {
+      assertNotEquals(candidate.notationMapDigest(), held.notationMapDigest());
+      assertEquals(candidate.notationMapDigest(), held.archiveNotationMap(candidate.allNotations(),
+          candidate.notationsCaptured(), candidate.codeCaseSensitive(), "test", "2025-01-02T00:00:00Z"));
+    }
+  }
+
+  /** The candidate's event and binding are in the served catalog, and the held file has the map they name. */
+  private static void assertBound(Live store, String approval, int expected) throws Exception {
+    var observed = bindings(store.work().resolve(approval).resolve("catalog.sqlite"));
+    assertEquals(1, observed.size());
+    var binding = observed.entrySet().iterator().next();
+    var served = bindings(store.catalog());
+    assertEquals(expected, served.size());
+    assertEquals(binding.getValue(), served.get(binding.getKey()));
+    try (var catalog = CatalogStore.openForRead(store.catalog().toString())) {
+      assertTrue(catalog.ingestHistory("EX").stream().anyMatch(e -> e.id().equals(binding.getKey())));
+      try (var held = SnapshotStore.openForRead(catalog.resolveLatest("EX").orElseThrow().requireFilePath())) {
+        assertTrue(held.notationMaps().stream().anyMatch(m -> m.digest().equals(binding.getValue())));
+        assertTrue(held.damagedNotationMaps().isEmpty());
+      }
+    }
+  }
+
+  /** A lookup by {@code declared} version reaches a held map giving the dog {@code code}. */
+  private static void assertObserved(Live store, String declared, String code) throws Exception {
+    try (var catalog = CatalogStore.openForRead(store.catalog().toString())) {
+      var release = catalog.resolveRelease("bioportal", "EX", new ReleaseSelector.Declared(declared)).orElseThrow();
+      try (var held = SnapshotStore.openForRead(release.snapshot().requireFilePath())) {
+        assertEquals(List.of(code), held.notationMap(release.notationMapDigest()).orElseThrow().stream()
+            .filter(row -> DOG.equals(row.conceptIri())).map(SnapshotStore.NotationRow::value).toList());
+      }
+    }
+  }
+
+  private static State state(Live store) throws Exception {
+    try (var catalog = CatalogStore.openForRead(store.catalog().toString())) {
+      return new State(catalog.resolveLatest("EX").orElseThrow().versionId(), catalog.ingestHistory("EX").size(),
+          bindings(store.catalog()), indexed(store.search()), IngestJob.sha256(store.servedFile()));
+    }
+  }
+
+  private static List<String> files(Live store) throws Exception {
+    try (var paths = Files.walk(store.catalog().resolveSibling("snapshots"))) {
+      return paths.map(Path::toString).sorted().toList();
+    }
+  }
+
+  private static void execute(Path database, String sql) throws Exception {
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + database); var s = c.createStatement()) {
+      s.executeUpdate(sql);
+    }
+  }
+
+  private static boolean hasBindings(Path catalog) throws Exception {
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + catalog); var s = c.createStatement();
+         var rs = s.executeQuery("SELECT 1 FROM sqlite_master WHERE name='ingest_event_mapping'")) {
+      return rs.next();
+    }
+  }
+
+  /** Each bound event's notation map digest, by event id; empty for a catalog that records no bindings. */
+  private static Map<String, String> bindings(Path catalog) throws Exception {
+    Map<String, String> out = new TreeMap<>();
+    if (!hasBindings(catalog)) return out;
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + catalog); var s = c.createStatement();
+         var rs = s.executeQuery("SELECT event_id, notation_map_digest FROM ingest_event_mapping")) {
+      while (rs.next()) out.put(rs.getString(1), rs.getString(2));
+    }
+    return out;
+  }
 
   private static Path file(CatalogStore catalog, String version) throws Exception {
     String path = catalog.resolveVersion("EX", version).orElseThrow().requireFilePath();
@@ -252,6 +470,10 @@ class EqualContentRefreshTest {
   }
 
   private static void writeOntology(Path file, Enrichment enrichment) throws Exception {
+    writeOntology(file, enrichment, false);
+  }
+
+  private static void writeOntology(Path file, Enrichment enrichment, boolean withCat) throws Exception {
     OWLOntologyManager m = OWLManager.createOWLOntologyManager();
     OWLDataFactory df = m.getOWLDataFactory();
     OWLOntology ont = m.createOntology(IRI.create(BASE + "ontology"));
@@ -260,6 +482,11 @@ class EqualContentRefreshTest {
     m.addAxiom(ont, df.getOWLSubClassOfAxiom(dog, animal));
     m.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), animal.getIRI(), df.getOWLLiteral("animal")));
     m.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), dog.getIRI(), df.getOWLLiteral("dog", "en")));
+    if (withCat) {
+      OWLClass cat = df.getOWLClass(IRI.create(BASE + "cat"));
+      m.addAxiom(ont, df.getOWLSubClassOfAxiom(cat, animal));
+      m.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), cat.getIRI(), df.getOWLLiteral("cat")));
+    }
     if (enrichment.french()) {
       m.addAxiom(ont, df.getOWLAnnotationAssertionAxiom(df.getRDFSLabel(), dog.getIRI(),
           df.getOWLLiteral("chien", "fr")));

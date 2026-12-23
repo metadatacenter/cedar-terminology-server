@@ -13,9 +13,11 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -270,7 +272,7 @@ public class SnapshotStore implements AutoCloseable {
             value      TEXT NOT NULL,
             PRIMARY KEY (concept_id, property, lang, value)
           ) WITHOUT ROWID""");
-      // Declared local codes (skos:notation, oboInOwl:id). Additive and outside content identity
+      // Declared local codes (skos:notation, oboInOwl:id, NCIT codes). Additive and outside content identity
       // for the same reason as label and definition: admitting notations to normalizedContentHash
       // would alter every existing snapshot version_id and break pinned constraints.
       s.executeUpdate("""
@@ -487,7 +489,7 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   /**
-   * Captures declared notations ({@code skos:notation}, {@code oboInOwl:id}), ignoring any whose
+   * Captures declared notations ({@code skos:notation}, {@code oboInOwl:id}, NCIT codes), ignoring any whose
    * concept is not in this snapshot. Insert-or-ignore keeps repeated assertions and backfills
    * idempotent.
    */
@@ -1072,7 +1074,7 @@ public class SnapshotStore implements AutoCloseable {
   /**
    * Which of a concept's notations to serve, where it has more than one.
    *
-   * Prefers {@code skos:notation} over {@code oboInOwl:id}, breaking ties deterministically in
+   * Prefers {@code skos:notation} over {@code oboInOwl:id}, then source-specific codes, breaking ties deterministically in
    * Unicode code-point order so one release always serves one code.
    */
   public static @Nullable String servedNotation(List<NotationEntry> entries) {
@@ -2554,7 +2556,18 @@ public class SnapshotStore implements AutoCloseable {
     return labelSearch(null, query, prefixOnly, 0, limit == 0 ? -1 : limit, 0).branches();
   }
 
-  public record LabelMatches(List<Concept> classes, List<Concept> branches) {}
+  /**
+   * Matching concepts in rank order, and the IRIs among them whose preferred label or another captured
+   * name equals the query. A caller that merges several releases or shows another language ranks the
+   * label it shows with {@link #labelRank}, which cannot see an exact match on a name left unshown.
+   */
+  public record LabelMatches(List<Concept> classes, List<Concept> branches, Set<String> exactNames) {}
+
+  /** One type's window of the ranked matches, with their exact names. */
+  public LabelMatches searchLabels(String query, boolean branches, int limit) throws SQLException {
+    if (limit <= 0) throw new IllegalArgumentException("The limit must be positive");
+    return labelSearch(null, query, false, branches ? 0 : limit, branches ? limit : 0, 0);
+  }
 
   /** Take independent windows from the same ranked snapshot, including branches after the class cutoff. */
   public LabelMatches searchClassAndBranchLabels(String query, int classLimit, int branchLimit) throws SQLException {
@@ -2650,6 +2663,10 @@ public class SnapshotStore implements AutoCloseable {
     // cost avoided).
     boolean searchNames = query != null && !query.isEmpty() && hasLabelTable();
     boolean searchNotations = query != null && !query.isBlank() && hasTable("notation");
+    // Even a query too short for a trigram can reuse a verified name profile.
+    // Rooted queries are already bounded and keep the ordinary predicates.
+    String schema = rootIri == null && searchNames ? labelIndexSchema(false) : null;
+    if (schema != null && preferredOnly(schema)) searchNames = false;
     boolean bounded = rootIri != null && maxDepth > 0;
     StringBuilder sql = new StringBuilder();
     if (bounded) {
@@ -2666,7 +2683,8 @@ public class SnapshotStore implements AutoCloseable {
     }
     sql.append(
         "SELECT c.iri, c.pref_label, c.obsolete,\n" +
-        "       EXISTS(SELECT 1 FROM edge e2 WHERE e2.parent_id = c.id) AS has_children\n" +
+        "       EXISTS(SELECT 1 FROM edge e2 WHERE e2.parent_id = c.id) AS has_children,\n" +
+        "       ").append(matchRank(query, prefixOnly, words, searchNames, pattern, params)).append(" AS match_rank\n" +
         "FROM concept c\n");
     // COALESCE the label to '' so a concept with no label is not silently dropped: NULL LIKE '%'
     // is NULL (not true), which would otherwise exclude every unlabeled concept from a browse
@@ -2705,10 +2723,6 @@ public class SnapshotStore implements AutoCloseable {
     if (!includeInactive) {
       sql.append("c.obsolete = 0 AND ");
     }
-    // Even a query too short for a trigram can reuse a verified name profile.
-    // Rooted queries are already bounded and keep the ordinary predicates.
-    String schema = rootIri == null && searchNames ? labelIndexSchema(false) : null;
-    if (schema != null && preferredOnly(schema)) searchNames = false;
     String grams = schema != null && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
         ? candidateTrigrams(query, commonIriPrefix()) : "";
     if (!grams.isEmpty()) {
@@ -2739,30 +2753,8 @@ public class SnapshotStore implements AutoCloseable {
     // Tylophora, matched through "Tylophora asthmatica", above "Asthma, Occupational", and the drug
     // "asthmalgine" above both. Browsing keeps live concepts first, then sorts by length.
     if (query != null && !query.isEmpty()) {
-      List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
-      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params, searchNotations)).append(" THEN 0 ELSE 1 END, c.obsolete, CASE\n")
-          .append(" WHEN lower(c.pref_label) = lower(?) THEN -1\n");
-      params.add(query);
-      if (searchNames) {
-        sql.append(" WHEN EXISTS(SELECT 1 FROM label exact_name WHERE exact_name.concept_id=c.id AND lower(exact_name.value)=lower(?)) THEN 0\n");
-        params.add(query);
-      }
-      if (!prefixOnly && query.matches("[A-Za-z0-9]{1,3}")) {
-        sql.append(" ELSE cedar_short_rank(c.pref_label, ?)");
-        params.add(query.toLowerCase(Locale.ROOT));
-      } else {
-        if (!rankWords.isEmpty()) {
-          sql.append("              WHEN ").append(rankWords(rankWords, true, params)).append(" THEN 1\n");
-        }
-        sql.append("              WHEN c.pref_label LIKE ? ESCAPE '\\' THEN 2\n");
-        params.add(escaped + "%");
-        if (!rankWords.isEmpty()) {
-          sql.append("              WHEN ").append(rankWords(rankWords, false, params)).append(" THEN 3\n");
-        }
-        sql.append("              WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN 4\n")
-            .append("              ELSE 5");
-      }
-      sql.append(" END, length(c.pref_label), c.pref_label, c.iri");
+      sql.append("ORDER BY CASE WHEN ").append(identifierMatch(query, params, searchNotations))
+          .append(" THEN 0 ELSE 1 END, c.obsolete, match_rank, length(c.pref_label), c.pref_label, c.iri");
     } else {
       sql.append("ORDER BY c.obsolete, length(c.pref_label), c.pref_label, c.iri");
     }
@@ -2777,6 +2769,7 @@ public class SnapshotStore implements AutoCloseable {
       try (ResultSet rs = ps.executeQuery()) {
         List<Concept> classes = new ArrayList<>();
         List<Concept> branches = new ArrayList<>();
+        Set<String> exactNames = new HashSet<>();
         while (rs.next()) {
           boolean hasChildren = rs.getInt(4) != 0;
           boolean takeClass = classes.size() != classLimit;
@@ -2785,11 +2778,74 @@ public class SnapshotStore implements AutoCloseable {
           var concept = new Concept(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, hasChildren);
           if (takeClass) classes.add(concept);
           if (takeBranch) branches.add(concept);
+          if (rs.getInt(5) <= RANK_EXACT_NAME) exactNames.add(concept.iri());
           if (classes.size() == classLimit && branches.size() == branchLimit) break;
         }
-        return new LabelMatches(classes, branches);
+        return new LabelMatches(classes, branches, exactNames);
       }
     }
+  }
+
+  /** The rank of a preferred label equal to the query. */
+  public static final int RANK_EXACT_LABEL = -1;
+  /** The rank of a concept with another captured name equal to the query. */
+  public static final int RANK_EXACT_NAME = 0;
+  private static final int RANK_WHOLE_WORDS = 1;
+  private static final int RANK_PREFIX = 2;
+  private static final int RANK_WORD_STARTS = 3;
+  private static final int RANK_WITHIN = 4;
+  /** The rank of a concept whose preferred label does not hold the query. */
+  private static final int RANK_OTHER_NAME = 5;
+
+  /** The rank {@link #searchByLabel} orders by, as SQL. {@link #labelRank} ranks a label alone by the same rules. */
+  private static String matchRank(@Nullable String query, boolean prefixOnly, List<String> words, boolean searchNames,
+                                  String pattern, List<Object> params) {
+    if (query == null || query.isEmpty()) return String.valueOf(RANK_OTHER_NAME);
+    StringBuilder sql = new StringBuilder("CASE WHEN lower(c.pref_label) = lower(?) THEN ").append(RANK_EXACT_LABEL);
+    params.add(query);
+    if (searchNames) {
+      sql.append("\n WHEN EXISTS(SELECT 1 FROM label exact_name WHERE exact_name.concept_id=c.id"
+          + " AND lower(exact_name.value)=lower(?)) THEN ").append(RANK_EXACT_NAME);
+      params.add(query);
+    }
+    if (!prefixOnly && query.matches("[A-Za-z0-9]{1,3}")) {
+      params.add(query.toLowerCase(Locale.ROOT));
+      return sql.append("\n ELSE cedar_short_rank(c.pref_label, ?) END").toString();
+    }
+    List<String> rankWords = words.isEmpty() ? searchWords(query) : words;
+    if (!rankWords.isEmpty()) {
+      sql.append("\n WHEN ").append(rankWords(rankWords, true, params)).append(" THEN ").append(RANK_WHOLE_WORDS);
+    }
+    sql.append("\n WHEN c.pref_label LIKE ? ESCAPE '\\' THEN ").append(RANK_PREFIX);
+    params.add(escapeLike(query) + "%");
+    if (!rankWords.isEmpty()) {
+      sql.append("\n WHEN ").append(rankWords(rankWords, false, params)).append(" THEN ").append(RANK_WORD_STARTS);
+    }
+    return sql.append("\n WHEN ").append(allLike("c.pref_label", words, pattern, params)).append(" THEN ").append(RANK_WITHIN)
+        .append(" ELSE ").append(RANK_OTHER_NAME).append(" END").toString();
+  }
+
+  /**
+   * How well one label answers a query, lower being better, by the rules {@link #searchByLabel} ranks a
+   * preferred label with. It never returns {@link #RANK_EXACT_NAME}, which belongs to a name other than
+   * the label given. Case folds beyond ASCII here, which SQLite's {@code lower} does not do.
+   */
+  public static int labelRank(@Nullable String label, String query) {
+    if (label == null || query.isEmpty()) return RANK_OTHER_NAME;
+    String name = label.toLowerCase(Locale.ROOT);
+    String needle = query.toLowerCase(Locale.ROOT);
+    if (name.equals(needle)) return RANK_EXACT_LABEL;
+    List<String> words = searchWords(needle);
+    StringBuilder padded = new StringBuilder(name.length() + 2).append(' ');
+    for (int i = 0; i < name.length(); i++) {
+      padded.append(wordBoundary(name.charAt(i)) ? ' ' : name.charAt(i));
+    }
+    String form = padded.append(' ').toString();
+    if (!words.isEmpty() && words.stream().allMatch(word -> form.contains(" " + word + " "))) return RANK_WHOLE_WORDS;
+    if (name.startsWith(needle)) return RANK_PREFIX;
+    if (!words.isEmpty() && words.stream().allMatch(word -> form.contains(" " + word))) return RANK_WORD_STARTS;
+    boolean within = words.size() > 1 ? words.stream().allMatch(name::contains) : name.contains(needle);
+    return within ? RANK_WITHIN : RANK_OTHER_NAME;
   }
 
   /** Exact raw IRI, boundary-delimited local identifier (CURIEs use the OBO underscore form), or declared notation. */

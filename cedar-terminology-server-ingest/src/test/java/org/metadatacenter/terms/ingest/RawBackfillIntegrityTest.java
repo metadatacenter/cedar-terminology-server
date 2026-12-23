@@ -4,6 +4,8 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.metadatacenter.terms.codesystem.CodeMapping;
+import org.metadatacenter.terms.codesystem.CodeResolver;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.apibinding.OWLManager;
@@ -29,6 +31,7 @@ import java.util.TreeMap;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class RawBackfillIntegrityTest {
 
   private static final String BASE = "http://ex/";
+  private static final String NCIT = "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#";
 
   private Path tempDir;
   private Path sourceOwl;
@@ -75,8 +79,8 @@ public class RawBackfillIntegrityTest {
     try (SnapshotStore store = SnapshotStore.openForRead(ingested.snapshotFile().toString())) {
       assertEquals("1:" + fileHash, store.getMeta("labels_backfilled").orElseThrow());
       assertEquals(IngestJob.DEFINITION_REVISION + ":" + fileHash, store.getMeta("definitionsBackfilled").orElseThrow());
-      assertEquals(IngestJob.NOTATION_REVISION + ":" + fileHash, store.getMeta("notationsBackfilled").orElseThrow());
-      assertEquals("extract:" + IngestJob.NOTATION_REVISION, store.getMeta(SnapshotStore.META_NOTATION_CAPTURE).orElseThrow());
+      assertEquals(NotationProperties.STANDARD.revision() + ":" + fileHash, store.getMeta("notationsBackfilled").orElseThrow());
+      assertEquals("extract:" + NotationProperties.STANDARD.revision(), store.getMeta(SnapshotStore.META_NOTATION_CAPTURE).orElseThrow());
       assertTrue(store.notationsCaptured());
       assertEquals(SnapshotStore.digestNotationMap(true, null, store.allNotations()),
           store.getMeta(SnapshotStore.META_NOTATION_MAP).orElseThrow());
@@ -198,6 +202,167 @@ public class RawBackfillIntegrityTest {
   }
 
   /**
+   * An NCIT release gives each class the code its {@code NHC0} asserts, under one stored name. A property called NHC0
+   * in another namespace is no notation, and neither is the code NCIT gives the property itself. The backfill
+   * extracts what ingest does.
+   */
+  @Test
+  void ncitCodesAreCapturedFromTheExactPredicateOnly() throws Exception {
+    Files.writeString(sourceOwl, ncitOntology());
+    IngestJob.IngestResult ingested = ingest(null, "NCIT");
+    List<SnapshotStore.NotationRow> expected = List.of(
+        new SnapshotStore.NotationRow(NCIT + "C3262", "NCIT:NHC0", "C3262"));
+    try (SnapshotStore store = SnapshotStore.openForRead(ingested.snapshotFile().toString())) {
+      assertTrue(store.contains(NCIT + "C2991"), "the class with only look-alike codes is a concept");
+      assertEquals(expected, store.allNotations());
+    }
+
+    forgetMarkers(ingested.snapshotFile());
+    clear(ingested.snapshotFile(), "notation");
+    IngestJob.BackfillSummary run = job().backfillNotationsFromRaw(catalog, snapshotDir, Set.of());
+    assertEquals(1, run.filled(), run.toString());
+    try (SnapshotStore store = SnapshotStore.openForRead(ingested.snapshotFile().toString())) {
+      assertEquals(expected, store.allNotations());
+    }
+  }
+
+  /**
+   * A release in the original content form, whose notations revision 1 captured as empty, gains its NCIT codes in
+   * place. Its identity, form and tag stay as they were, and a code resolution recorded before replays unchanged.
+   */
+  @Test
+  void anNcitBackfillKeepsAHistoricalReleaseAndItsEarlierCodeMapping() throws Exception {
+    Files.writeString(sourceOwl, ncitOntology());
+    String fileHash = sha256(Files.readAllBytes(sourceOwl));
+    Path raw = Files.createDirectories(snapshotDir.resolve("NCIT").resolve("raw"));
+    gzip(sourceOwl, raw.resolve(fileHash + ".gz"));
+    Path file = snapshotDir.resolve("NCIT").resolve("historical.sqlite");
+    String versionId;
+    CodeMapping earlier;
+    try (SnapshotStore store = SnapshotStore.openFile(file.toString())) {
+      store.initSchema();
+      store.addConcept(NCIT + "C3262", "Neoplasm");
+      store.addConcept(NCIT + "C2991", "Disease or Disorder");
+      store.materialize();
+      store.recordNotationCapture("extract:1", null);
+      store.setMeta("notationsBackfilled", "1:" + fileHash);
+      assertEquals(SnapshotStore.CONTENT_FORMAT_V1, store.contentFormat());
+      versionId = store.normalizedContentHash(true);
+      earlier = CodeResolver.currentMapping(store, versionId, null);
+    }
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("NCIT", "NCI Thesaurus", null, "OWL"));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo(versionId, "NCIT", "1", null, "2025-01-01", "OWL", "flat", 2, 0,
+        file.toString(), fileHash, "open"));
+    catalog.setTag("NCIT", CatalogStore.TAG_LATEST, versionId);
+
+    IngestJob.BackfillSummary run = job().backfillNotationsFromRaw(catalog, snapshotDir, Set.of());
+    assertEquals(1, run.reprocessed(), run.toString());
+    assertEquals(1, run.filled(), run.toString());
+
+    try (SnapshotStore store = SnapshotStore.openForRead(file.toString())) {
+      assertEquals(versionId, store.normalizedContentHash(true));
+      assertEquals(SnapshotStore.CONTENT_FORMAT_V1, store.contentFormat());
+      assertEquals("2:" + fileHash, store.getMeta("notationsBackfilled").orElseThrow());
+      assertEquals("backfill:2:" + fileHash, store.getMeta(SnapshotStore.META_NOTATION_CAPTURE).orElseThrow());
+      assertEquals(List.of(), store.damagedNotationMaps());
+
+      CodeResolver.Match now = CodeResolver.resolve(store, versionId, null, "C3262", null);
+      assertEquals(CodeResolver.Outcome.RESOLVED, now.outcome());
+      assertEquals(NCIT + "C3262", now.iri());
+
+      assertNotEquals(earlier.notations(), store.notationMapDigest());
+      assertEquals(List.of(), store.notationMap(earlier.notations()).orElseThrow());
+      CodeResolver.Match replayed = CodeResolver.resolve(store, versionId, null, "C3262",
+          new CodeMapping.Requested(earlier.id(), null));
+      assertEquals(CodeResolver.Outcome.NOT_FOUND, replayed.outcome());
+      assertEquals(earlier, replayed.mapping());
+    }
+    assertEquals(versionId, catalog.resolveLatest("NCIT").orElseThrow().versionId());
+    assertEquals(1, job().backfillNotationsFromRaw(catalog, snapshotDir, Set.of()).alreadyLabeled());
+  }
+
+  @Test
+  void ncitPredicatesDoNotBecomeCodesInOtherSourcesOrAdvanceTheirMarkers() throws Exception {
+    Files.writeString(sourceOwl, ncitOntology().replace("<NHC0>C3262</NHC0>",
+        "<NHC0>C3262</NHC0><code>C3262</code>"));
+    var other = ingest(null, "EX");
+    var namesake = ingest("agroportal", "NCIT");
+    assertEquals(2, job().backfillNotationsFromRaw(catalog, snapshotDir, Set.of()).alreadyLabeled());
+    for (var result : List.of(other, namesake)) {
+      try (SnapshotStore store = SnapshotStore.openForRead(result.snapshotFile().toString())) {
+        assertEquals("extract:1", store.getMeta(SnapshotStore.META_NOTATION_CAPTURE).orElseThrow());
+        assertTrue(store.allNotations().isEmpty());
+      }
+      forgetMarkers(result.snapshotFile());
+    }
+    assertEquals(2, job().backfillNotationsFromRaw(catalog, snapshotDir, Set.of()).mismatched(),
+        "both replays assert zero notations");
+    for (var result : List.of(other, namesake)) {
+      try (SnapshotStore store = SnapshotStore.openForRead(result.snapshotFile().toString())) {
+        assertTrue(store.allNotations().isEmpty());
+      }
+    }
+  }
+
+  @Test
+  void historicalNcitCodeDeclaredTwiceIsReadOnceOnBothPaths() throws Exception {
+    Files.writeString(sourceOwl, ncitOntology().replace("C3262", "A-007")
+        .replace("<NHC0>A-007</NHC0>", "<code>C61305</code><other:code>IGNORE</other:code>")
+        .replace("</rdf:RDF>", """
+            <owl:DatatypeProperty rdf:about="%1$scode"/>
+            <owl:AnnotationProperty rdf:about="%1$scode"><NHC0>NHC0</NHC0></owl:AnnotationProperty>
+            </rdf:RDF>
+            """.formatted(NCIT)));
+    var result = ingest(null, "NCIT");
+    var expected = List.of(new SnapshotStore.NotationRow(NCIT + "A-007", "NCIT:code", "C61305"));
+    try (SnapshotStore store = SnapshotStore.openForRead(result.snapshotFile().toString())) {
+      assertEquals(expected, store.allNotations());
+    }
+    forgetMarkers(result.snapshotFile());
+    clear(result.snapshotFile(), "notation");
+    assertEquals(1, job().backfillNotationsFromRaw(catalog, snapshotDir, Set.of()).filled());
+    try (SnapshotStore store = SnapshotStore.openForRead(result.snapshotFile().toString())) {
+      assertEquals(expected, store.allNotations());
+    }
+  }
+
+  @Test
+  void aRelativeNcitPredicateIsResolvedAgainstTheDocumentBaseOnBothPaths() throws Exception {
+    Files.writeString(sourceOwl, """
+        @base <http://ncicb.nci.nih.gov/xml/owl/EVS/> .
+        @prefix owl: <http://www.w3.org/2002/07/owl#> .
+        <Thesaurus.owl> a owl:Ontology .
+        <Thesaurus.owl#A-007> a owl:Class ; <Thesaurus.owl#code> "C61305" .
+        """);
+    var result = ingest(null, "NCIT");
+    var expected = List.of(new SnapshotStore.NotationRow(NCIT + "A-007", "NCIT:code", "C61305"));
+    try (SnapshotStore store = SnapshotStore.openForRead(result.snapshotFile().toString())) {
+      assertEquals(expected, store.allNotations());
+    }
+    forgetMarkers(result.snapshotFile());
+    clear(result.snapshotFile(), "notation");
+    assertEquals(1, job().backfillNotationsFromRaw(catalog, snapshotDir, Set.of()).filled());
+    try (SnapshotStore store = SnapshotStore.openForRead(result.snapshotFile().toString())) {
+      assertEquals(expected, store.allNotations());
+    }
+  }
+
+  /** Raw NCIT predicate text alone cannot establish the authority or the resolved namespace. */
+  @Test
+  void notationScanUsesTheSourcePolicy() throws Exception {
+    // An owl:AnnotationProperty declaration contains the text "notation", so these files declare none.
+    String open = "<rdf:RDF xmlns=\"" + NCIT + "\"><rdf:Description rdf:about=\"" + NCIT + "C3262\">";
+    String close = "</rdf:Description></rdf:RDF>";
+    Path file = tempDir.resolve("scan.owl");
+    Files.writeString(file, open + "<NHC0>C3262</NHC0>" + close);
+    assertTrue(NotationProperties.NCI_THESAURUS.mayContainNotationOrImports(file));
+    Files.writeString(file, open + "<code>C61305</code>" + close);
+    assertTrue(NotationProperties.NCI_THESAURUS.mayContainNotationOrImports(file));
+    Files.writeString(file, open.replace(NCIT, "http://ex/") + "<P108>Neoplasm</P108>" + close);
+    assertFalse(NotationProperties.STANDARD.mayContainNotationOrImports(file));
+  }
+
+  /**
    * Every source system is enumerated, with each source's own retained downloads. A {@code system:acronym} token
    * selects one source; a bare acronym selects it in every source system.
    */
@@ -277,6 +442,39 @@ public class RawBackfillIntegrityTest {
   }
 
   // -- fixtures
+
+  /**
+   * An ontology in the shape NCIT publishes: NHC0 declared as an annotation property and written in the default
+   * namespace. C2991 carries only properties of the same name in other namespaces.
+   */
+  private static String ncitOntology() {
+    return """
+        <?xml version="1.0"?>
+        <rdf:RDF xmlns="%1$s"
+            xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+            xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+            xmlns:owl="http://www.w3.org/2002/07/owl#"
+            xmlns:other="http://ex/other#"
+            xmlns:secure="https://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#">
+          <owl:Ontology rdf:about="http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl"/>
+          <owl:AnnotationProperty rdf:about="%1$sNHC0">
+            <NHC0>NHC0</NHC0>
+            <rdfs:label>code</rdfs:label>
+          </owl:AnnotationProperty>
+          <owl:AnnotationProperty rdf:about="http://ex/other#NHC0"/>
+          <owl:AnnotationProperty rdf:about="https://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#NHC0"/>
+          <owl:Class rdf:about="%1$sC3262">
+            <NHC0>C3262</NHC0>
+            <rdfs:label>Neoplasm</rdfs:label>
+          </owl:Class>
+          <owl:Class rdf:about="%1$sC2991">
+            <other:NHC0>OTHER-1</other:NHC0>
+            <secure:NHC0>SECURE-1</secure:NHC0>
+            <rdfs:label>Disease or Disorder</rdfs:label>
+          </owl:Class>
+        </rdf:RDF>
+        """.formatted(NCIT);
+  }
 
   private static IngestJob job() {
     return new IngestJob(null);

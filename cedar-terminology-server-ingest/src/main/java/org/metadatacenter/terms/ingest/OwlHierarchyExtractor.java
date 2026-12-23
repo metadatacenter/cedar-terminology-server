@@ -118,6 +118,11 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
    * equally ranked labels by the order of the source the ontology was read from.
    */
   public Result extract(OWLOntology ont, SourceOrder order, SnapshotStore store) throws SQLException {
+    return extract(ont, order, store, NotationProperties.STANDARD);
+  }
+
+  private Result extract(OWLOntology ont, SourceOrder order, SnapshotStore store,
+                         NotationProperties properties) throws SQLException {
     OWLDataFactory df = ont.getOWLOntologyManager().getOWLDataFactory();
     OWLAnnotationProperty deprecated = df.getOWLDeprecated();
     OWLAnnotationProperty replacedBy = df.getOWLAnnotationProperty(TERM_REPLACED_BY);
@@ -135,7 +140,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
           isDeprecated(cls, ont, deprecated), replacedBy(cls, ont, replacedBy));
       captureLabels(cls, ont, labelRows);
       captureDefinitions(cls, ont, definitionRows);
-      captureNotations(cls, ont, notationRows);
+      captureNotations(cls, ont, properties, notationRows);
       classCount++;
     }
     // Preserve every language variant of every name (labels + synonyms) alongside the single served
@@ -158,7 +163,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
       if (defProperty != null) {
         definitionRows.add(new SnapshotStore.DefinitionRow(subjectIri, defProperty, literal.getLang(), text));
       }
-      String notationProperty = NotationProperties.curieFor(propIri);
+      String notationProperty = properties.curieFor(propIri);
       if (notationProperty != null) {
         notationRows.add(new SnapshotStore.NotationRow(subjectIri, notationProperty, text));
       }
@@ -285,7 +290,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
         .setMissingImportHandlingStrategy(MissingImportHandlingStrategy.SILENT);
     SourceOrder.Recorder recorder = SourceOrder.recordOn(manager);
     OWLOntology ont = context.imports().load(manager, file.toPath(), context.base().documentIri(), config);
-    Result result = extract(ont, recorder.orderOf(ont), store);
+    Result result = extract(ont, recorder.orderOf(ont), store, context.notationProperties());
     context.imports().record(manager, ont, store);
     return result;
   }
@@ -456,8 +461,8 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
     }
   }
 
-  /** Records every declared notation literal ({@code skos:notation}, {@code oboInOwl:id}) of a class into {@code out}. */
-  private static void captureNotations(OWLClass cls, OWLOntology ont,
+  /** Records every declared notation literal ({@link NotationProperties}) of a class into {@code out}. */
+  private static void captureNotations(OWLClass cls, OWLOntology ont, NotationProperties properties,
                                        List<SnapshotStore.NotationRow> out) {
     String iri = cls.getIRI().toString();
     for (OWLOntology o : ont.getImportsClosure()) {
@@ -465,7 +470,7 @@ public class OwlHierarchyExtractor implements HierarchyExtractor {
         if (!(ax.getValue() instanceof OWLLiteral literal)) {
           continue;
         }
-        String curie = NotationProperties.curieFor(ax.getProperty().getIRI());
+        String curie = properties.curieFor(ax.getProperty().getIRI());
         String text = curie == null ? null : literal.getLiteral().trim();
         if (curie != null && text != null && !text.isEmpty()) {
           out.add(new SnapshotStore.NotationRow(iri, curie, text));

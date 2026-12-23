@@ -48,7 +48,7 @@ public record HierarchyResponse(
     /** Links to the first, previous, next and last pages of children, keyed by relation. */
     @Nullable Map<String, String> paging,
     org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links,
-    /** Declared local code ({@code skos:notation}, falling back to {@code oboInOwl:id}). */
+    /** Declared local code ({@code skos:notation}, then {@code oboInOwl:id}, then source-specific codes). */
     @Nullable String notation) {
   public HierarchyResponse(String sourceSystem, String sourceAcronym, SearchResponse.SourceBlock source, @Nullable List<SearchResponse.TermRef> path, String termIri, @Nullable String termLabel, @Nullable List<Child> children, int descendantCount, @Nullable String definition, PagedListResponse.@Nullable PageRequest request, Long totalCount, Long currentOffset, @Nullable Map<String, String> paging) {
     this(sourceSystem, sourceAcronym, source, path, termIri, termLabel, children, descendantCount, definition, request, totalCount, currentOffset, paging, null, null);
@@ -81,7 +81,7 @@ public record HierarchyResponse(
                       /** What the source says it means, so a tree says which term it is offering. */
                       @Nullable String definition,
                       org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links,
-                      /** Declared local code ({@code skos:notation}, falling back to {@code oboInOwl:id}). */
+                      /** Declared local code ({@code skos:notation}, then {@code oboInOwl:id}, then source-specific codes). */
                       @Nullable String notation) {
   public Child(String termIri, String termLabel, boolean hasChildren, int descendantCount, @Nullable String definition) {
     this(termIri, termLabel, hasChildren, descendantCount, definition, null, null);

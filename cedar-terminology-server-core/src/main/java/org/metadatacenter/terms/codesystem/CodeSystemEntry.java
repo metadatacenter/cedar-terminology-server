@@ -57,7 +57,7 @@ public record CodeSystemEntry(
 
   /**
    * Computes the deterministic CEDAR concept IRI for a FHIR code under this CodeSystem.
-   * Callers should prefer local snapshot {@code skos:notation}/{@code oboInOwl:id} lookup when a
+   * Callers should prefer local snapshot declared notation lookup when a
    * snapshot is held, falling back to this rule when unheld or when notation capture is absent.
    */
   public String codeToIri(String code) {

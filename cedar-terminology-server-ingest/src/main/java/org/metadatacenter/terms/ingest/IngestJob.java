@@ -255,7 +255,7 @@ public class IngestJob {
       } else {
         observed = publisherMondo ? mondoRelease(sub, context.imports().rootVersionIri()) : sub;
       }
-      recordCurrentEnrichment(store, rawHash);
+      recordCurrentEnrichment(store, rawHash, context.notationProperties());
       long hazards = store.v1FramingHazards();
       if (hazards > 0) {
         // The identity is computed in the length-prefixed form, which frames these values unambiguously. The count
@@ -359,7 +359,7 @@ public class IngestJob {
             if (needsArchive) {
               try (SnapshotStore heldWrite = SnapshotStore.openFile(publishedFile[0].toString())) {
                 heldWrite.archiveNotationMap(observedNotationsFinal, observedCapturedFinal,
-                    observedCaseSensitiveFinal, "extract:" + NOTATION_REVISION + ":" + rawHash,
+                    observedCaseSensitiveFinal, "extract:" + NotationProperties.forSource(key).revision() + ":" + rawHash,
                     Instant.now().toString());
               }
             }
@@ -453,7 +453,7 @@ public class IngestJob {
     DocumentBase base = DocumentBase.forSubmission(source().backendId(), sourceSystem, acronym, sub.submissionId(),
         source().retrievalUrl(acronym, sub), prep.rawHash());
     return new ExtractionContext(base, ImportSession.capture(prep.rawDir(), prep.rawHash(), importFetcher),
-        SnapshotStore.CURRENT_CONTENT_FORMAT);
+        SnapshotStore.CURRENT_CONTENT_FORMAT, NotationProperties.forSource(SourceKey.of(sourceSystem, acronym)));
   }
 
   /**
@@ -467,7 +467,7 @@ public class IngestJob {
                                           boolean legacyLive) throws IOException, SQLException {
     DocumentBase base = DocumentBase.forReplay(snapshot, key.sourceSystem(), key.acronym(), fileHash);
     ImportSession imports = ImportSession.forSnapshot(snapshot, rawDir, fileHash, legacyLive, importFetcher);
-    return new ExtractionContext(base, imports, snapshot.contentFormat());
+    return new ExtractionContext(base, imports, snapshot.contentFormat(), NotationProperties.forSource(key));
   }
 
   /**
@@ -562,11 +562,12 @@ public class IngestJob {
    * Marks a freshly extracted snapshot as current for every raw-file backfill, and records how its notations were
    * captured. Ingest runs the current extractors, so a backfill of the same revision would find nothing to add.
    */
-  private static void recordCurrentEnrichment(SnapshotStore store, String rawHash) throws SQLException {
-    store.recordNotationCapture("extract:" + NOTATION_REVISION, null);
+  private static void recordCurrentEnrichment(SnapshotStore store, String rawHash, NotationProperties properties)
+      throws SQLException {
+    store.recordNotationCapture("extract:" + properties.revision(), null);
     store.setMeta(BACKFILLED_MARKER, LABEL_REVISION + ":" + rawHash);
     store.setMeta(DEFINED_MARKER, DEFINITION_REVISION + ":" + rawHash);
-    store.setMeta(NOTATED_MARKER, NOTATION_REVISION + ":" + rawHash);
+    store.setMeta(NOTATED_MARKER, properties.revision() + ":" + rawHash);
   }
 
   /**
@@ -901,7 +902,8 @@ public class IngestJob {
    * the job was told to fetch them ({@link #withLegacyLiveImports}).
    */
   private RawTally rawBackfill(String kind, CatalogStore catalog, Path snapshotDir, Set<String> only,
-                               boolean currentOnly, String marker, String revision, boolean labels,
+                               boolean currentOnly, String marker, java.util.function.Function<SourceKey, String> revision,
+                               boolean labels,
                                Enrichment enrichment) throws SQLException {
     RawTally tally = new RawTally();
     List<MaintenanceTarget> targets = maintenanceTargets(catalog, snapshotDir, only, currentOnly);
@@ -910,7 +912,7 @@ public class IngestJob {
       idx++;
       CatalogStore.SnapshotInfo snap = target.snapshot();
       tally.sources.add(target.source());
-      String current = revision + ":" + snap.fileHash();
+      String current = revision.apply(target.source()) + ":" + snap.fileHash();
       Path file = target.file();
       try {
         if (file == null || !Files.isRegularFile(file)) {
@@ -1065,7 +1067,8 @@ public class IngestJob {
   public BackfillSummary backfillLabelsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only)
       throws SQLException {
     int[] drifted = new int[1];
-    RawTally tally = rawBackfill("label", catalog, snapshotDir, only, false, BACKFILLED_MARKER, LABEL_REVISION, true,
+    RawTally tally = rawBackfill("label", catalog, snapshotDir, only, false, BACKFILLED_MARKER,
+        key -> LABEL_REVISION, true,
         (target, archive, archiveRoot, context, existing) -> {
           Path loadable = stripOboImports(archive.expanded());
           Submission sub = new Submission(0, "", "", target.snapshot().format());
@@ -1122,7 +1125,7 @@ public class IngestJob {
   public BackfillSummary backfillDefinitionsFromRaw(CatalogStore catalog, Path snapshotDir, Set<String> only,
                                                     boolean currentOnly) throws SQLException {
     RawTally tally = rawBackfill("definition", catalog, snapshotDir, only, currentOnly, DEFINED_MARKER,
-        DEFINITION_REVISION, false, (target, archive, archiveRoot, context, existing) -> {
+        key -> DEFINITION_REVISION, false, (target, archive, archiveRoot, context, existing) -> {
           Path loadable = stripOboImports(archive.expanded());
           Submission sub = new Submission(0, "", "", target.snapshot().format());
           Path tempFile = Files.createTempFile(target.rawDir().getParent() == null ? target.rawDir()
@@ -1154,11 +1157,8 @@ public class IngestJob {
   /** Marks a snapshot whose notations have been considered, so a resume skips it. */
   private static final String NOTATED_MARKER = SnapshotStore.META_LEGACY_NOTATION_BACKFILL;
 
-  // Bump on changes to supported notation predicates or extraction semantics.
-  static final String NOTATION_REVISION = "1";
-
   /**
-   * Fills in declared notations ({@code skos:notation}, {@code oboInOwl:id}) for snapshots already
+   * Fills in declared notations ({@link NotationProperties}) for snapshots already
    * written, from the retained raw download each was built from.
    *
    * The notation table is outside content identity, so no version id moves. It is not outside code resolution: a
@@ -1176,7 +1176,7 @@ public class IngestJob {
                                                   boolean currentOnly) throws SQLException {
     String recordedAt = java.time.Instant.now().toString();
     RawTally tally = rawBackfill("notation", catalog, snapshotDir, only, currentOnly, NOTATED_MARKER,
-        NOTATION_REVISION, false, (target, archive, archiveRoot, context, existing) -> {
+        key -> NotationProperties.forSource(key).revision(), false, (target, archive, archiveRoot, context, existing) -> {
           CatalogStore.SnapshotInfo snap = target.snapshot();
           Path loadable = stripOboImports(archive.expanded());
           Path expanded = archive.expanded();
@@ -1188,7 +1188,7 @@ public class IngestJob {
             notations = List.of();
           } else if (archiveRoot == null && !unpackedArchive
               && ImportSession.recordedManifest(existing) == null
-              && !NotationProperties.mayContainNotationOrImports(loadable)) {
+              && !context.notationProperties().mayContainNotationOrImports(loadable)) {
             notations = List.of();
           } else {
             notations = NotationProperties.extractFromFile(loadable, context);
@@ -1196,7 +1196,8 @@ public class IngestJob {
           }
           List<SnapshotStore.NotationRow> extractedNotations = notations;
           return writable -> {
-            writable.replaceNotations(extractedNotations, "backfill:" + NOTATION_REVISION + ":" + snap.fileHash(),
+            writable.replaceNotations(extractedNotations,
+                "backfill:" + context.notationProperties().revision() + ":" + snap.fileHash(),
                 writable.codeCaseSensitive(), recordedAt);
             long written = writable.notationCount();
             if (written == 0 && !extractedNotations.isEmpty()) {

@@ -812,6 +812,165 @@ class CodeSystemRegistryTest {
     }
   }
 
+  private static final String SCT = "http://snomed.info/sct/";
+  private static final String SCT_INT = CodeSystemVersionResolver.SNOMED_INTERNATIONAL_EDITION;
+  private static final String SCT_US = CodeSystemVersionResolver.SNOMED_US_EDITION;
+  private static final String SCT_UK = "999000041000000102";
+  private static final String SCT_ES = "449081005";
+
+  private static void addSnomed(CatalogStore catalog, String id, String declared, String released) throws Exception {
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "SNOMEDCT", "SNOMED CT", null, "UMLS"));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo(id, "SNOMEDCT", declared, released,
+        released + "T12:00:00Z", "UMLS", "flat", 1, 0, id + ".sqlite", "file-" + id, "open", "bioportal"));
+  }
+
+  private static void addSnomedAlias(CatalogStore catalog, String id, String declared, String released)
+      throws Exception {
+    catalog.recordIngestEvent(new CatalogStore.IngestEvent("event-" + id, "SNOMEDCT", id, "ingest", "succeeded",
+        "bioportal", 2, declared, released, released, "2026-01-01T00:00:00Z", null,
+        "2026-01-01T00:00:00Z", null, "alias-" + id, null, "bioportal"));
+  }
+
+  /** The match kind and release of a held version, or the reason it is not held. */
+  private static String snomedOutcome(CatalogStore catalog, String requested) throws Exception {
+    var result = CodeSystemVersionResolver.resolve(catalog, SourceKey.bioPortal("SNOMEDCT"),
+        "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED, requested);
+    if (result instanceof CodeSystemVersionResolver.Resolved r) {
+      return r.matchKind() + ":" + r.version().id() + (r.ambiguous() ? ":ambiguous" : "");
+    }
+    return assertInstanceOf(CodeSystemVersionResolver.Unheld.class, result).reason();
+  }
+
+  @Test
+  void snomedEditionUriSelectsOnlyAReleaseOfThatEdition() {
+    // Each label is the only release held. The second value is the one edition it may satisfy, "" for none.
+    List<List<String>> labels = List.of(
+        // US conventions
+        List.of("US_20250301", SCT_US),
+        List.of("us_20250301", SCT_US),
+        List.of("US1000124_20250301", SCT_US),
+        List.of("US Edition 20250301", SCT_US),
+        List.of(SCT_US + "_20250301", SCT_US),
+        List.of(SCT + SCT_US + "/version/20250301", SCT_US),
+        // Other editions, by identifier and by full URI
+        List.of(SCT_UK + "_20250301", SCT_UK),
+        List.of(SCT + SCT_UK + "/version/20250301", SCT_UK),
+        List.of("https://snomed.info/sct/" + SCT_UK, SCT_UK),
+        List.of(SCT_ES + "_20250301", SCT_ES),
+        // International conventions: labels that name no edition, and labels that name this one
+        List.of("20250301", SCT_INT),
+        List.of("2025-03-01", SCT_INT),
+        List.of("2025AB", SCT_INT),
+        List.of("INT_20250301", SCT_INT),
+        List.of("20250301120000", SCT_INT),
+        List.of("SnomedCT_InternationalRF2_PRODUCTION_20250301T120000Z", SCT_INT),
+        List.of(SCT_INT + "_20250301", SCT_INT),
+        List.of(SCT + SCT_INT + "/version/20250301", SCT_INT),
+        // An edition identifier outranks a prefix. Two identifiers settle nothing.
+        List.of("US_" + SCT_UK + "_20250301", SCT_UK),
+        List.of("INT_" + SCT_UK + "_20250301", SCT_UK),
+        List.of("US_" + SCT_INT + "_20250301", SCT_INT),
+        List.of("INT_" + SCT_US + "_20250301", SCT_US),
+        List.of(SCT_US + "_" + SCT_INT + "_20250301", ""),
+        // A longer identifier that contains a known one
+        List.of("1" + SCT_US + "_20250301", "1" + SCT_US));
+    List<org.junit.jupiter.api.function.Executable> checks = new java.util.ArrayList<>();
+    for (List<String> row : labels) {
+      for (String edition : List.of(SCT_INT, SCT_US, SCT_UK, SCT_ES)) {
+        for (boolean dated : List.of(true, false)) {
+          String request = SCT + edition + (dated ? "/version/20250301" : "");
+          String expected = !edition.equals(row.get(1)) ? "editionNotHeld"
+              : (dated ? "snomedEditionVersion:only" : "snomedEdition:only");
+          checks.add(() -> {
+            try (CatalogStore catalog = CatalogStore.openInMemory()) {
+              catalog.initSchema();
+              addSnomed(catalog, "only", row.get(0), "2025-03-01");
+              assertEquals(expected, snomedOutcome(catalog, request), row.get(0) + " for " + request);
+            }
+          });
+        }
+      }
+    }
+    // Part of a date, a namespace or an identifier is not an edition.
+    for (List<String> row : List.of(List.of("20250301", "2025"), List.of("20250301", "20250301"),
+        List.of("US1000124_20250301", "1000124"), List.of(SCT_UK + "_20250301", "999000041"))) {
+      checks.add(() -> {
+        try (CatalogStore catalog = CatalogStore.openInMemory()) {
+          catalog.initSchema();
+          addSnomed(catalog, "only", row.get(0), "2025-03-01");
+          assertEquals("editionNotHeld", snomedOutcome(catalog, SCT + row.get(1)), row.toString());
+        }
+      });
+    }
+    assertAll(checks);
+  }
+
+  @Test
+  void snomedInternationalUriIgnoresOtherEditionsHeldBesideIt() throws Exception {
+    for (String other : List.of("US_20251001", SCT_UK + "_20251001")) {
+      try (CatalogStore catalog = CatalogStore.openInMemory()) {
+        catalog.initSchema();
+        addSnomed(catalog, "intl", "20250901", "2025-09-01");
+        addSnomed(catalog, "other", other, "2025-10-01");
+        assertEquals("snomedEdition:intl", snomedOutcome(catalog, SCT + SCT_INT), other);
+        assertEquals("snomedEditionVersion:intl", snomedOutcome(catalog, SCT + SCT_INT + "/version/20250901"), other);
+        assertEquals("versionNotHeld", snomedOutcome(catalog, SCT + SCT_INT + "/version/20251001"), other);
+      }
+    }
+  }
+
+  @Test
+  void snomedRequestsThatNameNoEditionKeepTheirDateLabelAndHashMatches() throws Exception {
+    String hash = "a".repeat(64);
+    for (String label : List.of("US_20250301", SCT_UK + "_20250301", "20250301")) {
+      try (CatalogStore catalog = CatalogStore.openInMemory()) {
+        catalog.initSchema();
+        addSnomed(catalog, hash, label, "2025-03-01");
+        assertEquals("contentHash:" + hash, snomedOutcome(catalog, hash), label);
+        assertEquals("declaredVersion:" + hash, snomedOutcome(catalog, label), label);
+        assertEquals((label.equals("20250301") ? "declaredVersion:" : "snomedDate:") + hash,
+            snomedOutcome(catalog, "20250301"), label);
+        assertEquals("versionNotHeld", snomedOutcome(catalog, "b".repeat(64)), label);
+      }
+    }
+    // A bare date shared by two editions stays flagged as ambiguous.
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      addSnomed(catalog, "intl", "INT_20250301", "2025-03-01");
+      addSnomed(catalog, "us", "US_20250301", "2025-03-01");
+      assertTrue(snomedOutcome(catalog, "20250301").endsWith(":ambiguous"));
+      assertEquals("snomedEditionVersion:intl", snomedOutcome(catalog, SCT + SCT_INT + "/version/20250301"));
+      assertEquals("snomedEditionVersion:us", snomedOutcome(catalog, SCT + SCT_US + "/version/20250301"));
+    }
+  }
+
+  @Test
+  void snomedEditionNamedByOneLabelOfAReleaseAppliesToItsUnmarkedLabels() throws Exception {
+    // The snapshot row carries a bare date or no label. Its ingest event names another edition.
+    for (String rowLabel : java.util.Arrays.asList("20250301", null)) {
+      for (String alias : List.of("US_20250301", SCT_UK + "_20250301")) {
+        try (CatalogStore catalog = CatalogStore.openInMemory()) {
+          catalog.initSchema();
+          addSnomed(catalog, "aliased", rowLabel, "2025-03-01");
+          addSnomedAlias(catalog, "aliased", alias, "2025-03-01");
+          String context = rowLabel + " with alias " + alias;
+          String named = alias.startsWith("US_") ? SCT_US : SCT_UK;
+          assertEquals("editionNotHeld", snomedOutcome(catalog, SCT + SCT_INT), context);
+          assertEquals("editionNotHeld", snomedOutcome(catalog, SCT + SCT_INT + "/version/20250301"), context);
+          assertEquals("snomedEditionVersion:aliased",
+              snomedOutcome(catalog, SCT + named + "/version/20250301"), context);
+        }
+      }
+    }
+    // A release with no label at all keeps its International reading.
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      addSnomed(catalog, "unlabelled", null, "2025-03-01");
+      assertEquals("snomedEditionVersion:unlabelled", snomedOutcome(catalog, SCT + SCT_INT + "/version/20250301"));
+      assertEquals("editionNotHeld", snomedOutcome(catalog, SCT + SCT_US + "/version/20250301"));
+    }
+  }
+
   @Test
   void curatedAliasCannotHideAnEquallyQualifiedPeer(@TempDir Path dir) throws Exception {
     String alias = "http://id.nlm.nih.gov/mesh";

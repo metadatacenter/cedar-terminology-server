@@ -189,7 +189,7 @@ public final class RefreshCandidate {
     }
   }
 
-  private static String fingerprint(Path work, SourceKey key, String base) throws Exception {
+  static String fingerprint(Path work, SourceKey key, String base) throws Exception {
     Path db = work.resolve("catalog.sqlite");
     try (var stage = CatalogStore.openForRead(db.toString())) {
       var snapshot = stage.resolveLatest(key.sourceSystem(), key.acronym()).orElseThrow();
@@ -231,6 +231,13 @@ public final class RefreshCandidate {
       // describe the file that is served, so it is rebuilt from the served catalog, not from the candidate.
       boolean sameContent = base.equals(snapshot.versionId());
       CatalogStore indexed = sameContent ? served : stage;
+      // The kept file can lack the notation map this event observed. Refuse before publishing any file: a binding
+      // to an absent map makes the release's codes unavailable, and dropping it resolves them under another map.
+      Optional<String> observedMap = observedNotationMap(db, key);
+      if (sameContent && observedMap.isPresent()) {
+        requireNotationMap(Path.of(served.resolveVersion(sys, a, base).orElseThrow().requireFilePath()),
+            observedMap.get(), key);
+      }
       Path archive = Path.of(requireNonNull(stage.ingestHistory(sys, a).get(0).rawFilePath()));
       Path dir = IngestJob.ontologyDirectory(live.resolveSibling("snapshots"), sys, a);
       Path raw = dir.resolve("raw").resolve(archive.getFileName());
@@ -242,7 +249,10 @@ public final class RefreshCandidate {
       for (Path imported : capturedImports(archive, snapshot.fileHash())) {
         publishFile(imported, liveImports.resolve(imported.getFileName()));
       }
-      if (!sameContent) publishFile(Path.of(snapshot.requireFilePath()), file);
+      if (!sameContent) {
+        publishFile(Path.of(snapshot.requireFilePath()), file);
+        if (observedMap.isPresent()) requireNotationMap(file, observedMap.get(), key);
+      }
       var result = new SearchIndexJob(indexed, index).indexOntology(key, true, 0, connection -> {
         attach(connection, live, "served");
         attach(connection, db, "candidate");
@@ -280,11 +290,64 @@ public final class RefreshCandidate {
               source_date,started_at,retrieved_at,completed_at,?,raw_file_hash,error_type
             FROM candidate.ingest_event WHERE source_system=? AND acronym=? AND status='succeeded'
             """, parent.relativize(raw).toString(), sys, a);
+        if (observedMap.isPresent()) {
+          // CatalogStore creates this table with the first binding, so an older served catalog can lack it.
+          try (Statement s = connection.createStatement()) {
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS served.ingest_event_mapping (
+                  event_id TEXT PRIMARY KEY NOT NULL,
+                  notation_map_digest TEXT NOT NULL
+                )""");
+          }
+          one(connection, """
+              INSERT INTO served.ingest_event_mapping(event_id,notation_map_digest)
+              SELECT e.id,m.notation_map_digest
+              FROM candidate.ingest_event e JOIN candidate.ingest_event_mapping m ON m.event_id=e.id
+              WHERE e.source_system=? AND e.acronym=? AND e.status='succeeded' AND m.notation_map_digest=?
+              """, sys, a, observedMap.get());
+        }
         one(connection, "UPDATE served.version_tag SET version_id=? WHERE source_system=? AND acronym=? AND tag='latest' AND version_id=?",
             snapshot.versionId(), sys, a, base);
       });
       if (!result.indexed()) throw new IOException("Index publication skipped");
     }
+  }
+
+  /** The notation map the candidate's successful event is bound to, or empty for an event that records none. */
+  private static Optional<String> observedNotationMap(Path db, SourceKey key) throws SQLException {
+    try (var c = DriverManager.getConnection("jdbc:sqlite:" + db.toUri() + "?mode=ro")) {
+      try (var st = c.createStatement();
+           var rs = st.executeQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ingest_event_mapping'")) {
+        if (!rs.next()) return Optional.empty();
+      }
+      try (var st = c.prepareStatement("""
+          SELECT m.notation_map_digest FROM ingest_event e JOIN ingest_event_mapping m ON m.event_id=e.id
+          WHERE e.source_system=? AND e.acronym=? AND e.status='succeeded'
+          """)) {
+        st.setString(1, key.sourceSystem());
+        st.setString(2, key.acronym());
+        try (var rs = st.executeQuery()) {
+          return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
+        }
+      }
+    }
+  }
+
+  /**
+   * Refuses a held snapshot that lacks an intact notation map with {@code digest}. Code resolution finds an observed
+   * map among the current and archived records, so only those count here.
+   */
+  private static void requireNotationMap(Path held, String digest, SourceKey key) throws IOException, SQLException {
+    try (var store = SnapshotStore.openForRead(held.toString())) {
+      for (var map : store.notationMaps()) {
+        if (!digest.equals(map.digest())) continue;
+        var rows = store.notationMap(digest);
+        if (rows.isPresent() && rows.get().size() == map.entries() && digest.equals(
+            SnapshotStore.digestNotationMap(map.captured(), map.caseSensitive(), rows.get()))) return;
+        throw new IOException("Damaged notation map " + digest + " in the held snapshot of " + key);
+      }
+    }
+    throw new IOException("The held snapshot of " + key + " has no notation map " + digest);
   }
 
   /** The verified files the candidate's extraction archived beside its download {@code archive}. */
