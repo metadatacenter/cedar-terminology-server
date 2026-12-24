@@ -8,7 +8,8 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Every DAO turns a non-200 BioPortal response into an {@link HTTPException} carrying BioPortal's
  * raw status code, which the resource layer then translates into a structured error response
- * (relayed as 400/404 for client-side conditions, or 502 for upstream auth/quota/5xx faults).
+ * (relayed as 400/404 for client-side conditions and as 429 for a rate-limit refusal, or 502 for
+ * upstream auth/5xx faults).
  * Logging here leaves the server-side evidence of which upstream call failed and with what status.
  */
 public final class BioPortalFailure {

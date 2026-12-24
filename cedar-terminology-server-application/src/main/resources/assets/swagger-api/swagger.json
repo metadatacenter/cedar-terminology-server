@@ -194,7 +194,7 @@
                 }
               }
             },
-            "description" : "The caller's address, or all anonymous callers together, exceeded the rate the deployment allows. Retry-After says how many seconds to wait"
+            "description" : "The caller's address, or all anonymous callers together, exceeded the rate the deployment allows. Retry-After says how many seconds to wait. BioPortal refusing this server for the same reason is answered the same way, with parameters.upstreamService set to BioPortal"
           },
           "500" : {
             "content" : {
@@ -296,7 +296,7 @@
                 }
               }
             },
-            "description" : "The caller's address, or all anonymous callers together, exceeded the rate the deployment allows. Retry-After says how many seconds to wait"
+            "description" : "The caller's address, or all anonymous callers together, exceeded the rate the deployment allows. Retry-After says how many seconds to wait. BioPortal refusing this server for the same reason is answered the same way, with parameters.upstreamService set to BioPortal"
           },
           "500" : {
             "content" : {
@@ -1054,7 +1054,7 @@
                 }
               }
             },
-            "description" : "The caller's address, or all anonymous callers together, exceeded the rate the deployment allows. Retry-After says how many seconds to wait"
+            "description" : "The caller's address, or all anonymous callers together, exceeded the rate the deployment allows. Retry-After says how many seconds to wait. BioPortal refusing this server for the same reason is answered the same way, with parameters.upstreamService set to BioPortal"
           },
           "500" : {
             "content" : {
@@ -2384,7 +2384,7 @@
                 }
               }
             },
-            "description" : "The caller's address, or all anonymous callers together, exceeded the rate the deployment allows. Retry-After says how many seconds to wait"
+            "description" : "The caller's address, or all anonymous callers together, exceeded the rate the deployment allows. Retry-After says how many seconds to wait. BioPortal refusing this server for the same reason is answered the same way, with parameters.upstreamService set to BioPortal"
           },
           "500" : {
             "content" : {

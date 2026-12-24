@@ -943,12 +943,23 @@ public class TerminologyService implements ITerminologyService {
     return ObjectConverter.toOntologyClass(c);
   }
 
+  /**
+   * Ends a lookup BioPortal refused for asking too often. The refusal says nothing about the term, so
+   * going on to the provisional lookup could answer 404 for a term BioPortal holds.
+   */
+  private static void throwIfRateLimited(HTTPException failure) {
+    if (failure.getStatusCode() == CedarResponseStatus.TOO_MANY_REQUESTS.getStatusCode()) {
+      throw failure;
+    }
+  }
+
   // lang is honored only on the local path; BioPortal returns its own default label here.
   public @Nullable OntologyClass findClass(String id, String ontology, String apiKey, @Nullable String lang) throws IOException {
     OntologyClass c;
     try {
       c = findRegularClass(id, ontology, apiKey);
     } catch (HTTPException e) {
+      throwIfRateLimited(e);
       // The regular lookup failing is why the provisional one is tried, and the provisional one
       // failing is what the caller is told about. Without this the first failure left no trace: a
       // 500 from BioPortal followed by an ordinary 404 for a term that is simply not provisional
@@ -1077,6 +1088,7 @@ public class TerminologyService implements ITerminologyService {
     try {
       vs = findRegularValueSet(id, vsCollection, apiKey);
     } catch (HTTPException e) {
+      throwIfRateLimited(e);
       try {
         vs = findProvisionalValueSet(id, apiKey);
       } catch (HTTPException e2) {
