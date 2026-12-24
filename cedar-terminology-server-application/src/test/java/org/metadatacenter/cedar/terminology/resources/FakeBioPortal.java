@@ -72,15 +72,7 @@ public final class FakeBioPortal implements AutoCloseable {
 
   /** The API key the server under test is configured with, which every test sets through {@link #environment()}. */
   public static final String API_KEY = "fake-bioportal-key";
-  /**
-   * The literal key {@code Cache} sends for its registry and value-set reads instead of the configured one. BioPortal
-   * accepts it because it is a real key; the fake accepts it so that those reads keep working until the server sends
-   * the configured key everywhere (BACKEND-ROADMAP, "BioPortal service credential"). Tests assert which requests
-   * carry it.
-   */
-  public static final String PUBLIC_API_KEY = org.metadatacenter.cedar.terminology.utils.Constants.BP_PUBLIC_API_KEY;
   private static final String KEY_PREFIX = "apikey token=";
-  private static final List<String> KEYS = List.of(API_KEY, PUBLIC_API_KEY);
   /** The class attributes BioPortal returns when a request names none. */
   private static final List<String> DEFAULT_ATTRIBUTES = List.of("prefLabel", "synonym", "definition", "provisional");
   /** What every class carries whatever the request includes. */
@@ -262,7 +254,7 @@ public final class FakeBioPortal implements AutoCloseable {
       refuse(exchange, 405, "This world answers only GET requests.");
       return;
     }
-    if (!KEYS.contains(key)) {
+    if (!API_KEY.equals(key)) {
       refuse(exchange, 401, "You must provide a valid API Key in the Authorization header: apikey token=your_key.");
       return;
     }

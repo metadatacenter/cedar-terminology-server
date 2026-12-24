@@ -125,6 +125,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
             cedarConfig.getTerminologyConfig().getBioPortal().getSocketTimeout());
     // The cache's holds are static; what an earlier start in this JVM fetched came from another backend.
     Cache.clear();
+    Cache.injectBioPortalApiKey(cedarConfig.getTerminologyConfig().getBioPortal().getApiKey());
     // Route each request to a local (version-aware) backend when the ontology is served locally,
     // else BioPortal. The local backend is enabled only when a catalog path and a non-empty
     // allowlist are configured; otherwise every request is served by BioPortal (behavior unchanged).

@@ -7,8 +7,6 @@ package org.metadatacenter.cedar.terminology.utils;
  */
 public class Constants {
 
-  // cedar-public user api key
-  public static final String BP_PUBLIC_API_KEY = "8c478417-cae7-473d-bcd7-a03cf229bb5d";
   public static final String BP_ENDPOINT = "bioportal";
   public static final String BP_INTEGRATED_SEARCH = "integrated-search";
   public static final String BP_INTEGRATED_RETRIEVE = "integrated-retrieve";

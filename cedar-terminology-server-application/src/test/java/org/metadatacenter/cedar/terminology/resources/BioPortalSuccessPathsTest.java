@@ -368,27 +368,17 @@ public class BioPortalSuccessPathsTest {
     assertEquals("true", propertySearch.parameter("display_links"), propertySearch.target());
   }
 
-  /**
-   * The literal public key goes only with the registry and value-set reads {@code Cache} makes. Every other request
-   * carries the configured key, so a new caller of that literal fails here rather than in production.
-   */
+  /** The registry and value-set reads {@code Cache} makes carry the configured key, as every other request does. */
   @Test
-  void onlyTheCacheSendsThePublicKey() {
-    get("/bioportal/ontologies");
-    get("/bioportal/ontologies/" + ONTOLOGY);
-    get("/bioportal/value-sets");
-    List<FakeBioPortal.Request> withPublicKey = BIOPORTAL.requests().stream()
-        .filter(r -> PUBLIC_API_KEY.equals(r.key())).toList();
-    assertFalse(withPublicKey.isEmpty(), "Cache sends the public key until the configured one replaces it");
-    for (FakeBioPortal.Request request : withPublicKey) {
-      String path = trimmed(request.path());
-      boolean registry = path.matches("/metrics|/categories|/ontologies(/[^/]+(/(latest_submission|metrics|categories))?)?");
-      boolean valueSets = path.equals("/search") && "true".equals(request.parameter("valueset_roots_only"));
-      assertTrue(registry || valueSets, "only Cache's reads may send the public key: " + request.target());
+  void theCacheSendsTheConfiguredKey() {
+    for (String route : List.of("/bioportal/ontologies", "/bioportal/ontologies/" + ONTOLOGY, "/bioportal/value-sets")) {
+      int before = BIOPORTAL.requests().size();
+      get(route);
+      assertTrue(BIOPORTAL.requests().size() > before, route + " asked BioPortal nothing");
     }
     for (FakeBioPortal.Request request : BIOPORTAL.requests()) {
       assertEquals("GET", request.method(), request.target());
-      assertTrue(API_KEY.equals(request.key()) || PUBLIC_API_KEY.equals(request.key()), request.target());
+      assertEquals(API_KEY, request.key(), request.target());
     }
   }
 

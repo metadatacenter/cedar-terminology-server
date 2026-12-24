@@ -14,7 +14,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.function.LongSupplier;
 
-import static org.metadatacenter.cedar.terminology.utils.Constants.*;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -71,6 +70,22 @@ public class Cache {
     clock = millis;
   }
 
+  /** The key every read here sends to BioPortal, which the application injects from its configuration. */
+  private static volatile @Nullable String bioPortalApiKey;
+
+  /** Sends the given BioPortal key with every read. */
+  public static void injectBioPortalApiKey(String apiKey) {
+    bioPortalApiKey = apiKey;
+  }
+
+  /** The injected key. Asked for before the application injects one, it refuses. */
+  private static String bioPortalApiKey() {
+    String apiKey = bioPortalApiKey;
+    if (apiKey == null)
+      throw new IllegalStateException("No BioPortal API key has been injected");
+    return apiKey;
+  }
+
   private static ClassCounts newClassCounts() {
     return new ClassCounts(fetch -> Thread.ofPlatform().daemon().name("ontology-class-counts").start(fetch),
         () -> clock.getAsLong());
@@ -112,7 +127,7 @@ public class Cache {
       return held.isFlat();
     }
     try {
-      Ontology o = AbstractTerminologyServerResource.terminologyService().findOntology(ontology, false, BP_PUBLIC_API_KEY);
+      Ontology o = AbstractTerminologyServerResource.terminologyService().findOntology(ontology, false, bioPortalApiKey());
       if (o == null) {
         return false;
       }
@@ -135,7 +150,7 @@ public class Cache {
   public static LinkedHashMap<String, Ontology> getOntologies() throws ExecutionException {
     try {
       LinkedHashMap<String, Ontology> map = new LinkedHashMap<>();
-      for (Ontology o : AbstractTerminologyServerResource.terminologyService().findAllOntologies(false, BP_PUBLIC_API_KEY)) {
+      for (Ontology o : AbstractTerminologyServerResource.terminologyService().findAllOntologies(false, bioPortalApiKey())) {
         // Backstop for the picker, which drops any ontology whose details are null. The BioPortal list
         // path already sets details.hasSubmissions from summaryOnly upstream; this covers the
         // locally-served (catalog) path, whose ontologies are always browsable.
@@ -157,7 +172,7 @@ public class Cache {
             "Ontology list came back with only " + map.size() + " entries (expected at least "
                 + MIN_EXPECTED_ONTOLOGIES + "); treating it as a failed load rather than serving a partial list."));
       }
-      classCounts.fill(map.values(), AbstractTerminologyServerResource.terminologyService(), BP_PUBLIC_API_KEY);
+      classCounts.fill(map.values(), AbstractTerminologyServerResource.terminologyService(), bioPortalApiKey());
       return map;
     } catch (IOException e) {
       throw new ExecutionException(e);
@@ -167,7 +182,7 @@ public class Cache {
   /** A single ontology by id, fetched live. Wraps {@link IOException} in {@link ExecutionException}. */
   public static Ontology getOntology(String id) throws ExecutionException {
     try {
-      return AbstractTerminologyServerResource.terminologyService().findOntology(id, true, BP_PUBLIC_API_KEY);
+      return AbstractTerminologyServerResource.terminologyService().findOntology(id, true, bioPortalApiKey());
     } catch (IOException e) {
       throw new ExecutionException(e);
     }
@@ -177,7 +192,7 @@ public class Cache {
   public static LinkedHashMap<String, ValueSet> getValueSets() throws ExecutionException {
     try {
       LinkedHashMap<String, ValueSet> map = new LinkedHashMap<>();
-      for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(BP_PUBLIC_API_KEY)) {
+      for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(bioPortalApiKey())) {
         map.put(vs.getId(), vs);
       }
       return map;
@@ -216,7 +231,7 @@ public class Cache {
       return held;
     }
     Set<String> fetched = new HashSet<>();
-    for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(BP_PUBLIC_API_KEY)) {
+    for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(bioPortalApiKey())) {
       fetched.add(vs.getId());
     }
     Set<String> immutable = Set.copyOf(fetched);
