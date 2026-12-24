@@ -219,6 +219,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @ApiResponse(responseCode = "200", description = "One page of the class's descendants" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
+      @ApiResponse(responseCode = "429", content = @Content(schema = @Schema(implementation = CedarError.class)), description = ANONYMOUS_RATE_LIMITED),
       @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
   })
   @AnonymousAccess
@@ -238,6 +239,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
       @QueryParam(QP_OFFSET) Integer offset)
       throws CedarException {
     CedarRequestContext ctx = buildAnonymousRequestContext();
+    chargeBioPortalAllowance();
     OffsetPaging.Request paging = pagingOf(limit, offset);
     try {
       PagedResults<OntologyClass> descendants = enveloped(OffsetPaging.fetch(paging, (p, s) ->

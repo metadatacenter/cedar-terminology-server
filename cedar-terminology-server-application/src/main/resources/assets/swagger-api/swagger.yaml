@@ -173,6 +173,14 @@ paths:
             \ cannot be served, a descendant-leaf branch's ontology is not served\
             \ locally, or a composed rule names an unserved source or an unresolved\
             \ reference"
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: "The caller's address, or all anonymous callers together, exceeded\
+            \ the rate the deployment allows. Retry-After says how many seconds to\
+            \ wait"
         "500":
           content:
             application/json:
@@ -286,6 +294,14 @@ paths:
           description: "A constraint pins a vocabulary version that cannot be served,\
             \ a descendant-leaf branch's ontology is not served locally, or a composed\
             \ rule names an unserved source or an unresolved reference"
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: "The caller's address, or all anonymous callers together, exceeded\
+            \ the rate the deployment allows. Retry-After says how many seconds to\
+            \ wait"
         "500":
           content:
             application/json:
@@ -821,6 +837,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/CedarError"
           description: Not found
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: "The caller's address, or all anonymous callers together, exceeded\
+            \ the rate the deployment allows. Retry-After says how many seconds to\
+            \ wait"
         "500":
           content:
             application/json:
@@ -1736,6 +1760,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/CedarError"
           description: Not found
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: "The caller's address, or all anonymous callers together, exceeded\
+            \ the rate the deployment allows. Retry-After says how many seconds to\
+            \ wait"
         "500":
           content:
             application/json:
@@ -1805,6 +1837,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/CedarError"
           description: Unsupported media type
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CedarError"
+          description: "The caller's address, or all anonymous callers together, exceeded\
+            \ the rate the deployment allows. Retry-After says how many seconds to\
+            \ wait"
       summary: "Verify an exact term identifier, or a code of a code system, against\
         \ complete field value constraints"
   /bioportal/value-sets:

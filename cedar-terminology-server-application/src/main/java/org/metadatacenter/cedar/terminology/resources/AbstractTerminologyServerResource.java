@@ -42,6 +42,15 @@ public abstract class AbstractTerminologyServerResource extends CedarMicroservic
       + "offset served) and currentOffset. A POST has no URL to link to, so the answer carries no paging links: "
       + "ask for the next page by sending the next offset.";
 
+  /** When a route that asks its caller for no credential refuses one for calling too often. */
+  protected static final String ANONYMOUS_RATE_LIMITED = "The caller's address, or all anonymous callers together, "
+      + "exceeded the rate the deployment allows. Retry-After says how many seconds to wait";
+
+  /** Charges a request to the allowance anonymous callers share before it can spend the BioPortal key. */
+  protected void chargeBioPortalAllowance() {
+    chargeAnonymousAllowance("bioportal");
+  }
+
   protected AbstractTerminologyServerResource(CedarConfig cedarConfig) {
     super(cedarConfig);
     apiKey = cedarConfig.getTerminologyConfig().getBioPortal().getApiKey();
