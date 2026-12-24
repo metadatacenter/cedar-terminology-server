@@ -94,6 +94,34 @@ public class BioPortalSuccessPathsTest {
   }
 
   /**
+   * The list takes its class counts from the one request for every ontology's metrics, which it does not wait for. A
+   * list read once the answer is in shows them, and none for an ontology BioPortal holds as metadata only.
+   */
+  @Test
+  void theListCarriesClassCountsOnceTheyAreIn() throws Exception {
+    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(20).toNanos();
+    JsonNode counted = listedDetails(ONTOLOGY);
+    while (!counted.get("metricsAvailable").asBoolean() && System.nanoTime() < deadline) {
+      Thread.sleep(50);
+      counted = listedDetails(ONTOLOGY);
+    }
+    assertEquals(4, counted.get("numberOfClasses").asInt(), counted.toString());
+    assertTrue(counted.get("metricsAvailable").asBoolean(), counted.toString());
+    assertFalse(listedDetails(SUMMARY_ONLY).get("metricsAvailable").asBoolean());
+    assertEquals(1, BIOPORTAL.requests().stream().filter(r -> trimmed(r.path()).equals("/metrics")).count(),
+        "one request answers for every list");
+  }
+
+  private static JsonNode listedDetails(String acronym) {
+    for (JsonNode ontology : get("/bioportal/ontologies")) {
+      if (acronym.equals(ontology.get("id").asText())) {
+        return ontology.get("details");
+      }
+    }
+    throw new AssertionError(acronym + " is not listed");
+  }
+
+  /**
    * An ontology without a parsed latest submission is still described. One BioPortal holds as metadata only has no
    * submissions and no metrics. One whose latest submission failed to parse keeps the metrics of an earlier one, so
    * it has submissions and a class count, and no submission details.
@@ -346,7 +374,7 @@ public class BioPortalSuccessPathsTest {
     assertFalse(withPublicKey.isEmpty(), "Cache sends the public key until the configured one replaces it");
     for (FakeBioPortal.Request request : withPublicKey) {
       String path = trimmed(request.path());
-      boolean registry = path.matches("/ontologies(/[^/]+(/(latest_submission|metrics|categories))?)?");
+      boolean registry = path.matches("/metrics|/ontologies(/[^/]+(/(latest_submission|metrics|categories))?)?");
       boolean valueSets = path.equals("/search") && "true".equals(request.parameter("valueset_roots_only"));
       assertTrue(registry || valueSets, "only Cache's reads may send the public key: " + request.target());
     }

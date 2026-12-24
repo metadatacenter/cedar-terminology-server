@@ -1,6 +1,7 @@
 package org.metadatacenter.terms;
 
 import org.metadatacenter.terms.domainObjects.Ontology;
+import org.metadatacenter.terms.domainObjects.OntologyDetails;
 import org.metadatacenter.terms.domainObjects.OntologyVersion;
 import org.metadatacenter.terms.domainObjects.TermVersion;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
@@ -14,8 +15,10 @@ import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -531,10 +534,23 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
   @Override
   public List<Ontology> ontologies() {
     try {
+      // One query for every count, rather than one for each ontology.
+      Map<String, Integer> classCounts = new HashMap<>();
+      for (CatalogStore.OntologyRankingMetadata current : catalog.listOntologyRankingMetadata()) {
+        if (SourceKey.DEFAULT_SYSTEM.equals(current.sourceSystem()) && current.classCount() != null) {
+          classCounts.put(current.acronym(), current.classCount());
+        }
+      }
       List<Ontology> out = new ArrayList<>();
       for (CatalogStore.OntologyInfo o : catalog.listOntologies()) {
         if (o.key().isBioPortal() && serves(o.key())) {
-          out.add(new Ontology(o.acronym(), BP_ONTOLOGY_BASE + o.acronym(), o.name(), false, null));
+          OntologyDetails details = new OntologyDetails();
+          details.setHasSubmissions(true);
+          Integer classes = classCounts.get(o.acronym());
+          if (classes != null) {
+            details.recordClassCount(classes);
+          }
+          out.add(new Ontology(o.acronym(), BP_ONTOLOGY_BASE + o.acronym(), o.name(), false, details));
         }
       }
       return out;

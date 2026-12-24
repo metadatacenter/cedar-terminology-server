@@ -33,6 +33,9 @@ public interface IBioPortalService {
 
   BpOntologyMetrics findOntologyMetrics(String id, String apiKey) throws IOException;
 
+  /** The metrics of every ontology, in one request. BioPortal takes about 20 seconds to answer it. */
+  List<BpOntologyMetrics> findAllOntologyMetrics(String apiKey) throws IOException;
+
   List<BpOntologyCategory> findOntologyCategories(@Nullable String id, String apiKey) throws IOException;
 
   List<BpClass> getRootClasses(String ontologyId, String apiKey) throws IOException;

@@ -20,6 +20,8 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import org.jspecify.annotations.Nullable;
@@ -27,6 +29,9 @@ import org.jspecify.annotations.Nullable;
 public class TerminologyService implements ITerminologyService {
 
   private static final Logger log = LoggerFactory.getLogger(TerminologyService.class);
+
+  /** The identifier of an ontology's metrics, which holds its acronym. */
+  private static final Pattern METRICS_ID = Pattern.compile("/ontologies/([^/]+)/submissions/[^/]+/metrics$");
 
   private final IBioPortalService bpService;
   private final String bpApiBase;
@@ -763,6 +768,19 @@ public class TerminologyService implements ITerminologyService {
       }
     }
     return ontologies;
+  }
+
+  @Override
+  public Map<String, Integer> findClassCounts(String apiKey) throws IOException {
+    Map<String, Integer> counts = new HashMap<>();
+    for (BpOntologyMetrics metrics : bpService.findAllOntologyMetrics(apiKey)) {
+      // The identifier names the ontology. The entry's own ontology link is blank for some of them.
+      Matcher ontology = METRICS_ID.matcher(metrics.getId() == null ? "" : metrics.getId());
+      if (ontology.find() && metrics.getClasses() != null) {
+        counts.put(ontology.group(1), Integer.parseInt(metrics.getClasses()));
+      }
+    }
+    return counts;
   }
 
   public Ontology findOntology(String id, boolean includeDetails, String apiKey) throws IOException {

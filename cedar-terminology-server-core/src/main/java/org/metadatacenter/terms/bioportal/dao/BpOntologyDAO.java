@@ -115,6 +115,28 @@ public class BpOntologyDAO {
     }
   }
 
+  public List<BpOntologyMetrics> getAllOntologyMetrics(String apiKey) throws IOException {
+    String url = bpApiBase + "metrics";
+    logger.info("Url: " + url);
+
+    ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
+        .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).
+            connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
+
+    int statusCode = response.getCode();
+    // The metrics of every ontology were successfully retrieved
+    if (statusCode == Status.OK.getStatusCode()) {
+      JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
+      List<BpOntologyMetrics> metrics = new ArrayList<>();
+      for (JsonNode n : bpResult) {
+        metrics.add(TOLERANT_MAPPER.convertValue(n, BpOntologyMetrics.class));
+      }
+      return metrics;
+    } else {
+      throw BioPortalFailure.relay(statusCode, url);
+    }
+  }
+
   public List<BpOntologyCategory> getOntologyCategories(@Nullable String id, String apiKey) throws IOException {
     String url = bpApiBase + BP_ONTOLOGIES + id + "/categories";
     logger.info("Url: " + url);

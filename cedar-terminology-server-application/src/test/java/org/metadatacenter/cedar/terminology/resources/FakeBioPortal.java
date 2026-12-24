@@ -313,6 +313,11 @@ public final class FakeBioPortal implements AutoCloseable {
       return path.get(1).equals(shortId(PROVISIONAL_RELATION)) || path.get(1).equals(PROVISIONAL_RELATION)
           ? provisionalRelation() : null;
     }
+    if (first.equals("metrics") && path.size() == 1) {
+      ArrayNode metrics = JSON.createArrayNode();
+      SOURCES.stream().filter(acronym -> !acronym.equals(SUMMARY_ONLY)).forEach(acronym -> metrics.add(metrics(acronym)));
+      return metrics;
+    }
     if (!first.equals("ontologies")) {
       return null;
     }
