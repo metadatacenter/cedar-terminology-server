@@ -112,6 +112,14 @@ public class BioPortalSuccessPathsTest {
         "one request answers for every list");
   }
 
+  /** The categories come with the list, and name the same ones the ontology's own details do. */
+  @Test
+  void theListCarriesTheCategoriesOfEachOntology() {
+    assertEquals(List.of("Anatomy"), strings(listedDetails(ONTOLOGY).get("categories")));
+    assertEquals(List.of("Anatomy"), strings(get("/bioportal/ontologies/" + ONTOLOGY).get("details").get("categories")));
+    assertEquals(List.of(), strings(listedDetails(VIRUSES).get("categories")), "BioPortal sorts it into none");
+  }
+
   private static JsonNode listedDetails(String acronym) {
     for (JsonNode ontology : get("/bioportal/ontologies")) {
       if (acronym.equals(ontology.get("id").asText())) {
@@ -374,7 +382,7 @@ public class BioPortalSuccessPathsTest {
     assertFalse(withPublicKey.isEmpty(), "Cache sends the public key until the configured one replaces it");
     for (FakeBioPortal.Request request : withPublicKey) {
       String path = trimmed(request.path());
-      boolean registry = path.matches("/metrics|/ontologies(/[^/]+(/(latest_submission|metrics|categories))?)?");
+      boolean registry = path.matches("/metrics|/categories|/ontologies(/[^/]+(/(latest_submission|metrics|categories))?)?");
       boolean valueSets = path.equals("/search") && "true".equals(request.parameter("valueset_roots_only"));
       assertTrue(registry || valueSets, "only Cache's reads may send the public key: " + request.target());
     }

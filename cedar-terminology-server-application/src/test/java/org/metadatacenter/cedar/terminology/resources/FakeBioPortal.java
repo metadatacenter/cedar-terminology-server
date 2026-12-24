@@ -313,6 +313,10 @@ public final class FakeBioPortal implements AutoCloseable {
       return path.get(1).equals(shortId(PROVISIONAL_RELATION)) || path.get(1).equals(PROVISIONAL_RELATION)
           ? provisionalRelation() : null;
     }
+    if (first.equals("categories") && path.size() == 1) {
+      return JSON.createArrayNode().add(category("ANAT", "Anatomy", "Anatomy ontologies"))
+          .add(category("CELL", "Cell", null));
+    }
     if (first.equals("metrics") && path.size() == 1) {
       ArrayNode metrics = JSON.createArrayNode();
       SOURCES.stream().filter(acronym -> !acronym.equals(SUMMARY_ONLY)).forEach(acronym -> metrics.add(metrics(acronym)));
@@ -343,8 +347,7 @@ public final class FakeBioPortal implements AutoCloseable {
       case "metrics":
         return acronym.equals(SUMMARY_ONLY) ? null : metrics(acronym);
       case "categories":
-        return JSON.createArrayNode().add(JSON.createObjectNode().put("@id", base() + "categories/ANAT")
-            .put("acronym", "ANAT").put("name", "Anatomy").put("description", "Anatomy ontologies"));
+        return JSON.createArrayNode().add(category("ANAT", "Anatomy", "Anatomy ontologies"));
       case "provisional_classes":
         // Within an ontology BioPortal answers a plain list rather than a page.
         return array(acronym.equals(ONTOLOGY) ? provisionalClasses() : List.of());
@@ -478,10 +481,22 @@ public final class FakeBioPortal implements AutoCloseable {
     boolean collection = COLLECTIONS.contains(acronym);
     String name = acronym.equals(ONTOLOGY) ? "Test Ontology" : acronym.equals(VIRUSES) ? "Virus Ontology"
         : acronym + (collection ? " value sets" : "");
-    return JSON.createObjectNode().put("@id", base() + "ontologies/" + acronym)
+    ObjectNode ontology = JSON.createObjectNode().put("@id", base() + "ontologies/" + acronym)
         .put("@type", "http://data.bioontology.org/metadata/Ontology").put("acronym", acronym).put("name", name)
         .put("ontologyType", base() + "ontology_types/" + (collection ? "VALUE_SET_COLLECTION" : "ONTOLOGY"))
         .put("flat", false).put("summaryOnly", acronym.equals(SUMMARY_ONLY));
+    ArrayNode domains = ontology.putArray("hasDomain");
+    if (SOURCES.contains(acronym) && !acronym.equals(VIRUSES)) {
+      domains.add(base() + "categories/ANAT");
+    }
+    return ontology;
+  }
+
+  /** A category as BioPortal gives it, with its identifier under both keys. */
+  private ObjectNode category(String acronym, String name, @Nullable String description) {
+    String id = base() + "categories/" + acronym;
+    return JSON.createObjectNode().put("id", id).put("@id", id).put("acronym", acronym).put("name", name)
+        .put("description", description);
   }
 
   private ObjectNode submission() {

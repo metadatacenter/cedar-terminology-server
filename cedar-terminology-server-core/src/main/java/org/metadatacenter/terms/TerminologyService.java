@@ -739,6 +739,7 @@ public class TerminologyService implements ITerminologyService {
 
   public List<Ontology> findAllOntologies(boolean includeDetails, String apiKey) throws IOException {
     List<BpOntology> bpOntologies = bpService.findAllOntologies(apiKey);
+    Map<String, String> categoryNames = includeDetails ? Map.of() : findCategoryNames(apiKey);
     List<Ontology> ontologies = new ArrayList<>();
     int i = 1;
     int total = bpOntologies.size();
@@ -757,8 +758,10 @@ public class TerminologyService implements ITerminologyService {
           // summaryOnly flag (BioPortal sets summaryOnly=true for metadata-only ontologies with no
           // parsed submission). This is free — it avoids the per-ontology latest_submission crawl that
           // includeDetails=true performs — and lets the template editor keep browsable ontologies.
+          // The payload also identifies each ontology's categories, whose names take one more request.
           OntologyDetails details = new OntologyDetails();
           details.setHasSubmissions(!o.getSummaryOnly());
+          details.setCategories(o.getHasDomain().stream().map(categoryNames::get).filter(Objects::nonNull).toList());
           ont.setDetails(details);
         }
         ontologies.add(ont);
@@ -768,6 +771,19 @@ public class TerminologyService implements ITerminologyService {
       }
     }
     return ontologies;
+  }
+
+  /** The name of each category by its identifier. The list is worth serving without them, so a failure gives none. */
+  private Map<String, String> findCategoryNames(String apiKey) {
+    Map<String, String> names = new HashMap<>();
+    try {
+      for (BpOntologyCategory category : bpService.findAllCategories(apiKey)) {
+        names.put(category.getId(), category.getName());
+      }
+    } catch (IOException | RuntimeException e) {
+      log.warn("Category names could not be fetched; the ontology list goes without categories", e);
+    }
+    return names;
   }
 
   @Override

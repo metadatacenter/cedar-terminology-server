@@ -38,6 +38,9 @@ public interface IBioPortalService {
 
   List<BpOntologyCategory> findOntologyCategories(@Nullable String id, String apiKey) throws IOException;
 
+  /** Every category BioPortal sorts its ontologies into. */
+  List<BpOntologyCategory> findAllCategories(String apiKey) throws IOException;
+
   List<BpClass> getRootClasses(String ontologyId, String apiKey) throws IOException;
 
   List<BpProperty> getRootProperties(String ontologyId, String apiKey) throws IOException;
