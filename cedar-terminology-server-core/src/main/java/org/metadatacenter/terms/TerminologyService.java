@@ -30,6 +30,11 @@ public class TerminologyService implements ITerminologyService {
 
   private static final Logger log = LoggerFactory.getLogger(TerminologyService.class);
 
+  /** What BioPortal answers a read of an ontology the key cannot see. */
+  private static final int FORBIDDEN = 403;
+  /** What BioPortal answers a search that names only ontologies the key cannot see. */
+  private static final int UNPROCESSABLE = 422;
+
   /** The identifier of an ontology's metrics, which holds its acronym. */
   private static final Pattern METRICS_ID = Pattern.compile("/ontologies/([^/]+)/submissions/[^/]+/metrics$");
 
@@ -1193,15 +1198,27 @@ public class TerminologyService implements ITerminologyService {
    * <p>Paging follows BioPortal's own {@code nextPage}, so a collection that fits in one page costs
    * one call. Reading on until a page came back empty cost a second call per collection to learn
    * what the first answer had already said.
+   *
+   * <p>A collection can be private in BioPortal, as CADSR-VS is, and a key without access to it is
+   * refused with 403 or 422. That collection is left out with a warning. Any other failure still
+   * fails the whole read, since it says nothing about what the key can see.
    */
   public List<ValueSet> findAllValueSets(String apiKey) throws IOException {
     List<ValueSet> valueSets = new ArrayList<>();
     for (String vsCollection : BP_VS_COLLECTIONS_READ) {
-      Integer page = FIRST_PAGE;
-      while (page != null) {
-        PagedResults<ValueSet> results = findValueSetsByVsCollection(vsCollection, page, LARGE_PAGE_SIZE, apiKey);
-        valueSets.addAll(results.getCollection());
-        page = results.hasNextPage() ? page + 1 : null;
+      try {
+        Integer page = FIRST_PAGE;
+        while (page != null) {
+          PagedResults<ValueSet> results = findValueSetsByVsCollection(vsCollection, page, LARGE_PAGE_SIZE, apiKey);
+          valueSets.addAll(results.getCollection());
+          page = results.hasNextPage() ? page + 1 : null;
+        }
+      } catch (HTTPException e) {
+        if (e.getStatusCode() != FORBIDDEN && e.getStatusCode() != UNPROCESSABLE) {
+          throw e;
+        }
+        log.warn("BioPortal answered {} for value-set collection {}; its value sets are left out because the "
+            + "configured key cannot read it", e.getStatusCode(), vsCollection);
       }
     }
     return valueSets;
