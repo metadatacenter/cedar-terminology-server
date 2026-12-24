@@ -593,7 +593,7 @@ public final class ConstraintEvaluator {
 
     void add(SnapshotStore store, Source source, List<String> path, Map<String,List<Evidence>> into)
         throws SQLException {
-      String iri = path.get(path.size() - 1);
+      String iri = path.getLast();
       if (excluded.getOrDefault(source, Set.of()).contains(iri)) return;
       var meta = store.conceptMeta(iri).orElseThrow();
       String label = label(store, iri, store.prefLabel(iri).orElse(null));
@@ -622,7 +622,7 @@ public final class ConstraintEvaluator {
       while (!pending.isEmpty()) {
         var path = pending.removeFirst();
         if (source.maxDepth > 0 && path.size() > source.maxDepth) continue;
-        String parent = path.get(path.size() - 1);
+        String parent = path.getLast();
         for (String child : store.children(parent)) {
           if (!seen.add(child)) {
             if (warnings.size() < 100 && (path.contains(child) || store.subsumes(child, parent)))
@@ -746,9 +746,12 @@ public final class ConstraintEvaluator {
       for (List<Operand> operands : List.of(rule.values(), rule.exclude())) {
         for (Operand operand : operands) {
           for (Operand part : operand instanceof Both both ? both.of() : List.of(operand)) {
-            if (part instanceof Atom atom) found.put(atom.source(), atom);
-            else if (part instanceof Referenced referenced && referenced.rule() != null)
-              collect(Objects.requireNonNull(referenced.rule()), found);
+            switch (part) {
+              case Atom atom -> found.put(atom.source(), atom);
+              case Referenced referenced when referenced.rule() != null ->
+                  collect(Objects.requireNonNull(referenced.rule()), found);
+              default -> { }
+            }
           }
         }
       }

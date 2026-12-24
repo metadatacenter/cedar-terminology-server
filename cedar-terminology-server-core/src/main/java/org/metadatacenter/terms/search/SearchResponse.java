@@ -227,7 +227,7 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
       @Nullable Boolean imported,
       /** All direct parents on a source-scoped identifier hit, independent of the navigation path. */
       @Nullable List<TermRef> parents,
-      /** Declared local code ({@code skos:notation}, falling back to {@code oboInOwl:id}). */
+      /** Declared local code ({@code skos:notation}, then {@code oboInOwl:id}, then source-specific codes). */
       @Nullable String notation) implements Hit {
     public ClassHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termIri, String termType, String termLabel, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable TermRef replacedBy, boolean hasChildren, int descendantCount, @Nullable List<TermRef> path, @Nullable List<MatchedLabel> names, @Nullable String definition) {
       this(type, sourceSystem, sourceAcronym, termIri, termType, termLabel, matchType, matchedLabels, obsolete, replacedBy, hasChildren, descendantCount, path, names, definition, null, null, null, null);
@@ -281,7 +281,7 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
        * absent when defined natively by {@code sourceAcronym} or when provenance is unknown.
        */
       @Nullable Boolean imported,
-      /** Declared local code ({@code skos:notation}, falling back to {@code oboInOwl:id}). */
+      /** Declared local code ({@code skos:notation}, then {@code oboInOwl:id}, then source-specific codes). */
       @Nullable String notation) implements Hit {
     public BranchHit(String type, @Nullable String sourceSystem, String sourceAcronym, String termBaseIri, String termBaseLabel, int descendantCount, String matchType, @Nullable List<MatchedLabel> matchedLabels, boolean obsolete, @Nullable List<TermRef> path, @Nullable List<TermRef> examples, @Nullable List<MatchedLabel> names) {
       this(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, descendantCount, matchType, matchedLabels, obsolete, path, examples, names, null, null, null);

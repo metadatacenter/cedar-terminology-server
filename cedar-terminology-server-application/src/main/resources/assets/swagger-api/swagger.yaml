@@ -2,7 +2,7 @@ openapi: 3.0.1
 info:
   description: CEDAR Terminology Server API
   title: CEDAR Terminology Server API
-  version: 3.0.11
+  version: 3.0.12
 paths:
   /:
     get:
@@ -109,19 +109,20 @@ paths:
         \ route has served anonymous callers in every release since it was introduced\
         \ in 2024. <br /> <br />Each result identifies the system its vocabulary is\
         \ addressed in as sourceSystem, and the vocabulary's canonical IRI as sourceIri\
-        \ where the server's catalog records one. A result read from a local snapshot\
-        \ also carries version, the release of that snapshot: its content hash as\
-        \ id, its release date as effectiveDate and the version its source declares\
-        \ as declaredVersion. The last two are present only when known. A result proxied\
-        \ from BioPortal carries no version, since BioPortal identifies no release.\
-        \ notation is null when the term has none. <br /> <br />A composed rule states\
-        \ values and, optionally, exclude in place of the grouped ontologies, branches,\
-        \ classes and valueSets, and admits the union of its values minus the union\
-        \ of its exclusions. An intersection admits what each of its operands admits.\
-        \ A reference is evaluated from the resolved rules it carries, under its own\
-        \ includeInactive. A composed rule is answered only from locally served snapshots.\
-        \ An operand naming an unserved vocabulary or release returns 422, and a reference\
-        \ without resolved rules returns 422 with the reason unresolved-reference.\
+        \ where the server's catalog records one. A result read from a reviewed unversioned\
+        \ distribution carries mode=unversioned and a warning, with no version. Other\
+        \ local snapshots supply version, the release of that snapshot: its content\
+        \ hash as id, its release date as effectiveDate and the version its source\
+        \ declares as declaredVersion. The last two are present only when known. A\
+        \ result proxied from BioPortal carries no version, since BioPortal identifies\
+        \ no release. notation is null when the term has none. <br /> <br />A composed\
+        \ rule states values and, optionally, exclude in place of the grouped ontologies,\
+        \ branches, classes and valueSets, and admits the union of its values minus\
+        \ the union of its exclusions. An intersection admits what each of its operands\
+        \ admits. A reference is evaluated from the resolved rules it carries, under\
+        \ its own includeInactive. A composed rule is answered only from locally served\
+        \ snapshots. An operand naming an unserved vocabulary or release returns 422,\
+        \ and a reference without resolved rules returns 422 with the reason unresolved-reference.\
         \ An unknown operand type returns 400 with the reason unsupported-operator.\
         \ Values or exclude beside a non-empty grouped list return 400 with the reason\
         \ malformed-snapshot."
@@ -168,9 +169,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CedarError"
-          description: "A pinned release cannot be served, a descendant-leaf branch's\
-            \ ontology is not served locally, or a composed rule names an unserved\
-            \ source or an unresolved reference"
+          description: "A pinned release or an explicitly named non-BioPortal source\
+            \ cannot be served, a descendant-leaf branch's ontology is not served\
+            \ locally, or a composed rule names an unserved source or an unresolved\
+            \ reference"
         "500":
           content:
             application/json:
@@ -1642,9 +1644,8 @@ paths:
   /bioportal/search:
     get:
       description: "Search for ontology classes, value sets, and values. <br /> <br\
-        \ />A credential is optional. The route serves anonymous callers because the\
-        \ CEDAR Embeddable Designer searches it from the browser and holds no CEDAR\
-        \ credential to send."
+        \ />A credential is optional. This legacy route serves the Template Editor\
+        \ and anonymous callers."
       operationId: search_1
       parameters:
       - description: "Search query. Example: melanoma."
@@ -3645,11 +3646,14 @@ paths:
       - ValueConstraints
   /versions/current:
     get:
-      description: "Supply exactly one of source_acronym (ontology), term_iri (its\
-        \ owning ontology), or collection (value-set collection). Returns the latest\
-        \ local version triple or, for a reviewed unversioned source acronym, a distribution\
-        \ key and warning without a version ID. An unavailable or ambiguous source\
-        \ returns 404; no remote version is substituted."
+      description: "Supply one of source_acronym (ontology), term_iri (its owning\
+        \ ontology), or collection (value-set collection). Returns the latest local\
+        \ version triple or, for a reviewed unversioned source acronym, a distribution\
+        \ key and warning without a version ID. Supply source_acronym with term_iri\
+        \ to resolve the named source's latest local version only when that version\
+        \ holds exactly that term. A term it lacks, or an unversioned source, returns\
+        \ 404. An unavailable or ambiguous source returns 404; no remote version is\
+        \ substituted."
       operationId: resolve
       parameters:
       - description: Source authority (defaults to bioportal)
@@ -3662,7 +3666,8 @@ paths:
         name: source_acronym
         schema:
           type: string
-      - description: IRI of a term whose ontology should be resolved
+      - description: "IRI of a term whose ontology should be resolved, or that source_acronym\
+          \ must hold"
         in: query
         name: term_iri
         schema:
@@ -3686,7 +3691,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CedarError"
-          description: Supply exactly one nonblank selector
+          description: "Supply one nonblank selector, or source_acronym with term_iri"
         "404":
           content:
             application/json:
@@ -4106,6 +4111,8 @@ components:
           - categoryCanNotBeDeleted
           - rootCategoryCanNotBeDeleted
           - unableToAttachCategory
+          - categoryNotAttachable
+          - categoryHierarchyConflict
           - unableToDetachCategory
           - noCategoriesWereAttached
           - malformedJsonRequestBody
@@ -4280,6 +4287,16 @@ components:
       type: object
       additionalProperties: false
       properties:
+        codeMapping:
+          type: object
+          description: Mapping identifier or complete mapping for this pinned release.
+          oneOf:
+          - type: string
+          - $ref: "#/components/schemas/CodeMapping"
+        includeCodeMappings:
+          type: boolean
+          description: List held mappings for versionId. Omit termIri and codeMapping
+            when listing.
         sourceAcronym:
           type: string
         sourceIri:
@@ -4293,12 +4310,18 @@ components:
     CedarToFhirResult:
       type: object
       properties:
+        availableCodeMappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/MappingOption"
         canonicalSystem:
           type: string
         code:
           type: string
         codeFromNotation:
           type: boolean
+        codeMapping:
+          $ref: "#/components/schemas/CodeMapping"
         detail:
           type: string
         display:
@@ -4865,8 +4888,8 @@ components:
         code:
           type: string
           description: "The notation the release declares for the term (skos:notation,\
-            \ else oboInOwl:id), else the code the term's code system derives from\
-            \ its IRI."
+            \ oboInOwl:id or an NCIT code), else the code the term's code system derives\
+            \ from its IRI."
         display:
           type: string
           description: "The term's label in the requested language when the release\
@@ -5610,6 +5633,18 @@ components:
         predicate:
           type: string
         value:
+          type: string
+    MappingOption:
+      type: object
+      properties:
+        codeMapping:
+          $ref: "#/components/schemas/CodeMapping"
+        current:
+          type: boolean
+        entries:
+          type: integer
+          format: int32
+        origin:
           type: string
     MatchedLabel:
       type: object

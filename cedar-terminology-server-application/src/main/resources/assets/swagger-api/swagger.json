@@ -3,7 +3,7 @@
   "info" : {
     "description" : "CEDAR Terminology Server API",
     "title" : "CEDAR Terminology Server API",
-    "version" : "3.0.11"
+    "version" : "3.0.12"
   },
   "paths" : {
     "/" : {
@@ -122,7 +122,7 @@
     },
     "/bioportal/integrated-retrieve" : {
       "post" : {
-        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Branch maxDepth limits descendants before counting and paging; omitted or zero depth is unlimited. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024. <br /> <br />Each result identifies the system its vocabulary is addressed in as sourceSystem, and the vocabulary's canonical IRI as sourceIri where the server's catalog records one. A result read from a local snapshot also carries version, the release of that snapshot: its content hash as id, its release date as effectiveDate and the version its source declares as declaredVersion. The last two are present only when known. A result proxied from BioPortal carries no version, since BioPortal identifies no release. notation is null when the term has none. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
+        "description" : "Retrieve ontology classes, value sets, and values based on CEDAR value constraints. This endpoint JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. This endpoint takes a controlled term field specification and any user-supplied initial characters and returns conforming values. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/integrated-search.insomnia.json. <br /> <br />The results are paged by limit (1 to 500, default 100; a larger limit is refused with 400) and offset, sent in the body. Offsets address the concatenated sources, including windows that cross a source boundary. Source order and overlapping terms are preserved. A branch's operator states which terms of its subtree it admits: is-a (the default) admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf the classes below it that have no subclasses. Branch maxDepth limits descendants before counting and paging; omitted or zero depth is unlimited. Unless includeInactive is true, obsolete terms are left out. A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a branch's leaves. Explicit version pins read their local snapshots; an unavailable pin returns 422 pinnedVersionUnavailable and never falls back to latest. <br /> <br />A credential is optional. The route has served anonymous callers in every release since it was introduced in 2024. <br /> <br />Each result identifies the system its vocabulary is addressed in as sourceSystem, and the vocabulary's canonical IRI as sourceIri where the server's catalog records one. A result read from a reviewed unversioned distribution carries mode=unversioned and a warning, with no version. Other local snapshots supply version, the release of that snapshot: its content hash as id, its release date as effectiveDate and the version its source declares as declaredVersion. The last two are present only when known. A result proxied from BioPortal carries no version, since BioPortal identifies no release. notation is null when the term has none. <br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason malformed-snapshot.",
         "operationId" : "cedarIntegratedRetrieve",
         "requestBody" : {
           "content" : {
@@ -184,7 +184,7 @@
                 }
               }
             },
-            "description" : "A pinned release cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"
+            "description" : "A pinned release or an explicitly named non-BioPortal source cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"
           },
           "500" : {
             "content" : {
@@ -2236,7 +2236,7 @@
     },
     "/bioportal/search" : {
       "get" : {
-        "description" : "Search for ontology classes, value sets, and values. <br /> <br />A credential is optional. The route serves anonymous callers because the CEDAR Embeddable Designer searches it from the browser and holds no CEDAR credential to send.",
+        "description" : "Search for ontology classes, value sets, and values. <br /> <br />A credential is optional. This legacy route serves the Template Editor and anonymous callers.",
         "operationId" : "search_1",
         "parameters" : [ {
           "description" : "Search query. Example: melanoma.",
@@ -4988,7 +4988,7 @@
     },
     "/versions/current" : {
       "get" : {
-        "description" : "Supply exactly one of source_acronym (ontology), term_iri (its owning ontology), or collection (value-set collection). Returns the latest local version triple or, for a reviewed unversioned source acronym, a distribution key and warning without a version ID. An unavailable or ambiguous source returns 404; no remote version is substituted.",
+        "description" : "Supply one of source_acronym (ontology), term_iri (its owning ontology), or collection (value-set collection). Returns the latest local version triple or, for a reviewed unversioned source acronym, a distribution key and warning without a version ID. Supply source_acronym with term_iri to resolve the named source's latest local version only when that version holds exactly that term. A term it lacks, or an unversioned source, returns 404. An unavailable or ambiguous source returns 404; no remote version is substituted.",
         "operationId" : "resolve",
         "parameters" : [ {
           "description" : "Source authority (defaults to bioportal)",
@@ -5005,7 +5005,7 @@
             "type" : "string"
           }
         }, {
-          "description" : "IRI of a term whose ontology should be resolved",
+          "description" : "IRI of a term whose ontology should be resolved, or that source_acronym must hold",
           "in" : "query",
           "name" : "term_iri",
           "schema" : {
@@ -5042,7 +5042,7 @@
                 }
               }
             },
-            "description" : "Supply exactly one nonblank selector"
+            "description" : "Supply one nonblank selector, or source_acronym with term_iri"
           },
           "404" : {
             "content" : {
@@ -5402,7 +5402,7 @@
           "errorKey" : {
             "type" : "string",
             "description" : "Stable machine-readable error identifier.",
-            "enum" : [ "templateElementNotCreated", "templateElementNotFound", "templateElementNotDeleted", "templateElementNotUpdated", "templateElementsNotListed", "templateFieldNotCreated", "templateFieldNotFound", "templateFieldNotDeleted", "templateFieldNotUpdated", "templateFieldsNotListed", "templateNotCreated", "templateNotFound", "templateNotDeleted", "templateNotUpdated", "templatesNotListed", "templateInstanceNotCreated", "templateInstanceNotFound", "templateInstanceNotDeleted", "templateInstanceNotUpdated", "templateInstancesNotListed", "valueConstraintNotCreated", "valueConstraintNotFound", "valueConstraintNotDeleted", "valueConstraintNotUpdated", "valueConstraintsNotListed", "noReadAccessToResource", "noWriteAccessToResource", "noReadAccessToFolder", "noWriteAccessToFolder", "noReadAccessToTemplate", "noWriteAccessToTemplate", "noReadAccessToTemplateElement", "noWriteAccessToTemplateElement", "noReadAccessToTemplateField", "noWriteAccessToTemplateField", "noReadAccessToTemplateInstance", "noWriteAccessToTemplateInstance", "noReadAccessToValueConstraint", "noWriteAccessToValueConstraint", "noReadAccessToArtifact", "noWriteAccessToArtifact", "noReadAccessToCategory", "noWriteAccessToCategory", "folderNotFound", "artifactNotFound", "artifactPreconditionRequired", "artifactHasMovedOn", "verbatimWriteRefused", "nodeNotFound", "unknownResourceType", "missingParameter", "invalidInput", "sourceFolderNotFound", "sourceResourceNotFound", "targetFolderNotFound", "nodeNotMoved", "groupNotFound", "userNotFound", "uniqueConstraintCollision", "invalidData", "notAuthorized", "permissionMissing", "tokenInvalid", "userInfoLoadByTokenFailed", "userInfoLoadByApiKeyFailed", "cedarUserNotFound", "authorizationNotFound", "permissionNotOwned", "authorizationTypeUnknown", "apiKeyNotFound", "tokenMissing", "tokenExpired", "parentFolderNotSpecified", "parentFolderSpecifiedTwice", "pathNotNormalized", "parentFolderNotFound", "updateInvalidFolderName", "createInvalidFolderName", "nodeAlreadyPresent", "folderNotCreated", "missingNameAndDescription", "missingData", "folderNotDeleted", "artifactNotDeleted", "resourceNotCreated", "invalidResourceType", "invalidArtifactType", "readOtherProfileForbidden", "updateOtherProfileForbidden", "folderCanNotBeDeleted", "folderCanNotBeChanged", "groupAlreadyPresent", "groupCanBeModifiedOnlyByGroupAdmin", "groupCanBeDeletedOnlyByGroupAdmin", "groupMembersCanBeReadOnlyByGroupAdmin", "groupRequiresAdministrator", "groupUsersNotUpdated", "specialGroupCanNotBeDeleted", "folderPermissionsCanNotBeChanged", "unknownInstanceOutputFormat", "folderCopyNotAllowed", "methodNotImplemented", "upstreamServerError", "nothingToDo", "parentCategoryNotFound", "categoryAlreadyPresent", "categoryNotFound", "categoryCanNotBeDeleted", "rootCategoryCanNotBeDeleted", "unableToAttachCategory", "unableToDetachCategory", "noCategoriesWereAttached", "malformedJsonRequestBody", "malformedSearchTerm", "publishedArtifactCanNotBeChanged", "publishedArtifactCanNotBeDeleted", "versioningOnlyOnLatest", "versioningOnlyByOwner", "nonVersionedArtifactType", "createDraftOnlyFromPublished", "publishOnlyDraft", "draftNotCreated", "contentNotValid", "doiNotSupportedByResourceType", "doiCanNotBeSetForEmptyAtId", "doiCanNotBeAltered", "doiCanNotBeSet", "doiAlreadyExists", "dataCiteDOIDisabled", "pinnedVersionUnavailable", "resourceNotFound", "rateLimitExceeded", "rateLimitUnavailable", "internalError", null ],
+            "enum" : [ "templateElementNotCreated", "templateElementNotFound", "templateElementNotDeleted", "templateElementNotUpdated", "templateElementsNotListed", "templateFieldNotCreated", "templateFieldNotFound", "templateFieldNotDeleted", "templateFieldNotUpdated", "templateFieldsNotListed", "templateNotCreated", "templateNotFound", "templateNotDeleted", "templateNotUpdated", "templatesNotListed", "templateInstanceNotCreated", "templateInstanceNotFound", "templateInstanceNotDeleted", "templateInstanceNotUpdated", "templateInstancesNotListed", "valueConstraintNotCreated", "valueConstraintNotFound", "valueConstraintNotDeleted", "valueConstraintNotUpdated", "valueConstraintsNotListed", "noReadAccessToResource", "noWriteAccessToResource", "noReadAccessToFolder", "noWriteAccessToFolder", "noReadAccessToTemplate", "noWriteAccessToTemplate", "noReadAccessToTemplateElement", "noWriteAccessToTemplateElement", "noReadAccessToTemplateField", "noWriteAccessToTemplateField", "noReadAccessToTemplateInstance", "noWriteAccessToTemplateInstance", "noReadAccessToValueConstraint", "noWriteAccessToValueConstraint", "noReadAccessToArtifact", "noWriteAccessToArtifact", "noReadAccessToCategory", "noWriteAccessToCategory", "folderNotFound", "artifactNotFound", "artifactPreconditionRequired", "artifactHasMovedOn", "verbatimWriteRefused", "nodeNotFound", "unknownResourceType", "missingParameter", "invalidInput", "sourceFolderNotFound", "sourceResourceNotFound", "targetFolderNotFound", "nodeNotMoved", "groupNotFound", "userNotFound", "uniqueConstraintCollision", "invalidData", "notAuthorized", "permissionMissing", "tokenInvalid", "userInfoLoadByTokenFailed", "userInfoLoadByApiKeyFailed", "cedarUserNotFound", "authorizationNotFound", "permissionNotOwned", "authorizationTypeUnknown", "apiKeyNotFound", "tokenMissing", "tokenExpired", "parentFolderNotSpecified", "parentFolderSpecifiedTwice", "pathNotNormalized", "parentFolderNotFound", "updateInvalidFolderName", "createInvalidFolderName", "nodeAlreadyPresent", "folderNotCreated", "missingNameAndDescription", "missingData", "folderNotDeleted", "artifactNotDeleted", "resourceNotCreated", "invalidResourceType", "invalidArtifactType", "readOtherProfileForbidden", "updateOtherProfileForbidden", "folderCanNotBeDeleted", "folderCanNotBeChanged", "groupAlreadyPresent", "groupCanBeModifiedOnlyByGroupAdmin", "groupCanBeDeletedOnlyByGroupAdmin", "groupMembersCanBeReadOnlyByGroupAdmin", "groupRequiresAdministrator", "groupUsersNotUpdated", "specialGroupCanNotBeDeleted", "folderPermissionsCanNotBeChanged", "unknownInstanceOutputFormat", "folderCopyNotAllowed", "methodNotImplemented", "upstreamServerError", "nothingToDo", "parentCategoryNotFound", "categoryAlreadyPresent", "categoryNotFound", "categoryCanNotBeDeleted", "rootCategoryCanNotBeDeleted", "unableToAttachCategory", "categoryNotAttachable", "categoryHierarchyConflict", "unableToDetachCategory", "noCategoriesWereAttached", "malformedJsonRequestBody", "malformedSearchTerm", "publishedArtifactCanNotBeChanged", "publishedArtifactCanNotBeDeleted", "versioningOnlyOnLatest", "versioningOnlyByOwner", "nonVersionedArtifactType", "createDraftOnlyFromPublished", "publishOnlyDraft", "draftNotCreated", "contentNotValid", "doiNotSupportedByResourceType", "doiCanNotBeSetForEmptyAtId", "doiCanNotBeAltered", "doiCanNotBeSet", "doiAlreadyExists", "dataCiteDOIDisabled", "pinnedVersionUnavailable", "resourceNotFound", "rateLimitExceeded", "rateLimitUnavailable", "internalError", null ],
             "nullable" : true
           },
           "errorReasonKey" : {
@@ -5462,6 +5462,19 @@
         "type" : "object",
         "additionalProperties" : false,
         "properties" : {
+          "codeMapping" : {
+            "type" : "object",
+            "description" : "Mapping identifier or complete mapping for this pinned release.",
+            "oneOf" : [ {
+              "type" : "string"
+            }, {
+              "$ref" : "#/components/schemas/CodeMapping"
+            } ]
+          },
+          "includeCodeMappings" : {
+            "type" : "boolean",
+            "description" : "List held mappings for versionId. Omit termIri and codeMapping when listing."
+          },
           "sourceAcronym" : {
             "type" : "string"
           },
@@ -5482,6 +5495,12 @@
       "CedarToFhirResult" : {
         "type" : "object",
         "properties" : {
+          "availableCodeMappings" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/MappingOption"
+            }
+          },
           "canonicalSystem" : {
             "type" : "string"
           },
@@ -5490,6 +5509,9 @@
           },
           "codeFromNotation" : {
             "type" : "boolean"
+          },
+          "codeMapping" : {
+            "$ref" : "#/components/schemas/CodeMapping"
           },
           "detail" : {
             "type" : "string"
@@ -6152,7 +6174,7 @@
         "properties" : {
           "code" : {
             "type" : "string",
-            "description" : "The notation the release declares for the term (skos:notation, else oboInOwl:id), else the code the term's code system derives from its IRI."
+            "description" : "The notation the release declares for the term (skos:notation, oboInOwl:id or an NCIT code), else the code the term's code system derives from its IRI."
           },
           "display" : {
             "type" : "string",
@@ -7006,6 +7028,24 @@
             "type" : "string"
           },
           "value" : {
+            "type" : "string"
+          }
+        }
+      },
+      "MappingOption" : {
+        "type" : "object",
+        "properties" : {
+          "codeMapping" : {
+            "$ref" : "#/components/schemas/CodeMapping"
+          },
+          "current" : {
+            "type" : "boolean"
+          },
+          "entries" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "origin" : {
             "type" : "string"
           }
         }

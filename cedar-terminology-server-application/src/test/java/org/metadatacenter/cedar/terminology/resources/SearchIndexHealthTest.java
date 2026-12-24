@@ -12,6 +12,7 @@ import org.metadatacenter.cedar.terminology.TerminologyServerApplication;
 import org.metadatacenter.cedar.terminology.TerminologyServerConfiguration;
 import org.metadatacenter.config.environment.CedarEnvironmentSource;
 import org.metadatacenter.terms.store.CatalogStore;
+import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.util.json.JsonMapper;
 
 import java.net.URI;
@@ -47,8 +48,19 @@ class SearchIndexHealthTest {
     try {
       DIRECTORY = Files.createTempDirectory("search-index-health-it");
       Path catalog = DIRECTORY.resolve("catalog.sqlite");
+      // The catalog must be servable, or the server refuses it and never reaches the index.
+      Path snapshot = DIRECTORY.resolve("snapshot.sqlite");
+      try (SnapshotStore store = SnapshotStore.openFile(snapshot.toString())) {
+        store.initSchema();
+        store.addConcept("http://ex/cell", "cell");
+        store.materialize();
+      }
       try (CatalogStore store = CatalogStore.openFile(catalog.toString())) {
         store.initSchema();
+        store.upsertOntology(new CatalogStore.OntologyInfo("EX", "Example", null, "OWL"));
+        store.addSnapshot(new CatalogStore.SnapshotInfo("v1", "EX", "1.0", "2026-01-01", "2026-01-01T00:00:00Z",
+            "OWL", "subsumption", 1, 0, snapshot.toString(), "v1", "open"));
+        store.setTag("EX", CatalogStore.TAG_LATEST, "v1");
       }
       MISSING_INDEX = DIRECTORY.resolve("search-index.sqlite");
       System.setProperty("terminologyStore.catalogPath", catalog.toString());

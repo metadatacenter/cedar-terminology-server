@@ -91,22 +91,14 @@ public sealed interface ReleaseSelector {
 
   /** A short description for logs and diagnostics. */
   default String describe() {
-    if (this instanceof Exact e) {
-      return "release " + e.versionId();
-    }
-    if (this instanceof Tag t) {
-      return "tag " + t.tag();
-    }
-    if (this instanceof AsOfDate d) {
-      return "the release current on " + d.date();
-    }
-    if (this instanceof Declared d) {
-      return "declared version " + d.declaredVersion();
-    }
-    if (this instanceof Discovery d) {
-      return "'" + d.text() + "'";
-    }
-    return "latest";
+    return switch (this) {
+      case Exact e -> "release " + e.versionId();
+      case Tag t -> "tag " + t.tag();
+      case AsOfDate d -> "the release current on " + d.date();
+      case Declared d -> "declared version " + d.declaredVersion();
+      case Discovery d -> "'" + d.text() + "'";
+      case Latest ignored -> "latest";
+    };
   }
 
   /**
@@ -114,22 +106,14 @@ public sealed interface ReleaseSelector {
    * For handing a selector to an interface that takes text; such an interface reads hash-shaped text as exact.
    */
   default @Nullable String requestText() {
-    if (this instanceof Exact e) {
-      return e.versionId();
-    }
-    if (this instanceof Tag t) {
-      return t.tag();
-    }
-    if (this instanceof AsOfDate d) {
-      return d.date();
-    }
-    if (this instanceof Declared d) {
-      return d.declaredVersion();
-    }
-    if (this instanceof Discovery d) {
-      return d.text();
-    }
-    return null;
+    return switch (this) {
+      case Exact e -> e.versionId();
+      case Tag t -> t.tag();
+      case AsOfDate d -> d.date();
+      case Declared d -> d.declaredVersion();
+      case Discovery d -> d.text();
+      case Latest ignored -> null;
+    };
   }
 
   /** Whether this selector names a content identity, as a published pin does. */

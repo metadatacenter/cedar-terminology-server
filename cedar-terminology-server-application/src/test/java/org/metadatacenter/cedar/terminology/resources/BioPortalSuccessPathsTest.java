@@ -179,6 +179,27 @@ public class BioPortalSuccessPathsTest {
     assertEquals("has part", get(properties + enc(HAS_CHAMBER) + "/tree").get(0).get("prefLabel").asText());
   }
 
+  @Test
+  void searchEncodesEachSourceSeparatelyAndPreservesTheListSeparator() throws Exception {
+    String names = "EX%2BONE,EX%26TWO";
+    assertSourceParameter("/bioportal/search?q=heart&scope=classes&sources=" + names, "ontologies=" + names);
+    assertSourceParameter("/bioportal/property-search?q=part&sources=" + names, "ontologies=" + names);
+    assertSourceParameter("/bioportal/search?q=heart&scope=classes&source_acronym=EX%2BONE&term_iri=urn%3Aroot",
+        "ontology=EX%2BONE");
+  }
+
+  private static void assertSourceParameter(String route, String expected) throws Exception {
+    // The fake may return 404 for an unknown source. Check the query before any decoding by the fake.
+    int before = BIOPORTAL.requests().size();
+    var request = HttpRequest.newBuilder(URI.create("http://localhost:" + SERVER.getLocalPort() + route))
+        .header("Authorization", authHeader).GET().build();
+    var response = CLIENT.send(request, HttpResponse.BodyHandlers.discarding());
+    assertTrue(response.statusCode() == 200 || response.statusCode() == 404);
+    var requests = BIOPORTAL.requests();
+    assertTrue(requests.subList(before, requests.size()).stream()
+        .anyMatch(r -> r.target().contains("&" + expected + "&")), route);
+  }
+
   /** A search names each result's kind: a class of an ontology, or a value set or value of a collection. */
   @Test
   void aSearchClassifiesWhatItFinds() {

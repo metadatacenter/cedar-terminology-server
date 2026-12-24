@@ -294,45 +294,37 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
       }
       HierarchyLookup lookup = searchService.hierarchy(sourceSystem, sourceAcronym, termIri, versionId, offset,
           childLimit, valueSet);
-      if (lookup instanceof HierarchyLookup.Found found) {
-        return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(
-            found.hierarchy().paged(childLimit, uriInfo.getRequestUri().toString()))).build();
-      }
-      if (lookup instanceof HierarchyLookup.ReleaseNotHeld unheld) {
-        return CedarResponse.notFound()
-            .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
-            .message("No release of " + unheld.acronym() + " held locally answers to "
-                + unheld.versionId() + ", so nothing was read. A release is named by the whole "
-                + "content hash the catalog reports, not an abbreviation of it.")
-            .build();
-      }
-      if (lookup instanceof HierarchyLookup.TermNotInRelease absent) {
-        return CedarResponse.notFound()
-            .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
-            .message("Release " + absent.versionId() + " of " + absent.acronym()
-                + " does not contain " + absent.termIri()
-                + ". Another release of the same source may contain it.")
-            .build();
-      }
-      if (lookup instanceof HierarchyLookup.TermNotHeld absent) {
-        return CedarResponse.notFound()
-            .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
-            .message("The store holds no term " + absent.termIri() + " in "
-                + absent.acronym() + ".")
-            .build();
-      }
-      if (lookup instanceof HierarchyLookup.NotValueSetCollection notCollection) {
-        return CedarResponse.notFound()
-            .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
-            .message(notCollection.acronym() + " is not a value-set collection, so no release of it holds "
-                + "the value set " + notCollection.termIri() + ".")
-            .build();
-      }
-      // Every permitted case is handled above, so this is a case added to the sealed type without a
-      // message of its own. A guard for each rather than a cast for the last: the cast would compile
-      // for exactly as long as the assumption held and then fail here at runtime instead.
-      throw new CedarProcessingException(
-          new IllegalStateException("unhandled hierarchy lookup: " + lookup));
+      return switch (lookup) {
+        case HierarchyLookup.Found found ->
+            Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(
+                found.hierarchy().paged(childLimit, uriInfo.getRequestUri().toString()))).build();
+        case HierarchyLookup.ReleaseNotHeld unheld ->
+            CedarResponse.notFound()
+                .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
+                .message("No release of " + unheld.acronym() + " held locally answers to "
+                    + unheld.versionId() + ", so nothing was read. A release is named by the whole "
+                    + "content hash the catalog reports, not an abbreviation of it.")
+                .build();
+        case HierarchyLookup.TermNotInRelease absent ->
+            CedarResponse.notFound()
+                .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
+                .message("Release " + absent.versionId() + " of " + absent.acronym()
+                    + " does not contain " + absent.termIri()
+                    + ". Another release of the same source may contain it.")
+                .build();
+        case HierarchyLookup.TermNotHeld absent ->
+            CedarResponse.notFound()
+                .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
+                .message("The store holds no term " + absent.termIri() + " in "
+                    + absent.acronym() + ".")
+                .build();
+        case HierarchyLookup.NotValueSetCollection notCollection ->
+            CedarResponse.notFound()
+                .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
+                .message(notCollection.acronym() + " is not a value-set collection, so no release of it holds "
+                    + "the value set " + notCollection.termIri() + ".")
+                .build();
+      };
     } catch (SQLException e) {
       throw new CedarProcessingException(e);
     }

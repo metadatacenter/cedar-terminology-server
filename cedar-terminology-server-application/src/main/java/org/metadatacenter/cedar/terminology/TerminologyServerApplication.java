@@ -19,6 +19,7 @@ import org.metadatacenter.config.LocalStoreConfig;
 import org.metadatacenter.model.ServerName;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
 import org.metadatacenter.terms.ITerminologyService;
+import org.metadatacenter.terms.LocalStoreReadiness;
 import org.metadatacenter.terms.RoutingTerminologyService;
 import org.metadatacenter.terms.SqliteTerminologyService;
 import org.metadatacenter.terms.TerminologyService;
@@ -38,6 +39,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -78,8 +80,12 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
 
   private @Nullable TerminologyMonitor monitor;
   private @Nullable RefreshManager refresh;
-  // The configured cross-snapshot index, and why it could not be opened. Both are null when no index
-  // is configured; the failure is null when it opened.
+  // The configured catalog, and why it is not served. Both are null when the local store is disabled;
+  // the failure is null when the store is served.
+  private @Nullable String localStorePath;
+  private @Nullable Exception localStoreFailure;
+  // The configured cross-snapshot index, and why it is not searched. Both are null when no index
+  // is configured; the failure is null when it is searched.
   private @Nullable String searchIndexPath;
   private @Nullable Exception searchIndexFailure;
   protected static @Nullable ITerminologyService terminologyService;
@@ -142,6 +148,8 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     // JVM opened, or it serves that store instead of answering that none is configured.
     monitor = null;
     refresh = null;
+    localStorePath = null;
+    localStoreFailure = null;
     searchIndexPath = null;
     searchIndexFailure = null;
     versionAwareSearchService = null;
@@ -158,6 +166,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       log.info("Local terminology store disabled; serving all ontologies via BioPortal");
       return new RoutingTerminologyService(bioPortalService);
     }
+    localStorePath = catalogPath;
     try {
       // Bring the catalog to the current schema before serving. Idempotent and additive, so a catalog
       // built by the ingest tools is unchanged; a pre-re-key acronym-keyed catalog is migrated to the
@@ -177,9 +186,15 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       Set<String> served = new LinkedHashSet<>(localOntologies);
       served.addAll(rootsOntologies);
       CatalogSnapshotProvider provider = new CatalogSnapshotProvider(catalog, served);
+      try {
+        LocalStoreReadiness.requireServableCatalog(provider);
+      } catch (SQLException | RuntimeException e) {
+        provider.close(); // also closes the catalog
+        throw e;
+      }
       // One index, opened once and shared: version-aware search reads it, and integrated-search
       // reads it for the ontologies large enough that a snapshot answers them slowly.
-      SearchIndexStore index = openSearchIndex();
+      SearchIndexStore index = openSearchIndex(provider);
       SqliteTerminologyService local = new SqliteTerminologyService(provider, index, bioPortalService.bioPortalBase());
       // Over the union of the search and browse sets, like the provider: version-aware search has no
       // reason to refuse an ontology whose tree is served but whose search allowlist entry is absent.
@@ -226,19 +241,21 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     } catch (Exception e) {
       log.error("Failed to enable local terminology store from {}; serving via BioPortal only",
           catalogPath, e);
+      localStoreFailure = e;
       return new RoutingTerminologyService(bioPortalService);
     }
   }
 
   /**
-   * Opens the cross-snapshot index, or returns null when none is configured or it cannot be read.
+   * Opens the cross-snapshot index, or returns null when none is configured, it cannot be read, or it
+   * holds nothing the catalog serves.
    *
    * Null is a working state rather than a failure: a search that names its sources is served from
    * the snapshots either way, and only a corpus-wide query needs this. It is logged either way, so
    * "why does a corpus-wide search say it needs a source" has an answer in the startup log. A
-   * configured index that cannot be opened is also kept, and the health report names it.
+   * reason a configured index is not used is also kept, and the health report names it.
    */
-  private @Nullable SearchIndexStore openSearchIndex() {
+  private @Nullable SearchIndexStore openSearchIndex(CatalogSnapshotProvider provider) {
     String path = System.getProperty(PROP_SEARCH_INDEX_PATH);
     if (path == null || path.isBlank()) {
       log.info("No cross-snapshot search index configured; a version-aware search must name its sources");
@@ -247,6 +264,12 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     searchIndexPath = path;
     try {
       SearchIndexStore index = SearchIndexStore.openForServing(path);
+      try {
+        LocalStoreReadiness.requireSearchableIndex(index, provider);
+      } catch (SQLException | RuntimeException e) {
+        index.close();
+        throw e;
+      }
       log.info("Cross-snapshot search index opened from {}: {} ontologies, {} terms",
           path, index.indexedOntologyCount(), index.termCount());
       return index;
@@ -330,7 +353,33 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   }
 
   /**
-   * Reports a configured cross-snapshot index that did not open.
+   * Reports a configured catalog that is not served, because it did not open or holds no usable content.
+   *
+   * <p>BioPortal answers in its place by default, so the check reports and the server stays healthy: a
+   * new Docker stack starts this way. A server set to serve locally only has nothing to fall back to
+   * by its own configuration, so there the check fails.
+   */
+  private void registerLocalStoreHealth(Environment environment) {
+    String path = localStorePath;
+    if (path == null) {
+      return;
+    }
+    Exception failure = localStoreFailure;
+    String name = "The local terminology store at " + path;
+    boolean localOnly = Boolean.parseBoolean(System.getProperty(PROP_LOCAL_ONLY, "false"));
+    environment.healthChecks().register("terminology-store", localOnly
+        ? CedarDependencyHealthCheck.gating(name, () -> rethrow(failure))
+        : CedarDependencyHealthCheck.reporting(name, () -> rethrow(failure)));
+  }
+
+  private static void rethrow(@Nullable Exception failure) throws Exception {
+    if (failure != null) {
+      throw failure;
+    }
+  }
+
+  /**
+   * Reports a configured cross-snapshot index that did not open or holds no usable content.
    *
    * <p>Reporting rather than gating: the server keeps answering every request that names its
    * sources, and only corpus-wide search is lost. Without this check the loss appeared only in the
@@ -344,11 +393,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     }
     Exception failure = searchIndexFailure;
     environment.healthChecks().register("search-index", CedarDependencyHealthCheck.reporting(
-        "The cross-snapshot search index at " + path, () -> {
-          if (failure != null) {
-            throw failure;
-          }
-        }));
+        "The cross-snapshot search index at " + path, () -> rethrow(failure)));
   }
 
   @Override
@@ -357,6 +402,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     final CedarMicroserviceIndexResource index =
         new CedarMicroserviceIndexResource(cedarConfig, getServerName());
 
+    registerLocalStoreHealth(environment);
     registerSearchIndexHealth(environment);
     environment.jersey().register(new RetiredTerminologyQueryFilter());
     environment.jersey().register(new CodedCompositionRefusalMapper());

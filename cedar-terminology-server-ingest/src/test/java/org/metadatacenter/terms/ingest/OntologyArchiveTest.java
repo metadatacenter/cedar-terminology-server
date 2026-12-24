@@ -24,6 +24,28 @@ class OntologyArchiveTest {
     return path;
   }
 
+  @Test void onlyPairedAppleDoubleMetadataIsExcludedFromOntologySelection() throws Exception {
+    String name = "__MACOSX/docs/._terms.owl";
+    var header = java.nio.ByteBuffer.allocate(40);
+    header.putInt(0x00051607).putInt(0x00020000).position(24);
+    header.putShort((short) 1).putInt(9).putInt(38).putInt(2);
+    String sidecar = new String(header.array(), java.nio.charset.StandardCharsets.US_ASCII);
+    String doc = rdf("<owl:Ontology rdf:about='urn:test'/>");
+    Path archive = zip(Map.of("docs/terms.owl", doc, name, sidecar));
+    Path root = OntologyArchive.expand(archive, null);
+    assertEquals(doc, Files.readString(root));
+    assertNull(OntologyArchive.bundle(root).resolve("https://example.org/._terms.owl"));
+    assertThrows(IOException.class, () -> OntologyArchive.expand(archive, name));
+    for (String extra : List.of(doc, sidecar.substring(0, 30), sidecar.substring(0, 39))) {
+      Path ambiguous = zip(Map.of("docs/terms.owl", doc, name, extra));
+      assertThrows(IOException.class, () -> OntologyArchive.expand(ambiguous, null));
+    }
+    Path orphan = zip(Map.of("docs/other.owl", doc, name, sidecar));
+    assertThrows(IOException.class, () -> OntologyArchive.expand(orphan, null));
+    Path more = zip(Map.of("docs/terms.owl", doc, name, sidecar, "docs/other.owl", doc));
+    assertThrows(IOException.class, () -> OntologyArchive.expand(more, null));
+  }
+
   @Test void declaredRootAndCatalogRetainImportedLabelsDefinitionsAndHierarchy() throws Exception {
     String root=rdf("<owl:Ontology rdf:about='urn:root'><owl:imports rdf:resource='urn:release'/></owl:Ontology>"
         + "<owl:Class rdf:about='urn:child'><rdfs:label>Child</rdfs:label><rdfs:subClassOf rdf:resource='urn:parent'/></owl:Class>");

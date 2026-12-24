@@ -8,9 +8,13 @@ import org.metadatacenter.terms.store.SourceKey;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -32,6 +36,11 @@ public final class CodeSystemVersionResolver {
   private static final Pattern LOINC_COMPACT = Pattern.compile("^(\\d)(\\d{2})$");
   private static final Pattern SNOMED_URI = Pattern.compile(
       "^https?://snomed\\.info/sct/(\\d+)(?:/version/(\\d{8}))?$", Pattern.CASE_INSENSITIVE);
+  /** A whole run of digits longer than a compact date. */
+  private static final Pattern SNOMED_EDITION_ID = Pattern.compile("\\d{9,}");
+  /** {@code yyyyMMddHHmm} with optional seconds, which is a date rather than an edition identifier. */
+  private static final Pattern COMPACT_TIMESTAMP = Pattern.compile(
+      "(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])(?:[01]\\d|2[0-3])[0-5]\\d(?:[0-5]\\d)?");
 
   private CodeSystemVersionResolver() {}
 
@@ -222,14 +231,16 @@ public final class CodeSystemVersionResolver {
       String editionId = m.group(1);
       String compactDate = m.group(2);
       String isoDate = compactDate == null ? null : compactToIsoDate(compactDate);
-      boolean nonInternational = !SNOMED_INTERNATIONAL_EDITION.equals(editionId);
+      Map<String, Set<String>> named = snomedEditionsBySnapshot(observations);
 
       List<CatalogStore.DeclaredObservation> editionMatches = observations.stream()
-          .filter(o -> declaredMatchesSnomedEdition(o.declaredVersion(), editionId, nonInternational))
+          .filter(o -> declaredMatchesSnomedEdition(o.declaredVersion(), editionId,
+              named.getOrDefault(o.snapshot().versionId(), Set.of())))
           .toList();
       if (editionMatches.isEmpty()) {
         List<CatalogStore.SnapshotInfo> snapEditions = newestFirst.stream()
-            .filter(s -> snapshotMatchesSnomedEdition(s, editionId, nonInternational))
+            .filter(s -> declaredMatchesSnomedEdition(s.declaredVersion(), editionId,
+                named.getOrDefault(s.versionId(), Set.of())))
             .toList();
         if (snapEditions.isEmpty()) {
           return new Unheld(canonicalSystem, req, held, "editionNotHeld",
@@ -287,26 +298,52 @@ public final class CodeSystemVersionResolver {
         "Requested SNOMED CT version '" + req + "' is not held locally.");
   }
 
+  /**
+   * Whether a declared version may satisfy a request for {@code editionId}. A version that names an edition satisfies
+   * only that edition, and one that names several satisfies none. A version that names no edition is read as
+   * International, unless another declared version of the same snapshot names a different edition.
+   */
   private static boolean declaredMatchesSnomedEdition(
-      @Nullable String declared, String editionId, boolean nonInternational) {
-    String decl = declared == null ? "" : declared.trim();
-    if (decl.contains(editionId)) {
-      return true;
+      @Nullable String declared, String editionId, Set<String> snapshotEditions) {
+    Set<String> named = namedSnomedEditions(declared);
+    if (!named.isEmpty()) {
+      return named.equals(Set.of(editionId));
     }
-    if (SNOMED_US_EDITION.equals(editionId)) {
-      String upper = decl.toUpperCase(Locale.ROOT);
-      return upper.contains("US1000124") || upper.startsWith("US_") || upper.contains("US EDITION");
-    }
-    if (!nonInternational) {
-      String upper = decl.toUpperCase(Locale.ROOT);
-      return !upper.contains("US1000124") && !upper.contains(SNOMED_US_EDITION) && !upper.contains("US EDITION");
-    }
-    return false;
+    return SNOMED_INTERNATIONAL_EDITION.equals(editionId)
+        && Set.of(SNOMED_INTERNATIONAL_EDITION).containsAll(snapshotEditions);
   }
 
-  private static boolean snapshotMatchesSnomedEdition(
-      CatalogStore.SnapshotInfo s, String editionId, boolean nonInternational) {
-    return declaredMatchesSnomedEdition(s.declaredVersion(), editionId, nonInternational);
+  /**
+   * The editions a declared version names: every edition identifier in it or, when it has none, the US Edition for a
+   * US label. Empty when it names none.
+   */
+  private static Set<String> namedSnomedEditions(@Nullable String declared) {
+    String decl = declared == null ? "" : declared.trim();
+    Set<String> editions = new HashSet<>();
+    Matcher digits = SNOMED_EDITION_ID.matcher(decl);
+    while (digits.find()) {
+      if (!COMPACT_TIMESTAMP.matcher(digits.group()).matches()) {
+        editions.add(digits.group());
+      }
+    }
+    if (editions.isEmpty()) {
+      String upper = decl.toUpperCase(Locale.ROOT);
+      if (upper.contains("US1000124") || upper.startsWith("US_") || upper.contains("US EDITION")) {
+        editions.add(SNOMED_US_EDITION);
+      }
+    }
+    return editions;
+  }
+
+  /** The editions named by any observed declared version of each snapshot, by content hash. */
+  private static Map<String, Set<String>> snomedEditionsBySnapshot(
+      List<CatalogStore.DeclaredObservation> observations) {
+    Map<String, Set<String>> editions = new HashMap<>();
+    for (CatalogStore.DeclaredObservation o : observations) {
+      editions.computeIfAbsent(o.snapshot().versionId(), id -> new HashSet<>())
+          .addAll(namedSnomedEditions(o.declaredVersion()));
+    }
+    return editions;
   }
 
   private static boolean observationMatchesDate(

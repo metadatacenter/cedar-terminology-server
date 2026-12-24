@@ -143,8 +143,13 @@ public class SearchResult {
   @JsonProperty("warning")
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public @Nullable String warning() {
-    return mode() != null && source != null && org.metadatacenter.terms.store.UnversionedSource.approved(source)
-        ? org.metadatacenter.terms.store.UnversionedSource.warning(source) : null;
+    if (mode() == null || source == null) {
+      return null;
+    }
+    // A listed class carries its source as an ontology URL. Read the acronym as routing reads it.
+    String acronym = org.metadatacenter.terms.util.Util.getShortIdentifier(source);
+    return org.metadatacenter.terms.store.UnversionedSource.approved(acronym)
+        ? org.metadatacenter.terms.store.UnversionedSource.warning(acronym) : null;
   }
 
   public @Nullable String getSourceSystem() {

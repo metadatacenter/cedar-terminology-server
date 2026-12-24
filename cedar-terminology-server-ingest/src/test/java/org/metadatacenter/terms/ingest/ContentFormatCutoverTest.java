@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SourceKey;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -152,6 +153,11 @@ class ContentFormatCutoverTest {
     CatalogStore.SnapshotInfo copy = catalog.resolveLatest("bioportal", "TCDO").orElseThrow();
     assertEquals(entry.newVersionId(), copy.versionId());
     assertEquals(latestFileHash, copy.fileHash());
+    var moves = catalog.tagHistory(SourceKey.bioPortal("TCDO"), CatalogStore.TAG_LATEST);
+    assertEquals(2, moves.size(), "the fixture's activation, then the cutover's move");
+    assertEquals(latest, moves.get(1).previousVersionId());
+    assertEquals(copy.versionId(), moves.get(1).versionId());
+    assertEquals("content-format-cutover", moves.get(1).reason());
     assertEquals("v-Latest", copy.declaredVersion());
     assertEquals(7, catalog.snapshotProvenance(copy.versionId(), "bioportal", "TCDO").orElseThrow().submissionId());
     try (SnapshotStore s = SnapshotStore.openForRead(dir.resolve(copy.requireFilePath()).toString())) {

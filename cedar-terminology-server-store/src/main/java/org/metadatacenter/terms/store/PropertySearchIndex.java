@@ -163,6 +163,22 @@ public final class PropertySearchIndex {
     }
   }
 
+  /** A property from this release and authority, including pre-authority BioPortal indexes. */
+  boolean hasSearchableContent(SourceKey key, String version) throws SQLException {
+    if (!hasColumn("property_indexed_snapshot", "version")
+        || version(key.sourceSystem(), key.acronym()).filter(version::equals).isEmpty()) return false;
+    boolean scoped = hasSourceSystemSchema();
+    String sql = "SELECT 1 FROM property_index WHERE acronym = ? "
+        + (scoped ? "AND source_system = ? " : "") + "LIMIT 1";
+    try (PreparedStatement query = connection().prepareStatement(sql)) {
+      query.setString(1, key.acronym());
+      if (scoped) query.setString(2, key.sourceSystem());
+      try (ResultSet rows = query.executeQuery()) {
+        return rows.next();
+      }
+    }
+  }
+
   public void replace(String acronym, String version, List<SnapshotProperties.Property> properties)
       throws SQLException {
     replace(SourceKey.DEFAULT_SYSTEM, acronym, version, properties);

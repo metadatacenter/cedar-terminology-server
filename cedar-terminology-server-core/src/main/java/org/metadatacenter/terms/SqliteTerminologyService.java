@@ -598,6 +598,25 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   @Override
+  public @Nullable VersionTriple resolveCurrentVersionForClass(@Nullable String sourceSystem, String ontology,
+                                                               String classIri) throws IOException {
+    // The store and its release come from one catalog row, so a refresh between two reads cannot pair the
+    // term of one release with the ID of another.
+    ServedSnapshot served = provider.serveRelease(SourceKey.normalizeSystem(sourceSystem), ontology,
+        ReleaseSelector.LATEST).orElse(null);
+    TermVersion release = served == null || served.unversioned() ? null : served.version();
+    if (served == null || release == null) {
+      return null;
+    }
+    try {
+      return served.store().contains(classIri)
+          ? new VersionTriple(release.id(), release.effectiveDate(), release.declaredVersion()) : null;
+    } catch (SQLException e) {
+      throw new IOException(e);
+    }
+  }
+
+  @Override
   public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) {
     return resolveCurrentVersionForValueSetCollection(SourceKey.DEFAULT_SYSTEM, vsCollection);
   }
@@ -1127,28 +1146,33 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   private static int breadth(org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCodedOperand atom) {
-    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand) return 0;
-    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchOperand) return 1;
-    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand) return 2;
-    return 3;
+    return switch (atom) {
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand ignored -> 0;
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchOperand ignored -> 1;
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand ignored -> 2;
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.OntologyOperand ignored -> 3;
+    };
   }
 
   private void candidateSource(org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCodedOperand atom,
                                String query, String apiKey, @Nullable String lang,
                                List<IntegratedSearchWindow.Source> sources) {
-    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand reference) {
-      ComposedRule nested = ComposedRule.resolved(reference);
-      if (nested == null) {
-        throw new UnresolvedReferenceException(reference);
+    switch (atom) {
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand reference -> {
+        ComposedRule nested = ComposedRule.resolved(reference);
+        if (nested == null) {
+          throw new UnresolvedReferenceException(reference);
+        }
+        candidateSources(nested, query, apiKey, lang, sources);
       }
-      candidateSources(nested, query, apiKey, lang, sources);
-    } else if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand term) {
-      sources.add((p, size) -> p == 1 ? classCandidate(term, query) : new PagedResults<>(0, false, List.of()));
-    } else {
-      // Inactive terms are read too: a referenced rule may admit them, and the exact check decides.
-      ValueConstraints part = ComposedRule.part(atom, true);
-      Optional<String> text = query.isEmpty() ? Optional.empty() : Optional.of(query);
-      sources.add((p, size) -> integratedSearch(text, part, p, size, apiKey, lang));
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand term ->
+          sources.add((p, size) -> p == 1 ? classCandidate(term, query) : new PagedResults<>(0, false, List.of()));
+      default -> {
+        // Inactive terms are read too: a referenced rule may admit them, and the exact check decides.
+        ValueConstraints part = ComposedRule.part(atom, true);
+        Optional<String> text = query.isEmpty() ? Optional.empty() : Optional.of(query);
+        sources.add((p, size) -> integratedSearch(text, part, p, size, apiKey, lang));
+      }
     }
   }
 
@@ -1197,19 +1221,24 @@ public class SqliteTerminologyService implements ITerminologyService {
       if (!(release instanceof ReleaseSelector.Latest)
           || org.metadatacenter.terms.store.UnversionedSource.current(c.getSourceSystem())
           || (acronym != null && servesUnversioned(c.getSourceSystem(), acronym))) {
-        var snapshot = retrievalServed(c.getSourceSystem(), acronym, release);
-        try {
-          if (snapshot.unversioned() && (c.getUri() == null || !snapshot.store().contains(decodeIri(c.getUri()))))
-            throw new UnsupportedConstraintException("The selected class is absent from the current distribution.");
-        } catch (SQLException e) {
-          throw new IOException(e);
-        }
+        requireHeldByCurrentDistribution(c, retrievalServed(c.getSourceSystem(), acronym, release));
       }
       if (includeInactive || !knownObsolete(c)) {
         admitted.add(c);
       }
     }
     return admitted;
+  }
+
+  /** Refuses a listed class its current distribution does not hold; a versioned snapshot is not checked. */
+  private static void requireHeldByCurrentDistribution(ClassValueConstraint c, ServedSnapshot snapshot)
+      throws IOException {
+    try {
+      if (snapshot.unversioned() && (c.getUri() == null || !snapshot.store().contains(decodeIri(c.getUri()))))
+        throw new UnsupportedConstraintException("The selected class is absent from the current distribution.");
+    } catch (SQLException e) {
+      throw new IOException(e);
+    }
   }
 
   /** Whether the snapshot an enumerated class names marks it obsolete; false when no snapshot is served. */
@@ -1383,6 +1412,10 @@ public class SqliteTerminologyService implements ITerminologyService {
         for (ClassValueConstraint c : part.getClasses()) {
           String sys = SourceKey.normalizeSystem(c.getSourceSystem());
           if (!RetrievalSources.pinned(c.getVersion())) {
+            if (org.metadatacenter.terms.store.UnversionedSource.current(sys)) {
+              requireHeldByCurrentDistribution(c, retrievalServed(sys,
+                  c.getSource() == null ? null : Util.getShortIdentifier(c.getSource()), ConstraintReleases.of(c)));
+            }
             if (!includeInactive && knownObsolete(c)) {
               continue;
             }

@@ -1450,7 +1450,7 @@ public class CatalogStore implements AutoCloseable {
         p.setString(1, target.name()); p.setString(2, sys); p.setString(3, acronym); p.executeUpdate();
       }
       setOntologyIri(sys, acronym, target.iri(), target.rawNamespace());
-      setTag(sys, acronym, TAG_LATEST, targetVersion);
+      setTag(sys, acronym, TAG_LATEST, targetVersion, TagHistory.Reason.IDENTITY_REVIEW);
     });
   }
 
@@ -2101,7 +2101,28 @@ public class CatalogStore implements AutoCloseable {
 
   /** Source-explicit counterpart of {@link #setTag(String, String, String)}. */
   public void setTag(String sourceSystem, String acronym, String tag, String versionId) throws SQLException {
+    setTag(sourceSystem, acronym, tag, versionId, TagHistory.Reason.UNSPECIFIED);
+  }
+
+  /**
+   * Points a tag at a version and records the move with its {@code reason}. The two writes share the caller's
+   * transaction, or one of their own when the caller has none. Setting a tag to the version it already has records
+   * nothing.
+   */
+  public void setTag(String sourceSystem, String acronym, String tag, String versionId, TagHistory.Reason reason)
+      throws SQLException {
     String sys = SourceKey.normalizeSystem(sourceSystem);
+    if (connection().getAutoCommit()) {
+      inTransaction(() -> moveTag(sys, acronym, tag, versionId, reason));
+    } else {
+      moveTag(sys, acronym, tag, versionId, reason);
+    }
+  }
+
+  private void moveTag(String sys, String acronym, String tag, String versionId, TagHistory.Reason reason)
+      throws SQLException {
+    reserveWriter(); // so no other writer moves the tag after its previous version is read
+    String previous = tags(sys, acronym).get(tag);
     try (PreparedStatement ps = connection().prepareStatement("""
         INSERT INTO version_tag (source_system, acronym, tag, version_id)
         SELECT ?, ?, ?, ? WHERE EXISTS (
@@ -2121,6 +2142,43 @@ public class CatalogStore implements AutoCloseable {
       if (ps.executeUpdate() == 0)
         throw new SQLException("Cannot tag unknown snapshot " + SourceKey.of(sys, acronym) + " at version " + versionId);
     }
+    TagHistory.record(connection(), "main", SourceKey.of(sys, acronym), tag, previous, versionId, reason);
+  }
+
+  /** The version each tag of a source names, by tag, including a tag whose snapshot is missing. */
+  private Map<String, String> tags(String sys, String acronym) throws SQLException {
+    Map<String, String> out = new java.util.TreeMap<>();
+    try (PreparedStatement ps = connection().prepareStatement(
+        "SELECT tag, version_id FROM version_tag WHERE source_system = ? AND acronym = ?")) {
+      ps.setString(1, sys);
+      ps.setString(2, acronym);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) out.put(rs.getString(1), rs.getString(2));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The recorded moves of one tag, oldest first. Empty when none is recorded, as for a tag set before the catalog
+   * kept history. Moves recorded before a source was reassigned stay under the key the tag had then.
+   */
+  public List<TagHistory.Event> tagHistory(SourceKey key, String tag) throws SQLException {
+    List<TagHistory.Event> out = new ArrayList<>();
+    if (!tableExists(TagHistory.TABLE)) return out;
+    try (PreparedStatement ps = connection().prepareStatement("SELECT * FROM " + TagHistory.TABLE
+        + " WHERE source_system = ? AND acronym = ? AND tag = ? ORDER BY id")) {
+      ps.setString(1, key.sourceSystem());
+      ps.setString(2, key.acronym());
+      ps.setString(3, tag);
+      try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+          out.add(new TagHistory.Event(key.sourceSystem(), key.acronym(), tag, rs.getString("previous_version_id"),
+              rs.getString("version_id"), rs.getString("reason"), rs.getString("recorded_at")));
+        }
+      }
+    }
+    return out;
   }
 
   /**
@@ -2185,6 +2243,12 @@ public class CatalogStore implements AutoCloseable {
              "UPDATE snapshot SET version_id = ? WHERE source_system = ? AND acronym = ? AND version_id = ?")) {
       // 1. Repoint every tag from its old id to the surviving content hash (covers a tag that sat on
       //    a merged-away duplicate — it maps to the survivor).
+      reserveWriter();
+      Map<SourceKey, Map<String, String>> before = new LinkedHashMap<>();
+      for (VersionRemap r : remaps) {
+        SourceKey key = SourceKey.of(r.sourceSystem(), r.acronym());
+        if (!before.containsKey(key)) before.put(key, tags(key.sourceSystem(), key.acronym()));
+      }
       for (VersionRemap r : remaps) {
         if (!r.newVersionId().equals(r.oldVersionId())) {
           tag.setString(1, r.newVersionId());
@@ -2192,6 +2256,13 @@ public class CatalogStore implements AutoCloseable {
           tag.setString(3, r.acronym());
           tag.setString(4, r.oldVersionId());
           tag.executeUpdate();
+        }
+      }
+      for (var source : before.entrySet()) {
+        SourceKey key = source.getKey();
+        for (var after : tags(key.sourceSystem(), key.acronym()).entrySet()) {
+          TagHistory.record(connection(), "main", key, after.getKey(), source.getValue().get(after.getKey()),
+              after.getValue(), TagHistory.Reason.CONTENT_HASH_CUTOVER);
         }
       }
       // 2. Drop merged-away duplicate rows.
@@ -2214,7 +2285,7 @@ public class CatalogStore implements AutoCloseable {
         }
       }
       connection().commit();
-    } catch (SQLException e) {
+    } catch (SQLException | RuntimeException | Error e) {
       connection().rollback();
       throw e;
     } finally {
@@ -2227,7 +2298,7 @@ public class CatalogStore implements AutoCloseable {
    * {@code newSourceSystem} in a single transaction with foreign-key validation. Refuses to overwrite
    * an already-existing {@code (newSourceSystem, acronym)}. Used by the backfill tool to re-home
    * non-BioPortal sources (e.g. {@code EPA-PFAS} or {@code AGROVOC}) that were originally registered
-   * under {@code bioportal}.
+   * under {@code bioportal}. Each tag is recorded as removed from the old key and set under the new one.
    */
   public boolean reassignSourceSystem(String oldSourceSystem, String acronym, String newSourceSystem)
       throws SQLException {
@@ -2263,6 +2334,12 @@ public class CatalogStore implements AutoCloseable {
             ps.setString(3, acronym);
             ps.executeUpdate();
           }
+        }
+        for (var moved : tags(newSys, acronym).entrySet()) {
+          TagHistory.record(connection(), "main", SourceKey.of(oldSys, acronym), moved.getKey(), moved.getValue(),
+              null, TagHistory.Reason.SOURCE_REASSIGNMENT);
+          TagHistory.record(connection(), "main", SourceKey.of(newSys, acronym), moved.getKey(), null,
+              moved.getValue(), TagHistory.Reason.SOURCE_REASSIGNMENT);
         }
         try (Statement st = connection().createStatement();
              ResultSet violations = st.executeQuery("PRAGMA foreign_key_check")) {
@@ -2310,6 +2387,13 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
+  /** Takes SQLite's writer reservation. A zero-row UPDATE takes it without changing snapshot metadata. */
+  private void reserveWriter() throws SQLException {
+    try (Statement statement = connection().createStatement()) {
+      statement.executeUpdate("UPDATE snapshot SET file_path=file_path WHERE 0");
+    }
+  }
+
   /** Files are published or pruned only while holding the catalog's writer reservation. */
   @FunctionalInterface
   public interface SnapshotFileWork {
@@ -2319,11 +2403,7 @@ public class CatalogStore implements AutoCloseable {
   public void inSnapshotTransaction(SnapshotFileWork work) throws SQLException, java.io.IOException {
     try {
       inTransaction(() -> {
-        // Acquire SQLite's writer reservation before looking at files or reading references.
-        // A zero-row UPDATE takes that reservation without changing snapshot metadata.
-        try (Statement statement = connection().createStatement()) {
-          statement.executeUpdate("UPDATE snapshot SET file_path=file_path WHERE 0");
-        }
+        reserveWriter(); // before looking at files or reading references
         try {
           work.run();
         } catch (java.io.IOException e) {
@@ -2535,6 +2615,23 @@ public class CatalogStore implements AutoCloseable {
     return resolve(sourceSystem, acronym, TAG_LATEST);
   }
 
+  /** Unlike resolveLatest, this also sees a dangling tag. Never join away a broken reference. */
+  public boolean hasLatestTag(SourceKey key) throws SQLException {
+    boolean scoped = hasSourceSystemSchema();
+    if (!scoped && !SourceKey.DEFAULT_SYSTEM.equals(key.sourceSystem())) return false;
+    String sql = scoped
+        ? "SELECT 1 FROM version_tag WHERE acronym = ? AND tag = ? AND source_system = ?"
+        : "SELECT 1 FROM version_tag WHERE acronym = ? AND tag = ?";
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      ps.setString(1, key.acronym());
+      ps.setString(2, TAG_LATEST);
+      if (scoped) ps.setString(3, key.sourceSystem());
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
   /**
    * Resolves a specific version of a BioPortal ontology by its {@code version_id}, scoped to the acronym.
    */
@@ -2581,7 +2678,7 @@ public class CatalogStore implements AutoCloseable {
    * before {@code asOfDate} (ISO {@code YYYY-MM-DD}). The release date is the source's; a snapshot without one is
    * never selected by date, although {@link SnapshotInfo#effectiveDate} falls back to its ingest day for display.
    * This answers which release the source had published by that date. It does not answer which release
-   * {@code latest} named on that date: the catalog keeps no history of tag moves.
+   * {@code latest} named on that date, which {@link #tagHistory} records from the first move it holds.
    */
   public Optional<SnapshotInfo> resolveAsOfDate(@Nullable String sourceSystem, String acronym, String asOfDate)
       throws SQLException {
@@ -2837,40 +2934,36 @@ public class CatalogStore implements AutoCloseable {
   public Optional<ResolvedRelease> resolveRelease(@Nullable String sourceSystem, String acronym,
                                                   ReleaseSelector selector) throws SQLException {
     String sys = SourceKey.normalizeSystem(sourceSystem);
-    if (selector instanceof ReleaseSelector.Exact exact) {
-      return resolveExact(sys, acronym, exact.versionId()).map(info -> new ResolvedRelease(info, "contentHash", 1));
-    }
-    if (selector instanceof ReleaseSelector.Tag tag) {
-      return resolve(sys, acronym, tag.tag()).map(info -> new ResolvedRelease(info, "tag", 1));
-    }
-    if (selector instanceof ReleaseSelector.AsOfDate date) {
-      return resolveAsOfDate(sys, acronym, date.date()).map(info -> new ResolvedRelease(info, "releaseDate", 1));
-    }
-    if (selector instanceof ReleaseSelector.Declared declared) {
-      return resolveDeclared(sys, acronym, declared.declaredVersion());
-    }
-    if (selector instanceof ReleaseSelector.Discovery discovery) {
-      String text = discovery.text();
-      Optional<SnapshotInfo> identified = resolveExact(sys, acronym, text);
-      if (identified.isPresent()) {
-        return Optional.of(new ResolvedRelease(identified.get(), "contentHash", 1));
-      }
-      if (!TAG_LATEST.equalsIgnoreCase(text)) {
-        Optional<SnapshotInfo> tagged = resolve(sys, acronym, text);
-        if (tagged.isPresent()) {
-          return Optional.of(new ResolvedRelease(tagged.get(), "tag", 1));
+    return switch (selector) {
+      case ReleaseSelector.Exact exact ->
+          resolveExact(sys, acronym, exact.versionId()).map(info -> new ResolvedRelease(info, "contentHash", 1));
+      case ReleaseSelector.Tag tag -> resolve(sys, acronym, tag.tag()).map(info -> new ResolvedRelease(info, "tag", 1));
+      case ReleaseSelector.AsOfDate date ->
+          resolveAsOfDate(sys, acronym, date.date()).map(info -> new ResolvedRelease(info, "releaseDate", 1));
+      case ReleaseSelector.Declared declared -> resolveDeclared(sys, acronym, declared.declaredVersion());
+      case ReleaseSelector.Discovery discovery -> {
+        String text = discovery.text();
+        Optional<SnapshotInfo> identified = resolveExact(sys, acronym, text);
+        if (identified.isPresent()) {
+          yield Optional.of(new ResolvedRelease(identified.get(), "contentHash", 1));
         }
-      }
-      Optional<String> date = isoDatePrefix(text);
-      if (date.isPresent()) {
-        Optional<SnapshotInfo> dated = resolveAsOfDate(sys, acronym, date.get());
-        if (dated.isPresent()) {
-          return Optional.of(new ResolvedRelease(dated.get(), "releaseDate", 1));
+        if (!TAG_LATEST.equalsIgnoreCase(text)) {
+          Optional<SnapshotInfo> tagged = resolve(sys, acronym, text);
+          if (tagged.isPresent()) {
+            yield Optional.of(new ResolvedRelease(tagged.get(), "tag", 1));
+          }
         }
+        Optional<String> date = isoDatePrefix(text);
+        if (date.isPresent()) {
+          Optional<SnapshotInfo> dated = resolveAsOfDate(sys, acronym, date.get());
+          if (dated.isPresent()) {
+            yield Optional.of(new ResolvedRelease(dated.get(), "releaseDate", 1));
+          }
+        }
+        yield resolveDeclared(sys, acronym, text);
       }
-      return resolveDeclared(sys, acronym, text);
-    }
-    return resolveLatest(sys, acronym).map(info -> new ResolvedRelease(info, "latest", 1));
+      case ReleaseSelector.Latest ignored -> resolveLatest(sys, acronym).map(info -> new ResolvedRelease(info, "latest", 1));
+    };
   }
 
   /**

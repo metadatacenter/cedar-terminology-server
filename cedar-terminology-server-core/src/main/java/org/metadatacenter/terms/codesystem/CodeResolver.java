@@ -7,7 +7,6 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Optional;
 import java.util.TreeSet;
 
 /**
@@ -97,16 +96,11 @@ public final class CodeResolver {
         return resolveCurrent(store, entry, wanted, current);
       }
       CodeMapping observed = archivedByNotationDigest(store, release, entry, observedNotationDigest);
-      if (observed == null) {
+      if (observed == null || !held(store, observed)) {
         return unavailable("The observed notation map " + observedNotationDigest + " of release " + release
             + " is not held, so the code cannot be resolved under that publisher release.");
       }
-      Optional<List<SnapshotStore.NotationRow>> rows = store.notationMap(observed.notations());
-      if (rows.isEmpty()) {
-        return unavailable("The notation map " + observed.notations() + " of release " + release
-            + " is not held, so the code cannot be resolved under that mapping.");
-      }
-      return decide(store, new RowLookup(rows.get()), entry, wanted, observed);
+      return decide(store, lookup(store, observed), entry, wanted, observed);
     }
     if (requested.id().equals(current.id())) {
       return resolveCurrent(store, entry, wanted, current);
@@ -125,14 +119,12 @@ public final class CodeResolver {
       return unavailable("Resolution policy revision " + mapping.policy() + " is not supported; this server applies "
           + "revision " + POLICY + ".");
     }
-    Optional<List<SnapshotStore.NotationRow>> rows = store.notationMap(mapping.notations());
-    if (rows.isEmpty()) {
-      return unavailable("The notation map " + mapping.notations() + " of release " + release
-          + " is not held, so the code cannot be resolved under that mapping.");
+    if (!held(store, mapping)) {
+      return unavailable("The requested notation map and case policy are not held for release " + release + ".");
     }
     String rule = mapping.derivation();
     CodeSystemEntry derivation = rule == null ? null : derivationEntry(rule);
-    Lookup lookup = new RowLookup(rows.get());
+    Lookup lookup = lookup(store, mapping);
     return decide(store, lookup, derivation, wanted, mapping);
   }
 
@@ -158,17 +150,10 @@ public final class CodeResolver {
     if (mapping.id().equals(current.id())) {
       return codeFor(store, mapping.release(), entry, iri);
     }
-    Optional<List<SnapshotStore.NotationRow>> rows = store.notationMap(mapping.notations());
-    if (rows.isEmpty()) {
-      return null;
-    }
-    Lookup lookup = new RowLookup(rows.get());
-    List<SnapshotStore.NotationEntry> declared = new ArrayList<>();
-    for (SnapshotStore.NotationRow r : rows.get()) {
-      if (iri.equals(r.conceptIri())) {
-        declared.add(new SnapshotStore.NotationEntry(r.property(), r.value()));
-      }
-    }
+    if (!held(store, mapping)) return null;
+    entry = mapping.derivation() == null ? null : derivationEntry(mapping.derivation());
+    Lookup lookup = lookup(store, mapping);
+    var declared = new ArrayList<>(notations(store, mapping, iri));
     declared.sort(Comparator.comparingInt((SnapshotStore.NotationEntry e) -> propertyRank(e.property()))
         .thenComparing(SnapshotStore.NotationEntry::value));
     for (SnapshotStore.NotationEntry candidate : declared) {
@@ -345,19 +330,43 @@ public final class CodeResolver {
     }
   }
 
-  /** An archived notation map. */
-  private record RowLookup(List<SnapshotStore.NotationRow> rows) implements Lookup {
-    @Override
-    public List<String> exactly(String code) {
-      return rows.stream().filter(r -> r.value().equals(code)).map(SnapshotStore.NotationRow::conceptIri)
-          .distinct().sorted().toList();
+  /** Explicit reverse conversion accepts only a mapping of this release and this source's derivation. */
+  static @Nullable CodeMapping select(SnapshotStore store, String release, CodeSystemEntry entry,
+                                      CodeMapping.@Nullable Requested requested) throws SQLException {
+    CodeMapping current = currentMapping(store, release, entry);
+    if (requested == null || requested.id().equals(current.id())) return current;
+    CodeMapping saved = archived(store, release, entry, requested.id());
+    return saved != null && held(store, saved) ? saved : null;
+  }
+
+  private static boolean held(SnapshotStore store, CodeMapping mapping) throws SQLException {
+    if (!mapping.notationsCaptured()
+        && SnapshotStore.uncapturedNotationMap(mapping.caseSensitive()).equals(mapping.notations())) return true;
+    boolean entries = store.hasArchivedNotationEntries();
+    return store.notationMaps().stream().anyMatch(m -> m.digest().equals(mapping.notations())
+        && m.captured() == mapping.notationsCaptured()
+        && java.util.Objects.equals(m.caseSensitive(), mapping.caseSensitive())
+        && (m.current() || entries));
+  }
+
+  static List<SnapshotStore.NotationEntry> notations(SnapshotStore store, CodeMapping mapping, String iri)
+      throws SQLException {
+    return store.notationMapDigest().equals(mapping.notations()) ? store.notations(iri)
+        : store.archivedNotations(mapping.notations(), iri);
+  }
+
+  private static Lookup lookup(SnapshotStore store, CodeMapping mapping) throws SQLException {
+    return store.notationMapDigest().equals(mapping.notations()) ? new StoreLookup(store)
+        : new ArchivedLookup(store, mapping.notations());
+  }
+
+  private record ArchivedLookup(SnapshotStore store, String digest) implements Lookup {
+    @Override public List<String> exactly(String code) throws SQLException {
+      return store.archivedConceptsWithNotation(digest, code, false);
     }
 
-    @Override
-    public List<String> ignoringCase(String code) {
-      String folded = SnapshotStore.foldAscii(code);
-      return rows.stream().filter(r -> SnapshotStore.foldAscii(r.value()).equals(folded))
-          .map(SnapshotStore.NotationRow::conceptIri).distinct().sorted().toList();
+    @Override public List<String> ignoringCase(String code) throws SQLException {
+      return store.archivedConceptsWithNotation(digest, code, true);
     }
   }
 }

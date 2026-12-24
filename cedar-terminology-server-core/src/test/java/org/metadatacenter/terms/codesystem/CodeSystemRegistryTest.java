@@ -1,5 +1,8 @@
 package org.metadatacenter.terms.codesystem;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.CatalogSnapshotProvider;
@@ -316,7 +319,7 @@ class CodeSystemRegistryTest {
     CodeSystemEntry oboEntry = new CodeSystemEntry(
         "http://purl.obolibrary.org/obo/hp.owl", List.of(), "HP", "OBO", "bioportal", "HP", null,
         "http://purl.obolibrary.org/obo/HP_", CodeSystemEntry.CODE_STYLE_OBO_CURIE, CodeSystemEntry.VERSION_STYLE_OBO_DATE, "curated");
-    assertEquals("NCBITaxon:9606", oboEntry.iriToCode("http://purl.obolibrary.org/obo/NCBITaxon_9606")); // /obo/ fallback
+    assertNull(oboEntry.iriToCode("http://purl.obolibrary.org/obo/NCBITaxon_9606"));
     assertNull(oboEntry.iriToCode("http://example.org/not-obo"));
     assertNull(oboEntry.iriToCode("http://purl.obolibrary.org/obo/notail_"));
 
@@ -812,6 +815,165 @@ class CodeSystemRegistryTest {
     }
   }
 
+  private static final String SCT = "http://snomed.info/sct/";
+  private static final String SCT_INT = CodeSystemVersionResolver.SNOMED_INTERNATIONAL_EDITION;
+  private static final String SCT_US = CodeSystemVersionResolver.SNOMED_US_EDITION;
+  private static final String SCT_UK = "999000041000000102";
+  private static final String SCT_ES = "449081005";
+
+  private static void addSnomed(CatalogStore catalog, String id, String declared, String released) throws Exception {
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("bioportal", "SNOMEDCT", "SNOMED CT", null, "UMLS"));
+    catalog.addSnapshot(new CatalogStore.SnapshotInfo(id, "SNOMEDCT", declared, released,
+        released + "T12:00:00Z", "UMLS", "flat", 1, 0, id + ".sqlite", "file-" + id, "open", "bioportal"));
+  }
+
+  private static void addSnomedAlias(CatalogStore catalog, String id, String declared, String released)
+      throws Exception {
+    catalog.recordIngestEvent(new CatalogStore.IngestEvent("event-" + id, "SNOMEDCT", id, "ingest", "succeeded",
+        "bioportal", 2, declared, released, released, "2026-01-01T00:00:00Z", null,
+        "2026-01-01T00:00:00Z", null, "alias-" + id, null, "bioportal"));
+  }
+
+  /** The match kind and release of a held version, or the reason it is not held. */
+  private static String snomedOutcome(CatalogStore catalog, String requested) throws Exception {
+    var result = CodeSystemVersionResolver.resolve(catalog, SourceKey.bioPortal("SNOMEDCT"),
+        "http://snomed.info/sct", CodeSystemEntry.VERSION_STYLE_SNOMED, requested);
+    if (result instanceof CodeSystemVersionResolver.Resolved r) {
+      return r.matchKind() + ":" + r.version().id() + (r.ambiguous() ? ":ambiguous" : "");
+    }
+    return assertInstanceOf(CodeSystemVersionResolver.Unheld.class, result).reason();
+  }
+
+  @Test
+  void snomedEditionUriSelectsOnlyAReleaseOfThatEdition() {
+    // Each label is the only release held. The second value is the one edition it may satisfy, "" for none.
+    List<List<String>> labels = List.of(
+        // US conventions
+        List.of("US_20250301", SCT_US),
+        List.of("us_20250301", SCT_US),
+        List.of("US1000124_20250301", SCT_US),
+        List.of("US Edition 20250301", SCT_US),
+        List.of(SCT_US + "_20250301", SCT_US),
+        List.of(SCT + SCT_US + "/version/20250301", SCT_US),
+        // Other editions, by identifier and by full URI
+        List.of(SCT_UK + "_20250301", SCT_UK),
+        List.of(SCT + SCT_UK + "/version/20250301", SCT_UK),
+        List.of("https://snomed.info/sct/" + SCT_UK, SCT_UK),
+        List.of(SCT_ES + "_20250301", SCT_ES),
+        // International conventions: labels that name no edition, and labels that name this one
+        List.of("20250301", SCT_INT),
+        List.of("2025-03-01", SCT_INT),
+        List.of("2025AB", SCT_INT),
+        List.of("INT_20250301", SCT_INT),
+        List.of("20250301120000", SCT_INT),
+        List.of("SnomedCT_InternationalRF2_PRODUCTION_20250301T120000Z", SCT_INT),
+        List.of(SCT_INT + "_20250301", SCT_INT),
+        List.of(SCT + SCT_INT + "/version/20250301", SCT_INT),
+        // An edition identifier outranks a prefix. Two identifiers settle nothing.
+        List.of("US_" + SCT_UK + "_20250301", SCT_UK),
+        List.of("INT_" + SCT_UK + "_20250301", SCT_UK),
+        List.of("US_" + SCT_INT + "_20250301", SCT_INT),
+        List.of("INT_" + SCT_US + "_20250301", SCT_US),
+        List.of(SCT_US + "_" + SCT_INT + "_20250301", ""),
+        // A longer identifier that contains a known one
+        List.of("1" + SCT_US + "_20250301", "1" + SCT_US));
+    List<org.junit.jupiter.api.function.Executable> checks = new java.util.ArrayList<>();
+    for (List<String> row : labels) {
+      for (String edition : List.of(SCT_INT, SCT_US, SCT_UK, SCT_ES)) {
+        for (boolean dated : List.of(true, false)) {
+          String request = SCT + edition + (dated ? "/version/20250301" : "");
+          String expected = !edition.equals(row.get(1)) ? "editionNotHeld"
+              : (dated ? "snomedEditionVersion:only" : "snomedEdition:only");
+          checks.add(() -> {
+            try (CatalogStore catalog = CatalogStore.openInMemory()) {
+              catalog.initSchema();
+              addSnomed(catalog, "only", row.get(0), "2025-03-01");
+              assertEquals(expected, snomedOutcome(catalog, request), row.get(0) + " for " + request);
+            }
+          });
+        }
+      }
+    }
+    // Part of a date, a namespace or an identifier is not an edition.
+    for (List<String> row : List.of(List.of("20250301", "2025"), List.of("20250301", "20250301"),
+        List.of("US1000124_20250301", "1000124"), List.of(SCT_UK + "_20250301", "999000041"))) {
+      checks.add(() -> {
+        try (CatalogStore catalog = CatalogStore.openInMemory()) {
+          catalog.initSchema();
+          addSnomed(catalog, "only", row.get(0), "2025-03-01");
+          assertEquals("editionNotHeld", snomedOutcome(catalog, SCT + row.get(1)), row.toString());
+        }
+      });
+    }
+    assertAll(checks);
+  }
+
+  @Test
+  void snomedInternationalUriIgnoresOtherEditionsHeldBesideIt() throws Exception {
+    for (String other : List.of("US_20251001", SCT_UK + "_20251001")) {
+      try (CatalogStore catalog = CatalogStore.openInMemory()) {
+        catalog.initSchema();
+        addSnomed(catalog, "intl", "20250901", "2025-09-01");
+        addSnomed(catalog, "other", other, "2025-10-01");
+        assertEquals("snomedEdition:intl", snomedOutcome(catalog, SCT + SCT_INT), other);
+        assertEquals("snomedEditionVersion:intl", snomedOutcome(catalog, SCT + SCT_INT + "/version/20250901"), other);
+        assertEquals("versionNotHeld", snomedOutcome(catalog, SCT + SCT_INT + "/version/20251001"), other);
+      }
+    }
+  }
+
+  @Test
+  void snomedRequestsThatNameNoEditionKeepTheirDateLabelAndHashMatches() throws Exception {
+    String hash = "a".repeat(64);
+    for (String label : List.of("US_20250301", SCT_UK + "_20250301", "20250301")) {
+      try (CatalogStore catalog = CatalogStore.openInMemory()) {
+        catalog.initSchema();
+        addSnomed(catalog, hash, label, "2025-03-01");
+        assertEquals("contentHash:" + hash, snomedOutcome(catalog, hash), label);
+        assertEquals("declaredVersion:" + hash, snomedOutcome(catalog, label), label);
+        assertEquals((label.equals("20250301") ? "declaredVersion:" : "snomedDate:") + hash,
+            snomedOutcome(catalog, "20250301"), label);
+        assertEquals("versionNotHeld", snomedOutcome(catalog, "b".repeat(64)), label);
+      }
+    }
+    // A bare date shared by two editions stays flagged as ambiguous.
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      addSnomed(catalog, "intl", "INT_20250301", "2025-03-01");
+      addSnomed(catalog, "us", "US_20250301", "2025-03-01");
+      assertTrue(snomedOutcome(catalog, "20250301").endsWith(":ambiguous"));
+      assertEquals("snomedEditionVersion:intl", snomedOutcome(catalog, SCT + SCT_INT + "/version/20250301"));
+      assertEquals("snomedEditionVersion:us", snomedOutcome(catalog, SCT + SCT_US + "/version/20250301"));
+    }
+  }
+
+  @Test
+  void snomedEditionNamedByOneLabelOfAReleaseAppliesToItsUnmarkedLabels() throws Exception {
+    // The snapshot row carries a bare date or no label. Its ingest event names another edition.
+    for (String rowLabel : java.util.Arrays.asList("20250301", null)) {
+      for (String alias : List.of("US_20250301", SCT_UK + "_20250301")) {
+        try (CatalogStore catalog = CatalogStore.openInMemory()) {
+          catalog.initSchema();
+          addSnomed(catalog, "aliased", rowLabel, "2025-03-01");
+          addSnomedAlias(catalog, "aliased", alias, "2025-03-01");
+          String context = rowLabel + " with alias " + alias;
+          String named = alias.startsWith("US_") ? SCT_US : SCT_UK;
+          assertEquals("editionNotHeld", snomedOutcome(catalog, SCT + SCT_INT), context);
+          assertEquals("editionNotHeld", snomedOutcome(catalog, SCT + SCT_INT + "/version/20250301"), context);
+          assertEquals("snomedEditionVersion:aliased",
+              snomedOutcome(catalog, SCT + named + "/version/20250301"), context);
+        }
+      }
+    }
+    // A release with no label at all keeps its International reading.
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      addSnomed(catalog, "unlabelled", null, "2025-03-01");
+      assertEquals("snomedEditionVersion:unlabelled", snomedOutcome(catalog, SCT + SCT_INT + "/version/20250301"));
+      assertEquals("editionNotHeld", snomedOutcome(catalog, SCT + SCT_US + "/version/20250301"));
+    }
+  }
+
   @Test
   void curatedAliasCannotHideAnEquallyQualifiedPeer(@TempDir Path dir) throws Exception {
     String alias = "http://id.nlm.nih.gov/mesh";
@@ -929,6 +1091,174 @@ class CodeSystemRegistryTest {
           }
         }
       }
+    }
+  }
+
+  @Test
+  void oboConversionRequiresTheOwningSourceEvenWhenUnheld() throws Exception {
+    var registry = CodeSystemRegistry.withCatalog(null);
+    String purl = "http://purl.obolibrary.org/obo/";
+    for (String code : List.of("NCBITaxon:9606", "NCBITaxon_9606", "HP:", "HP:NCBITaxon:9606")) {
+      var wrong = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(purl + "hp.owl", null, code));
+      assertNull(wrong.termIri());
+      assertEquals("unmapped", wrong.status());
+    }
+    assertNull(registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+        "bioportal", "HP", null, null, purl + "NCBITaxon_9606")).code());
+    assertEquals("NCBITaxon:9606", registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+        "bioportal", "NCBITAXON", null, null, purl + "NCBITaxon_9606")).code());
+    var fbbt = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+        purl + "fbbt.owl", null, "FBbt:0001"));
+    assertEquals("FB-BT", fbbt.sourceAcronym());
+    assertEquals(purl + "FBbt_0001", fbbt.termIri());
+    var mixed = registry.entryFor("bioportal", "FB-BT", purl + "fbbt.owl").orElseThrow();
+    assertTrue(mixed.acceptsTerm(purl + "FBbt_0001"));
+    assertFalse(mixed.acceptsTerm(purl + "FBBT_0001"));
+    assertEquals("FBbt:0001", mixed.iriToCode(purl + "FBbt_0001"));
+  }
+
+  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final String SWAPPED = "https://vocab.example.org/swapped";
+  private static final String ALPHA = SWAPPED + "#alpha";
+  private static final String BETA = SWAPPED + "#beta";
+  private static final String OLDER = "3".repeat(64);
+  private static final String NEWER = "4".repeat(64);
+
+  /**
+   * Two releases of one CodeSystem with the same declared version, or none. Code 10 names Alpha in the older release
+   * and Beta in the newer one, which is the latest, so the term returned for code 10 identifies the release used.
+   */
+  private static CodeSystemRegistry swappedCodes(CatalogStore catalog, Path dir, @Nullable String declared)
+      throws Exception {
+    catalog.initSchema();
+    catalog.upsertOntology(new CatalogStore.OntologyInfo("fhir", "swapped", "Swapped", null, "FHIR-JSON"));
+    catalog.setOntologyIri("fhir", "swapped", SWAPPED, null);
+    for (String id : List.of(OLDER, NEWER)) {
+      boolean older = id.equals(OLDER);
+      Path file = dir.resolve((older ? "older-" : "newer-") + declared + ".sqlite");
+      try (SnapshotStore s = SnapshotStore.openFile(file.toString())) {
+        s.initSchema();
+        s.addConcept(ALPHA, "Alpha");
+        s.addConcept(BETA, "Beta");
+        s.addNotations(List.of(
+            new SnapshotStore.NotationRow(ALPHA, "skos:notation", older ? "10" : "20"),
+            new SnapshotStore.NotationRow(BETA, "skos:notation", older ? "20" : "10")));
+        s.materialize();
+      }
+      String released = older ? "2025-01-01" : "2026-01-01";
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo(id, "swapped", declared, released, released + "T12:00:00Z",
+          "FHIR-JSON", "flat", 2, 0, file.toString(), "file-" + id, "open", "fhir"));
+    }
+    catalog.setTag("fhir", "swapped", CatalogStore.TAG_LATEST, NEWER);
+    return CodeSystemRegistry.withCatalog(catalog);
+  }
+
+  /** Exports Alpha from the older release and returns the code mapping a consumer keeps with the FHIR coding. */
+  private static CodeMapping exportAlpha(CodeSystemRegistry registry, @Nullable String declared) throws Exception {
+    var exported = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+        "fhir", "swapped", null, OLDER, ALPHA));
+    assertEquals("resolved", exported.status());
+    assertEquals(SWAPPED, exported.canonicalSystem());
+    assertEquals(declared, exported.version());
+    assertEquals("10", exported.code());
+    CodeMapping saved = java.util.Objects.requireNonNull(exported.codeMapping());
+    assertEquals(OLDER, saved.release(), "the mapping carries the pin");
+    return saved;
+  }
+
+  @Test
+  void savedCodeMappingRoundTripsAPinThatThePublisherVersionCannotIdentify(@TempDir Path dir) throws Exception {
+    for (String declared : java.util.Arrays.asList(null, "1.0")) {
+      try (CatalogStore catalog = CatalogStore.openInMemory()) {
+        var registry = swappedCodes(catalog, dir, declared);
+        String context = "publisher version " + declared;
+        CodeMapping saved = exportAlpha(registry, declared);
+        assertEquals(BETA, registry.fhirToCedar(
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, NEWER, "10")).termIri(), context);
+
+        // The FHIR triple alone may be refused. An answer must say that it is not an exact pin. Which release it
+        // comes from is deliberately not asserted.
+        var triple = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, declared, "10"));
+        if ("resolved".equals(triple.status())) {
+          assertTrue(declared == null ? "latest".equals(triple.versionMatchKind())
+              : Boolean.TRUE.equals(triple.versionAmbiguous()), context);
+        }
+
+        JsonNode whole = JSON.readTree(JSON.writeValueAsString(saved));
+        JsonNode id = JSON.valueToTree(saved.id());
+        for (var request : List.of(
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, null, "10", whole),
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, saved.release(), "10", whole),
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, saved.release(), "10", id))) {
+          var imported = registry.fhirToCedar(request);
+          assertEquals("resolved", imported.status(), context);
+          assertEquals("fhir", imported.sourceSystem(), context);
+          assertEquals("swapped", imported.sourceAcronym(), context);
+          assertEquals(OLDER, java.util.Objects.requireNonNull(imported.version()).id(), context);
+          assertEquals(Boolean.FALSE, imported.versionAmbiguous(), context);
+          assertEquals(ALPHA, imported.termIri(), context);
+          assertEquals(Boolean.TRUE, imported.termVerified(), context);
+          assertEquals(saved, imported.codeMapping(), context);
+        }
+      }
+    }
+  }
+
+  @Test
+  void mismatchedReleaseIsInvalidOnlyForItsOwnBatchItem(@TempDir Path dir) throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      var registry = swappedCodes(catalog, dir, "1.0");
+      JsonNode saved = JSON.valueToTree(exportAlpha(registry, "1.0"));
+      var batch = registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(List.of(
+          new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, OLDER, "10", saved),
+          new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, NEWER, "10", saved),
+          new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, NEWER, "10")),
+          List.of(new CodeSystemRegistry.CedarToFhirRequest("fhir", "swapped", null, OLDER, ALPHA))));
+      var results = batch.fhirToCedar();
+      assertEquals(3, results.size());
+      assertEquals(ALPHA, results.get(0).termIri());
+      assertEquals("invalid", results.get(1).status());
+      assertEquals("invalidCodeMapping", results.get(1).reason());
+      assertNull(results.get(1).termIri());
+      assertEquals(BETA, results.get(2).termIri());
+      assertEquals("10", batch.cedarToFhir().get(0).code());
+    }
+  }
+
+  /** A refused item has a status and no term. It must not abort the batch. */
+  private static @Nullable String termUnlessRefused(
+      CodeSystemRegistry registry, CodeSystemRegistry.FhirToCedarRequest request) throws Exception {
+    var result = registry.fhirToCedar(request);
+    assertEquals("resolved".equals(result.status()), result.termIri() != null, request.toString());
+    return result.termIri();
+  }
+
+  @Test
+  void savedCodeMappingNeverYieldsATermFromAConflictingVersion(@TempDir Path dir) throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      var registry = swappedCodes(catalog, dir, "1.0");
+      CodeMapping saved = exportAlpha(registry, "1.0");
+      JsonNode whole = JSON.valueToTree(saved);
+      JsonNode id = JSON.valueToTree(saved.id());
+
+      assertEquals("conflictingVersion", registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+          SWAPPED + "|" + NEWER, OLDER, "10", whole)).reason());
+      for (JsonNode mapping : List.of(whole, id)) {
+        // Another held release, given separately or inline, and a version that is not held.
+        for (var request : List.of(
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, NEWER, "10", mapping),
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED + "|" + NEWER, null, "10", mapping),
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, "9.9", "10", mapping))) {
+          assertNull(termUnlessRefused(registry, request), request.toString());
+        }
+        // The shared publisher version does not contradict the mapping. Refusal and the exact term are both safe.
+        String term = termUnlessRefused(registry,
+            new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, "1.0", "10", mapping));
+        assertTrue(term == null || ALPHA.equals(term), "shared version returned " + term);
+      }
+      // An identifier alone does not carry its release.
+      String term = termUnlessRefused(registry, new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, null, "10", id));
+      assertTrue(term == null || ALPHA.equals(term), "identifier alone returned " + term);
     }
   }
 }

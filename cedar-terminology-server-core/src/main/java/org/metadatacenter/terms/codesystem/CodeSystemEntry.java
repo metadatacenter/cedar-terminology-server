@@ -57,7 +57,7 @@ public record CodeSystemEntry(
 
   /**
    * Computes the deterministic CEDAR concept IRI for a FHIR code under this CodeSystem.
-   * Callers should prefer local snapshot {@code skos:notation}/{@code oboInOwl:id} lookup when a
+   * Callers should prefer local snapshot declared notation lookup when a
    * snapshot is held, falling back to this rule when unheld or when notation capture is absent.
    */
   public String codeToIri(String code) {
@@ -81,17 +81,9 @@ public record CodeSystemEntry(
     if (CODE_STYLE_OBO_CURIE.equals(codeStyle)) {
       if (trimmed.startsWith(iriPrefix)) {
         String local = trimmed.substring(iriPrefix.length());
+        if (local.isEmpty()) return null;
         String oboPrefix = oboPrefixFromIriPrefix();
         return oboPrefix != null ? oboPrefix + ":" + local : local;
-      }
-      // Also support standard OBO PURL even if casing differs slightly (e.g. NCBITaxon_)
-      int oboIdx = trimmed.indexOf("/obo/");
-      if (oboIdx >= 0) {
-        String tail = trimmed.substring(oboIdx + 5);
-        int under = tail.indexOf('_');
-        if (under > 0 && under + 1 < tail.length()) {
-          return tail.substring(0, under) + ":" + tail.substring(under + 1);
-        }
       }
       return null;
     }
@@ -110,6 +102,27 @@ public record CodeSystemEntry(
       return decodeCode(trimmed.substring(hash + 1));
     }
     return null;
+  }
+
+  /** An OBO CURIE cannot name another vocabulary. Bare local codes are allowed. */
+  boolean acceptsCode(String code) {
+    if (!CODE_STYLE_OBO_CURIE.equals(codeStyle)) return true;
+    String prefix = oboPrefixFromIriPrefix();
+    if (prefix == null || code.isBlank()) return false;
+    String local = code;
+    if (code.regionMatches(true, 0, prefix + ":", 0, prefix.length() + 1)
+        || code.regionMatches(true, 0, prefix + "_", 0, prefix.length() + 1)) {
+      local = code.substring(prefix.length() + 1);
+    } else if (code.contains("_")) {
+      return false;
+    }
+    return !local.isBlank() && !local.contains(":") && !local.contains("/") && !local.contains("#");
+  }
+
+  boolean acceptsTerm(String iri) {
+    if (!CODE_STYLE_OBO_CURIE.equals(codeStyle)) return true;
+    String code = iriToCode(iri);
+    return code != null && acceptsCode(code) && iri.equals(codeToIri(code));
   }
 
   private String oboCodeToIri(String code) {

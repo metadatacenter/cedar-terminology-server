@@ -738,7 +738,7 @@ public final class ValueConstraintEvaluationService {
 
   /** What one request has looked up, so that each source's code system and snapshot are found once. */
   private final class Context {
-    private final Map<String, Optional<CodeSystemEntry>> entries = new HashMap<>();
+    private final Map<Source, Optional<CodeSystemEntry>> entries = new HashMap<>();
     private final Map<Source, Optional<SnapshotStore>> stores = new HashMap<>();
 
     Facts facts(Member member) throws SQLException {
@@ -766,12 +766,17 @@ public final class ValueConstraintEvaluationService {
       return CodeResolver.codeFor(store, release, entry(source).orElse(null), iri);
     }
 
+    /**
+     * The code system of the release a source reads. A source can be renamed between releases, so one release's code
+     * system never answers for another.
+     */
     private Optional<CodeSystemEntry> entry(Source source) throws SQLException {
-      String key = SourceKey.of(source.sourceSystem(), source.acronym()).compoundKey();
-      Optional<CodeSystemEntry> known = entries.get(key);
+      Optional<CodeSystemEntry> known = entries.get(source);
       if (known == null) {
-        known = registry.entryFor(source.sourceSystem(), source.acronym(), null);
-        entries.put(key, known);
+        String release = source.resolved();
+        known = release == null ? registry.entryFor(source.sourceSystem(), source.acronym(), null)
+            : registry.entryForRelease(SourceKey.of(source.sourceSystem(), source.acronym()), release);
+        entries.put(source, known);
       }
       return known;
     }

@@ -914,6 +914,87 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void aLabelIsRankedByTheLengthOfItsBestNameRatherThanItsShortest() throws Exception {
+    // Every label has a whole-word synonym. "Cellule" also matches through its own shorter prefix,
+    // and "Pair" through the shorter prefix of a second term. Neither length may be borrowed.
+    index.replaceOntology("TEST", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("TEST", "one-term", "Cellule", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("TEST", "pair-word", "Pair", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("TEST", "pair-prefix", "Pair", false, null, false, 0),
+        new SearchIndexStore.IndexedTerm("TEST", "whole", "Whole", false, null, false, 0)),
+        Map.of("one-term", List.of(new SearchIndexStore.IndexedName("synonym", "en", "primary blood cell")),
+            "pair-word", List.of(new SearchIndexStore.IndexedName("synonym", "en", "primitive blood cell")),
+            "pair-prefix", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cells")),
+            "whole", List.of(new SearchIndexStore.IndexedName("synonym", "en", "blood cell"))));
+    assertGroupedLabelsFollowSearch(List.of("Whole", "Cellule", "Pair"), false);
+  }
+
+  @Test
+  public void anObsoleteTermDoesNotLendItsRankToALiveTermWithTheSameLabel() throws Exception {
+    index.replaceOntology("TEST", "v1", "now", List.of(
+        new SearchIndexStore.IndexedTerm("TEST", "live", "Shared", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("TEST", "retired", "Shared", true, null, true, 1),
+        new SearchIndexStore.IndexedTerm("TEST", "whole", "Whole", false, null, true, 1),
+        new SearchIndexStore.IndexedTerm("TEST", "gone", "Gone", true, null, true, 1)),
+        Map.of("live", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cellular thing")),
+            "retired", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell")),
+            "whole", List.of(new SearchIndexStore.IndexedName("synonym", "en", "blood cell")),
+            "gone", List.of(new SearchIndexStore.IndexedName("synonym", "en", "cell"))));
+    // "Shared" stays ahead of the wholly retired label, on the strength of its live term alone.
+    assertGroupedLabelsFollowSearch(List.of("Whole", "Shared", "Gone"), false);
+    assertGroupedLabelsFollowSearch(List.of("Whole", "Shared", "Gone"), true);
+    assertEquals(List.of("live", "retired"),
+        orderedIris(index.searchByLabelRange("cell", List.of("TEST"), false, 1, 1)));
+  }
+
+  @Test
+  public void labelsWithAccentedCapitalsKeepTheirPlaceAndStayContiguous() throws Exception {
+    // SQLite folds "CELL É" to "cell É". Java's lower case is "cell é", which is a different label.
+    for (String source : List.of("A", "B")) {
+      String word = "A".equals(source) ? "CELL " : "Cell ";
+      index.replaceOntology(source, "v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm(source, source + ":u", word + "Ü", false, null, true, 1),
+          new SearchIndexStore.IndexedTerm(source, source + ":e", word + "É", false, null, true, 1),
+          new SearchIndexStore.IndexedTerm(source, source + ":z", word + "zone", false, null, true, 1)), Map.of());
+    }
+    var scope = List.of("A", "B");
+    var expected = List.of("A:e", "B:e", "A:u", "B:u", "A:z", "B:z");
+    for (boolean folded : List.of(false, true)) {
+      if (folded) index.rebuildLabelOrder();
+      var pages = index.searchLabelPages("cell", scope, 0, 10, 99, null, null, true);
+      assertEquals(3, pages.classes().labels());
+      assertEquals(expected, orderedIris(pages.classes().hits()));
+      for (boolean branch : List.of(false, true)) {
+        assertEquals(branch ? pages.branches() : pages.classes(),
+            index.searchLabelPage("cell", scope, branch, 0, 10, 99, null));
+      }
+    }
+  }
+
+  /** Every grouped path, on one page and paged label by label, orders labels as ungrouped hits do. */
+  private void assertGroupedLabelsFollowSearch(List<String> expected, boolean branch) throws Exception {
+    var scope = List.of("TEST");
+    assertEquals(expected, distinctLabels(index.search("cell", scope, branch, 20)));
+    for (boolean folded : List.of(false, true)) {
+      if (folded) index.rebuildLabelOrder();
+      for (int size : List.of(expected.size(), 1)) {
+        for (int offset = 0; offset < expected.size(); offset += size) {
+          var single = index.searchLabelPage("cell", scope, branch, offset, size, 99, null);
+          assertEquals(expected.subList(offset, offset + size), distinctLabels(single.hits()));
+          for (boolean facets : List.of(false, true)) {
+            var pair = index.searchLabelPages("cell", scope, offset, size, 99, null, null, facets);
+            assertEquals(single, branch ? pair.branches() : pair.classes());
+          }
+        }
+      }
+    }
+  }
+
+  private static List<String> distinctLabels(List<SearchIndexStore.IndexHit> hits) {
+    return hits.stream().map(hit -> hit.term().prefLabel()).distinct().toList();
+  }
+
+  @Test
   public void anExactNameOutranksALongerOneThatMerelyContainsIt() throws Exception {
     // The cap truncates before a caller can reorder, so this ranking decides which candidates a
     // caller ever sees. Ordering by label length alone would lead with a coded vocabulary's "49".

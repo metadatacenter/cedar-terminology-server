@@ -19,10 +19,11 @@ final class LcMediaHierarchyExtractor extends RelationHierarchyExtractor {
   }
 
   @Override
-  public Result extract(OWLOntology ontology, SourceOrder order, SnapshotStore store) throws SQLException {
+  Result extract(OWLOntology ontology, SourceOrder order, SnapshotStore store,
+                 NotationProperties properties) throws SQLException {
     // Preserve extraction of earlier SKOS releases. Existing pinned snapshots are never rewritten.
     return madsMembers(ontology, SCHEME).isEmpty()
-        ? new SkosHierarchyExtractor().extract(ontology, order, store)
-        : super.extract(ontology, order, store);
+        ? new SkosHierarchyExtractor().extract(ontology, order, store, properties)
+        : super.extract(ontology, order, store, properties);
   }
 }

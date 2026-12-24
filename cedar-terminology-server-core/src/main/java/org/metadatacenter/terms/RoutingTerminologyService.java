@@ -357,7 +357,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     return local;
   }
 
-  /** A composed call, whose every refusal reaches the caller: the local store's coverage gap is not a fallback. */
+  /** A call only the local store may answer, whose every refusal reaches the caller: a coverage gap is no fallback. */
   private static PagedResults<SearchResult> composedCall(ComposedCall call) throws IOException {
     try {
       return call.run();
@@ -534,12 +534,14 @@ public class RoutingTerminologyService implements ITerminologyService {
       ITerminologyService composed = composedBackend(valueConstraints);
       return composedCall(() -> composed.integratedRetrieve(valueConstraints, page, pageSize, apiKey));
     }
-    if (RetrievalSources.restricted(valueConstraints) && ResultActions.present(valueConstraints))
+    // Splitting the request would discard its delete actions. Reject them consistently with the remote
+    // adapter, including on pinned and leaf-only requests. A stored move is harmless for unordered retrieval.
+    if (ResultActions.present(valueConstraints))
       throw Util.badRequest("Retrieval does not support result actions.");
-    // BioPortal cannot list a branch's leaves, so a leaf branch the snapshot serves is read from it.
     if (!RetrievalSources.pinned(valueConstraints) && !RetrievalSources.restricted(valueConstraints)
-        && !ConstraintSemantics.needsLeaves(valueConstraints))
+        && !ConstraintSemantics.needsLeaves(valueConstraints) && !RetrievalSources.namesAnotherSystem(valueConstraints)) {
       return proxied(remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey), valueConstraints);
+    }
     List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
     for (ValueConstraints part : RetrievalSources.parts(valueConstraints)) {
       if ((RetrievalSources.restricted(part) || ConstraintSemantics.needsLeaves(part))
@@ -549,17 +551,45 @@ public class RoutingTerminologyService implements ITerminologyService {
         sources.add((p, size) -> snapshot.integratedRetrieve(part, p, size, apiKey));
       } else if (RetrievalSources.pinned(part)) {
         if (local == null) throw new PinnedVersionUnavailableException("Pinned retrieval requires a local snapshot.");
+        // Listed classes share a part, so a pinned one can stand beside an unpinned one from another system.
+        for (ClassValueConstraint c : part.getClasses()) {
+          ValueConstraints listed = ValueConstraints.part(List.of(), List.of(), List.of(), List.of(c));
+          if (!RetrievalSources.pinned(listed) && RetrievalSources.namesAnotherSystem(listed)) servedLocally(listed);
+        }
         sources.add((p, size) -> {
           try { return local.integratedRetrieve(part, p, size, apiKey); }
+          catch (UnsupportedConstraintException refused) { throw refused; }
           catch (UnsupportedOperationException unavailable) {
             throw new PinnedVersionUnavailableException("The pinned retrieval source cannot be served locally.");
           }
         });
       } else {
-        sources.add((p, size) -> proxied(remote.integratedRetrieve(part, p, size, apiKey), part));
+        for (ValueConstraints piece : RetrievalSources.bySystem(part)) {
+          if (RetrievalSources.namesAnotherSystem(piece)) {
+            ITerminologyService snapshot = servedLocally(piece);
+            sources.add((p, size) -> composedCall(() -> snapshot.integratedRetrieve(piece, p, size, apiKey)));
+          } else {
+            sources.add((p, size) -> proxied(remote.integratedRetrieve(piece, p, size, apiKey), piece));
+          }
+        }
       }
     }
     return RetrievalSources.page(sources, page, pageSize);
+  }
+
+  /**
+   * The local store, when it serves every source these entries name under the system each names.
+   *
+   * <p>BioPortal holds only its own sources, and its copy of an acronym is not another system's. An entry naming
+   * another system is therefore answered from that system's snapshot or refused.
+   */
+  private ITerminologyService servedLocally(ValueConstraints entries) {
+    ITerminologyService local = this.local;
+    if (local == null || !integratedSearchServedLocally(entries)) {
+      throw new UnsupportedConstraintException("A value constraint names a source outside BioPortal that is not "
+          + "served locally, so it cannot be retrieved.");
+    }
+    return local;
   }
 
   /* ---------------------------------------------------------------------------------------------
@@ -659,6 +689,15 @@ public class RoutingTerminologyService implements ITerminologyService {
     // Only the local store can map a class IRI's namespace to an ontology and resolve its triple; the
     // remote backend has none. The ontology is derived inside, so this cannot go through dispatch(ontology).
     return local != null ? local.resolveCurrentVersionForClass(classIri) : null;
+  }
+
+  @Override
+  public @Nullable VersionTriple resolveCurrentVersionForClass(@Nullable String sourceSystem, String ontology,
+                                                               String classIri) throws IOException {
+    // Never dispatched to the remote backend: a term BioPortal finds is not evidence about a local release.
+    ITerminologyService local = this.local;
+    return local != null && availability.isLocal(SourceKey.normalizeSystem(sourceSystem), ontology)
+        ? local.resolveCurrentVersionForClass(sourceSystem, ontology, classIri) : null;
   }
 
   @Override

@@ -60,13 +60,13 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
   private static final String UNRESOLVED = "cedar-unresolved:";
 
   private static boolean dependsOnBase(Value term) {
-    if (term instanceof org.eclipse.rdf4j.model.IRI id) return id.stringValue().startsWith(UNRESOLVED);
-    if (term instanceof Literal literal) return dependsOnBase(literal.getDatatype());
-    if (term instanceof Triple triple) {
-      return dependsOnBase(triple.getSubject()) || dependsOnBase(triple.getPredicate())
+    return switch (term) {
+      case org.eclipse.rdf4j.model.IRI id -> id.stringValue().startsWith(UNRESOLVED);
+      case Literal literal -> dependsOnBase(literal.getDatatype());
+      case Triple triple -> dependsOnBase(triple.getSubject()) || dependsOnBase(triple.getPredicate())
           || dependsOnBase(triple.getObject());
-    }
-    return false;
+      case null, default -> false;
+    };
   }
 
   // A SKOS release can declare a scheme without declaring an OWL ontology. LC-MEDIA

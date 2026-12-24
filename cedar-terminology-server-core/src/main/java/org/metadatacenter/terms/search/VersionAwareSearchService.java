@@ -372,20 +372,24 @@ public class VersionAwareSearchService {
       for (var hit : page.collection()) {
         var source = sources.get(SourceKey.of(hit.sourceSystem(), hit.sourceAcronym()));
         if (source == null || !SourceBlock.SERVED_LOCAL.equals(source.served())) { hits.add(hit); continue; }
-        if (hit instanceof ClassHit h) {
-          // Expanded constraints look up one IRI in one resolved release. Keep the navigation
-          // path separate and avoid snapshot reads for ordinary label and corpus searches.
-          if (searchable.size() == 1
-              && searchable.get(0).displayKey().equals(SourceKey.of(h.sourceSystem(), h.sourceAcronym()))
-              && SearchResponse.MATCH_IDENTIFIER.equals(h.matchType())) {
-            h = h.withParents(directParents(searchable.get(0).servedStore(), h.termIri()));
+        switch (hit) {
+          case ClassHit h -> {
+            // Expanded constraints look up one IRI in one resolved release. Keep the navigation
+            // path separate and avoid snapshot reads for ordinary label and corpus searches.
+            if (searchable.size() == 1
+                && searchable.get(0).displayKey().equals(SourceKey.of(h.sourceSystem(), h.sourceAcronym()))
+                && SearchResponse.MATCH_IDENTIFIER.equals(h.matchType())) {
+              h = h.withParents(directParents(searchable.get(0).servedStore(), h.termIri()));
+            }
+            hits.add(h.withLinks(descriptions.linksFor(reference(source, "class", h.termIri()))));
           }
-          hits.add(h.withLinks(descriptions.linksFor(reference(source, "class", h.termIri()))));
+          case BranchHit h ->
+              hits.add(h.withLinks(descriptions.linksFor(reference(source, "branch", h.termBaseIri()))));
+          case ValueSetHit h ->
+              hits.add(h.withLinks(descriptions.linksFor(reference(source, "valueSet", h.termBaseIri()))));
+          case OntologyHit h -> hits.add(h.withLinks(source.links()));
+          default -> hits.add(hit);
         }
-        else if (hit instanceof BranchHit h) hits.add(h.withLinks(descriptions.linksFor(reference(source, "branch", h.termBaseIri()))));
-        else if (hit instanceof ValueSetHit h) hits.add(h.withLinks(descriptions.linksFor(reference(source, "valueSet", h.termBaseIri()))));
-        else if (hit instanceof OntologyHit h) hits.add(h.withLinks(source.links()));
-        else hits.add(hit);
       }
       results.put(entry.getKey(), new TypeResults(page.totalCount(), page.countCapped(), page.distinctLabelCount(),
           page.distinctLabelCountCapped(), hits, page.request(), page.currentOffset()));
@@ -430,6 +434,9 @@ public class VersionAwareSearchService {
     List<Resolved> out = new ArrayList<>();
     java.util.Set<String> seen = new java.util.LinkedHashSet<>();
     for (SourceSelector selector : selectors) {
+      if (selector == null) {
+        throw new BadSearchRequestException("A source must not be null.");
+      }
       // One version per source per request. A hit names its source with the system and acronym pair
       // and nothing else, so the same acronym at two versions would leave every hit from it unable to
       // say which of the two it came from. Refused rather than collapsed, because collapsing would
@@ -688,11 +695,21 @@ public class VersionAwareSearchService {
     return 1;
   }
 
-  private record SnapshotMatch(Resolved source, SnapshotStore.Concept concept, String label, boolean identifier) {}
+  private record SnapshotMatch(Resolved source, SnapshotStore.Concept concept, String label, boolean identifier,
+                               int rank) {
+    LabelGroup group() {
+      return new LabelGroup(identifier, concept.obsolete(), label == null ? null : label.toLowerCase(Locale.ROOT));
+    }
+  }
+
+  /** The rows a client folds into one label. */
+  private record LabelGroup(boolean identifier, boolean obsolete, @Nullable String label) {}
 
   /**
-   * Snapshot results page individual terms. Most can be ordered on the displayed label and
-   * obsolete flag alone. Resolve the more expensive tie-breaks across the full tied group,
+   * Snapshot results page individual terms, ranked as {@link SnapshotStore#searchByLabel} ranks them
+   * but on the label shown, which a language can change. A name equal to the query lifts every row of
+   * its label, as it does in the index, so the rows of one label stay together. Most terms can be
+   * ordered on that alone. Resolve the more expensive tie-breaks across the full tied group,
    * including any members outside the page, then load display details only for the winners.
    */
   private TypeResults snapshotPage(String query, List<Resolved> sources,
@@ -700,22 +717,25 @@ public class VersionAwareSearchService {
                                    @Nullable String lang, boolean branches, int offset, int limit) throws SQLException {
     List<SnapshotMatch> matches = new ArrayList<>();
     var iris = TermIdentifiers.exactIris(query);
+    var exactNames = new java.util.HashSet<LabelGroup>();
     boolean truncated = false;
     for (Resolved source : sources) {
       SnapshotStore store = source.servedStore();
-      var shared = snapshotLabels.get(source);
-      List<SnapshotStore.Concept> found;
-      if (shared != null) {
-        found = branches ? shared.branches() : shared.classes();
-      } else {
-        found = branches ? store.searchBranchesByLabel(query, false, COUNT_CAP + 1)
-            : store.searchByLabel(query, false, COUNT_CAP);
-      }
+      var ranked = snapshotLabels.get(source);
+      if (ranked == null) ranked = store.searchLabels(query, branches, branches ? COUNT_CAP + 1 : COUNT_CAP);
+      List<SnapshotStore.Concept> found = branches ? ranked.branches() : ranked.classes();
       truncated |= found.size() > COUNT_CAP;
       for (var concept : found.subList(0, Math.min(COUNT_CAP, found.size()))) {
         boolean identifier = iris.contains(concept.iri()) || store.matchesNotation(concept.iri(), query);
-        matches.add(new SnapshotMatch(source, concept, displayLabel(store, concept, lang), identifier));
+        String label = displayLabel(store, concept, lang);
+        var match = new SnapshotMatch(source, concept, label, identifier, SnapshotStore.labelRank(label, query));
+        matches.add(match);
+        if (ranked.exactNames().contains(concept.iri())) exactNames.add(match.group());
       }
+    }
+    if (!exactNames.isEmpty()) {
+      matches.replaceAll(m -> m.rank() > SnapshotStore.RANK_EXACT_NAME && exactNames.contains(m.group())
+          ? new SnapshotMatch(m.source(), m.concept(), m.label(), m.identifier(), SnapshotStore.RANK_EXACT_NAME) : m);
     }
     int total = matches.size();
     int from = Math.min(offset, total);
@@ -727,13 +747,12 @@ public class VersionAwareSearchService {
     RankingSnapshot ranking = rankingEnabled ? rankingSnapshot() : RankingSnapshot.EMPTY;
     // Snapshot SQL already puts identifiers first. Preserve that precedence when merging
     // multiple sources, translating labels and applying the final page boundary.
-    Comparator<SnapshotMatch> identifierFirst = Comparator.comparing(SnapshotMatch::identifier).reversed();
+    Comparator<SnapshotMatch> byMatch = Comparator.comparing(SnapshotMatch::identifier).reversed()
+        .thenComparing(m -> m.concept().obsolete())
+        .thenComparingInt(SnapshotMatch::rank)
+        .thenComparingInt(m -> m.label() == null ? Integer.MAX_VALUE : m.label().length());
     if (rankingEnabled) {
-      String needle = query.toLowerCase(Locale.ROOT);
-      Comparator<SnapshotMatch> order = identifierFirst
-          .thenComparing(m -> m.concept().obsolete())
-          .thenComparingInt(m -> labelRank(m.label(), needle))
-          .thenComparingInt(m -> m.label() == null ? Integer.MAX_VALUE : m.label().length())
+      Comparator<SnapshotMatch> order = byMatch
           .thenComparing(m -> m.label() == null ? "" : m.label().toLowerCase(Locale.ROOT));
       matches.sort(order);
       var fold = new TermFoldComparator(ranking, definitionBeforePrior,
@@ -747,8 +766,10 @@ public class VersionAwareSearchService {
         start = end;
       }
     } else {
-      matches.sort(identifierFirst.thenComparing(
-          hitOrder(query, SnapshotMatch::label, m -> m.concept().obsolete(), m -> m.concept().iri())));
+      matches.sort(byMatch.thenComparing(m -> m.label() == null ? "" : m.label())
+          .thenComparing(m -> m.concept().iri())
+          .thenComparing(m -> m.source().acronym())
+          .thenComparing(m -> m.source().block().sourceSystem()));
     }
     List<Hit> page = new ArrayList<>();
     for (var match : matches.subList(from, to)) page.add(snapshotHit(match, query, branches, ranking));
@@ -767,7 +788,9 @@ public class VersionAwareSearchService {
       ranks.put(match, new TermFoldComparator.Candidate(match.source().acronym(), iri, concept.obsolete(),
           direct ? 0 : 2, definition != null && !definition.isBlank(), branches ? store.descendantCount(iri) : 0));
     }
-    tied.sort(Comparator.comparing(m -> Objects.requireNonNull(ranks.get(m)), fold));
+    // The fold order ends at the acronym and IRI, which two authorities can share.
+    tied.sort(Comparator.comparing((SnapshotMatch m) -> Objects.requireNonNull(ranks.get(m)), fold)
+        .thenComparing(m -> m.source().block().sourceSystem()));
   }
 
   private static Hit snapshotHit(SnapshotMatch match, String query, boolean branches, RankingSnapshot ranking)
@@ -878,7 +901,7 @@ public class VersionAwareSearchService {
       // the outer one, because matching folds diacritics: `aquifere` reaches a term labelled
       // `aquifère`, whose label does not contain the query but whose matched names include itself.
       List<MatchedLabel> matched = new ArrayList<>();
-      if (!containsIgnoreCase(label, query)) {
+      if (!SnapshotStore.labelHolds(label, query)) {
         for (SearchIndexStore.IndexedName name : hit.matched()) {
           if (name.value() != null && !name.value().equalsIgnoreCase(label)) {
             matched.add(new MatchedLabel(name.value(), blankToNull(name.lang())));
@@ -1245,16 +1268,18 @@ public class VersionAwareSearchService {
   /**
    * What matched, when it was not the label on screen. A search reaches a concept through any
    * captured name, so a row labelled "melanoma" can be a French or synonym hit; without this the
-   * result reads as a defect rather than as recall.
+   * result reads as a defect rather than as recall. The label on screen is never listed.
    */
   private static List<MatchedLabel> matchedLabels(SnapshotStore store, SnapshotStore.Concept concept,
                                                   String query, String shown) throws SQLException {
-    if (query.isEmpty() || containsIgnoreCase(shown, query)) {
+    if (query.isEmpty() || SnapshotStore.labelHolds(shown, query)) {
       return List.of();
     }
     List<MatchedLabel> out = new ArrayList<>();
     for (SnapshotStore.LabelEntry entry : store.matchingLabels(concept.iri(), query)) {
-      out.add(new MatchedLabel(entry.value(), entry.lang()));
+      if (!entry.value().equalsIgnoreCase(shown)) {
+        out.add(new MatchedLabel(entry.value(), entry.lang()));
+      }
     }
     return out;
   }
@@ -1318,12 +1343,9 @@ public class VersionAwareSearchService {
    * ------------------------------------------------------------------------------------------- */
 
   /**
-   * A deterministic order, and no more than that. An exact label first, then a label that starts
-   * with the query, then the shortest, with obsolete terms demoted and the IRI breaking every
-   * remaining tie so the same query never returns two different orders.
-   *
-   * This is not the ordering work the roadmap describes. That is a ranking problem — match reason,
-   * length normalisation, a total order over the whole corpus — and it lands here when it is done.
+   * The order of value sets. An exact label first, then a label that starts with the query, then the
+   * shortest, with obsolete terms demoted and the IRI breaking every remaining tie so the same query
+   * never returns two different orders. Classes and branches are ordered by {@link #snapshotPage}.
    */
   private static <H> Comparator<H> hitOrder(String query, java.util.function.Function<H, String> label,
                                             java.util.function.Predicate<H> obsolete,
@@ -1380,7 +1402,7 @@ public class VersionAwareSearchService {
 
   private static List<String> validatedTypes(List<String> types) {
     for (String type : types) {
-      if (!SearchRequest.ALL_TYPES.contains(type)) {
+      if (type == null || !SearchRequest.ALL_TYPES.contains(type)) {
         throw new BadSearchRequestException(
             "Unknown type '" + type + "'. Accepted: " + String.join(", ", SearchRequest.ALL_TYPES) + ".");
       }
@@ -1391,9 +1413,5 @@ public class VersionAwareSearchService {
   /** Every type but {@code ontology}, which reads the catalog rather than a snapshot. */
   private static boolean needsASource(List<String> types) {
     return types.stream().anyMatch(t -> !SearchRequest.TYPE_ONTOLOGY.equals(t));
-  }
-
-  private static boolean containsIgnoreCase(String haystack, String needle) {
-    return haystack != null && haystack.toLowerCase(Locale.ROOT).contains(needle.toLowerCase(Locale.ROOT));
   }
 }

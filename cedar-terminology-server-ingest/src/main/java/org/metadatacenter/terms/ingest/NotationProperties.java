@@ -2,6 +2,7 @@ package org.metadatacenter.terms.ingest;
 
 import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SourceKey;
 import org.semanticweb.owlapi.apibinding.OWLManager;
 import org.semanticweb.owlapi.model.AxiomType;
 import org.semanticweb.owlapi.model.IRI;
@@ -31,25 +32,50 @@ import java.util.Map;
  * code that ontologies and FHIR CodeSystems publish (for example ICD-10-CM {@code E11.9},
  * LOINC {@code 29463-7}, or OBO {@code DOID:530}).
  */
-final class NotationProperties {
+enum NotationProperties {
+  STANDARD("1"), NCI_THESAURUS("2");
+
+  // Changing NCIT's capture must not invalidate unrelated releases' backfill markers.
+  private final String revision;
+
+  NotationProperties(String revision) {
+    this.revision = revision;
+  }
+
+  String revision() {
+    return revision;
+  }
+
+  static NotationProperties forSource(SourceKey key) {
+    return key.isBioPortal() && "NCIT".equals(key.acronym()) ? NCI_THESAURUS : STANDARD;
+  }
 
   private static final String SKOS = "http://www.w3.org/2004/02/skos/core#";
   private static final String OBO_IN_OWL = "http://www.geneontology.org/formats/oboInOwl#";
 
+  private static final String NCIT = "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#";
+
+  // Matched on the whole IRI: a property called NHC0 in any other namespace is not a notation.
   private static final Map<IRI, String> CURIES = Map.of(
       IRI.create(SKOS + "notation"), "skos:notation",
       IRI.create(OBO_IN_OWL + "id"), "oboInOwl:id");
 
+  // Imported NCIT classes do not establish local codes in a different code system.
+  private static final Map<IRI, String> NCIT_CURIES = Map.of(
+      IRI.create(NCIT + "code"), "NCIT:code",
+      IRI.create(NCIT + "NHC0"), "NCIT:NHC0");
+
+  // Lower case, as the scan folds what it reads. A marker only decides whether a file is parsed, so it may be
+  // broader than the predicate it stands for.
   private static final String[] MARKERS = {"notation", "oboinowl", "format-version:"};
   private static final String[] IMPORT_OR_ESCAPE_MARKERS = {
       "imports", "import(", "import (", "<import", "import:", "<!entity", "&#"
   };
   private static final int OVERLAP = 32;
 
-  private NotationProperties() {}
-
-  static @Nullable String curieFor(IRI property) {
-    return CURIES.get(property);
+  @Nullable String curieFor(IRI property) {
+    String standard = CURIES.get(property);
+    return standard != null || this == STANDARD ? standard : NCIT_CURIES.get(property);
   }
 
   /**
@@ -66,7 +92,10 @@ final class NotationProperties {
    * OBO), uses XML entities/character escapes that could obscure predicates or imports, or contains NUL bytes /
    * UTF-16 encoding where ASCII scanning is not safe.
    */
-  static boolean mayContainNotationOrImports(Path file) throws IOException {
+  boolean mayContainNotationOrImports(Path file) throws IOException {
+    // A relative predicate such as <Thesaurus.owl#code> can resolve to NCIT's code property
+    // without the absolute namespace or NHC0 appearing anywhere in the document.
+    if (this == NCI_THESAURUS) return true;
     String[] all = new String[MARKERS.length + IMPORT_OR_ESCAPE_MARKERS.length];
     System.arraycopy(MARKERS, 0, all, 0, MARKERS.length);
     System.arraycopy(IMPORT_OR_ESCAPE_MARKERS, 0, all, MARKERS.length, IMPORT_OR_ESCAPE_MARKERS.length);
@@ -109,7 +138,7 @@ final class NotationProperties {
   }
 
   /**
-   * Extracts only {@code skos:notation} and {@code oboInOwl:id} literals without running label,
+   * Extracts only the literals of the notation properties {@link #curieFor} admits, without running label,
    * definition, edge, relation, source-order, or transitive-closure extraction. The document is read under the
    * context's base, and its imports, whose notations are read too, are answered by the context's session.
    */
@@ -125,7 +154,7 @@ final class NotationProperties {
         if (!(ax.getSubject() instanceof IRI subject) || !(ax.getValue() instanceof OWLLiteral literal)) {
           continue;
         }
-        String curie = curieFor(ax.getProperty().getIRI());
+        String curie = context.notationProperties().curieFor(ax.getProperty().getIRI());
         if (curie == null) continue;
         String text = literal.getLiteral().trim();
         if (!text.isEmpty()) {
@@ -134,7 +163,7 @@ final class NotationProperties {
       }
       for (var ax : ont.getAxioms(AxiomType.DATA_PROPERTY_ASSERTION, Imports.INCLUDED)) {
         if (ax.getSubject().isAnonymous() || ax.getProperty().isAnonymous()) continue;
-        String curie = curieFor(ax.getProperty().asOWLDataProperty().getIRI());
+        String curie = context.notationProperties().curieFor(ax.getProperty().asOWLDataProperty().getIRI());
         if (curie == null) continue;
         String text = ax.getObject().getLiteral().trim();
         if (!text.isEmpty()) {

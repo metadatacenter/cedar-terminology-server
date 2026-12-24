@@ -112,6 +112,7 @@ final class ImportSession implements AutoCloseable {
   private int importDepth;
   private int importAttempts;
   private final List<ImportFetcher.Fetched> fetched = new ArrayList<>();
+  private boolean deferredQudtAnnotation;
   private final TreeSet<String> refused = new TreeSet<>();
   private OntologyArchive.@Nullable Bundle bundle;
   private ImportArchive.@Nullable Manifest written;
@@ -262,7 +263,17 @@ final class ImportSession implements AutoCloseable {
       throws OWLOntologyCreationException {
     anonymous.clear();
     install(manager, file);
-    return manager.loadOntologyFromOntologyDocument(new LocatedDocumentSource(file, IRI.create(documentIri)), config);
+    Path prepared;
+    try {
+      prepared = QudtRoot.prepare(file, workDir);
+    } catch (IOException e) {
+      throw new OWLOntologyCreationException("Cannot prepare root document", e);
+    }
+    deferredQudtAnnotation = prepared != null;
+    var document = new LocatedDocumentSource(prepared == null ? file : prepared, IRI.create(documentIri));
+    var ontology = manager.loadOntologyFromOntologyDocument(document, config);
+    if (prepared != null) QudtRoot.restore(ontology);
+    return ontology;
   }
 
   /** The answer to an import IRI. Called by OWLAPI, through the interceptor, once per IRI. */
@@ -442,6 +453,7 @@ final class ImportSession implements AutoCloseable {
     Map<String, Object> record = new LinkedHashMap<>();
     record.put("format", RECORD_FORMAT);
     record.put("mode", mode.label());
+    if (deferredQudtAnnotation) record.put("rootReader", "qudt-self-reference-v1");
     record.put("rawFileHash", rawFileHash);
     record.put("manifest", manifestName);
     record.put("loaded", loaded);

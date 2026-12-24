@@ -21,7 +21,7 @@ import org.jspecify.annotations.Nullable;
     + "from holds it.")
 public record ExpandedMember(
     @Schema(description = "The term's IRI.", requiredMode = Schema.RequiredMode.REQUIRED) String iri,
-    @Schema(description = "The notation the release declares for the term (skos:notation, else oboInOwl:id), else the "
+    @Schema(description = "The notation the release declares for the term (skos:notation, oboInOwl:id or an NCIT code), else the "
         + "code the term's code system derives from its IRI.") @Nullable String code,
     @Schema(description = "The term's label in the requested language when the release holds one, else its preferred "
         + "label.") @Nullable String display,

@@ -710,6 +710,35 @@ public class SearchIndexStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Whether the index holds something a search of {@code key} can match: a term, with full-text entries in the
+   * index, or an ontology property. Each lookup stops at its first row, so this is cheap enough for startup.
+   */
+  public boolean hasSearchableContent(SourceKey key, String version) throws SQLException {
+    // A different source's full-text entries do not make this one searchable. Include the
+    // document-size table because querying the external-content virtual table reads name itself.
+    boolean scoped = hasSourceSystemSchema();
+    if (!scoped && !SourceKey.DEFAULT_SYSTEM.equals(key.sourceSystem())) return false;
+    String sql = """
+        SELECT 1 FROM term t JOIN name n ON n.term_id = t.term_id
+        JOIN name_fts_docsize f ON f.id = n.name_id
+        WHERE t.acronym = ?
+        """ + (scoped ? "AND t.source_system = ? " : "") + "LIMIT 1";
+    if (scoped ? exists(sql, key.acronym(), key.sourceSystem()) : exists(sql, key.acronym())) return true;
+    return properties().hasSearchableContent(key, version);
+  }
+
+  private boolean exists(String sql, String... arguments) throws SQLException {
+    try (PreparedStatement ps = connection().prepareStatement(sql)) {
+      for (int i = 0; i < arguments.length; i++) {
+        ps.setString(i + 1, arguments[i]);
+      }
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next();
+      }
+    }
+  }
+
   public long termCount() throws SQLException {
     try (Statement st = connection().createStatement();
          ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM term")) {
@@ -1164,12 +1193,21 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   // All the inputs to the SQL. The ranking snapshot and cap only affect how a caller
-  // consumes the rows. The single-type and paired queries have separate in-flight maps.
-  private record PageKey(String query, List<SourceKey> scope, MatchPlan plan, int offset, int limit,
-                         boolean branchesOnly, boolean classVotes, boolean branchVotes, boolean vocabulary) {}
+  // consumes the rows. The single-type, paired and facet queries have separate in-flight maps.
+  record PageKey(String query, List<SourceKey> scope, MatchPlan plan, int offset, int limit,
+                 boolean branchesOnly, boolean classVotes, boolean branchVotes, boolean vocabulary) {}
 
   private final ConcurrentPages<PageKey, PageRows> singlePages = new ConcurrentPages<>();
   private final ConcurrentPages<PageKey, PairedRows> pairedPages = new ConcurrentPages<>();
+  final ConcurrentPages<PageKey, List<VocabularyMatch>> facets = new ConcurrentPages<>();
+
+  /**
+   * The facet always counts the whole scope. A caller pages the ontologies afterwards, so
+   * requests for different ontology pages have the same key.
+   */
+  static PageKey facetKey(String query, @Nullable Collection<SourceKey> keys, MatchPlan plan) {
+    return new PageKey(query, keys == null ? List.of() : List.copyOf(keys), plan, 0, 0, false, false, false, true);
+  }
 
   @FunctionalInterface
   interface PageRead<T> {
@@ -1333,14 +1371,15 @@ public class SearchIndexStore implements AutoCloseable {
     PageNames names = pageNames();
     String residual = names.filter() + residualFilter(plan);
     boolean termScoped = hasSourceSystemSchema();
-    String order = (branchesOnly ? "outdated, score, breadth DESC, votes DESC, "
-        : "outdated, score, shortest, votes DESC, ") + source.order("label");
+    String order = (branchesOnly ? "best, breadth DESC, votes DESC, " : "best, votes DESC, ")
+        + source.order("label");
     // Branch searches benefit from rejecting leaves before scoring. Class searches keep all
     // matches, so combine synonyms by term before joining the same metadata for every name.
+    // Branches ignore name length, so their key holds only the lifecycle and the rank.
     String candidates = branchesOnly ? """
         WITH candidates AS (
-          SELECT n.name_id id, t.term_id tid, %s source_system, t.acronym, %s label, t.obsolete,
-                 t.descendant_count, %s score
+          SELECT n.name_id id, t.term_id tid, %s source_system, t.acronym, %s label,
+                 t.descendant_count, (t.obsolete << 4) + (%s) best
           FROM name_fts f JOIN name n ON n.name_id = f.rowid JOIN %s t ON t.term_id = n.term_id
           WHERE name_fts MATCH ? AND t.has_children = 1%s%s LIMIT -1 OFFSET 0
         )
@@ -1351,8 +1390,7 @@ public class SearchIndexStore implements AutoCloseable {
     // position but cannot supply a hit.
     String sql = candidates + """
         , folds AS MATERIALIZED (
-          SELECT label, MIN(score) score, MIN(obsolete) outdated, %s, %s votes,
-                 %s member_ids, %s terms
+          SELECT label, MIN(best) best, %s%s votes, %s member_ids, %s terms
           FROM candidates GROUP BY label
         ), page AS (
           SELECT * FROM folds ORDER BY %s LIMIT ? OFFSET ?
@@ -1367,7 +1405,7 @@ public class SearchIndexStore implements AutoCloseable {
         %s
         LEFT JOIN term t ON t.term_id = n.term_id
         ORDER BY %s, n.name_id
-        """.formatted(branchesOnly ? "MAX(descendant_count) breadth" : "MIN(len) shortest",
+        """.formatted(branchesOnly ? "MAX(descendant_count) breadth, " : "",
             voteExpr,
             branchesOnly ? "json_group_array(id)" : "'[' || group_concat(ids) || ']'",
             branchesOnly ? "COUNT(DISTINCT tid)" : "COUNT(*)", order,
@@ -1504,8 +1542,10 @@ public class SearchIndexStore implements AutoCloseable {
   }
 
   private static final class LabelRows {
-    private final Map<Long, IndexHit> byTerm = new LinkedHashMap<>();
-    private final Map<String, Integer> order = new LinkedHashMap<>();
+    private final Map<Long, IndexHit> byTerm = new HashMap<>();
+    // Keyed by the label as SQLite folded it. LOWER() folds only ASCII, so folding the preferred
+    // label again in Java would not find a label such as "Élan".
+    private final Map<String, List<IndexHit>> byLabel = new LinkedHashMap<>();
     private final List<String> iris;
     private final @Nullable String notationQuery;
 
@@ -1515,7 +1555,6 @@ public class SearchIndexStore implements AutoCloseable {
     }
 
     void add(ResultSet rs) throws SQLException {
-      order.putIfAbsent(rs.getString(15), order.size());
       long termId = rs.getLong(11);
       IndexHit hit = byTerm.get(termId);
       if (hit == null) {
@@ -1529,29 +1568,33 @@ public class SearchIndexStore implements AutoCloseable {
             rs.getString(12), rs.getString(13), rs.getString(14), notation, sourceSystem),
             new ArrayList<>(), identifier);
         byTerm.put(termId, hit);
+        byLabel.computeIfAbsent(rs.getString(15), label -> new ArrayList<>()).add(hit);
       }
       if (!hit.identifier()) hit.matched().add(new IndexedName(rs.getString(8), rs.getString(9), rs.getString(10)));
     }
 
     List<IndexHit> ordered(@Nullable Comparator<IndexHit> intraFoldOrder) {
-      // Returned in the label order the ranking chose, so a client folds contiguous runs.
-      // A comparator and its caller must only see their own mutable matched-name lists.
-      List<IndexHit> hits = new ArrayList<>(byTerm.size());
-      for (IndexHit hit : byTerm.values()) {
-        hits.add(new IndexHit(hit.term(), new ArrayList<>(hit.matched()), hit.identifier()));
-      }
-      Comparator<IndexHit> byLabel = Comparator.comparingInt((IndexHit h) -> order.getOrDefault(
-          h.term().prefLabel() == null ? "" : h.term().prefLabel().toLowerCase(Locale.ROOT), Integer.MAX_VALUE));
+      // A supplied order may end at the acronym and IRI, which two authorities can share.
       Comparator<IndexHit> withinLabel = intraFoldOrder != null
-          ? intraFoldOrder
-          : Comparator.comparing((IndexHit h) -> h.term().obsolete())
+          ? intraFoldOrder.thenComparing(h -> h.term().sourceSystem())
+          :Comparator.comparing((IndexHit h) -> h.term().obsolete())
               .thenComparing(h -> h.term().sourceSystem())
               .thenComparing(h -> h.term().acronym())
               .thenComparing(h -> h.term().iri());
       if (!iris.isEmpty() || notationQuery != null) {
         withinLabel = Comparator.comparing(IndexHit::identifier).reversed().thenComparing(withinLabel);
       }
-      hits.sort(byLabel.thenComparing(withinLabel));
+      // Returned in the label order the ranking chose, so a client folds contiguous runs.
+      // A comparator and its caller must only see their own mutable matched-name lists.
+      List<IndexHit> hits = new ArrayList<>(byTerm.size());
+      for (List<IndexHit> members : byLabel.values()) {
+        List<IndexHit> fold = new ArrayList<>(members.size());
+        for (IndexHit hit : members) {
+          fold.add(new IndexHit(hit.term(), new ArrayList<>(hit.matched()), hit.identifier()));
+        }
+        fold.sort(withinLabel);
+        hits.addAll(fold);
+      }
       return List.copyOf(hits);
     }
   }
@@ -1656,7 +1699,11 @@ public class SearchIndexStore implements AutoCloseable {
   private static String groupedCandidates(String rank, String scope, String residual, boolean shareVocabulary,
                                           FoldSource source, List<String> iris, @Nullable String notationQuery,
                                           boolean hasTextMatch) {
-    // OFFSET 0 prevents SQLite from flattening the projection. Compute rank and length before
+    // Rank and length must come from the same name, and lifecycle from the same term. Separate
+    // minimums would describe a match that no name made. Pack them into one integer that sorts as
+    // search() does: length in the low 32 bits, then the rank (at most 9), then obsolete from bit
+    // 36. An identifier ranks -1, so its key is negative and precedes every text match.
+    // OFFSET 0 prevents SQLite from flattening the projection. Compute the key before
     // sorting so the sort carries only integers, even for long preferred labels and synonyms.
     // Group the matching names by term before joining the wider metadata. Each term then
     // contributes exactly once both to its label and to any requested vocabulary counts.
@@ -1678,11 +1725,11 @@ public class SearchIndexStore implements AutoCloseable {
       idPredicate = "";
     }
     String textBranch = hasTextMatch ? """
-          SELECT * FROM (SELECT n.term_id, n.name_id, LENGTH(n.value) len, %s score
+          SELECT * FROM (SELECT n.term_id, n.name_id, ((%s) << 32) + LENGTH(n.value) best
                 FROM name_fts f JOIN name n ON n.name_id = f.rowid
                 WHERE name_fts MATCH ?%s%s LIMIT -1 OFFSET 0)""".formatted(rank, residual, "") : "";
     String identifierSelect = !hasIdentifiers ? "" : """
-                SELECT i.term_id, n.name_id, LENGTH(i.pref_label) len, -1 score
+                SELECT i.term_id, n.name_id, (-1 << 32) + LENGTH(i.pref_label) best
                 FROM term i JOIN name n ON n.term_id = i.term_id
                 WHERE %s AND n.property = 'prefLabel' AND n.value = i.pref_label
         """.formatted(idPredicate);
@@ -1691,12 +1738,12 @@ public class SearchIndexStore implements AutoCloseable {
         : hasTextMatch ? textBranch : identifierSelect;
     return """
         WITH namesByTerm AS NOT MATERIALIZED (
-          SELECT term_id, MIN(score) score, MIN(len) len, group_concat(%sname_id) ids
+          SELECT term_id, MIN(best) best, group_concat(%sname_id) ids
           FROM (%s)
           GROUP BY term_id
         ), candidates AS %s (
-          SELECT m.score, m.len, m.ids, %s source_system, t.acronym, %s label,
-                 t.has_children, t.obsolete, t.descendant_count
+          SELECT CASE WHEN m.best < 0 THEN m.best ELSE (t.obsolete << 36) + m.best END best,
+                 m.ids, %s source_system, t.acronym, %s label, t.has_children, t.descendant_count
           FROM namesByTerm m JOIN %s t ON t.term_id = m.term_id WHERE 1%s
         )
         """.formatted(hasIdentifiers ? "DISTINCT " : "", unionBody,
@@ -1723,29 +1770,26 @@ public class SearchIndexStore implements AutoCloseable {
     // nor the vocabulary tie-break depends on the order SQLite happens to emit UNION ALL inputs.
     String vocabulary = shareVocabulary ? """
           UNION ALL
-          SELECT 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, source_system, acronym, COUNT(*)
+          SELECT 2, NULL, NULL, NULL, NULL, NULL, source_system, acronym, COUNT(*)
           FROM candidates GROUP BY source_system, acronym
         """ : "";
-    // Only a term contributed by the exact IRI union scores -1. Keep that group ahead
-    // of live text matches even when the identifier also matches other labels via FTS.
+    // Only a term contributed by the exact identifier union has a negative key. That keeps its
+    // group ahead of live text matches even when the identifier also matches other labels via FTS.
+    // Branches ignore name length, so shift it out of their key. The shift preserves the sign.
     return candidates + """
         , folds AS MATERIALIZED (
-          SELECT label, MIN(score) class_rank, MIN(obsolete) class_obsolete, MIN(len) shortest,
-                 %s class_votes, %s ids, COUNT(*) terms,
-                 MIN(score) FILTER (WHERE has_children = 1) branch_rank,
-                 MIN(obsolete) FILTER (WHERE has_children = 1) branch_obsolete,
+          SELECT label, MIN(best) class_best, %s class_votes, %s ids, COUNT(*) terms,
+                 (MIN(best) FILTER (WHERE has_children = 1)) >> 32 branch_best,
                  MAX(descendant_count) FILTER (WHERE has_children = 1) breadth,
                  %s branch_votes, COUNT(*) FILTER (WHERE has_children = 1) branches
           FROM candidates GROUP BY label
         ), classes AS (
-          SELECT 0 kind, label, class_rank score, 0 beneath, CASE WHEN class_rank = -1 THEN -1 ELSE class_obsolete END priority,
-                 shortest len, class_votes votes, ids member_ids
-          FROM folds ORDER BY priority, score, len, votes DESC, %s LIMIT ? OFFSET ?
+          SELECT 0 kind, label, class_best best, 0 beneath, class_votes votes, ids member_ids
+          FROM folds ORDER BY best, votes DESC, %s LIMIT ? OFFSET ?
         ), roots AS (
-          SELECT 1 kind, label, branch_rank score, breadth beneath, CASE WHEN branch_rank = -1 THEN -1 ELSE branch_obsolete END priority,
-                 0 len, branch_votes votes, ids member_ids
+          SELECT 1 kind, label, branch_best best, breadth beneath, branch_votes votes, ids member_ids
           FROM folds WHERE branches > 0
-          ORDER BY priority, score, beneath DESC, votes DESC, %s LIMIT ? OFFSET ?
+          ORDER BY best, beneath DESC, votes DESC, %s LIMIT ? OFFSET ?
         ), page AS (
           SELECT *, NULL vocab_source_system, NULL vocabulary, NULL matches FROM classes
           UNION ALL SELECT *, NULL, NULL, NULL FROM roots
@@ -1764,8 +1808,8 @@ public class SearchIndexStore implements AutoCloseable {
         %s
         LEFT JOIN term t ON t.term_id = n.term_id
         WHERE page.kind IS NOT 1 OR t.has_children = 1
-        ORDER BY page.kind, page.priority, page.score, page.beneath DESC, page.len,
-                 page.votes DESC, %s, n.name_id, page.matches DESC, page.vocab_source_system, page.vocabulary
+        ORDER BY page.kind, page.best, page.beneath DESC, page.votes DESC, %s,
+                 n.name_id, page.matches DESC, page.vocab_source_system, page.vocabulary
         """.formatted(classVotes ? "COUNT(DISTINCT source_system || char(0) || acronym)" : "0",
             shareVocabulary ? "NULL" : "group_concat(ids)",
             branchVotes ? "COUNT(DISTINCT source_system || char(0) || acronym) FILTER (WHERE has_children = 1)" : "0",
@@ -1946,11 +1990,12 @@ public class SearchIndexStore implements AutoCloseable {
           searchLabelPagesByKey(query, keys, 0, 1, 1, null, null, true).vocabulary());
     }
     MatchPlan plan = planForByKey(query, keys);
-    String match = plan.match();
-    if (match.isEmpty()) {
+    if (plan.match().isEmpty()) {
       return List.of();
     }
-    return withFoldSource(source -> vocabularyFacet(plan, keys, source));
+    PageKey key = facetKey(query, keys, plan);
+    // Simultaneous callers can receive the same rows. Give each its own list, as a separate read would.
+    return new ArrayList<>(groupedRead(facets, key, source -> vocabularyFacet(key.plan(), key.scope(), source)));
   }
 
   private List<VocabularyMatch> vocabularyFacet(MatchPlan plan, Collection<SourceKey> keys, FoldSource source)

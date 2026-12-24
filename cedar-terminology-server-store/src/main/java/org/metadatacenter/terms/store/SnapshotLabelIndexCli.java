@@ -628,7 +628,7 @@ public final class SnapshotLabelIndexCli {
     }
 
     void endObject() {
-      boolean empty = Boolean.TRUE.equals(firstInContainer.remove(firstInContainer.size() - 1));
+      boolean empty = Boolean.TRUE.equals(firstInContainer.removeLast());
       depth--;
       if (pretty && !empty) {
         newline();
@@ -643,7 +643,7 @@ public final class SnapshotLabelIndexCli {
     }
 
     void endArray() {
-      boolean empty = Boolean.TRUE.equals(firstInContainer.remove(firstInContainer.size() - 1));
+      boolean empty = Boolean.TRUE.equals(firstInContainer.removeLast());
       depth--;
       if (pretty && !empty) {
         newline();

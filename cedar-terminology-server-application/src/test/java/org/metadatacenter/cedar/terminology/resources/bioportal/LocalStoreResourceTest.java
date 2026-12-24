@@ -123,6 +123,10 @@ public class LocalStoreResourceTest {
         c.addSnapshot(new CatalogStore.SnapshotInfo("v2", ONT, "2.0", "2025-06-01", "2025-06-01T00:00:00Z",
             "OWL", "subsumption", 4, 3, snapshot2.toString(), "v2", "open"));
         c.setTag(ONT, CatalogStore.TAG_LATEST, "v2");
+        c.upsertOntology(new CatalogStore.OntologyInfo("bioportal-current", "GAZ", "GAZ", null, "OWL"));
+        c.addSnapshot(new CatalogStore.SnapshotInfo("gaz-internal", "GAZ", null, null, "2025-06-01T00:00:00Z",
+            "OWL", "subsumption", 4, 3, snapshot2.toString(), "gaz-file", "open", "bioportal-current"));
+        c.setTag("bioportal-current", "GAZ", CatalogStore.TAG_LATEST, "gaz-internal");
         // Claim the term ID-space so a class/term IRI can be mapped back to its owning ontology (the
         // reverse of the A6 iri derivation). idspace("http://localtest/cancer") is "http://localtest/",
         // so that is LOCALTEST's raw namespace; the iri value itself is only provenance here.
@@ -149,7 +153,7 @@ public class LocalStoreResourceTest {
       System.setProperty("terminologyStore.catalogPath", catalog.toString());
       // Serve LOCALTEST and the LOCALVS collection: a value-set collection is in the serving allowlist
       // (as CEDARVS is in production) so its members can be enumerated at populate time.
-      System.setProperty("terminologyStore.localOntologies", ONT + "," + VS);
+      System.setProperty("terminologyStore.localOntologies", ONT + "," + VS + ",bioportal-current:GAZ");
     } catch (Exception e) {
       throw new ExceptionInInitializerError(e);
     }
@@ -320,7 +324,9 @@ public class LocalStoreResourceTest {
   public void currentVersionRequiresExactlyOneSelectorAndAllowsAnonymous() {
     String base = "http://localhost:" + RULE.getLocalPort();
     for (String query : List.of("", "?source_acronym=", "?source_acronym=" + ONT + "&collection=" + VS,
-        "?term_iri=%20", "?sourceAcronym=" + ONT)) {
+        "?term_iri=%20", "?sourceAcronym=" + ONT, "?source_acronym=" + ONT + "&term_iri=",
+        "?source_acronym=%20&term_iri=" + BASE + "cancer", "?term_iri=" + BASE + "cancer&collection=" + VS,
+        "?source_acronym=" + ONT + "&term_iri=" + BASE + "cancer&collection=" + VS)) {
       try (Response response = clientBuilder.build().target(base + "/versions/current" + query).request()
           .header(HTTP_HEADER_AUTHORIZATION, authHeader).get()) {
         Assertions.assertEquals(400, response.getStatus(), query);
@@ -389,9 +395,9 @@ public class LocalStoreResourceTest {
 
   @Test
   public void classCurrentVersionServedForLocalConceptIri() {
-    // A class-valued constraint names a term IRI but not its ontology. The IRI's namespace is mapped
-    // back to LOCALTEST, whose current triple (v2) is returned — the freeze-on-publish path for a
-    // class constraint. This is the only endpoint that resolves an ontology from a bare term IRI.
+    // A caller holding a term IRI but no source. The IRI's namespace is mapped back to LOCALTEST, whose
+    // current triple (v2) is returned. This is the only endpoint that resolves an ontology from a bare
+    // term IRI. Publication names the selected source as well.
     String url = "http://localhost:" + RULE.getLocalPort() + "/versions/current?term_iri="
         + URLEncoder.encode(BASE + "melanoma", StandardCharsets.UTF_8);
     Response response = clientBuilder.build().target(url).request()
@@ -416,6 +422,29 @@ public class LocalStoreResourceTest {
         .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
     response.close();
     Assertions.assertEquals(Status.NOT_FOUND.getStatusCode(), response.getStatus());
+  }
+
+  @Test
+  public void aNamedSourceResolvesATermOnlyWhenItsCurrentVersionHoldsIt() {
+    // LOCALTEST owns the namespace of every term here. LOCALVS's current version holds "melanoma" too, and
+    // its unpromoted version alone holds "infection".
+    String base = "http://localhost:" + RULE.getLocalPort() + "/versions/current?source_acronym=";
+    Map<String, String> versions = Map.of(
+        ONT + "&term_iri=" + BASE + "melanoma", "v2",
+        ONT + "&source_system=BioPortal&term_iri=" + BASE + "infection", "v2",
+        VS + "&term_iri=" + BASE + "melanoma", "vs1");
+    versions.forEach((query, version) -> {
+      try (var client = clientBuilder.build(); Response response = client.target(base + query).request().get()) {
+        Assertions.assertEquals(200, response.getStatus(), query);
+        Assertions.assertEquals(version, response.readEntity(VersionTriple.class).id(), query);
+      }
+    });
+    for (String query : List.of(VS + "&term_iri=" + BASE + "infection", "NOPE&term_iri=" + BASE + "melanoma",
+        ONT + "&source_system=agroportal&term_iri=" + BASE + "melanoma")) {
+      try (var client = clientBuilder.build(); Response response = client.target(base + query).request().get()) {
+        Assertions.assertEquals(404, response.getStatus(), query);
+      }
+    }
   }
 
   @Test
@@ -1024,6 +1053,30 @@ public class LocalStoreResourceTest {
     Assertions.assertEquals(BASE + "disease", branch.get("termBaseIri").asText());
     Assertions.assertEquals(3, branch.get("descendantCount").asInt());
   }
+  @Test
+  public void integratedRetrieveEnforcesAuthorityAndWarnsForUnversionedClasses() throws Exception {
+    String endpoint = "http://127.0.0.1:" + RULE.getLocalPort() + "/bioportal/integrated-retrieve";
+    String body = """
+        {"valueConstraints":{"classes":[{"type":"OntologyClass","prefLabel":"Disease",
+          "uri":"%sdisease","source":"http://data.bioontology.org/ontologies/GAZ","sourceSystem":"%s"}],
+          "branches":[],"ontologies":[],"valueSets":[]}}
+        """;
+    try (Response response = clientBuilder.build().target(endpoint).request()
+        .post(Entity.json(body.formatted(BASE, "agroportal")))) {
+      Assertions.assertEquals(422, response.getStatus());
+    }
+    try (Response response = clientBuilder.build().target(endpoint).request()
+        .post(Entity.json(body.formatted(BASE, "bioportal-current")))) {
+      Assertions.assertEquals(200, response.getStatus());
+      JsonNode hit = response.readEntity(JsonNode.class).path("collection").path(0);
+      Assertions.assertEquals(BASE + "disease", hit.path("@id").asText());
+      Assertions.assertEquals("bioportal-current", hit.path("sourceSystem").asText());
+      Assertions.assertEquals("unversioned", hit.path("mode").asText());
+      Assertions.assertTrue(hit.path("warning").asText().startsWith("Unversioned."));
+      Assertions.assertFalse(hit.has("version"));
+    }
+  }
+
   @Test
   public void integratedRetrieveHonorsPinsBeforePagingAndRejectsMissingReleases() throws Exception {
     var mapper = new com.fasterxml.jackson.databind.ObjectMapper();

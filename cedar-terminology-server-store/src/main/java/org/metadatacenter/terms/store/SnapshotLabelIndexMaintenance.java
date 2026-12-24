@@ -1519,7 +1519,7 @@ public final class SnapshotLabelIndexMaintenance {
               labelProbes++;
             }
             if (words.size() > 1 && labelProbes < MAX_LABEL_PROBES
-                && addBoundedProbe(queries, words.get(0) + " " + words.get(words.size() - 1), MAX_PARITY_QUERIES)) {
+                && addBoundedProbe(queries, words.get(0) + " " + words.getLast(), MAX_PARITY_QUERIES)) {
               labelProbes++;
             }
             if (words.get(0).length() >= 2 && labelProbes < MAX_LABEL_PROBES

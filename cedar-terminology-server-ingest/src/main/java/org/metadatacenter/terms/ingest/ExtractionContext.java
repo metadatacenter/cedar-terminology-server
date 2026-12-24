@@ -13,7 +13,12 @@ import java.nio.file.Path;
  * existing snapshot reads under the base it recorded, replays the imports it archived and identifies the result in
  * the form the snapshot was identified in, so the two identities can be compared.
  */
-record ExtractionContext(DocumentBase base, ImportSession imports, String contentFormat) implements AutoCloseable {
+record ExtractionContext(DocumentBase base, ImportSession imports, String contentFormat,
+                         NotationProperties notationProperties) implements AutoCloseable {
+
+  ExtractionContext(DocumentBase base, ImportSession imports, String contentFormat) {
+    this(base, imports, contentFormat, NotationProperties.STANDARD);
+  }
 
   /**
    * A context for a file with no download behind it: read under the deterministic base of its bytes, with every import the file does
