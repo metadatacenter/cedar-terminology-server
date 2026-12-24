@@ -234,19 +234,21 @@ public final class TermMembershipVerifier {
   }
 
   private Check check(AtomicCodedOperand atom, String iri, boolean inactive, String apiKey, LookupBudget budget) {
-    if (atom instanceof ClassOperand c) {
-      // The named term is read even for another identifier, so a release that cannot be read makes the answer
-      // unavailable instead of a silent non-member.
-      ClassValueConstraint named = c.asConstraint();
-      Scope scope = scope(named);
-      return () -> {
-        boolean same = named.getUri().equals(iri);
-        boolean held = contains(scope, named.getUri(), inactive || !same, apiKey, budget);
-        return same && held;
-      };
-    }
-    if (atom instanceof BranchOperand b) return check(b.asConstraint(), iri, inactive, apiKey, budget);
-    return check(((OntologyOperand) atom).asConstraint(), iri, inactive, apiKey, budget);
+    return switch (atom) {
+      case ClassOperand c -> {
+        // The named term is read even for another identifier, so a release that cannot be read makes the answer
+        // unavailable instead of a silent non-member.
+        ClassValueConstraint named = c.asConstraint();
+        Scope scope = scope(named);
+        yield () -> {
+          boolean same = named.getUri().equals(iri);
+          boolean held = contains(scope, named.getUri(), inactive || !same, apiKey, budget);
+          return same && held;
+        };
+      }
+      case BranchOperand b -> check(b.asConstraint(), iri, inactive, apiKey, budget);
+      default -> check(((OntologyOperand) atom).asConstraint(), iri, inactive, apiKey, budget);
+    };
   }
 
   /**
@@ -297,9 +299,11 @@ public final class TermMembershipVerifier {
   }
 
   private static @Nullable String sourceIri(AtomicCodedOperand atom) {
-    if (atom instanceof ClassOperand c) return c.getSourceIri();
-    if (atom instanceof BranchOperand b) return b.getSourceIri();
-    return ((OntologyOperand) atom).getSourceIri();
+    return switch (atom) {
+      case ClassOperand c -> c.getSourceIri();
+      case BranchOperand b -> b.getSourceIri();
+      default -> ((OntologyOperand) atom).getSourceIri();
+    };
   }
 
   private static TermVerification answer(String iri, boolean admitted, String message) {

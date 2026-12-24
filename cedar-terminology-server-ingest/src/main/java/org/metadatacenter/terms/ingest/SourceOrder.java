@@ -142,16 +142,12 @@ public final class SourceOrder {
     // in the order it holds them and does not sort what is added later.
     List<OWLParserFactory> parsers = new ArrayList<>();
     for (OWLParserFactory factory : manager.getOntologyParsers()) {
-      if (factory instanceof RDFXMLParserFactory) {
-        parsers.add(new RdfXmlFactory(recorder));
-      } else if (factory instanceof RioTurtleParserFactory) {
-        parsers.add(new RioTurtleFactory(recorder));
-      } else if (factory instanceof TurtleOntologyParserFactory) {
-        parsers.add(new TurtleFactory(recorder));
-      } else if (factory instanceof OBOFormatOWLAPIParserFactory) {
-        parsers.add(new OboFactory(recorder));
-      } else {
-        parsers.add(factory);
+      switch (factory) {
+        case RDFXMLParserFactory ignored -> parsers.add(new RdfXmlFactory(recorder));
+        case RioTurtleParserFactory ignored -> parsers.add(new RioTurtleFactory(recorder));
+        case TurtleOntologyParserFactory ignored -> parsers.add(new TurtleFactory(recorder));
+        case OBOFormatOWLAPIParserFactory ignored -> parsers.add(new OboFactory(recorder));
+        default -> parsers.add(factory);
       }
     }
     manager.getOntologyParsers().set((Iterable<OWLParserFactory>) parsers);

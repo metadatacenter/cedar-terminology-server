@@ -372,20 +372,24 @@ public class VersionAwareSearchService {
       for (var hit : page.collection()) {
         var source = sources.get(SourceKey.of(hit.sourceSystem(), hit.sourceAcronym()));
         if (source == null || !SourceBlock.SERVED_LOCAL.equals(source.served())) { hits.add(hit); continue; }
-        if (hit instanceof ClassHit h) {
-          // Expanded constraints look up one IRI in one resolved release. Keep the navigation
-          // path separate and avoid snapshot reads for ordinary label and corpus searches.
-          if (searchable.size() == 1
-              && searchable.get(0).displayKey().equals(SourceKey.of(h.sourceSystem(), h.sourceAcronym()))
-              && SearchResponse.MATCH_IDENTIFIER.equals(h.matchType())) {
-            h = h.withParents(directParents(searchable.get(0).servedStore(), h.termIri()));
+        switch (hit) {
+          case ClassHit h -> {
+            // Expanded constraints look up one IRI in one resolved release. Keep the navigation
+            // path separate and avoid snapshot reads for ordinary label and corpus searches.
+            if (searchable.size() == 1
+                && searchable.get(0).displayKey().equals(SourceKey.of(h.sourceSystem(), h.sourceAcronym()))
+                && SearchResponse.MATCH_IDENTIFIER.equals(h.matchType())) {
+              h = h.withParents(directParents(searchable.get(0).servedStore(), h.termIri()));
+            }
+            hits.add(h.withLinks(descriptions.linksFor(reference(source, "class", h.termIri()))));
           }
-          hits.add(h.withLinks(descriptions.linksFor(reference(source, "class", h.termIri()))));
+          case BranchHit h ->
+              hits.add(h.withLinks(descriptions.linksFor(reference(source, "branch", h.termBaseIri()))));
+          case ValueSetHit h ->
+              hits.add(h.withLinks(descriptions.linksFor(reference(source, "valueSet", h.termBaseIri()))));
+          case OntologyHit h -> hits.add(h.withLinks(source.links()));
+          default -> hits.add(hit);
         }
-        else if (hit instanceof BranchHit h) hits.add(h.withLinks(descriptions.linksFor(reference(source, "branch", h.termBaseIri()))));
-        else if (hit instanceof ValueSetHit h) hits.add(h.withLinks(descriptions.linksFor(reference(source, "valueSet", h.termBaseIri()))));
-        else if (hit instanceof OntologyHit h) hits.add(h.withLinks(source.links()));
-        else hits.add(hit);
       }
       results.put(entry.getKey(), new TypeResults(page.totalCount(), page.countCapped(), page.distinctLabelCount(),
           page.distinctLabelCountCapped(), hits, page.request(), page.currentOffset()));

@@ -90,38 +90,46 @@ public record ComposedRule(List<CodedOperand> values, List<CodedOperand> exclude
    * inactive terms exactly when {@code includeInactive}.
    */
   public static ValueConstraints part(AtomicCodedOperand atom, boolean includeInactive) {
-    if (atom instanceof ClassOperand c) {
-      return ValueConstraints.part(List.of(), List.of(), List.of(), List.of(c.asConstraint()), includeInactive);
-    }
-    if (atom instanceof BranchOperand b) {
-      return ValueConstraints.part(List.of(), List.of(b.asConstraint()), List.of(), List.of(), includeInactive);
-    }
-    if (atom instanceof OntologyOperand o) {
-      return ValueConstraints.part(List.of(o.asConstraint()), List.of(), List.of(), List.of(), includeInactive);
-    }
-    throw new IllegalArgumentException("A reference has no grouped form; evaluate its resolved rules instead");
+    return switch (atom) {
+      case ClassOperand c ->
+          ValueConstraints.part(List.of(), List.of(), List.of(), List.of(c.asConstraint()), includeInactive);
+      case BranchOperand b ->
+          ValueConstraints.part(List.of(), List.of(b.asConstraint()), List.of(), List.of(), includeInactive);
+      case OntologyOperand o ->
+          ValueConstraints.part(List.of(o.asConstraint()), List.of(), List.of(), List.of(), includeInactive);
+      case ReferenceOperand ignored ->
+          throw new IllegalArgumentException("A reference has no grouped form; evaluate its resolved rules instead");
+    };
   }
 
   /** The vocabulary acronym an operand names. */
   public static String acronym(AtomicCodedOperand atom) {
-    if (atom instanceof ClassOperand c) return c.getSourceAcronym();
-    if (atom instanceof BranchOperand b) return b.getSourceAcronym();
-    if (atom instanceof OntologyOperand o) return o.getSourceAcronym();
-    throw new IllegalArgumentException("A reference names no vocabulary");
+    return switch (atom) {
+      case ClassOperand c -> c.getSourceAcronym();
+      case BranchOperand b -> b.getSourceAcronym();
+      case OntologyOperand o -> o.getSourceAcronym();
+      case ReferenceOperand ignored -> throw new IllegalArgumentException("A reference names no vocabulary");
+    };
   }
 
   /** The source system an operand names, or null for BioPortal. */
   public static @Nullable String sourceSystem(AtomicCodedOperand atom) {
-    if (atom instanceof ClassOperand c) return c.getSourceSystem();
-    if (atom instanceof BranchOperand b) return b.getSourceSystem();
-    if (atom instanceof OntologyOperand o) return o.getSourceSystem();
-    throw new IllegalArgumentException("A reference names no source system");
+    return switch (atom) {
+      case ClassOperand c -> c.getSourceSystem();
+      case BranchOperand b -> b.getSourceSystem();
+      case OntologyOperand o -> o.getSourceSystem();
+      case ReferenceOperand ignored -> throw new IllegalArgumentException("A reference names no source system");
+    };
   }
 
   /** The release an operand pins, or null when it reads the latest. */
   public static @Nullable String version(AtomicCodedOperand atom) {
-    var spec = atom instanceof ClassOperand c ? c.getVersion() : atom instanceof BranchOperand b ? b.getVersion()
-        : atom instanceof OntologyOperand o ? o.getVersion() : null;
+    var spec = switch (atom) {
+      case ClassOperand c -> c.getVersion();
+      case BranchOperand b -> b.getVersion();
+      case OntologyOperand o -> o.getVersion();
+      case ReferenceOperand ignored -> null;
+    };
     return spec == null ? null : spec.id();
   }
 

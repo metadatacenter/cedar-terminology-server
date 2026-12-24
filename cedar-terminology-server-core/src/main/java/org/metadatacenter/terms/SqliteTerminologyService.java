@@ -1146,28 +1146,33 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   private static int breadth(org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCodedOperand atom) {
-    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand) return 0;
-    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchOperand) return 1;
-    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand) return 2;
-    return 3;
+    return switch (atom) {
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand ignored -> 0;
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchOperand ignored -> 1;
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand ignored -> 2;
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.OntologyOperand ignored -> 3;
+    };
   }
 
   private void candidateSource(org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCodedOperand atom,
                                String query, String apiKey, @Nullable String lang,
                                List<IntegratedSearchWindow.Source> sources) {
-    if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand reference) {
-      ComposedRule nested = ComposedRule.resolved(reference);
-      if (nested == null) {
-        throw new UnresolvedReferenceException(reference);
+    switch (atom) {
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.ReferenceOperand reference -> {
+        ComposedRule nested = ComposedRule.resolved(reference);
+        if (nested == null) {
+          throw new UnresolvedReferenceException(reference);
+        }
+        candidateSources(nested, query, apiKey, lang, sources);
       }
-      candidateSources(nested, query, apiKey, lang, sources);
-    } else if (atom instanceof org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand term) {
-      sources.add((p, size) -> p == 1 ? classCandidate(term, query) : new PagedResults<>(0, false, List.of()));
-    } else {
-      // Inactive terms are read too: a referenced rule may admit them, and the exact check decides.
-      ValueConstraints part = ComposedRule.part(atom, true);
-      Optional<String> text = query.isEmpty() ? Optional.empty() : Optional.of(query);
-      sources.add((p, size) -> integratedSearch(text, part, p, size, apiKey, lang));
+      case org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand term ->
+          sources.add((p, size) -> p == 1 ? classCandidate(term, query) : new PagedResults<>(0, false, List.of()));
+      default -> {
+        // Inactive terms are read too: a referenced rule may admit them, and the exact check decides.
+        ValueConstraints part = ComposedRule.part(atom, true);
+        Optional<String> text = query.isEmpty() ? Optional.empty() : Optional.of(query);
+        sources.add((p, size) -> integratedSearch(text, part, p, size, apiKey, lang));
+      }
     }
   }
 

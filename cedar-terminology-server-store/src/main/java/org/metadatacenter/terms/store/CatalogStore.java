@@ -2934,40 +2934,36 @@ public class CatalogStore implements AutoCloseable {
   public Optional<ResolvedRelease> resolveRelease(@Nullable String sourceSystem, String acronym,
                                                   ReleaseSelector selector) throws SQLException {
     String sys = SourceKey.normalizeSystem(sourceSystem);
-    if (selector instanceof ReleaseSelector.Exact exact) {
-      return resolveExact(sys, acronym, exact.versionId()).map(info -> new ResolvedRelease(info, "contentHash", 1));
-    }
-    if (selector instanceof ReleaseSelector.Tag tag) {
-      return resolve(sys, acronym, tag.tag()).map(info -> new ResolvedRelease(info, "tag", 1));
-    }
-    if (selector instanceof ReleaseSelector.AsOfDate date) {
-      return resolveAsOfDate(sys, acronym, date.date()).map(info -> new ResolvedRelease(info, "releaseDate", 1));
-    }
-    if (selector instanceof ReleaseSelector.Declared declared) {
-      return resolveDeclared(sys, acronym, declared.declaredVersion());
-    }
-    if (selector instanceof ReleaseSelector.Discovery discovery) {
-      String text = discovery.text();
-      Optional<SnapshotInfo> identified = resolveExact(sys, acronym, text);
-      if (identified.isPresent()) {
-        return Optional.of(new ResolvedRelease(identified.get(), "contentHash", 1));
-      }
-      if (!TAG_LATEST.equalsIgnoreCase(text)) {
-        Optional<SnapshotInfo> tagged = resolve(sys, acronym, text);
-        if (tagged.isPresent()) {
-          return Optional.of(new ResolvedRelease(tagged.get(), "tag", 1));
+    return switch (selector) {
+      case ReleaseSelector.Exact exact ->
+          resolveExact(sys, acronym, exact.versionId()).map(info -> new ResolvedRelease(info, "contentHash", 1));
+      case ReleaseSelector.Tag tag -> resolve(sys, acronym, tag.tag()).map(info -> new ResolvedRelease(info, "tag", 1));
+      case ReleaseSelector.AsOfDate date ->
+          resolveAsOfDate(sys, acronym, date.date()).map(info -> new ResolvedRelease(info, "releaseDate", 1));
+      case ReleaseSelector.Declared declared -> resolveDeclared(sys, acronym, declared.declaredVersion());
+      case ReleaseSelector.Discovery discovery -> {
+        String text = discovery.text();
+        Optional<SnapshotInfo> identified = resolveExact(sys, acronym, text);
+        if (identified.isPresent()) {
+          yield Optional.of(new ResolvedRelease(identified.get(), "contentHash", 1));
         }
-      }
-      Optional<String> date = isoDatePrefix(text);
-      if (date.isPresent()) {
-        Optional<SnapshotInfo> dated = resolveAsOfDate(sys, acronym, date.get());
-        if (dated.isPresent()) {
-          return Optional.of(new ResolvedRelease(dated.get(), "releaseDate", 1));
+        if (!TAG_LATEST.equalsIgnoreCase(text)) {
+          Optional<SnapshotInfo> tagged = resolve(sys, acronym, text);
+          if (tagged.isPresent()) {
+            yield Optional.of(new ResolvedRelease(tagged.get(), "tag", 1));
+          }
         }
+        Optional<String> date = isoDatePrefix(text);
+        if (date.isPresent()) {
+          Optional<SnapshotInfo> dated = resolveAsOfDate(sys, acronym, date.get());
+          if (dated.isPresent()) {
+            yield Optional.of(new ResolvedRelease(dated.get(), "releaseDate", 1));
+          }
+        }
+        yield resolveDeclared(sys, acronym, text);
       }
-      return resolveDeclared(sys, acronym, text);
-    }
-    return resolveLatest(sys, acronym).map(info -> new ResolvedRelease(info, "latest", 1));
+      case ReleaseSelector.Latest ignored -> resolveLatest(sys, acronym).map(info -> new ResolvedRelease(info, "latest", 1));
+    };
   }
 
   /**
