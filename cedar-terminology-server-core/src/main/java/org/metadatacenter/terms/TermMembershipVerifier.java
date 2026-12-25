@@ -144,8 +144,16 @@ public final class TermMembershipVerifier {
   private Check check(ValueSetValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
     Scope scope = scope(c);
     // Value-set values are the direct children, not every descendant of the value-set node.
-    return () -> !c.getExclusions().contains(iri) && !c.getUri().equals(iri)
+    return () -> !c.getExclusions().contains(iri) && !c.getUri().equals(iri) && servedLocally(scope)
         && inBranch(scope, c.getUri(), iri, 1, BranchOperator.DESCENDANT_OF, inactive, apiKey, budget);
+  }
+
+  /** Whether a value set's collection is served locally. Only a local release answers for a value set. */
+  private boolean servedLocally(Scope scope) throws SQLException {
+    if (snapshot(scope).isEmpty()) {
+      throw new UnsupportedOperationException("The value-set collection is not served locally: " + scope.acronym());
+    }
+    return true;
   }
 
   private Check check(ClassValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {

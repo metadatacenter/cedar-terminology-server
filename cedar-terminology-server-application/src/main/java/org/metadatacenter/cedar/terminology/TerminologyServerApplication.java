@@ -431,8 +431,6 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.CurrentVersionResource(cedarConfig));
     environment.jersey().register(new OntologyResource(cedarConfig));
     environment.jersey().register(new RelationResource(cedarConfig));
-    environment.jersey().register(new ValueSetCollectionResource(cedarConfig));
-    environment.jersey().register(new ValueSetResource(cedarConfig));
     AsyncPickerTelemetryWriter writer = pickerTelemetryWriter;
     if (writer != null) {
       environment.lifecycle().manage(new io.dropwizard.lifecycle.Managed() {
@@ -445,7 +443,6 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
         }
       });
     }
-    environment.jersey().register(new ValueResource(cedarConfig));
     environment.jersey().register(new PropertyResource(cedarConfig));
 
     // Register logging filter

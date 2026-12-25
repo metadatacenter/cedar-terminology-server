@@ -11,21 +11,18 @@ import org.metadatacenter.terms.util.Util;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static java.util.Objects.requireNonNull;
 import static org.metadatacenter.cedar.terminology.resources.FakeBioPortal.*;
 
 /**
- * Searches for classes, value sets and values, and for properties. In this world "vaccine" matches two classes of
- * VIRONT, the value set Coronavirus Vaccines and its three values, so each scope is told apart by what it leaves out.
- * A class found by its label or by a synonym, and the kind given to each result from a value-set collection, are
- * covered by {@code BioPortalSuccessPathsTest.aSearchClassifiesWhatItFinds}.
+ * Searches for classes and for properties. In this world "vaccine" matches two classes of VIRONT, and also a value
+ * set and its three values in a collection BioPortal holds, which no search returns. A class found by its label or by
+ * a synonym is covered by {@code BioPortalSuccessPathsTest.aSearchFindsClassesAlone}.
  */
 public class SearchResourceTest extends AbstractTerminologyServerResourceTest {
 
   private static final Set<String> VACCINE_CLASSES = Set.of(VACCINE, CORONAVIRUS_VACCINE);
-  private static final Set<String> VACCINE_VALUES = Set.of(MRNA_VACCINE, VECTOR_VACCINE, INACTIVATED_VACCINE);
 
   private static PagedResults<SearchResult> search(String query) {
     return read(baseUrlBpSearch + "?" + query, new GenericType<>() {});
@@ -48,16 +45,13 @@ public class SearchResourceTest extends AbstractTerminologyServerResourceTest {
         .collect(Collectors.toSet());
   }
 
-  private static Set<String> union(Set<String> a, Set<String> b) {
-    return Stream.concat(a.stream(), b.stream()).collect(Collectors.toSet());
-  }
-
   @Test
   public void searchAllTest() {
-    PagedResults<SearchResult> results = search("q=vaccine");
-    Assertions.assertEquals(union(union(VACCINE_CLASSES, VACCINE_VALUES), Set.of(CORONAVIRUS_VACCINES)),
-        Set.copyOf(ids(results)));
-    Assertions.assertEquals(Set.of("OntologyClass", "ValueSet", "Value"), types(results));
+    for (String query : List.of("q=vaccine", "q=vaccine&scope=all", "q=vaccine&scope=all,classes")) {
+      PagedResults<SearchResult> results = search(query);
+      Assertions.assertEquals(VACCINE_CLASSES, Set.copyOf(ids(results)), query);
+      Assertions.assertEquals(Set.of("OntologyClass"), types(results), query);
+    }
   }
 
   @Test
@@ -73,14 +67,6 @@ public class SearchResourceTest extends AbstractTerminologyServerResourceTest {
     // 229E is the strain of Human coronavirus, which neither its label nor a synonym holds.
     PagedResults<SearchResult> results = search("q=229e&scope=classes&sources=" + VIRUSES);
     Assertions.assertEquals(List.of(HUMAN_CORONAVIRUS), ids(results));
-  }
-
-  @Test
-  public void searchClassesAndValuesTest() {
-    PagedResults<SearchResult> results = search("q=vaccine&scope=classes,values");
-    Assertions.assertEquals(union(VACCINE_CLASSES, VACCINE_VALUES), Set.copyOf(ids(results)),
-        "The value set should be left out");
-    Assertions.assertEquals(Set.of("OntologyClass", "Value"), types(results));
   }
 
   @Test
@@ -108,18 +94,19 @@ public class SearchResourceTest extends AbstractTerminologyServerResourceTest {
         statusOf(baseUrlBpSearch + "?q=virus&scope=classes&sources=WRONG-SOURCE"));
   }
 
+  /** The scopes that searched BioPortal's value sets are refused, alone or beside one that is accepted. */
   @Test
-  public void searchValueSetTest() {
-    PagedResults<SearchResult> results = search("q=vaccine&scope=value_sets");
-    Assertions.assertEquals(List.of(CORONAVIRUS_VACCINES), ids(results));
-    Assertions.assertEquals(Set.of("ValueSet"), types(results));
+  public void valueSetScopesAreRefused() {
+    for (String scope : List.of("values", "value_sets", "classes,values", "all,value_sets")) {
+      Assertions.assertEquals(Status.BAD_REQUEST.getStatusCode(),
+          statusOf(baseUrlBpSearch + "?q=vaccine&scope=" + scope), scope);
+    }
   }
 
+  /** Naming a value-set collection as the source finds none of its value sets or values. */
   @Test
-  public void searchValuesTest() {
-    PagedResults<SearchResult> results = search("q=vaccine&scope=values");
-    Assertions.assertTrue(ids(results).containsAll(VACCINE_VALUES), "Values missing from the results: " + ids(results));
-    Assertions.assertFalse(types(results).contains("OntologyClass"), "A values search returned a class");
+  public void aValueSetCollectionHoldsNoSearchResult() {
+    Assertions.assertEquals(List.of(), ids(search("q=vaccine&sources=" + NLMVS)));
   }
 
   @Test

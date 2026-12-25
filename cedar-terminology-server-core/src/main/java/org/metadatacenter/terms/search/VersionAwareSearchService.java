@@ -468,7 +468,6 @@ public class VersionAwareSearchService {
 
     boolean explicitSystem = selector.sourceSystem() != null && !selector.sourceSystem().isBlank();
     String requestedSystem = explicitSystem ? SourceKey.normalizeSystem(selector.sourceSystem()) : SourceKey.DEFAULT_SYSTEM;
-    String catalogSystem = requestedSystem;
     if (provider.currentDistribution(requestedSystem, acronym) && pinned == null) {
       String system = UnversionedSource.SYSTEM;
       String name = provider.catalog().ontologyName(system, acronym);
@@ -480,24 +479,13 @@ public class VersionAwareSearchService {
       return new Resolved(block, system, acronym, held.get());
     }
     if (UnversionedSource.current(requestedSystem)) {
-      return unavailable(requestedSystem, catalogSystem, acronym, null, null,
+      return unavailable(requestedSystem, requestedSystem, acronym, null, null,
           pinned == null ? SourceBlock.REASON_SOURCE_NOT_SERVED : SourceBlock.REASON_VERSION_NOT_HELD,
           selector.version());
     }
 
     CatalogStore catalog = provider.catalog();
-    // Pre-backfill catalog compatibility: if a non-BioPortal system was explicitly requested and
-    // is not registered under that source_system yet, check whether ("bioportal", acronym) holds a
-    // snapshot whose stored SourcePresentation explicitly declares requestedSystem (e.g. EPA-PFAS).
-    if (explicitSystem && !SourceKey.DEFAULT_SYSTEM.equals(requestedSystem)
-        && !provider.serves(requestedSystem, acronym)
-        && provider.serves(SourceKey.DEFAULT_SYSTEM, acronym)) {
-      var legacyHeld = provider.forRelease(SourceKey.DEFAULT_SYSTEM, acronym, release);
-      if (legacyHeld.isPresent() && ResourceDescriptionService.presentation(legacyHeld.get())
-          .filter(profile -> requestedSystem.equals(profile.sourceSystem())).isPresent()) {
-        catalogSystem = SourceKey.DEFAULT_SYSTEM;
-      }
-    }
+    String catalogSystem = provider.filedUnder(requestedSystem, acronym);
 
     String name = catalog.ontologyName(catalogSystem, acronym);
     String iri = catalog.ontologyIri(catalogSystem, acronym).orElse(null);

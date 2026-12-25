@@ -4,12 +4,9 @@ import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerR
 import org.metadatacenter.terms.ITerminologyService;
 import org.metadatacenter.terms.domainObjects.Ontology;
 import org.metadatacenter.terms.domainObjects.OntologyDetails;
-import org.metadatacenter.terms.domainObjects.ValueSet;
 
 import java.io.IOException;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.function.LongSupplier;
@@ -17,29 +14,27 @@ import java.util.function.LongSupplier;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Live pass-through to the terminology service for ontology and value-set metadata.
+ * Live pass-through to the terminology service for ontology metadata.
  *
  * <p>This previously warmed and periodically refreshed an in-memory cache of every BioPortal
- * ontology and value set: on startup (or on first access) the server crawled ~1300 ontologies
+ * ontology: on startup (or on first access) the server crawled ~1300 ontologies
  * ({@code loaded (n/1317)…}), which was slow and meant it could not start offline. That startup and
- * periodic full-catalogue cache has been removed — ontology and value-set accessors fetch on
- * demand, while {@link #isFlat} and {@link #getValueSetIds} hold clean answers for an hour, and
- * {@link ClassCounts} holds the class counts BioPortal is slow to give for a day. The
- * accessors still declare {@link ExecutionException} so the existing call sites, which catch it,
- * compile unchanged.
+ * periodic full-catalogue cache has been removed — the ontology accessors fetch on
+ * demand, while {@link #isFlat} holds clean answers for an hour, and {@link ClassCounts} holds the
+ * class counts BioPortal is slow to give for a day. The accessors still declare
+ * {@link ExecutionException} so the existing call sites, which catch it, compile unchanged.
  */
 public class Cache {
 
   /**
    * The floor below which an ontology list is treated as a failed load rather than a real one.
    * BioPortal serves ~1300 ontologies; a cold or rate-limited fetch has been seen to come back with a
-   * tiny fraction (single digits) — the value-set collections only, with names collapsed to the bare
-   * acronym. Serving that silently makes the picker show "DOID (DOID)" instead of "Human Disease
-   * Ontology (DOID)". The floor is well below a full load and well above any such degraded partial, so
-   * a short list becomes a loud failure here rather than
-   * plausible-looking wrong data. A genuinely small local-only deployment is exempt: {@link
-   * #getOntologies()} skips this floor when the backend {@link ITerminologyService#isLocalOnly() is
-   * local-only}, because then a short list is the authoritative catalogue, not a degraded fetch.
+   * tiny fraction (single digits), with names collapsed to the bare acronym. Serving that silently
+   * makes the picker show "DOID (DOID)" instead of "Human Disease Ontology (DOID)". The floor is well
+   * below a full load and well above any such degraded partial, so a short list becomes a loud failure
+   * here rather than plausible-looking wrong data. A genuinely small local-only deployment is exempt:
+   * {@link #getOntologies()} skips this floor when the backend {@link ITerminologyService#isLocalOnly()
+   * is local-only}, because then a short list is the authoritative catalogue, not a degraded fetch.
    */
   public static final int MIN_EXPECTED_ONTOLOGIES = 100;
 
@@ -47,8 +42,7 @@ public class Cache {
    * How long an ontology's flatness is held before it is fetched again.
    *
    * <p>Whether an ontology has a hierarchy is a property of its structure, so it changes only when
-   * someone publishes a new submission of it, never within an authoring session. An hour matches
-   * {@link #VALUE_SET_IDS_TTL_MS} and keeps the two things this class holds on one clock.
+   * someone publishes a new submission of it, never within an authoring session.
    */
   private static final long IS_FLAT_TTL_MS = 60 * 60 * 1000L;
 
@@ -100,8 +94,6 @@ public class Cache {
    */
   public static void clear() {
     flatness.clear();
-    valueSetIds = null;
-    valueSetIdsFetchedAt = 0;
     // A new object, so a fetch still running for an earlier start has nowhere to put its answer.
     classCounts = newClassCounts();
   }
@@ -186,57 +178,5 @@ public class Cache {
     } catch (IOException e) {
       throw new ExecutionException(e);
     }
-  }
-
-  /** Every value set, keyed by id, fetched live. Wraps {@link IOException} in {@link ExecutionException}. */
-  public static LinkedHashMap<String, ValueSet> getValueSets() throws ExecutionException {
-    try {
-      LinkedHashMap<String, ValueSet> map = new LinkedHashMap<>();
-      for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(bioPortalApiKey())) {
-        map.put(vs.getId(), vs);
-      }
-      return map;
-    } catch (IOException e) {
-      throw new ExecutionException(e);
-    }
-  }
-
-  /**
-   * How long a fetched set of value-set identifiers is reused before it is fetched again.
-   *
-   * <p>Value-set collections change on the timescale at which someone publishes a value set, which
-   * is far longer than an authoring session. An hour keeps the identifiers current enough to
-   * classify a search result correctly while charging the fetch to roughly one search an hour
-   * instead of every search.
-   */
-  private static final long VALUE_SET_IDS_TTL_MS = 60 * 60 * 1000L;
-
-  private static volatile @Nullable Set<String> valueSetIds;
-  private static volatile long valueSetIdsFetchedAt;
-
-  /**
-   * The identifiers of every value set, held for {@link #VALUE_SET_IDS_TTL_MS} between fetches.
-   *
-   * <p>This is not the startup crawl the class documentation describes removing. Nothing warms it,
-   * nothing refreshes it on a timer, and a server that never needs it never makes the call: it is
-   * populated by the first search whose results have to be told apart, and only that.
-   *
-   * <p>Two callers racing a cold or expired entry both fetch and both publish. The answers agree,
-   * so the cost is one redundant fetch rather than a wrong one, which is cheaper than holding a
-   * lock across a network call.
-   */
-  public static Set<String> getValueSetIds() throws IOException {
-    Set<String> held = valueSetIds;
-    if (held != null && clock.getAsLong() - valueSetIdsFetchedAt < VALUE_SET_IDS_TTL_MS) {
-      return held;
-    }
-    Set<String> fetched = new HashSet<>();
-    for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(bioPortalApiKey())) {
-      fetched.add(vs.getId());
-    }
-    Set<String> immutable = Set.copyOf(fetched);
-    valueSetIds = immutable;
-    valueSetIdsFetchedAt = clock.getAsLong();
-    return immutable;
   }
 }

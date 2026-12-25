@@ -3,14 +3,12 @@ package org.metadatacenter.terms.bioportal;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.hc.core5.http.ClassicHttpResponse;
-import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.client5.http.fluent.Request;
 import org.apache.hc.core5.util.Timeout;
 import org.metadatacenter.http.CedarResponseStatus;
 import org.metadatacenter.terms.bioportal.customObjects.BpPagedResults;
 import org.metadatacenter.terms.bioportal.dao.*;
 import org.metadatacenter.terms.bioportal.domainObjects.*;
-import org.metadatacenter.terms.util.HTTPException;
 import org.metadatacenter.terms.util.HttpUtil;
 import org.metadatacenter.terms.util.Util;
 import org.slf4j.Logger;
@@ -50,52 +48,15 @@ public class BioPortalService implements IBioPortalService {
   }
 
   /**
-   * Search for ontology classes, value sets, and value set items. Provisional classes are included.
+   * Search for ontology classes. Provisional classes are included.
    */
-  public BpPagedResults<BpClass> search(String q, List<String> scope, List<String> sources, boolean suggest,
+  public BpPagedResults<BpClass> search(String q, List<String> sources, boolean suggest,
                                         @Nullable String source, @Nullable String subtreeRootId, int maxDepth, int page, int pageSize,
                                         boolean displayContext, boolean displayLinks, String apiKey) throws IOException {
     // Encode query
     q = Util.encodeIfNeeded(q);
     /** Build url **/
-    String url = "";
-    // Search for ontology classes, value sets and values
-    if (scope.contains(BP_SEARCH_SCOPE_ALL) || (!scope.contains(BP_SEARCH_SCOPE_ALL) && scope.size() == 3)) {
-      url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&valueset_exclude_roots=false";
-    } else if (scope.size() == 1) {
-      // Search for ontology classes
-      if (scope.contains(BP_SEARCH_SCOPE_CLASSES)) {
-        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types=ONTOLOGY";
-      }
-      // Search for value sets
-      else if (scope.contains(BP_SEARCH_SCOPE_VALUE_SETS)) {
-        url = bpApiBase + BP_SEARCH + "?q=" + q
-            + "&also_search_provisional=true&ontology_types=VALUE_SET_COLLECTION&valueset_roots_only=true";
-      }
-      // Search for values in value sets
-      else if ((scope.contains(BP_SEARCH_SCOPE_VALUES))) {
-        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types" +
-            "=VALUE_SET_COLLECTION";
-
-        // 'valueset_exclude_roots=true' is omitted because the root is not returned anyway and
-        // omitting it makes the call much faster.
-      }
-    } else if (scope.size() == 2) {
-      // TODO: This call is retrieving value sets only because the 'valueset_roots_only' parameter is restricting the
-      // search to value sets and ignores ontology classes
-      // Search for ontology classes and value sets
-      if (scope.contains(BP_SEARCH_SCOPE_CLASSES) && scope.contains(BP_SEARCH_SCOPE_VALUE_SETS)) {
-        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&valueset_roots_only=true";
-      }
-      // Search for ontology classes and values
-      else if (scope.contains(BP_SEARCH_SCOPE_CLASSES) && scope.contains(BP_SEARCH_SCOPE_VALUES)) {
-        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&valueset_exclude_roots=true";
-      }
-      // Search for value sets and values
-      else if (scope.contains(BP_SEARCH_SCOPE_VALUE_SETS) && scope.contains(BP_SEARCH_SCOPE_VALUES)) {
-        url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types=VALUE_SET_COLLECTION";
-      }
-    }
+    String url = bpApiBase + BP_SEARCH + "?q=" + q + "&also_search_provisional=true&ontology_types=ONTOLOGY";
 
     /** Add sources **/
     if (sources.size() > 0) {
@@ -289,18 +250,6 @@ public class BioPortalService implements IBioPortalService {
   /**
    * Value Sets
    */
-
-  public BpPagedResults<BpClass> findValueSetsByValueSetCollection(String vsCollection, int page, int pageSize,
-                                                                   String apiKey)
-      throws IOException {
-    return bpClassDAO.findValueSetsByValueSetCollection(vsCollection, page, pageSize, apiKey);
-  }
-
-  public BpPagedResults<BpClass> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize,
-                                                      String apiKey)
-      throws IOException {
-    return bpClassDAO.findValuesByValueSet(vsId, vsCollection, page, pageSize, apiKey);
-  }
 
   /**
    * Properties

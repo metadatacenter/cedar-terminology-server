@@ -34,7 +34,6 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static java.util.Objects.requireNonNull;
-import static org.metadatacenter.cedar.terminology.util.Constants.BP_PROPERTY_SEARCH;
 import static org.metadatacenter.cedar.terminology.util.Constants.BP_SEARCH;
 import static org.metadatacenter.cedar.terminology.utils.Constants.*;
 import static org.metadatacenter.constant.HttpConstants.HTTP_HEADER_AUTHORIZATION;
@@ -67,7 +66,6 @@ public abstract class AbstractTerminologyServerResourceTest {
   protected static String baseUrlBpIntegratedRetrieve;
   protected static String baseUrlBpPropertySearch;
   protected static String baseUrlBpOntologies;
-  protected static String baseUrlBpVSCollections;
 
   @BeforeAll
   public static void oneTimeSetUpAbstract() throws Exception {
@@ -94,7 +92,6 @@ public abstract class AbstractTerminologyServerResourceTest {
     baseUrlBpIntegratedRetrieve = baseUrlBp + "/" + BP_INTEGRATED_RETRIEVE;
     baseUrlBpPropertySearch = baseUrlBp + "/property-search";
     baseUrlBpOntologies = baseUrlBp + "/" + BP_ONTOLOGIES;
-    baseUrlBpVSCollections = baseUrlBp + "/" + BP_VALUE_SET_COLLECTIONS;
 
     // A request the server never answers fails its test rather than holding up the build.
     client = ClientBuilder.newBuilder()

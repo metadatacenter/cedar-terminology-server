@@ -3,7 +3,6 @@ package org.metadatacenter.terms.bioportal.dao;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.hc.core5.http.ClassicHttpResponse;
-import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.client5.http.fluent.Request;
 import org.apache.hc.core5.util.Timeout;
 import org.metadatacenter.terms.bioportal.customObjects.BpPagedResults;
@@ -26,7 +25,6 @@ import static org.metadatacenter.cedar.terminology.util.Constants.*;
 
 import static org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER;
 import static org.metadatacenter.util.json.JsonMapper.TOLERANT_MAPPER;
-import org.jspecify.annotations.Nullable;
 
 public class BpClassDAO
 {
@@ -177,57 +175,4 @@ public class BpClassDAO
       throw BioPortalFailure.relay(statusCode, url);
     }
   }
-
-  public BpPagedResults<BpClass> findValueSetsByValueSetCollection(String vsCollection, int page, int pageSize, String apiKey)
-    throws IOException
-  {
-    String url = bpApiBase + BP_SEARCH +
-        "?also_search_provisional=true&valueset_roots_only=true&ontology_types=VALUE_SET_COLLECTION&ontologies="
-        + vsCollection + "&page=" + page + "&pagesize=" + pageSize;
-    logger.info("Url: " + url);
-
-    ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
-        .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).
-            connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
-
-    int statusCode = response.getCode();
-    // Success
-    if (statusCode == Status.OK.getStatusCode()) {
-      JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
-      return TOLERANT_MAPPER.readValue(STRICT_MAPPER.treeAsTokens(bpResult),
-          new TypeReference<BpPagedResults<BpClass>>() {});
-    } else {
-      throw BioPortalFailure.relay(statusCode, url);
-    }
-  }
-
-  public BpPagedResults<BpClass> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize, String apiKey)
-    throws IOException
-  {
-    String url = bpApiBase + BP_ONTOLOGIES + vsCollection + "/classes/" + Util.encodeIfNeeded(vsId) + "/children?"
-        + "page=" + page + "&pagesize=" + pageSize + "&include=prefLabel,hasChildren,created,synonym,definition";
-    // In the case of the CADSR value sets collection, we also need to return the properties to be able to access to the
-    // source terminology URI, which is stored using the property skos:relatedMatch, and to the VALIDVALUE, which is
-    // stored using the skos:notation property.
-    if (vsCollection.equals(CADSR_VALUE_SETS_ONTOLOGY)) {
-      url = url + ",properties";
-    }
-    logger.info("Url: " + url);
-
-    ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
-        .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).
-            connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
-
-    int statusCode = response.getCode();
-    // Success
-    if (statusCode == Status.OK.getStatusCode()) {
-      JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
-      return TOLERANT_MAPPER.readValue(STRICT_MAPPER.treeAsTokens(bpResult),
-          new TypeReference<BpPagedResults<BpClass>>() {});
-    } else {
-      throw BioPortalFailure.relay(statusCode, url);
-    }
-  }
-
-
 }

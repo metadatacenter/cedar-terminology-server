@@ -17,14 +17,12 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityRequirementEntry;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.hibernate.validator.constraints.NotEmpty;
-import org.metadatacenter.cedar.cache.Cache;
 import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerResource;
 import org.metadatacenter.cedar.terminology.resources.bioportal.swaggermodel.PagedSearchResults;
 import org.metadatacenter.cedar.util.dw.AnonymousAccess;
 import org.metadatacenter.config.CedarConfig;
 import org.metadatacenter.error.CedarErrorKey;
 import org.metadatacenter.exception.CedarException;
-import org.metadatacenter.exception.CedarProcessingException;
 import org.metadatacenter.rest.context.CedarRequestContext;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.util.http.CedarError;
@@ -56,21 +54,23 @@ import static org.metadatacenter.constant.CedarQueryParameters.QP_SUGGEST;
 @Tag(name = "Classes")
 public class SearchResource extends AbstractTerminologyServerResource {
 
+  private static final List<String> SEARCH_SCOPES = List.of(BP_SEARCH_SCOPE_ALL, BP_SEARCH_SCOPE_CLASSES);
+
   public SearchResource(CedarConfig cedarConfig) {
     super(cedarConfig);
   }
 
   /**
-   * Search for classes, value sets and values
+   * Search for classes
    */
   @GET
   @Timed
   @Path("/search")
-  @Operation(summary = "Search", description = "Search for ontology classes, value sets, and values. <br /> <br />"
+  @Operation(summary = "Search", description = "Search for ontology classes. <br /> <br />"
       + "A credential is optional. This legacy route serves the Template Editor "
-      + "and anonymous callers.", tags = {"Classes", "Value sets", "Values"})
+      + "and anonymous callers.", tags = {"Classes"})
   @ApiResponses({
-      @ApiResponse(responseCode = "200", description = "One page of matching classes, value sets and values" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedSearchResults.class))),
+      @ApiResponse(responseCode = "200", description = "One page of matching classes" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedSearchResults.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
       @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Not found"),
       @ApiResponse(responseCode = "429", content = @Content(schema = @Schema(implementation = CedarError.class)), description = BIOPORTAL_RATE_LIMITED),
@@ -82,12 +82,11 @@ public class SearchResource extends AbstractTerminologyServerResource {
   public Response search(
       @Parameter(description = "Search query. Example: melanoma.", required = true)
       @QueryParam(QP_Q) @NotEmpty String q,
-      @Parameter(description = "Comma-separated list of search scopes. Accepted values={all, classes, value_sets, values}. " +
-          "Default: all.")
+      @Parameter(description = "Comma-separated list of search scopes. Accepted values={all, classes}. Both search " +
+          "ontology classes. Default: all.")
       @QueryParam(QP_SCOPE) @DefaultValue("all") String scope,
-      @Parameter(description = "Comma-separated list of target ontologies and/or value sets. Example: " +
-          "'ontologies=CEDARVS,NCIT'. By default, all BioPortal ontologies and value sets are considered. The value " +
-          "of 'scope' overrides the list of sources specified using this parameter.")
+      @Parameter(description = "Comma-separated list of target ontologies. Example: 'NCIT,DOID'. By default, all " +
+          "BioPortal ontologies are considered.")
       @QueryParam(QP_SOURCES) String sources,
       @Parameter(description = "Will perform a search specifically geared towards type-ahead suggestions. Default: false.")
       @QueryParam(QP_SUGGEST) boolean suggest,
@@ -112,18 +111,12 @@ public class SearchResource extends AbstractTerminologyServerResource {
 
     try {
       OffsetPaging.Request paging = pagingOf(limit, offset);
-      // Review and clean scope
-      List<String> scopeList = new ArrayList<>();
-      List<String> referenceScopeList = Arrays
-          .asList(BP_SEARCH_SCOPE_ALL, BP_SEARCH_SCOPE_CLASSES, BP_SEARCH_SCOPE_VALUE_SETS, BP_SEARCH_SCOPE_VALUES);
       for (String s : scope.split("\\s*,\\s*")) {
-        if (!referenceScopeList.contains(s)) {
+        if (!SEARCH_SCOPES.contains(s)) {
           return CedarResponse.badRequest()
               .errorKey(CedarErrorKey.INVALID_INPUT)
-              .message("Wrong scope. Accepted values = {all, classes, value_sets, values}")
+              .message("Wrong scope. Accepted values = {all, classes}")
               .build();
-        } else {
-          scopeList.add(s);
         }
       }
       // Sources list
@@ -131,14 +124,10 @@ public class SearchResource extends AbstractTerminologyServerResource {
       if (sources != null && !sources.isEmpty()) {
         sourcesList = Arrays.asList(sources.split("\\s*,\\s*"));
       }
-      // BioPortal does not say whether a result from a value-set collection is a value set or one of
-      // its values, so the service is given the identifiers that settle it. It is passed as something
-      // to call rather than as the answer: fetching it costs a BioPortal call per value-set
-      // collection, and a search whose results are all ontology classes never has to ask.
       List<String> sourceNames = sourcesList;
       PagedResults results = enveloped(OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService().search(q, scopeList, sourceNames, suggest, source, subtreeRootId,
-          maxDepth, p, s, false, true, apiKey, Cache::getValueSetIds)), paging);
+          terminologyService().search(q, sourceNames, suggest, source, subtreeRootId,
+          maxDepth, p, s, false, true, apiKey)), paging);
       JsonNode output = JsonMapper.STRICT_MAPPER.valueToTree(results);
       return Response.ok().entity(output).build();
     } catch (org.metadatacenter.terms.UnresolvedConstraintException e) {
@@ -170,7 +159,7 @@ public class SearchResource extends AbstractTerminologyServerResource {
       @Parameter(description = "Search query. Example: title.", required = true)
       @QueryParam(QP_Q) @NotEmpty String q,
       @Parameter(description = "Comma-separated list of target ontologies. Example: 'ontologies=BIBFRAME'. By default, all " +
-          "BioPortal ontologies and value sets are considered.")
+          "BioPortal ontologies are considered.")
       @QueryParam(QP_SOURCES) String sources,
       @Parameter(description = "Restricts results only to the exact matches of the query in the property id, label, or the " +
           "generated label (a label, auto-generated from the id). Default: false.")

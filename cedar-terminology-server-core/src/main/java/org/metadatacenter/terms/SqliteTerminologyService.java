@@ -21,7 +21,6 @@ import org.metadatacenter.terms.store.TermIdentifiers;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.util.ObjectConverter;
 import org.metadatacenter.terms.util.Util;
-import org.metadatacenter.terms.util.ValueSetIds;
 
 import java.io.IOException;
 import java.sql.SQLException;
@@ -805,22 +804,6 @@ public class SqliteTerminologyService implements ITerminologyService {
     throw unsupported("getPropertyParents");
   }
 
-  @Override
-  public Value findRegularValue(String id, String ontology, String apiKey) {
-    throw unsupported("findRegularValue");
-  }
-
-  @Override
-  public Value findValue(String id, String ontology, String apiKey) {
-    throw unsupported("findValue");
-  }
-
-  @Override
-  public PagedResults<Value> findAllValuesInValueSetByValue(String id, String ontology, int page, int pageSize,
-                                                            String apiKey) {
-    throw unsupported("findAllValuesInValueSetByValue");
-  }
-
   /**
    * Class search over a single locally-served ontology — the primitive behind the picker's term
    * search and the type-ahead autocomplete. Two shapes are served:
@@ -830,8 +813,7 @@ public class SqliteTerminologyService implements ITerminologyService {
    *       and its descendants.</li>
    * </ul>
    * Everything else falls through to the remote backend by throwing {@link UnsupportedOperationException}:
-   * non-class scopes (value sets, values, properties), multi-source searches, and the {@code all}
-   * scope (which would also need value sets).
+   * any scope but {@code classes}, and multi-source searches.
    *
    * <p>Matching finds every query word, case-insensitively, anywhere in one preferred label or
    * captured name. Exact labels and whole words rank ahead of word parts, with synonym-only
@@ -841,15 +823,9 @@ public class SqliteTerminologyService implements ITerminologyService {
    * narrow every caller that leaves it out; integrated search honours the depth a constraint states.
    */
   @Override
-  public PagedResults<SearchResult> search(String q, List<String> scope, List<String> sources, boolean suggest,
+  public PagedResults<SearchResult> search(String q, List<String> sources, boolean suggest,
                                            @Nullable String source, @Nullable String subtreeRootId, int maxDepth, int page, int pageSize,
-                                           boolean displayContext, boolean displayLinks, String apiKey,
-                                           ValueSetIds valueSetIds) throws IOException {
-    boolean classOnly = scope != null && !scope.isEmpty()
-        && scope.stream().allMatch(s -> s.equalsIgnoreCase("classes"));
-    if (!classOnly) {
-      throw unsupported("search (only class-scoped search is served locally)");
-    }
+                                           boolean displayContext, boolean displayLinks, String apiKey) throws IOException {
     String query = normalizeSearchText(q);
     try {
       List<SnapshotStore.Concept> rows;
@@ -1487,61 +1463,5 @@ public class SqliteTerminologyService implements ITerminologyService {
   @Override
   public Relation findProvisionalRelation(String id, String apiKey) {
     throw unsupported("findProvisionalRelation");
-  }
-
-  @Override
-  public ValueSet findProvisionalValueSet(String id, String apiKey) {
-    throw unsupported("findProvisionalValueSet");
-  }
-
-  @Override
-  public ValueSet findRegularValueSet(String id, String vsCollection, String apiKey) {
-    throw unsupported("findRegularValueSet");
-  }
-
-  @Override
-  public ValueSet findValueSet(String id, String vsCollection, String apiKey) {
-    throw unsupported("findValueSet");
-  }
-
-  @Override
-  public ValueSet findValueSetByValue(String id, String vsCollection, String apiKey) {
-    throw unsupported("findValueSetByValue");
-  }
-
-  @Override
-  public PagedResults<ValueSet> findValueSetsByVsCollection(String vsCollection, int page, int pageSize, String apiKey) {
-    throw unsupported("findValueSetsByVsCollection");
-  }
-
-  @Override
-  public List<ValueSet> findAllValueSets(String apiKey) {
-    throw unsupported("findAllValueSets");
-  }
-
-  @Override
-  public PagedResults<Value> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize,
-                                                  String apiKey) {
-    throw unsupported("findValuesByValueSet");
-  }
-
-  @Override
-  public List<ValueSetCollection> findAllVSCollections(boolean includeDetails, String apiKey) {
-    throw unsupported("findAllVSCollections");
-  }
-
-  @Override
-  public Value findProvisionalValue(String id, String apiKey) {
-    throw unsupported("findProvisionalValue");
-  }
-
-  @Override
-  public TreeNode getValueTree(String id, String vsCollection, String apiKey) {
-    throw unsupported("getValueTree");
-  }
-
-  @Override
-  public TreeNode getValueSetTree(String id, String vsCollection, String apiKey) {
-    throw unsupported("getValueSetTree");
   }
 }

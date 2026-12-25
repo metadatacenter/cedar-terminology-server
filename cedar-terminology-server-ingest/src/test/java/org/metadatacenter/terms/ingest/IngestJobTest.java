@@ -1109,9 +1109,9 @@ public class IngestJobTest {
   public void anUnrecognizedOptionIsRefusedRatherThanTakenForAnAcronym() {
     assertEquals("DOID", IngestJob.acronymOrRefuse("DOID"));
     IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-        () -> IngestJob.acronymOrRefuse("--valueset"));
-    assertTrue(requireNonNull(refused.getMessage()).contains("--valueset"), refused.getMessage());
-    assertTrue(IngestJob.USAGE.contains("--valuesets"), "the usage should list the option meant");
+        () -> IngestJob.acronymOrRefuse("--submissions"));
+    assertTrue(requireNonNull(refused.getMessage()).contains("--submissions"), refused.getMessage());
+    assertTrue(IngestJob.USAGE.contains("--submission "), "the usage should list the option meant");
   }
 
   private static int labelCount(Path snapshot) throws Exception {

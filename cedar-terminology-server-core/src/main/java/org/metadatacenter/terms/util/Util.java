@@ -65,13 +65,6 @@ public class Util {
     return URLEncoder.encode(segment, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
   }
 
-  /**
-   * Whether a value-set collection is named. A value set from any collection may be read.
-   */
-  public static boolean validVsCollection(@Nullable String vsCollection) {
-    return vsCollection != null && !vsCollection.isEmpty();
-  }
-
   // TODO: This is not a good practice. Use org.apache.commons.validator.routines.UrlValidator instead.
   public static boolean isUrl(@Nullable String url) {
     try {

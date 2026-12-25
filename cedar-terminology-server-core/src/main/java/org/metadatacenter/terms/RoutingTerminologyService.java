@@ -9,7 +9,6 @@ import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.*;
 import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.util.Util;
-import org.metadatacenter.terms.util.ValueSetIds;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -176,52 +175,29 @@ public class RoutingTerminologyService implements ITerminologyService {
 
   /* ---------------------------------------------------------------------------------------------
    * Bucket B — search. Routed to local when the search targets a single locally-served ontology
-   * (a class search scoped to one ontology, or a branch search); anything the local backend cannot
-   * answer (multi-source, non-class scopes, value sets) throws and falls through to remote.
+   * (a search scoped to one ontology, or a branch search); anything the local backend cannot
+   * answer (such as a multi-source search) throws and falls through to remote.
    * ------------------------------------------------------------------------------------------- */
 
   @Override
-  public PagedResults<SearchResult> search(String q, List<String> scope, List<String> sources, boolean suggest,
+  public PagedResults<SearchResult> search(String q, List<String> sources, boolean suggest,
                                            @Nullable String source, @Nullable String subtreeRootId, int maxDepth, int page, int pageSize,
-                                           boolean displayContext, boolean displayLinks, String apiKey,
-                                           ValueSetIds valueSetIds) throws IOException {
+                                           boolean displayContext, boolean displayLinks, String apiKey) throws IOException {
     String localOntology = singleLocalSearchOntology(sources, source, subtreeRootId);
     if (local != null && localOntology != null) {
       if (localOnly) {
-        return local.search(q, scope, sources, suggest, source, subtreeRootId, maxDepth, page, pageSize,
-            displayContext, displayLinks, apiKey, valueSetIds);
+        return local.search(q, sources, suggest, source, subtreeRootId, maxDepth, page, pageSize,
+            displayContext, displayLinks, apiKey);
       }
       try {
-        return local.search(q, scope, sources, suggest, source, subtreeRootId, maxDepth, page, pageSize,
-            displayContext, displayLinks, apiKey, valueSetIds);
+        return local.search(q, sources, suggest, source, subtreeRootId, maxDepth, page, pageSize,
+            displayContext, displayLinks, apiKey);
       } catch (UnsupportedOperationException notImplementedLocally) {
         // Fall through to remote.
       }
     }
-    PagedResults<SearchResult> answer = remote.search(q, scope, sources, suggest, source, subtreeRootId, maxDepth, page, pageSize, displayContext,
-        displayLinks, apiKey, valueSetIds);
-    // The legacy Values picker requests classes AND values. Keep BioPortal's answer whenever it
-    // has matches (including an empty page beyond the last result), but do not hide locally served
-    // classes when its search index has no matches at all, as happens for LC-MEDIA.
-    if (local != null && localOntology != null && sources != null && sources.size() == 1
-        && (subtreeRootId == null || subtreeRootId.isEmpty()) && classesAndValues(scope)
-        && answer != null && Integer.valueOf(0).equals(answer.getTotalCount())
-        && answer.getCollection() != null && answer.getCollection().isEmpty()
-        && !answer.hasNextPage() && !Boolean.TRUE.equals(answer.getCountCapped())) {
-      try {
-        return local.search(q, List.of("classes"), sources, suggest, source, subtreeRootId, maxDepth,
-            page, pageSize, displayContext, displayLinks, apiKey, valueSetIds);
-      } catch (UnsupportedOperationException notImplementedLocally) {
-        // Preserve the remote answer if this backend cannot serve the class search either.
-      }
-    }
-    return answer;
-  }
-
-  private static @Nullable boolean classesAndValues(List<String> scope) {
-    return scope != null && scope.size() == 2
-        && scope.stream().anyMatch("classes"::equalsIgnoreCase)
-        && scope.stream().anyMatch("values"::equalsIgnoreCase);
+    return remote.search(q, sources, suggest, source, subtreeRootId, maxDepth, page, pageSize, displayContext,
+        displayLinks, apiKey);
   }
 
   /**
@@ -540,7 +516,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     if (ResultActions.present(valueConstraints))
       throw Util.badRequest("Retrieval does not support result actions.");
     if (!RetrievalSources.pinned(valueConstraints) && !RetrievalSources.restricted(valueConstraints)
-        && !ConstraintSemantics.needsLeaves(valueConstraints) && !RetrievalSources.namesAnotherSystem(valueConstraints)) {
+        && !ConstraintSemantics.needsLeaves(valueConstraints) && !RetrievalSources.localOnly(valueConstraints)) {
       return proxied(remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey), valueConstraints);
     }
     List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
@@ -566,7 +542,7 @@ public class RoutingTerminologyService implements ITerminologyService {
         });
       } else {
         for (ValueConstraints piece : RetrievalSources.bySystem(part)) {
-          if (RetrievalSources.namesAnotherSystem(piece)) {
+          if (RetrievalSources.localOnly(piece)) {
             ITerminologyService snapshot = servedLocally(piece);
             sources.add((p, size) -> composedCall(() -> snapshot.integratedRetrieve(piece, p, size, apiKey)));
           } else {
@@ -582,13 +558,14 @@ public class RoutingTerminologyService implements ITerminologyService {
    * The local store, when it serves every source these entries name under the system each names.
    *
    * <p>BioPortal holds only its own sources, and its copy of an acronym is not another system's. An entry naming
-   * another system is therefore answered from that system's snapshot or refused.
+   * another system is therefore answered from that system's snapshot or refused. So is a value set, whichever
+   * system it names.
    */
   private ITerminologyService servedLocally(ValueConstraints entries) {
     ITerminologyService local = this.local;
     if (local == null || !integratedSearchServedLocally(entries)) {
-      throw new UnsupportedConstraintException("A value constraint names a source outside BioPortal that is not "
-          + "served locally, so it cannot be retrieved.");
+      throw new UnsupportedConstraintException("A value constraint names a value set, or a source outside "
+          + "BioPortal, that is not served locally, so it cannot be retrieved.");
     }
     return local;
   }
@@ -842,78 +819,6 @@ public class RoutingTerminologyService implements ITerminologyService {
   }
 
   /* ---------------------------------------------------------------------------------------------
-   * Values scoped to an ontology — Bucket A.
-   * ------------------------------------------------------------------------------------------- */
-
-  @Override
-  public Value findRegularValue(String id, String ontology, String apiKey) throws IOException {
-    return dispatch(ontology, s -> s.findRegularValue(id, ontology, apiKey));
-  }
-
-  @Override
-  public Value findValue(String id, String ontology, String apiKey) throws IOException {
-    return dispatch(ontology, s -> s.findValue(id, ontology, apiKey));
-  }
-
-  @Override
-  public PagedResults<Value> findAllValuesInValueSetByValue(String id, String ontology, int page, int pageSize,
-                                                            String apiKey) throws IOException {
-    return dispatch(ontology, s -> s.findAllValuesInValueSetByValue(id, ontology, page, pageSize, apiKey));
-  }
-
-  /* ---------------------------------------------------------------------------------------------
-   * Value sets and value-set collections. Keyed by value-set collection, not ontology; local
-   * routing for these is a later decision, so they are served remotely for now.
-   * ------------------------------------------------------------------------------------------- */
-
-  @Override
-  public ValueSet findRegularValueSet(String id, String vsCollection, String apiKey) throws IOException {
-    return remote.findRegularValueSet(id, vsCollection, apiKey);
-  }
-
-  @Override
-  public ValueSet findValueSet(String id, String vsCollection, String apiKey) throws IOException {
-    return remote.findValueSet(id, vsCollection, apiKey);
-  }
-
-  @Override
-  public ValueSet findValueSetByValue(String id, String vsCollection, String apiKey) throws IOException {
-    return remote.findValueSetByValue(id, vsCollection, apiKey);
-  }
-
-  @Override
-  public PagedResults<ValueSet> findValueSetsByVsCollection(String vsCollection, int page, int pageSize, String apiKey)
-      throws IOException {
-    return remote.findValueSetsByVsCollection(vsCollection, page, pageSize, apiKey);
-  }
-
-  @Override
-  public List<ValueSet> findAllValueSets(String apiKey) throws IOException {
-    return remote.findAllValueSets(apiKey);
-  }
-
-  @Override
-  public PagedResults<Value> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize,
-                                                  String apiKey) throws IOException {
-    return remote.findValuesByValueSet(vsId, vsCollection, page, pageSize, apiKey);
-  }
-
-  @Override
-  public List<ValueSetCollection> findAllVSCollections(boolean includeDetails, String apiKey) throws IOException {
-    return remote.findAllVSCollections(includeDetails, apiKey);
-  }
-
-  @Override
-  public TreeNode getValueTree(String id, String vsCollection, String apiKey) throws IOException {
-    return remote.getValueTree(id, vsCollection, apiKey);
-  }
-
-  @Override
-  public TreeNode getValueSetTree(String id, String vsCollection, String apiKey) throws IOException {
-    return remote.getValueSetTree(id, vsCollection, apiKey);
-  }
-
-  /* ---------------------------------------------------------------------------------------------
    * Bucket C — provisional reads. The local store does not hold BioPortal provisional terms, so
    * these are always served remotely.
    * ------------------------------------------------------------------------------------------- */
@@ -933,15 +838,4 @@ public class RoutingTerminologyService implements ITerminologyService {
   public Relation findProvisionalRelation(String id, String apiKey) throws IOException {
     return remote.findProvisionalRelation(id, apiKey);
   }
-
-  @Override
-  public ValueSet findProvisionalValueSet(String id, String apiKey) throws IOException {
-    return remote.findProvisionalValueSet(id, apiKey);
-  }
-
-  @Override
-  public Value findProvisionalValue(String id, String apiKey) throws IOException {
-    return remote.findProvisionalValue(id, apiKey);
-  }
-
 }

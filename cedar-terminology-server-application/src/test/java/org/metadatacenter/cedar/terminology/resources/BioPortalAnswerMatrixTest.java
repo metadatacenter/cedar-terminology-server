@@ -100,7 +100,6 @@ public class BioPortalAnswerMatrixTest {
       StandardCharsets.UTF_8);
 
   private static final String ONTOLOGY = "/bioportal/ontologies/NCIT";
-  private static final String COLLECTION = "/bioportal/vs-collections/CEDARVS";
 
   /** A field's constraints naming one ontology, the input of the three POST routes. */
   private static final String CONSTRAINTS = "{\"ontologies\":[{\"acronym\":\"NCIT\",\"uri\":"
@@ -137,20 +136,6 @@ public class BioPortalAnswerMatrixTest {
       Map.entry("GET /bioportal/relations/{id}", "/bioportal/relations/7c2d1e3f"),
       Map.entry("GET /bioportal/search", "/bioportal/search?q=cancer&scope=classes&sources=NCIT"),
       Map.entry("GET /bioportal/property-search", "/bioportal/property-search?q=cancer&sources=NCIT"),
-      Map.entry("GET /bioportal/vs-collections", "/bioportal/vs-collections"),
-      Map.entry("GET /bioportal/value-sets", "/bioportal/value-sets"),
-      Map.entry("GET /bioportal/vs-collections/{vs_collection}/value-sets", COLLECTION + "/value-sets"),
-      Map.entry("GET /bioportal/vs-collections/{vs_collection}/value-sets/{id}", COLLECTION + "/value-sets/" + CLASS),
-      Map.entry("GET /bioportal/vs-collections/{vs_collection}/value-sets/{id}/tree",
-          COLLECTION + "/value-sets/" + CLASS + "/tree"),
-      Map.entry("GET /bioportal/vs-collections/{vs_collection}/value-sets/{id}/values",
-          COLLECTION + "/value-sets/" + CLASS + "/values"),
-      Map.entry("GET /bioportal/vs-collections/{vs_collection}/values/{id}", COLLECTION + "/values/" + CLASS),
-      Map.entry("GET /bioportal/vs-collections/{vs_collection}/values/{id}/value-set",
-          COLLECTION + "/values/" + CLASS + "/value-set"),
-      Map.entry("GET /bioportal/vs-collections/{vs_collection}/values/{id}/all-values",
-          COLLECTION + "/values/" + CLASS + "/all-values"),
-      Map.entry("GET /bioportal/vs-collections/{vs_collection}/values/{id}/tree", COLLECTION + "/values/" + CLASS + "/tree"),
       Map.entry("POST /bioportal/integrated-search", "/bioportal/integrated-search {\"inputText\":"
           + "\"cancer\",\"valueConstraints\":" + CONSTRAINTS + ",\"limit\":50}"),
       Map.entry("POST /bioportal/integrated-retrieve",

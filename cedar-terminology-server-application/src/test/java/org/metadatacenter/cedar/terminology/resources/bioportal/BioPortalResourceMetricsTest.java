@@ -20,10 +20,7 @@ class BioPortalResourceMetricsTest {
       OntologyResource.class,
       PropertyResource.class,
       RelationResource.class,
-      SearchResource.class,
-      ValueResource.class,
-      ValueSetCollectionResource.class,
-      ValueSetResource.class
+      SearchResource.class
   );
 
   @Test

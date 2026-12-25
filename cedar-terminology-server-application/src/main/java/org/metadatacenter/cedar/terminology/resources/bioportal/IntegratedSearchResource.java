@@ -93,7 +93,7 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
           "operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules " +
           "returns 422 with the reason unresolved-reference. An unknown operand type returns 400 with the reason " +
           "unsupported-operator. Values or exclude beside a non-empty grouped list return 400 with the reason " +
-          "malformed-snapshot.", tags = {"Classes", "Value sets", "Values"})
+          "malformed-snapshot.", tags = {"Classes"})
   @RequestBody(description = "The `valueConstraints` object is based on a controlled-term field's " +
           "`_valueConstraints`. See [Controlled Terms in the CEDAR JSON Schema Specification]" +
           "(https://metadatacenter.readthedocs.io/en/latest/json-schema-spec/controlled-terms/).",

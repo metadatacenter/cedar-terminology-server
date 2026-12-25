@@ -3,7 +3,6 @@ package org.metadatacenter.terms;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.*;
-import org.metadatacenter.terms.util.ValueSetIds;
 
 import java.io.IOException;
 import java.util.List;
@@ -29,10 +28,10 @@ public interface ITerminologyService {
   /**
    * Search
    */
-  PagedResults<SearchResult> search(String q, List<String> scope, List<String> sources, boolean suggest, @Nullable String
+  PagedResults<SearchResult> search(String q, List<String> sources, boolean suggest, @Nullable String
       source, @Nullable String
                                         subtreeRootId, int maxDepth, int page, int pageSize, boolean displayContext,
-                                    boolean displayLinks, String apiKey, ValueSetIds valueSetIds) throws IOException;
+                                    boolean displayLinks, String apiKey) throws IOException;
 
   PagedResults<SearchResult> propertySearch(String q, List<String> sources, boolean exactMatch, boolean
       requireDefinitions, int page, int pageSize, boolean displayContext, boolean displayLinks, String apiKey) throws
@@ -140,7 +139,7 @@ public interface ITerminologyService {
 
   /**
    * The version triple of a value-set collection's current ("latest") snapshot — the freeze capability
-   * for a value-set-valued constraint, whose value space is a BioPortal value-set collection rather
+   * for a value-set-valued constraint, whose value space is a value-set collection rather
    * than an ontology. {@code null} when the collection is not ingested and served locally. Value-set
    * collections are versioned by the same content-hash mechanism as ontologies, so this mirrors
    * {@link #resolveCurrentVersion}, keyed by the collection acronym.
@@ -224,47 +223,6 @@ public interface ITerminologyService {
    **/
 
   Relation findProvisionalRelation(String id, String apiKey) throws IOException;
-
-  /**
-   * Value sets
-   **/
-
-  ValueSet findProvisionalValueSet(String id, String apiKey) throws IOException;
-
-  ValueSet findRegularValueSet(String id, String vsCollection, String apiKey) throws IOException;
-
-  ValueSet findValueSet(String id, String vsCollection, String apiKey) throws IOException;
-
-  ValueSet findValueSetByValue(String id, String vsCollection, String apiKey) throws IOException;
-
-  // TODO: does not support provisional classes yet
-  PagedResults<ValueSet> findValueSetsByVsCollection(String vsCollection, int page, int pageSize, String apiKey)
-      throws IOException;
-
-  List<ValueSet> findAllValueSets(String apiKey) throws IOException;
-
-  // TODO: This call does not return provisional classes yet and the vs must be a regular class
-  PagedResults<Value> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize, String apiKey)
-      throws IOException;
-
-  List<ValueSetCollection> findAllVSCollections(boolean includeDetails, String apiKey) throws IOException;
-
-  /**
-   * Values
-   **/
-
-  Value findProvisionalValue(String id, String apiKey) throws IOException;
-
-  Value findRegularValue(String id, String ontology, String apiKey) throws IOException;
-
-  Value findValue(String id, String ontology, String apiKey) throws IOException;
-
-  TreeNode getValueTree(String id, String vsCollection, String apiKey) throws IOException;
-
-  TreeNode getValueSetTree(String id, String vsCollection, String apiKey) throws IOException;
-
-  PagedResults<Value> findAllValuesInValueSetByValue(String id, String ontology, int page, int pageSize, String
-      apiKey) throws IOException;
 
   /**
    * Properties

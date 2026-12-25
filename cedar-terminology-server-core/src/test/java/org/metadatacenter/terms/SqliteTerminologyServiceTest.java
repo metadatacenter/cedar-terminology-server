@@ -13,7 +13,6 @@ import org.metadatacenter.terms.domainObjects.SearchResult;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SearchIndexStore;
-import org.metadatacenter.terms.util.ValueSetIds;
 
 import java.util.List;
 import java.util.Map;
@@ -92,8 +91,8 @@ public class SqliteTerminologyServiceTest {
   public void legacySearchKeepsSnapshotDefinitionsAndMatchingSynonyms() throws Exception {
     store.addLabels(List.of(new SnapshotStore.LabelRow(iri("dog"), "ncit:FULL_SYN", "en", "canine")));
     store.addDefinitions(List.of(new SnapshotStore.DefinitionRow(iri("dog"), "skos:definition", "en", "A domesticated canine.")));
-    var result = service.search("canine", List.of("classes"), List.of(EX), false, null, null, 0,
-        1, 10, false, false, UNUSED_API_KEY, ValueSetIds.NONE).getCollection().get(0);
+    var result = service.search("canine", List.of(EX), false, null, null, 0,
+        1, 10, false, false, UNUSED_API_KEY).getCollection().get(0);
     assertEquals(iri("dog"), result.getLdId());
     assertEquals("A domesticated canine.", result.getDefinition());
     assertEquals(List.of("canine"), result.getMatchedSynonyms());
@@ -179,8 +178,8 @@ public class SqliteTerminologyServiceTest {
   }
 
   private PagedResults<SearchResult> classSearch(String q, int page, int pageSize) throws Exception {
-    return service.search(q, List.of("classes"), List.of(EX), false, null, null, 0, page, pageSize,
-        false, false, UNUSED_API_KEY, ValueSetIds.NONE);
+    return service.search(q, List.of(EX), false, null, null, 0, page, pageSize,
+        false, false, UNUSED_API_KEY);
   }
 
   @Test
@@ -223,24 +222,14 @@ public class SqliteTerminologyServiceTest {
   public void search_branchScopedRestrictsToSubtree() throws Exception {
     // Within the mammal branch (descendants cat + dog; the root mammal is excluded), labels
     // containing "a": Cat.
-    PagedResults<SearchResult> r = service.search("a", List.of("classes"), List.of(), false, EX, iri("mammal"),
-        0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE);
+    PagedResults<SearchResult> r = service.search("a", List.of(), false, EX, iri("mammal"),
+        0, 1, 50, false, false, UNUSED_API_KEY);
     assertEquals(List.of(iri("cat")), ldIds(r.getCollection()));
   }
 
   @Test
-  public void search_nonClassScopeIsNotServedLocally() {
-    assertThrows(UnsupportedOperationException.class, () -> service.search("a", List.of("value_sets"),
-        List.of(EX), false, null, null, 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE));
-    // "all" would also need value sets, so it is not served locally either.
-    assertThrows(UnsupportedOperationException.class, () -> service.search("a", List.of("all"),
-        List.of(EX), false, null, null, 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE));
-  }
-
-  @Test
   public void search_multiSourceIsNotServedLocally() {
-    assertThrows(UnsupportedOperationException.class, () -> service.search("a", List.of("classes"),
-        List.of(EX, "OTHER"), false, null, null, 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE));
+    assertThrows(UnsupportedOperationException.class, () -> service.search("a", List.of(EX, "OTHER"), false, null, null, 0, 1, 50, false, false, UNUSED_API_KEY));
   }
 
   @Test
@@ -298,8 +287,8 @@ public class SqliteTerminologyServiceTest {
     String escaped = label.replace("\"", "\\\"");
     for (String query : List.of(label, escaped)) {
       assertEquals(List.of(iri("quoted")), ldIds(classSearch(query, 1, 50).getCollection()));
-      assertEquals(List.of(iri("quoted")), ldIds(service.search(query, List.of("classes"), List.of(), false,
-          EX, iri("mammal"), 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE).getCollection()));
+      assertEquals(List.of(iri("quoted")), ldIds(service.search(query, List.of(), false,
+          EX, iri("mammal"), 0, 1, 50, false, false, UNUSED_API_KEY).getCollection()));
       for (String constraints : List.of(
           "{\"ontologies\":[{\"acronym\":\"EX\"}]}",
           "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/mammal\",\"maxDepth\":1}]}",

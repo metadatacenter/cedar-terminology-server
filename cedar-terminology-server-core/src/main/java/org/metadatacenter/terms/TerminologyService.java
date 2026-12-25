@@ -14,7 +14,6 @@ import org.metadatacenter.terms.store.BranchOperator;
 import org.metadatacenter.terms.util.IntegratedSearchUtil;
 import org.metadatacenter.terms.util.ObjectConverter;
 import org.metadatacenter.terms.util.Util;
-import org.metadatacenter.terms.util.ValueSetIds;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,11 +28,6 @@ import org.jspecify.annotations.Nullable;
 public class TerminologyService implements ITerminologyService {
 
   private static final Logger log = LoggerFactory.getLogger(TerminologyService.class);
-
-  /** What BioPortal answers a read of an ontology the key cannot see. */
-  private static final int FORBIDDEN = 403;
-  /** What BioPortal answers a search that names only ontologies the key cannot see. */
-  private static final int UNPROCESSABLE = 422;
 
   /** The identifier of an ontology's metrics, which holds its acronym. */
   private static final Pattern METRICS_ID = Pattern.compile("/ontologies/([^/]+)/submissions/[^/]+/metrics$");
@@ -61,14 +55,13 @@ public class TerminologyService implements ITerminologyService {
    * Search
    */
 
-  public PagedResults<SearchResult> search(String q, List<String> scope, List<String> sources, boolean suggest,
+  public PagedResults<SearchResult> search(String q, List<String> sources, boolean suggest,
                                            @Nullable String source, @Nullable String subtreeRootId, int maxDepth, int page, int pageSize,
-                                           boolean displayContext, boolean displayLinks, String apiKey,
-                                           ValueSetIds valueSetIds) throws IOException {
-    BpPagedResults<BpClass> results = bpService.search(q, scope, sources, suggest, source, subtreeRootId, maxDepth,
+                                           boolean displayContext, boolean displayLinks, String apiKey) throws IOException {
+    BpPagedResults<BpClass> results = bpService.search(q, sources, suggest, source, subtreeRootId, maxDepth,
         page, pageSize, displayContext, displayLinks, apiKey);
 
-    return ObjectConverter.toPagedSearchResults(results, valueSetIds, q);
+    return ObjectConverter.toPagedSearchResults(results, q);
   }
 
   public PagedResults<SearchResult> propertySearch(String q, List<String> sources, boolean exactMatch, boolean
@@ -82,49 +75,6 @@ public class TerminologyService implements ITerminologyService {
     return ObjectConverter.toPagedSearchResults(results);
   }
 
-  private PagedResults<SearchResult> searchValuesByValueSet(String q, String vsId, String vsCollection, int page,
-                                                            int pageSize, String apiKey) throws IOException {
-
-    // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection)) {
-      PagedResults<SearchResult> results = null;
-      // Find the value set and check if it is regular or provisional
-      ValueSet vs = findValueSet(vsId, vsCollection, apiKey);
-
-      if (!vs.isProvisional()) { // Regular value set
-        // In this case, the value set is just an ontology branch. The value set corresponds to the root of the branch
-        // and the values are all the branch subclasses. Therefore, we can use the branch search endpoint to find all
-        // the values.
-        results = search(q, List.of(BP_SEARCH_SCOPE_VALUES), new ArrayList<>(), true, vsCollection,
-            vsId, 0, page, pageSize, false, true, apiKey, ValueSetIds.NONE);
-      } else { // Provisional value set
-        List<SearchResult> values = new ArrayList<>();
-        // Get all provisional classes in the vsCollection
-        List<OntologyClass> classes = findAllProvisionalClasses(vsCollection, apiKey);
-        // Keep those provisional classes that are subclass of the given vs and that match the search query
-        for (OntologyClass c : classes) {
-          if (c.getSubclassOf() != null) {
-            String encSubclassOf = Util.encodeIfNeeded(c.getSubclassOf());
-            String encVsId = Util.encodeIfNeeded(vsId);
-            if (encSubclassOf.compareTo(encVsId) == 0) {
-              String label = c.getPrefLabel();
-              if (label != null && label.toLowerCase(Locale.ROOT).contains(q.toLowerCase(Locale.ROOT))) {
-                values.add(ObjectConverter.toSearchResult(c));
-              }
-            }
-          }
-        }
-        values = Util.sortByClosestMatch(q, values);
-        // Generate paginated results
-        results = Util.generatePaginatedResults(values, page, pageSize, Optional.empty());
-      }
-      return results;
-    } else {
-      // Bad request
-      throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
-    }
-  }
-
   /**
    * CEDAR Integrated Search
    */
@@ -132,13 +82,13 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints,
                                                      int page, int pageSize, String apiKey, @Nullable String lang) throws IOException {
     refuseComposed(valueConstraints);
+    refuseValueSets(valueConstraints);
     requireAnswerableBranches(valueConstraints);
     boolean includeInactive = valueConstraints.isIncludeInactive();
     boolean multipleSources = IntegratedSearchUtil.hasMultipleSources(valueConstraints);
     // Only a 'delete' changes the results. A stored 'move' is accepted and ignored.
     boolean hasActions = ResultActions.present(valueConstraints);
-    boolean classesOnly = valueConstraints.getOntologies().isEmpty() && valueConstraints.getBranches().isEmpty()
-        && valueConstraints.getValueSets().isEmpty();
+    boolean classesOnly = valueConstraints.getOntologies().isEmpty() && valueConstraints.getBranches().isEmpty();
 
     // A single source searched by name, or a list of enumerated classes, keeps the order its source
     // gives it, so the source's own paging is exact.
@@ -181,6 +131,17 @@ public class TerminologyService implements ITerminologyService {
   }
 
   /**
+   * Refuses a value set. CEDAR answers a value set from its own store alone, so one that reaches this adapter is
+   * served by nothing, and answering the rest of the field would leave its values out without saying so.
+   */
+  private static void refuseValueSets(ValueConstraints valueConstraints) {
+    if (!valueConstraints.getValueSets().isEmpty()) {
+      throw new UnsupportedConstraintException("A value constraint names a value set that is not served locally. "
+          + "Value sets are answered only from locally served collections.");
+    }
+  }
+
+  /**
    * Every source a constraint draws on, each read a page at a time for the window. Several
    * ontologies searched by name are one source, since BioPortal searches them in one request.
    */
@@ -217,11 +178,6 @@ public class TerminologyService implements ITerminologyService {
             getClassDescendants(branch.getUri(), branch.getAcronym(), page, size, apiKey))));
       }
     }
-    for (ValueSetValueConstraint valueSet : valueConstraints.getValueSets()) {
-      sources.add(IntegratedSearchWindow.excluding(valueSet.getExclusions(), (page, size) ->
-          q.isPresent() ? searchValuesByValueSet(q.get(), valueSet.getUri(), valueSet.getVsCollection(), page, size, apiKey)
-              : integratedRetrieveValueSets(valueSet, page, size, apiKey)));
-    }
     return sources;
   }
 
@@ -234,6 +190,7 @@ public class TerminologyService implements ITerminologyService {
     int page, int pageSize, String apiKey) throws IOException
   {
     refuseComposed(valueConstraints);
+    refuseValueSets(valueConstraints);
     // Retrieval applies no action. A stored 'move' changes nothing and is accepted; a 'delete' would.
     if (ResultActions.present(valueConstraints))
       throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
@@ -403,17 +360,12 @@ public class TerminologyService implements ITerminologyService {
         results = withoutTerms(integratedSearchBranches(q, branch, page, pageSize, apiKey), root);
       }
     }
-    /* Value set constraints */
-    if (valueConstraints.getValueSets().size() > 0) {
-      results = integratedSearchValueSets(q, valueConstraints.getValueSets().get(0), page, pageSize, apiKey);
-    }
     // Constraints that name no source admit no term.
     return results == null ? new PagedResults<>(0, false, new ArrayList<>()) : results;
   }
 
   // The order of the following array determines the order in which the sources will be queried
-  private SourceType[] sourceTypes = { SourceType.CLASSES, SourceType.ONTOLOGIES, SourceType.BRANCHES,
-    SourceType.VALUE_SETS };
+  private SourceType[] sourceTypes = { SourceType.CLASSES, SourceType.ONTOLOGIES, SourceType.BRANCHES };
 
   /**
    * Retrieves unsorted results across all constrained sources, paginated across source boundaries.
@@ -454,10 +406,6 @@ public class TerminologyService implements ITerminologyService {
             numberOfResultsInSource = integratedSearchBranches(Optional.empty(), branch, 1, 1, apiKey).requireTotalCount();
           }
           totalNumberOfResults += numberOfResultsInSource;
-        } else if (sourceType.equals(SourceType.VALUE_SETS)) {
-          numberOfResultsInSource = integratedSearchValueSets(Optional.empty(),
-            valueConstraints.getValueSets().get(currentSourceTypeIndex), 1, 1, apiKey).requireTotalCount();
-          totalNumberOfResults += numberOfResultsInSource;
         }
 
         int effectiveStartIndexForSource = currentIndex;
@@ -484,9 +432,6 @@ public class TerminologyService implements ITerminologyService {
               pageOfResultsForSource = depthLimited == null ? integratedRetrieveBranches(
                 valueConstraints.getBranches().get(currentSourceTypeIndex), effectivePageForSource, pageSize, apiKey)
                   : Util.generatePaginatedResults(depthLimited, effectivePageForSource, pageSize, Optional.empty());
-            else if (sourceType.equals(SourceType.VALUE_SETS))
-              pageOfResultsForSource = integratedRetrieveValueSets(
-                valueConstraints.getValueSets().get(currentSourceTypeIndex), effectivePageForSource, pageSize, apiKey);
             else
               throw new IllegalStateException("Unknown source type " + sourceType);
 
@@ -549,10 +494,10 @@ public class TerminologyService implements ITerminologyService {
   private PagedResults<SearchResult> integratedSearchOntologies(Optional<String> q,
                                                                 List<OntologyValueConstraint> ontologyValueConstraints,
                                                                 int page, int pageSize, String apiKey) throws IOException {
-    return search(q.get(), List.of(BP_SEARCH_SCOPE_CLASSES),
+    return search(q.get(),
         IntegratedSearchUtil.extractOntologyAcronyms(ontologyValueConstraints), true, null,
         null, 1, page, pageSize,
-        false, true, apiKey, ValueSetIds.NONE);
+        false, true, apiKey);
   }
 
   /**
@@ -643,16 +588,6 @@ public class TerminologyService implements ITerminologyService {
     return ObjectConverter.classResultsToSearchResults(pagedClassResults);
   }
 
-  private PagedResults<SearchResult> integratedRetrieveValueSets(ValueSetValueConstraint valueSetValueConstraint,
-    int page, int pageSize, String apiKey) throws IOException
-  {
-    String vsId = valueSetValueConstraint.getUri();
-    String vsCollection = valueSetValueConstraint.getVsCollection();
-
-    PagedResults<Value> pagedValueResults = findValuesByValueSet(vsId, vsCollection, page, pageSize, apiKey);
-    return ObjectConverter.valueResultsToSearchResults(pagedValueResults);
-  }
-
   /**
    * Search or retrieve classes from an ontology branch. When {@code q} is empty, results are sorted by
    * prefLabel and {@code page} is forced to 1.
@@ -667,10 +602,10 @@ public class TerminologyService implements ITerminologyService {
 
     if (q.isPresent()) { // Find classes by name in the ontology branch
 
-      results = search(q.get(), List.of(BP_SEARCH_SCOPE_CLASSES),
+      results = search(q.get(),
           new ArrayList<>(), true, ontologyAcronym,
           rootClassUri, 0, page, pageSize,
-          false, true, apiKey, ValueSetIds.NONE);
+          false, true, apiKey);
 
     } else { // Retrieve all classes from the ontology branch
 
@@ -682,30 +617,6 @@ public class TerminologyService implements ITerminologyService {
       results = ObjectConverter.classResultsToSearchResults(pagedClassResults);
       // Sort by prefLabel
       results = Util.sortByPrefLabel(results);
-
-    }
-    return results;
-  }
-
-  private PagedResults<SearchResult> integratedSearchValueSets(Optional<String> q,
-                                                               ValueSetValueConstraint valueSetValueConstraint,
-                                                               int page, int pageSize, String apiKey) throws IOException {
-    PagedResults<SearchResult> results = null;
-    String vsId = valueSetValueConstraint.getUri();
-    String vsCollection = valueSetValueConstraint.getVsCollection();
-
-    if (q.isPresent()) { // Find values by name in the value set
-
-      results = searchValuesByValueSet(q.get(), vsId, vsCollection, page, pageSize, apiKey);
-
-    } else { // Retrieve all values from a given value set
-
-      PagedResults<Value> pagedValueResults =
-          findValuesByValueSet(vsId, vsCollection, page, pageSize, apiKey);
-      results = ObjectConverter.valueResultsToSearchResults(pagedValueResults);
-      // Sort by prefLabel
-      results = Util.sortByPrefLabel(results);
-
 
     }
     return results;
@@ -1020,7 +931,6 @@ public class TerminologyService implements ITerminologyService {
     return currentPage == null || pageCount == null || currentPage >= pageCount;
   }
 
-
   public List<TreeNode> getClassTree(String id, String ontology, boolean isFlat, String apiKey) throws IOException {
     // If it is a flat ontology BioPortal will return a timeout. An empty list will be returned to avoid calling
     // BioPortal
@@ -1072,212 +982,6 @@ public class TerminologyService implements ITerminologyService {
   public Relation findProvisionalRelation(String id, String apiKey) throws IOException {
     BpProvisionalRelation pr = bpService.findProvisionalRelationById(id, apiKey);
     return ObjectConverter.toRelation(pr);
-  }
-
-  /**
-   * Value Sets
-   **/
-
-  public ValueSet findProvisionalValueSet(String id, String apiKey) throws IOException {
-    BpProvisionalClass pc = bpService.findBpProvisionalClassById(Util.encodeIfNeeded(id), apiKey);
-    return ObjectConverter.toValueSet(pc);
-  }
-
-  public ValueSet findRegularValueSet(String id, String vsCollection, String apiKey) throws IOException {
-    BpClass c = bpService.findBpClassById(Util.encodeIfNeeded(id), vsCollection, apiKey);
-    return ObjectConverter.toValueSet(c);
-  }
-
-  public ValueSet findValueSet(String id, String vsCollection, String apiKey) throws IOException {
-    ValueSet vs;
-    try {
-      vs = findRegularValueSet(id, vsCollection, apiKey);
-    } catch (HTTPException e) {
-      throwIfRateLimited(e);
-      try {
-        vs = findProvisionalValueSet(id, apiKey);
-      } catch (HTTPException e2) {
-        log.warn("Regular value-set lookup for {} in {} failed with {}; the provisional lookup then "
-            + "failed with {}, which is the status the caller receives",
-            id, vsCollection, e.getStatusCode(), e2.getStatusCode());
-        e2.addSuppressed(e);
-        throw e2;
-      }
-    }
-    return vs;
-  }
-
-  /**
-   * The value set holding a value. A provisional value names its value set, as {@link #findValue} reads it; a
-   * published value is a class whose parent is its value set, in CEDARVS as in every other collection.
-   */
-  public ValueSet findValueSetByValue(String id, String vsCollection, String apiKey) throws IOException {
-    if (Util.isProvisionalClass(id)) {
-      Value v = findProvisionalValue(id, apiKey);
-      if (v.getVsId() == null || v.getVsId().isBlank()) {
-        // A provisional value with no parent belongs to no value set.
-        throw new HTTPException(CedarResponseStatus.NOT_FOUND.getStatusCode());
-      }
-      return findValueSet(v.getVsId(), vsCollection, apiKey);
-    }
-    List<BpClass> bpParents = bpService.getClassParents(id, vsCollection, apiKey);
-    if (bpParents.isEmpty()) {
-      // A class with no parent belongs to no value set.
-      throw new HTTPException(CedarResponseStatus.NOT_FOUND.getStatusCode());
-    }
-    return ObjectConverter.toValueSet(bpParents.get(0));
-  }
-
-  public PagedResults<ValueSet> findValueSetsByVsCollection(String vsCollection, int page, int pageSize, String
-      apiKey) throws IOException {
-    // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection)) {
-      BpPagedResults<BpClass> bpResults = bpService.findValueSetsByValueSetCollection(vsCollection, page, pageSize,
-          apiKey);
-      return ObjectConverter.toValueSetResults(bpResults);
-    } else {
-      // Bad request
-      throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
-    }
-  }
-
-  public PagedResults<Value> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize, String
-      apiKey) throws IOException {
-    // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection)) {
-      PagedResults<Value> results = null;
-      // Check whether the value set is regular or provisional from its identifier
-      boolean isProvisional = Util.isProvisionalClass(vsId);
-
-      if (!isProvisional) {
-        BpPagedResults<BpClass> bpResults = bpService.findValuesByValueSet(vsId, vsCollection, page, pageSize,
-            apiKey);
-        results = ObjectConverter.toValueResults(bpResults);
-      } else {
-        List<Value> values = new ArrayList<>();
-        // Get all provisional classes in the vsCollection
-        List<OntologyClass> classes = findAllProvisionalClasses(vsCollection, apiKey);
-        // Keep those provisional classes that are subclass of the given vs
-        for (OntologyClass c : classes) {
-          if (c.getSubclassOf() != null) {
-            String encSubclassOf = Util.encodeIfNeeded(c.getSubclassOf());
-            String encVsId = Util.encodeIfNeeded(vsId);
-            if (encSubclassOf.compareTo(encVsId) == 0) {
-              values.add(ObjectConverter.toValue(c));
-            }
-          }
-        }
-        // Generate paginated results
-        results = Util.generatePaginatedResults(values, page, pageSize, Optional.empty());
-      }
-      return results;
-    } else {
-      // Bad request
-      throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
-    }
-  }
-
-  public List<ValueSetCollection> findAllVSCollections(boolean includeDetails, String apiKey) throws IOException {
-    List<BpOntology> bpOntologies = bpService.findAllOntologies(apiKey);
-    List<ValueSetCollection> vsCollections = new ArrayList<>();
-    for (BpOntology o : bpOntologies) {
-      if (o.getType() != null && o.getType().compareTo(bpApiBase + BP_ONTOLOGY_TYPE_VS_COLLECTION) == 0) {
-        ValueSetCollection c = ObjectConverter.toVSCollection(ObjectConverter.toOntology(o));
-        if (includeDetails) {
-          c.setDetails(ObjectConverter.toVSCollectionDetails(getOntologyDetails(o.getAcronym(), apiKey)));
-        }
-        vsCollections.add(c);
-      }
-    }
-    return vsCollections;
-  }
-
-  /**
-   * Every value set in every readable collection.
-   *
-   * <p>Paging follows BioPortal's own {@code nextPage}, so a collection that fits in one page costs
-   * one call. Reading on until a page came back empty cost a second call per collection to learn
-   * what the first answer had already said.
-   *
-   * <p>A collection can be private in BioPortal, as CADSR-VS is, and a key without access to it is
-   * refused with 403 or 422. That collection is left out with a warning. Any other failure still
-   * fails the whole read, since it says nothing about what the key can see.
-   */
-  public List<ValueSet> findAllValueSets(String apiKey) throws IOException {
-    List<ValueSet> valueSets = new ArrayList<>();
-    for (String vsCollection : BP_VS_COLLECTIONS_READ) {
-      try {
-        Integer page = FIRST_PAGE;
-        while (page != null) {
-          PagedResults<ValueSet> results = findValueSetsByVsCollection(vsCollection, page, LARGE_PAGE_SIZE, apiKey);
-          valueSets.addAll(results.getCollection());
-          page = results.hasNextPage() ? page + 1 : null;
-        }
-      } catch (HTTPException e) {
-        if (e.getStatusCode() != FORBIDDEN && e.getStatusCode() != UNPROCESSABLE) {
-          throw e;
-        }
-        log.warn("BioPortal answered {} for value-set collection {}; its value sets are left out because the "
-            + "configured key cannot read it", e.getStatusCode(), vsCollection);
-      }
-    }
-    return valueSets;
-  }
-
-  /**
-   * Values
-   */
-
-  public Value findProvisionalValue(String id, String apiKey) throws IOException {
-    BpProvisionalClass pc = bpService.findBpProvisionalClassById(id, apiKey);
-    return ObjectConverter.toValue(pc);
-  }
-
-  public Value findRegularValue(String id, String vsCollection, String apiKey) throws IOException {
-    BpClass c = bpService.findBpClassById(id, vsCollection, apiKey);
-    return ObjectConverter.toValue(c);
-  }
-
-  public Value findValue(String id, String vsCollection, String apiKey) throws IOException {
-    Value v;
-    if (!Util.isProvisionalClass(id)) { // Non-provisional value
-      v = findRegularValue(id, vsCollection, apiKey);
-    } else {
-      v = findProvisionalValue(id, apiKey);
-    }
-    return v;
-  }
-
-  public TreeNode getValueTree(String id, String vsCollection, String apiKey) throws IOException {
-    int page = FIRST_PAGE;
-    int pageSize = LARGE_PAGE_SIZE;
-    ValueSet vs = findValueSetByValue(id, vsCollection, apiKey);
-    List<Value> values =
-        findValuesByValueSet(Util.encodeIfNeeded(valueSetIri(vs)), vsCollection, page, pageSize, apiKey).getCollection();
-    return ObjectConverter.toTreeNode(vs, values);
-  }
-
-  public TreeNode getValueSetTree(String id, String vsCollection, String apiKey) throws IOException {
-    int page = FIRST_PAGE;
-    int pageSize = LARGE_PAGE_SIZE;
-    ValueSet vs = findValueSet(id, vsCollection, apiKey);
-    List<Value> values =
-        findValuesByValueSet(Util.encodeIfNeeded(valueSetIri(vs)), vsCollection, page, pageSize, apiKey).getCollection();
-    return ObjectConverter.toTreeNode(vs, values);
-  }
-
-  public PagedResults<Value> findAllValuesInValueSetByValue(String id, String vsCollection, int page, int pageSize,
-                                                            String apiKey) throws IOException {
-    ValueSet vs = findValueSetByValue(id, vsCollection, apiKey);
-    return findValuesByValueSet(Util.encodeIfNeeded(valueSetIri(vs)), vsCollection, page, pageSize, apiKey);
-  }
-
-  /** A value set's IRI. Every value set read from BioPortal carries one, taken from the class's {@code @id}. */
-  private static String valueSetIri(ValueSet vs) {
-    String iri = vs.getLdId();
-    if (iri == null)
-      throw new IllegalStateException("Value set " + vs.getId() + " has no IRI");
-    return iri;
   }
 
   /**

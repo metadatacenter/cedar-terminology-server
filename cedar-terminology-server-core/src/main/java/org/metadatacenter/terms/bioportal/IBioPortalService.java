@@ -13,7 +13,7 @@ public interface IBioPortalService {
    * Search
    **/
 
-  BpPagedResults<BpClass> search(String q, List<String> scope, List<String> sources, boolean suggest, @Nullable String source,
+  BpPagedResults<BpClass> search(String q, List<String> sources, boolean suggest, @Nullable String source,
                                  @Nullable String subtreeRootId, int maxDepth, int page, int pageSize, boolean displayContext,
                                  boolean displayLinks, String apiKey) throws IOException;
 
@@ -55,12 +55,6 @@ public interface IBioPortalService {
       IOException;
 
   List<BpTreeNode> getClassTree(String id, String ontology, String apiKey) throws IOException;
-
-  BpPagedResults<BpClass> findValueSetsByValueSetCollection(String vsCollection, int page, int pageSize, String
-      apiKey) throws IOException;
-
-  BpPagedResults<BpClass> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize, String
-      apiKey) throws IOException;
 
   BpPagedResults<BpClass> getClassChildren(String id, String ontology, int page, int pageSize, String apiKey) throws
       IOException;

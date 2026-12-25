@@ -5,8 +5,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.cedar.terminology.resources.bioportal.ClassResource;
 import org.metadatacenter.cedar.terminology.resources.bioportal.SearchResource;
-import org.metadatacenter.cedar.terminology.resources.bioportal.ValueResource;
-import org.metadatacenter.cedar.terminology.resources.bioportal.ValueSetResource;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -30,8 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PageSizeDeclarationTest {
 
   private static final List<Class<?>> RESOURCES = List.of(ClassResource.class, SearchResource.class,
-      ValueResource.class, ValueSetResource.class, VersionAwareSearchResource.class,
-      VersionedPropertyResource.class);
+      VersionAwareSearchResource.class, VersionedPropertyResource.class);
   private static final Set<String> WITHDRAWN = Set.of("page", "pageSize", "page_size");
 
   private static Set<String> queryParameters(Method method) {

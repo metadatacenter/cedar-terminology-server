@@ -59,7 +59,7 @@ class OpenApiContractTest {
   /** No answer schema documents BioPortal's page-number fields. */
   @ParameterizedTest
   @ValueSource(strings = {"IntegratedSearchResults", "IntegratedRetrieveResults", "PagedSearchResults",
-      "PagedOntologyClasses", "PagedValueSets", "PagedValues", "TypeResults", "Result"})
+      "PagedOntologyClasses", "TypeResults", "Result"})
   void noAnswerDocumentsPageNumberFields(String schema) throws IOException {
     JsonNode properties = readSpec().path("components").path("schemas").path(schema).path("properties");
     assertFalse(properties.isMissingNode(), schema + " is not in the document");
