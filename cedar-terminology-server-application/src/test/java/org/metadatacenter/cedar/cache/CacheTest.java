@@ -5,7 +5,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerResource;
-import org.metadatacenter.cedar.terminology.resources.FakeBioPortal;
 import org.metadatacenter.terms.ITerminologyService;
 import org.metadatacenter.terms.domainObjects.Ontology;
 import org.metadatacenter.terms.domainObjects.ValueSet;
@@ -28,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CacheTest {
 
   private static final long HOUR = 60 * 60 * 1000L;
+  private static final String API_KEY = "cache-test-key";
 
   private final AtomicLong now = new AtomicLong(1_000_000L);
   /** What the terminology service is asked, in order: the method and its first argument. */
@@ -69,7 +69,7 @@ class CacheTest {
           }
         }));
     Cache.clear();
-    Cache.injectBioPortalApiKey(FakeBioPortal.API_KEY);
+    Cache.injectBioPortalApiKey(API_KEY);
     Cache.useClock(now::get);
   }
 
@@ -120,7 +120,7 @@ class CacheTest {
     Cache.getOntology("EX");
     Cache.getValueSets();
     Cache.getValueSetIds();
-    assertEquals(Collections.nCopies(4, FakeBioPortal.API_KEY), keys);
+    assertEquals(Collections.nCopies(4, API_KEY), keys);
   }
 
   @Test
