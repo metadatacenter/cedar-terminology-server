@@ -6,7 +6,8 @@ package org.metadatacenter.terms.util;
  * <p>A DAO throws it with the status BioPortal returned, through {@link BioPortalFailure#relay},
  * and the service throws it with a status of its own for a request it rejects. Resources handle
  * {@link #getStatusCode()} via {@code relayedBioPortalFailure}, relaying client statuses (such as
- * 400 and 404) and translating upstream faults (401/403/429/5xx) into 502 with an error body.
+ * 400 and 404), answering a rate-limit refusal (429) with a Retry-After, and translating upstream
+ * faults (401/403/5xx) into 502 with an error body.
  */
 public class HTTPException extends RuntimeException {
 

@@ -42,6 +42,25 @@ public abstract class AbstractTerminologyServerResource extends CedarMicroservic
       + "offset served) and currentOffset. A POST has no URL to link to, so the answer carries no paging links: "
       + "ask for the next page by sending the next offset.";
 
+  /** When a route that asks its caller for no credential refuses one for calling too often. */
+  protected static final String ANONYMOUS_RATE_LIMITED = "The caller's address, or all anonymous callers together, "
+      + "exceeded the rate the deployment allows. Retry-After says how many seconds to wait";
+
+  /** When a route that asks BioPortal refuses a request, on the deployment's own limit or on BioPortal's. */
+  protected static final String BIOPORTAL_RATE_LIMITED = ANONYMOUS_RATE_LIMITED + ". BioPortal refusing this server "
+      + "for the same reason is answered the same way, with parameters.upstreamService set to BioPortal";
+
+  /**
+   * How long a caller waits when BioPortal refuses this server for asking too often. BioPortal counts requests in
+   * windows of one second and sends no Retry-After, so its count has started again by then.
+   */
+  private static final int BIOPORTAL_RETRY_AFTER_SECONDS = 1;
+
+  /** Charges a request to the allowance anonymous callers share before it can spend the BioPortal key. */
+  protected void chargeBioPortalAllowance() {
+    chargeAnonymousAllowance("bioportal");
+  }
+
   protected AbstractTerminologyServerResource(CedarConfig cedarConfig) {
     super(cedarConfig);
     apiKey = cedarConfig.getTerminologyConfig().getBioPortal().getApiKey();
@@ -72,13 +91,27 @@ public abstract class AbstractTerminologyServerResource extends CedarMicroservic
    * authentication over; an upstream 5xx is an outage. Both become 502, which is what a gateway says
    * when the service behind it failed. A 404 is relayed: the term really was not found, and that is the
    * caller's answer. A 400 is relayed too, since it usually reflects a parameter the caller supplied.
+   *
+   * <p>A 429 is relayed with a Retry-After. The allowance belongs to this deployment rather than to the
+   * caller, but waiting is what gets the caller an answer, and a client that waits on a 429 cannot tell
+   * that a 502 is worth sending again.
    */
   protected static Response relayedBioPortalFailure(HTTPException e) {
     int upstreamStatus = e.getStatusCode();
-    // BioPortal's quota belongs to the deployment's shared account, not this caller. Keep this
-    // policy explicit: adding a status to the common enum must not change gateway classification.
-    boolean upstreamFault = upstreamStatus == 401 || upstreamStatus == 403 || upstreamStatus == 429
-        || upstreamStatus >= 500;
+    if (upstreamStatus == CedarResponseStatus.TOO_MANY_REQUESTS.getStatusCode()) {
+      return CedarResponse.status(CedarResponseStatus.TOO_MANY_REQUESTS)
+          .header("Retry-After", BIOPORTAL_RETRY_AFTER_SECONDS)
+          .header("Cache-Control", "no-store")
+          .errorKey(CedarErrorKey.RATE_LIMIT_EXCEEDED)
+          .message("BioPortal is refusing requests from this server for now. Retry later.")
+          .parameter("retryAfterSeconds", BIOPORTAL_RETRY_AFTER_SECONDS)
+          .parameter("upstreamStatusCode", upstreamStatus)
+          .parameter("upstreamService", "BioPortal")
+          .build();
+    }
+
+    // Keep this policy explicit: adding a status to the common enum must not change gateway classification.
+    boolean upstreamFault = upstreamStatus == 401 || upstreamStatus == 403 || upstreamStatus >= 500;
 
     CedarResponseStatus status;
     String explanation;

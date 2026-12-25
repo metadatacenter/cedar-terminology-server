@@ -1,6 +1,7 @@
 package org.metadatacenter.cedar.terminology.resources;
 
 import jakarta.ws.rs.core.Response;
+import org.metadatacenter.error.CedarErrorKey;
 import org.metadatacenter.terms.util.HTTPException;
 import org.metadatacenter.util.http.CedarError;
 import org.junit.jupiter.api.DisplayName;
@@ -59,6 +60,20 @@ class RelayedFailureBodyTest {
     assertTrue(requireNonNull(error.message).contains("BioPortal"), "the body should name the upstream: " + error.message);
     assertEquals(401, error.parameters.get("upstreamStatusCode"),
         "the body should carry the upstream status in its structured parameters");
+  }
+
+  @Test
+  @DisplayName("A rate-limit refusal stays a 429 and says how long to wait")
+  void rateLimitRefusalIsRelayedWithItsWait() throws Exception {
+    Response response = relay(429);
+    assertEquals(429, response.getStatus(), "a client that waits on a 429 would report a 502 as a failure");
+    assertEquals("1", response.getHeaderString("Retry-After"));
+    CedarError error = (CedarError) response.getEntity();
+    assertEquals(CedarErrorKey.RATE_LIMIT_EXCEEDED.getValue(), error.errorKey);
+    assertEquals(1, error.parameters.get("retryAfterSeconds"));
+    assertEquals(429, error.parameters.get("upstreamStatusCode"));
+    assertEquals("BioPortal", error.parameters.get("upstreamService"),
+        "the body should say the limit is BioPortal's rather than CEDAR's");
   }
 
   @Test

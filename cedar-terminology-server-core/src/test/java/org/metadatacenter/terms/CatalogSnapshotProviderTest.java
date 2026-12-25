@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.terms.domainObjects.Ontology;
+import org.metadatacenter.terms.domainObjects.OntologyDetails;
 import org.metadatacenter.terms.domainObjects.OntologyVersion;
 import org.metadatacenter.terms.domainObjects.VersionTriple;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -414,6 +415,18 @@ public class CatalogSnapshotProviderTest {
     assertEquals("EX", service.findOntology("EX", false, UNUSED_API_KEY).getId());
     assertThrows(UnsupportedOperationException.class, () -> service.findOntology("NOPE", false, UNUSED_API_KEY),
         "an ontology the catalog does not serve is left to the remote service");
+  }
+
+  @Test
+  public void anOntologyCarriesTheClassCountOfItsCurrentRelease() {
+    SqliteTerminologyService service = new SqliteTerminologyService(provider);
+    for (Ontology ontology : List.of(service.findOntology("EX", true, UNUSED_API_KEY),
+        service.findAllOntologies(false, UNUSED_API_KEY).get(0))) {
+      OntologyDetails details = requireNonNull(ontology.getDetails());
+      assertEquals(6, details.getNumberOfClasses(), "the count of v1, the current release, not of v2");
+      assertTrue(details.getMetricsAvailable());
+      assertTrue(details.getHasSubmissions());
+    }
   }
 
   /** A catalog serving one single-concept snapshot for each acronym, under {@code dir}. */

@@ -20,6 +20,8 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import org.jspecify.annotations.Nullable;
@@ -27,6 +29,14 @@ import org.jspecify.annotations.Nullable;
 public class TerminologyService implements ITerminologyService {
 
   private static final Logger log = LoggerFactory.getLogger(TerminologyService.class);
+
+  /** What BioPortal answers a read of an ontology the key cannot see. */
+  private static final int FORBIDDEN = 403;
+  /** What BioPortal answers a search that names only ontologies the key cannot see. */
+  private static final int UNPROCESSABLE = 422;
+
+  /** The identifier of an ontology's metrics, which holds its acronym. */
+  private static final Pattern METRICS_ID = Pattern.compile("/ontologies/([^/]+)/submissions/[^/]+/metrics$");
 
   private final IBioPortalService bpService;
   private final String bpApiBase;
@@ -76,7 +86,7 @@ public class TerminologyService implements ITerminologyService {
                                                             int pageSize, String apiKey) throws IOException {
 
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
+    if (Util.validVsCollection(vsCollection)) {
       PagedResults<SearchResult> results = null;
       // Find the value set and check if it is regular or provisional
       ValueSet vs = findValueSet(vsId, vsCollection, apiKey);
@@ -734,6 +744,7 @@ public class TerminologyService implements ITerminologyService {
 
   public List<Ontology> findAllOntologies(boolean includeDetails, String apiKey) throws IOException {
     List<BpOntology> bpOntologies = bpService.findAllOntologies(apiKey);
+    Map<String, String> categoryNames = includeDetails ? Map.of() : findCategoryNames(apiKey);
     List<Ontology> ontologies = new ArrayList<>();
     int i = 1;
     int total = bpOntologies.size();
@@ -752,8 +763,10 @@ public class TerminologyService implements ITerminologyService {
           // summaryOnly flag (BioPortal sets summaryOnly=true for metadata-only ontologies with no
           // parsed submission). This is free — it avoids the per-ontology latest_submission crawl that
           // includeDetails=true performs — and lets the template editor keep browsable ontologies.
+          // The payload also identifies each ontology's categories, whose names take one more request.
           OntologyDetails details = new OntologyDetails();
           details.setHasSubmissions(!o.getSummaryOnly());
+          details.setCategories(o.getHasDomain().stream().map(categoryNames::get).filter(Objects::nonNull).toList());
           ont.setDetails(details);
         }
         ontologies.add(ont);
@@ -763,6 +776,32 @@ public class TerminologyService implements ITerminologyService {
       }
     }
     return ontologies;
+  }
+
+  /** The name of each category by its identifier. The list is worth serving without them, so a failure gives none. */
+  private Map<String, String> findCategoryNames(String apiKey) {
+    Map<String, String> names = new HashMap<>();
+    try {
+      for (BpOntologyCategory category : bpService.findAllCategories(apiKey)) {
+        names.put(category.getId(), category.getName());
+      }
+    } catch (IOException | RuntimeException e) {
+      log.warn("Category names could not be fetched; the ontology list goes without categories", e);
+    }
+    return names;
+  }
+
+  @Override
+  public Map<String, Integer> findClassCounts(String apiKey) throws IOException {
+    Map<String, Integer> counts = new HashMap<>();
+    for (BpOntologyMetrics metrics : bpService.findAllOntologyMetrics(apiKey)) {
+      // The identifier names the ontology. The entry's own ontology link is blank for some of them.
+      Matcher ontology = METRICS_ID.matcher(metrics.getId() == null ? "" : metrics.getId());
+      if (ontology.find() && metrics.getClasses() != null) {
+        counts.put(ontology.group(1), Integer.parseInt(metrics.getClasses()));
+      }
+    }
+    return counts;
   }
 
   public Ontology findOntology(String id, boolean includeDetails, String apiKey) throws IOException {
@@ -909,12 +948,23 @@ public class TerminologyService implements ITerminologyService {
     return ObjectConverter.toOntologyClass(c);
   }
 
+  /**
+   * Ends a lookup BioPortal refused for asking too often. The refusal says nothing about the term, so
+   * going on to the provisional lookup could answer 404 for a term BioPortal holds.
+   */
+  private static void throwIfRateLimited(HTTPException failure) {
+    if (failure.getStatusCode() == CedarResponseStatus.TOO_MANY_REQUESTS.getStatusCode()) {
+      throw failure;
+    }
+  }
+
   // lang is honored only on the local path; BioPortal returns its own default label here.
   public @Nullable OntologyClass findClass(String id, String ontology, String apiKey, @Nullable String lang) throws IOException {
     OntologyClass c;
     try {
       c = findRegularClass(id, ontology, apiKey);
     } catch (HTTPException e) {
+      throwIfRateLimited(e);
       // The regular lookup failing is why the provisional one is tried, and the provisional one
       // failing is what the caller is told about. Without this the first failure left no trace: a
       // 500 from BioPortal followed by an ordinary 404 for a term that is simply not provisional
@@ -1043,6 +1093,7 @@ public class TerminologyService implements ITerminologyService {
     try {
       vs = findRegularValueSet(id, vsCollection, apiKey);
     } catch (HTTPException e) {
+      throwIfRateLimited(e);
       try {
         vs = findProvisionalValueSet(id, apiKey);
       } catch (HTTPException e2) {
@@ -1080,7 +1131,7 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<ValueSet> findValueSetsByVsCollection(String vsCollection, int page, int pageSize, String
       apiKey) throws IOException {
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
+    if (Util.validVsCollection(vsCollection)) {
       BpPagedResults<BpClass> bpResults = bpService.findValueSetsByValueSetCollection(vsCollection, page, pageSize,
           apiKey);
       return ObjectConverter.toValueSetResults(bpResults);
@@ -1093,7 +1144,7 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<Value> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize, String
       apiKey) throws IOException {
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
+    if (Util.validVsCollection(vsCollection)) {
       PagedResults<Value> results = null;
       // Check whether the value set is regular or provisional from its identifier
       boolean isProvisional = Util.isProvisionalClass(vsId);
@@ -1147,15 +1198,27 @@ public class TerminologyService implements ITerminologyService {
    * <p>Paging follows BioPortal's own {@code nextPage}, so a collection that fits in one page costs
    * one call. Reading on until a page came back empty cost a second call per collection to learn
    * what the first answer had already said.
+   *
+   * <p>A collection can be private in BioPortal, as CADSR-VS is, and a key without access to it is
+   * refused with 403 or 422. That collection is left out with a warning. Any other failure still
+   * fails the whole read, since it says nothing about what the key can see.
    */
   public List<ValueSet> findAllValueSets(String apiKey) throws IOException {
     List<ValueSet> valueSets = new ArrayList<>();
     for (String vsCollection : BP_VS_COLLECTIONS_READ) {
-      Integer page = FIRST_PAGE;
-      while (page != null) {
-        PagedResults<ValueSet> results = findValueSetsByVsCollection(vsCollection, page, LARGE_PAGE_SIZE, apiKey);
-        valueSets.addAll(results.getCollection());
-        page = results.hasNextPage() ? page + 1 : null;
+      try {
+        Integer page = FIRST_PAGE;
+        while (page != null) {
+          PagedResults<ValueSet> results = findValueSetsByVsCollection(vsCollection, page, LARGE_PAGE_SIZE, apiKey);
+          valueSets.addAll(results.getCollection());
+          page = results.hasNextPage() ? page + 1 : null;
+        }
+      } catch (HTTPException e) {
+        if (e.getStatusCode() != FORBIDDEN && e.getStatusCode() != UNPROCESSABLE) {
+          throw e;
+        }
+        log.warn("BioPortal answered {} for value-set collection {}; its value sets are left out because the "
+            + "configured key cannot read it", e.getStatusCode(), vsCollection);
       }
     }
     return valueSets;

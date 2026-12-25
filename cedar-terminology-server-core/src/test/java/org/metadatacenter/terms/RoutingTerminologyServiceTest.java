@@ -10,13 +10,16 @@ import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueCon
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.Ontology;
 import org.metadatacenter.terms.domainObjects.OntologyClass;
+import org.metadatacenter.terms.domainObjects.OntologyDetails;
 import org.metadatacenter.terms.domainObjects.SearchResult;
 import org.metadatacenter.terms.domainObjects.TreeNode;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.util.ValueSetIds;
 
 import java.lang.reflect.Proxy;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -443,6 +446,47 @@ public class RoutingTerminologyServiceTest {
     // BioPortal's richer name wins for the ontology present in both — not the catalog's bare acronym.
     assertEquals("Human Disease Ontology",
         all.stream().filter(o -> "DOID".equals(o.getId())).findFirst().orElseThrow().getName());
+  }
+
+  private static Ontology listed(String acronym, boolean hasSubmissions, @Nullable Integer classes) {
+    OntologyDetails details = new OntologyDetails();
+    details.setHasSubmissions(hasSubmissions);
+    if (classes != null) {
+      details.recordClassCount(classes);
+    }
+    return new Ontology(acronym, BP + acronym, acronym + " by name", false, details);
+  }
+
+  @Test
+  public void findAllOntologies_partialCutover_countsTheClassesOfTheLocalRelease() throws Exception {
+    // The values this server offers come from the local release, so its count wins over BioPortal's.
+    Ontology bare = new Ontology("BARE", BP + "BARE", "BARE by name", false, null);
+    RoutingTerminologyService r = new RoutingTerminologyService(
+        remoteListing(List.of(listed("DOID", true, 99), listed("GO", true, null), listed("NONE", true, null), bare)),
+        localListing(List.of(listed("DOID", true, 5), listed("NONE", true, null), listed("BARE", true, 7))),
+        acr -> !"GO".equals(acr), false);
+
+    var counts = new LinkedHashMap<String, String>();
+    for (Ontology o : r.findAllOntologies(false, UNUSED_API_KEY)) {
+      OntologyDetails details = requireNonNull(o.getDetails());
+      counts.put(o.getId(), details.getMetricsAvailable() ? String.valueOf(details.getNumberOfClasses()) : "unknown");
+    }
+    assertEquals(Map.of("DOID", "5", "GO", "unknown", "NONE", "unknown", "BARE", "7"), counts);
+  }
+
+  @Test
+  public void findClassCounts_asksBioPortalUnlessTheServerIsLocalOnly() throws Exception {
+    ITerminologyService remote = (ITerminologyService) Proxy.newProxyInstance(
+        getClass().getClassLoader(), new Class[]{ITerminologyService.class}, (p, m, a) -> {
+          if ("findClassCounts".equals(m.getName())) {
+            return Map.of("GO", 3);
+          }
+          throw new UnsupportedOperationException(m.getName());
+        });
+    assertEquals(Map.of("GO", 3), new RoutingTerminologyService(
+        remote, localListing(List.of()), acr -> true, false).findClassCounts(UNUSED_API_KEY));
+    assertEquals(Map.of(), new RoutingTerminologyService(
+        remote, localListing(List.of()), acr -> true, true).findClassCounts(UNUSED_API_KEY));
   }
 
   @Test

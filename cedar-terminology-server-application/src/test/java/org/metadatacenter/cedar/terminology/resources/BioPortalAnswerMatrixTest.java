@@ -59,7 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * shortens the response timeout and expects a 503 well before the stall ends.
  *
  * <p>A status BioPortal gives already had a rule, which {@link RelayedFailureBodyTest} pins: 404 and
- * 400 are the caller's answer, and the rest is a 502. A call that got no status had none. Thirty-one
+ * 400 are the caller's answer, a 429 is relayed with the wait it asks for, and the rest is a 502. A call that got no status had none. Thirty-one
  * routes caught the IOException and answered 500, so a BioPortal that did not answer and one whose
  * answer could not be read both reported this server as having failed. The first is an outage of the
  * service behind this one, a 503, and the second is a gateway's 502. Seven more read BioPortal through
@@ -89,7 +89,7 @@ public class BioPortalAnswerMatrixTest {
     /** What the terminology server answers when BioPortal answers this. */
     int relayed() {
       return switch (this) {
-        case BAD_REQUEST, NOT_FOUND -> status;
+        case BAD_REQUEST, NOT_FOUND, TOO_MANY_REQUESTS -> status;
         case NO_ANSWER, STALLED -> 503;
         default -> 502;
       };
@@ -223,6 +223,8 @@ public class BioPortalAnswerMatrixTest {
     assertEquals(answer.relayed(), response.statusCode(), route + " answered " + response.body());
     assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("application/json"),
         "the answer is the JSON error envelope: " + response.headers().map());
+    assertEquals(answer == Answer.TOO_MANY_REQUESTS ? "1" : "", response.headers().firstValue("Retry-After").orElse(""),
+        "only a refusal for asking too often states a wait");
   }
 
   /**

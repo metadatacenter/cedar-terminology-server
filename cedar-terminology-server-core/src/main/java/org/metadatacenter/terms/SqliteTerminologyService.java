@@ -175,8 +175,9 @@ public class SqliteTerminologyService implements ITerminologyService {
 
     /**
      * Metadata for the ontologies this provider serves locally — the catalog's own registry, used to
-     * answer the ontology-list endpoint without crawling BioPortal. Empty by default (a bare provider
-     * that only resolves snapshot stores).
+     * answer the ontology-list endpoint without crawling BioPortal. Each carries the class count of
+     * its current release, when the catalog records one. Empty by default (a bare provider that only
+     * resolves snapshot stores).
      */
     default List<Ontology> ontologies() {
       return List.of();

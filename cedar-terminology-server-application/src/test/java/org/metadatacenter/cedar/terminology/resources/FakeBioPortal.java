@@ -72,15 +72,7 @@ public final class FakeBioPortal implements AutoCloseable {
 
   /** The API key the server under test is configured with, which every test sets through {@link #environment()}. */
   public static final String API_KEY = "fake-bioportal-key";
-  /**
-   * The literal key {@code Cache} sends for its registry and value-set reads instead of the configured one. BioPortal
-   * accepts it because it is a real key; the fake accepts it so that those reads keep working until the server sends
-   * the configured key everywhere (BACKEND-ROADMAP, "BioPortal service credential"). Tests assert which requests
-   * carry it.
-   */
-  public static final String PUBLIC_API_KEY = org.metadatacenter.cedar.terminology.utils.Constants.BP_PUBLIC_API_KEY;
   private static final String KEY_PREFIX = "apikey token=";
-  private static final List<String> KEYS = List.of(API_KEY, PUBLIC_API_KEY);
   /** The class attributes BioPortal returns when a request names none. */
   private static final List<String> DEFAULT_ATTRIBUTES = List.of("prefLabel", "synonym", "definition", "provisional");
   /** What every class carries whatever the request includes. */
@@ -262,7 +254,7 @@ public final class FakeBioPortal implements AutoCloseable {
       refuse(exchange, 405, "This world answers only GET requests.");
       return;
     }
-    if (!KEYS.contains(key)) {
+    if (!API_KEY.equals(key)) {
       refuse(exchange, 401, "You must provide a valid API Key in the Authorization header: apikey token=your_key.");
       return;
     }
@@ -313,6 +305,15 @@ public final class FakeBioPortal implements AutoCloseable {
       return path.get(1).equals(shortId(PROVISIONAL_RELATION)) || path.get(1).equals(PROVISIONAL_RELATION)
           ? provisionalRelation() : null;
     }
+    if (first.equals("categories") && path.size() == 1) {
+      return JSON.createArrayNode().add(category("ANAT", "Anatomy", "Anatomy ontologies"))
+          .add(category("CELL", "Cell", null));
+    }
+    if (first.equals("metrics") && path.size() == 1) {
+      ArrayNode metrics = JSON.createArrayNode();
+      SOURCES.stream().filter(acronym -> !acronym.equals(SUMMARY_ONLY)).forEach(acronym -> metrics.add(metrics(acronym)));
+      return metrics;
+    }
     if (!first.equals("ontologies")) {
       return null;
     }
@@ -338,8 +339,7 @@ public final class FakeBioPortal implements AutoCloseable {
       case "metrics":
         return acronym.equals(SUMMARY_ONLY) ? null : metrics(acronym);
       case "categories":
-        return JSON.createArrayNode().add(JSON.createObjectNode().put("@id", base() + "categories/ANAT")
-            .put("acronym", "ANAT").put("name", "Anatomy").put("description", "Anatomy ontologies"));
+        return JSON.createArrayNode().add(category("ANAT", "Anatomy", "Anatomy ontologies"));
       case "provisional_classes":
         // Within an ontology BioPortal answers a plain list rather than a page.
         return array(acronym.equals(ONTOLOGY) ? provisionalClasses() : List.of());
@@ -473,10 +473,22 @@ public final class FakeBioPortal implements AutoCloseable {
     boolean collection = COLLECTIONS.contains(acronym);
     String name = acronym.equals(ONTOLOGY) ? "Test Ontology" : acronym.equals(VIRUSES) ? "Virus Ontology"
         : acronym + (collection ? " value sets" : "");
-    return JSON.createObjectNode().put("@id", base() + "ontologies/" + acronym)
+    ObjectNode ontology = JSON.createObjectNode().put("@id", base() + "ontologies/" + acronym)
         .put("@type", "http://data.bioontology.org/metadata/Ontology").put("acronym", acronym).put("name", name)
         .put("ontologyType", base() + "ontology_types/" + (collection ? "VALUE_SET_COLLECTION" : "ONTOLOGY"))
         .put("flat", false).put("summaryOnly", acronym.equals(SUMMARY_ONLY));
+    ArrayNode domains = ontology.putArray("hasDomain");
+    if (SOURCES.contains(acronym) && !acronym.equals(VIRUSES)) {
+      domains.add(base() + "categories/ANAT");
+    }
+    return ontology;
+  }
+
+  /** A category as BioPortal gives it, with its identifier under both keys. */
+  private ObjectNode category(String acronym, String name, @Nullable String description) {
+    String id = base() + "categories/" + acronym;
+    return JSON.createObjectNode().put("id", id).put("@id", id).put("acronym", acronym).put("name", name)
+        .put("description", description);
   }
 
   private ObjectNode submission() {

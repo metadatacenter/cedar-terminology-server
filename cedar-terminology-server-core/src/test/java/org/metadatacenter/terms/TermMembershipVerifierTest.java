@@ -69,6 +69,21 @@ class TermMembershipVerifierTest {
     assertEquals("failed", check("a%2Bb", classes).status());
     assertEquals("failed", check("child", classes).status());
   }
+  @Test void anAnswerItsOwnListDefinesNeedsNoVocabulary() throws Exception {
+    ITerminologyService remote = (ITerminologyService) java.lang.reflect.Proxy.newProxyInstance(
+        ITerminologyService.class.getClassLoader(), new Class[]{ITerminologyService.class},
+        (proxy, method, args) -> { throw new AssertionError(method.getName()); });
+    verifier = new TermMembershipVerifier(null, remote);
+    String entry = "{\"uri\":\"" + BASE + "yes\",\"prefLabel\":\"Yes\",\"source\":\"LOCAL\",\"type\":\"Value\"%s}";
+    String list = "{\"classes\":[" + entry + "]%s}";
+    assertEquals("passed", check("yes", list.formatted("", "")).status());
+    assertEquals("failed", check("no", list.formatted("", "")).status());
+    assertEquals("failed", check("yes", list.formatted("", ",\"actions\":[{\"action\":\"delete\",\"termUri\":\"" + BASE
+        + "yes\",\"sourceUri\":\"" + BASE + "yes\",\"source\":\"LOCAL\",\"type\":\"Value\"}]")).status());
+    for (String identity : List.of("\"version\":\"1\"", "\"iri\":\"https://example.org/vocabulary\"", "\"sourceSystem\":\"fhir\""))
+      assertEquals("unavailable", check("yes", list.formatted("," + identity, "")).status(), identity);
+  }
+
   @Test void ontologyReleasePinsAreHonoredAndNeverFallBack() throws Exception {
     assertEquals("passed", check("child", "{\"ontologies\":[{\"acronym\":\"EX\"}]}").status());
     assertEquals("failed", check("child", "{\"ontologies\":[{\"acronym\":\"EX\",\"version\":{\"id\":\"old\"}}]}").status());

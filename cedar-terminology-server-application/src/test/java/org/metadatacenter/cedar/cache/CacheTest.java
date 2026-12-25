@@ -11,6 +11,7 @@ import org.metadatacenter.terms.domainObjects.ValueSet;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
@@ -26,10 +27,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CacheTest {
 
   private static final long HOUR = 60 * 60 * 1000L;
+  private static final String API_KEY = "cache-test-key";
 
   private final AtomicLong now = new AtomicLong(1_000_000L);
   /** What the terminology service is asked, in order: the method and its first argument. */
   private final List<String> asked = new ArrayList<>();
+  /** The API key each of those calls carried, which every method takes last. */
+  private final List<Object> keys = new ArrayList<>();
   private @Nullable ITerminologyService saved;
   private @Nullable RuntimeException ontologyFailure;
   private boolean flat;
@@ -40,6 +44,7 @@ class CacheTest {
     saved = AbstractTerminologyServerResource.terminologyService;
     AbstractTerminologyServerResource.injectTerminologyService((ITerminologyService) Proxy.newProxyInstance(
         ITerminologyService.class.getClassLoader(), new Class<?>[]{ITerminologyService.class}, (proxy, method, args) -> {
+          keys.add(args[args.length - 1]);
           switch (method.getName()) {
             case "findOntology" -> {
               asked.add("findOntology " + args[0]);
@@ -64,6 +69,7 @@ class CacheTest {
           }
         }));
     Cache.clear();
+    Cache.injectBioPortalApiKey(API_KEY);
     Cache.useClock(now::get);
   }
 
@@ -106,6 +112,15 @@ class CacheTest {
     now.addAndGet(1);
     assertEquals(Set.of("vs1", "vs2"), Cache.getValueSetIds(), "after the hour they are fetched again");
     assertEquals(List.of("findAllValueSets", "findAllValueSets"), asked);
+  }
+
+  @Test
+  void everyReadSendsTheInjectedKey() throws Exception {
+    Cache.isFlat("EX");
+    Cache.getOntology("EX");
+    Cache.getValueSets();
+    Cache.getValueSetIds();
+    assertEquals(Collections.nCopies(4, API_KEY), keys);
   }
 
   @Test

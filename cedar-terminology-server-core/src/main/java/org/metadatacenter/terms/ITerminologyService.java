@@ -7,6 +7,7 @@ import org.metadatacenter.terms.util.ValueSetIds;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 
@@ -60,6 +61,14 @@ public interface ITerminologyService {
    * Ontologies
    */
   List<Ontology> findAllOntologies(boolean includeDetails, String apiKey) throws IOException;
+
+  /**
+   * How many classes each remotely served ontology holds, by acronym. Slow: BioPortal gathers the
+   * metrics of its whole registry to answer, so no request a person waits for should make this call.
+   */
+  default Map<String, Integer> findClassCounts(String apiKey) throws IOException {
+    return Map.of();
+  }
 
   /**
    * Whether this backend serves only its local catalog, with no BioPortal fallback. When true, the

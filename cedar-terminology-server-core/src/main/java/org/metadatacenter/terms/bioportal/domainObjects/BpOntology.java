@@ -3,6 +3,8 @@ package org.metadatacenter.terms.bioportal.domainObjects;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.jspecify.annotations.Nullable;
 
+import java.util.List;
+
 public class BpOntology {
 
   @JsonProperty("@id")
@@ -17,6 +19,8 @@ public class BpOntology {
   private boolean isFlat;
   // BioPortal marks metadata-only ontologies (no parsed submission, not browsable) as summaryOnly=true.
   private boolean summaryOnly;
+  // The identifiers of the ontology's categories, which BioPortal calls its domains.
+  private @Nullable List<String> hasDomain;
 
   public BpOntology() {}
 
@@ -83,5 +87,13 @@ public class BpOntology {
 
   public void setSummaryOnly(boolean summaryOnly) {
     this.summaryOnly = summaryOnly;
+  }
+
+  public List<String> getHasDomain() {
+    return hasDomain == null ? List.of() : hasDomain;
+  }
+
+  public void setHasDomain(@Nullable List<String> hasDomain) {
+    this.hasDomain = hasDomain;
   }
 }

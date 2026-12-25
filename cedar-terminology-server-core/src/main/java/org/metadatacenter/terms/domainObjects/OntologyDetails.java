@@ -71,6 +71,12 @@ public class OntologyDetails implements Serializable {
     this.numberOfClasses = numberOfClasses;
   }
 
+  /** Records a known class count. Without one, metricsAvailable stays false and a client shows no number. */
+  public void recordClassCount(int classes) {
+    this.numberOfClasses = classes;
+    this.metricsAvailable = true;
+  }
+
   public @Nullable List<String> getCategories() {
     return categories;
   }

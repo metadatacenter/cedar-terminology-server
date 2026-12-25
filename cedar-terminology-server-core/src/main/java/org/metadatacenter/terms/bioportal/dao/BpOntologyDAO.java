@@ -115,8 +115,8 @@ public class BpOntologyDAO {
     }
   }
 
-  public List<BpOntologyCategory> getOntologyCategories(@Nullable String id, String apiKey) throws IOException {
-    String url = bpApiBase + BP_ONTOLOGIES + id + "/categories";
+  public List<BpOntologyMetrics> getAllOntologyMetrics(String apiKey) throws IOException {
+    String url = bpApiBase + "metrics";
     logger.info("Url: " + url);
 
     ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
@@ -124,7 +124,36 @@ public class BpOntologyDAO {
             connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
 
     int statusCode = response.getCode();
-    // The ontology categories were successfully retrieved
+    // The metrics of every ontology were successfully retrieved
+    if (statusCode == Status.OK.getStatusCode()) {
+      JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
+      List<BpOntologyMetrics> metrics = new ArrayList<>();
+      for (JsonNode n : bpResult) {
+        metrics.add(TOLERANT_MAPPER.convertValue(n, BpOntologyMetrics.class));
+      }
+      return metrics;
+    } else {
+      throw BioPortalFailure.relay(statusCode, url);
+    }
+  }
+
+  public List<BpOntologyCategory> getOntologyCategories(@Nullable String id, String apiKey) throws IOException {
+    return getCategories(bpApiBase + BP_ONTOLOGIES + id + "/categories", apiKey);
+  }
+
+  public List<BpOntologyCategory> getAllCategories(String apiKey) throws IOException {
+    return getCategories(bpApiBase + "categories", apiKey);
+  }
+
+  private List<BpOntologyCategory> getCategories(String url, String apiKey) throws IOException {
+    logger.info("Url: " + url);
+
+    ClassicHttpResponse response = HttpUtil.makeHttpRequest(Request.get(url)
+        .addHeader("Authorization", Util.getBioPortalAuthHeader(apiKey)).
+            connectTimeout(Timeout.ofMilliseconds(connectTimeout)).responseTimeout(Timeout.ofMilliseconds(socketTimeout)));
+
+    int statusCode = response.getCode();
+    // The categories were successfully retrieved
     if (statusCode == Status.OK.getStatusCode()) {
       JsonNode bpResult = STRICT_MAPPER.readTree(response.getEntity().getContent());
       List<BpOntologyCategory> categories = new ArrayList<>();

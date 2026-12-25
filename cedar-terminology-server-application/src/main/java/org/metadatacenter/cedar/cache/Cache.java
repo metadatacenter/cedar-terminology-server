@@ -14,7 +14,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.function.LongSupplier;
 
-import static org.metadatacenter.cedar.terminology.utils.Constants.*;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -24,7 +23,8 @@ import org.jspecify.annotations.Nullable;
  * ontology and value set: on startup (or on first access) the server crawled ~1300 ontologies
  * ({@code loaded (n/1317)…}), which was slow and meant it could not start offline. That startup and
  * periodic full-catalogue cache has been removed — ontology and value-set accessors fetch on
- * demand, while {@link #isFlat} and {@link #getValueSetIds} hold clean answers for an hour. The
+ * demand, while {@link #isFlat} and {@link #getValueSetIds} hold clean answers for an hour, and
+ * {@link ClassCounts} holds the class counts BioPortal is slow to give for a day. The
  * accessors still declare {@link ExecutionException} so the existing call sites, which catch it,
  * compile unchanged.
  */
@@ -62,22 +62,48 @@ public class Cache {
    */
   private static final ConcurrentHashMap<String, Flatness> flatness = new ConcurrentHashMap<>();
 
-  /** The clock both holds are timed by, in milliseconds. A test replaces it to move past an hour. */
+  /** The clock the holds are timed by, in milliseconds. A test replaces it to move past an hour. */
   private static volatile LongSupplier clock = System::currentTimeMillis;
 
-  /** Times both holds by the given clock. */
+  /** Times the holds by the given clock. */
   static void useClock(LongSupplier millis) {
     clock = millis;
   }
 
+  /** The key every read here sends to BioPortal, which the application injects from its configuration. */
+  private static volatile @Nullable String bioPortalApiKey;
+
+  /** Sends the given BioPortal key with every read. */
+  public static void injectBioPortalApiKey(String apiKey) {
+    bioPortalApiKey = apiKey;
+  }
+
+  /** The injected key. Asked for before the application injects one, it refuses. */
+  private static String bioPortalApiKey() {
+    String apiKey = bioPortalApiKey;
+    if (apiKey == null)
+      throw new IllegalStateException("No BioPortal API key has been injected");
+    return apiKey;
+  }
+
+  private static ClassCounts newClassCounts() {
+    return new ClassCounts(fetch -> Thread.ofPlatform().daemon().name("ontology-class-counts").start(fetch),
+        () -> clock.getAsLong());
+  }
+
+  /** The class counts {@link #getOntologies()} fills in for the ontologies BioPortal serves. */
+  private static volatile ClassCounts classCounts = newClassCounts();
+
   /**
-   * Drops both holds. An application clears them when it starts, so a server never answers from what an earlier start
+   * Drops every hold. An application clears them when it starts, so a server never answers from what an earlier start
    * in the same JVM fetched from another BioPortal.
    */
   public static void clear() {
     flatness.clear();
     valueSetIds = null;
     valueSetIdsFetchedAt = 0;
+    // A new object, so a fetch still running for an earlier start has nowhere to put its answer.
+    classCounts = newClassCounts();
   }
 
   /**
@@ -101,7 +127,7 @@ public class Cache {
       return held.isFlat();
     }
     try {
-      Ontology o = AbstractTerminologyServerResource.terminologyService().findOntology(ontology, false, BP_PUBLIC_API_KEY);
+      Ontology o = AbstractTerminologyServerResource.terminologyService().findOntology(ontology, false, bioPortalApiKey());
       if (o == null) {
         return false;
       }
@@ -114,16 +140,17 @@ public class Cache {
 
   /**
    * Every ontology, keyed by id, fetched live from the terminology service. Uses
-   * {@code includeDetails=false}: the list only needs id/name/isFlat (for the picker), so this is a
-   * single call — the remote path no longer makes a per-ontology detail call for all ~1300
-   * (the {@code loaded (n/1317)} crawl); the catalog-backed local path ignores the flag. Wraps any
+   * {@code includeDetails=false}: the list only needs id/name/isFlat and a class count (for the
+   * picker), so this is a single call — the remote path no longer makes a per-ontology detail call
+   * for all ~1300 (the {@code loaded (n/1317)} crawl); the catalog-backed local path ignores the
+   * flag and gives its own counts. {@link ClassCounts} supplies the remote ones. Wraps any
    * {@link IOException} in {@link ExecutionException} to preserve the exception contract the call
    * sites expect (they used to read through a Guava cache, whose {@code get} threw ExecutionException).
    */
   public static LinkedHashMap<String, Ontology> getOntologies() throws ExecutionException {
     try {
       LinkedHashMap<String, Ontology> map = new LinkedHashMap<>();
-      for (Ontology o : AbstractTerminologyServerResource.terminologyService().findAllOntologies(false, BP_PUBLIC_API_KEY)) {
+      for (Ontology o : AbstractTerminologyServerResource.terminologyService().findAllOntologies(false, bioPortalApiKey())) {
         // Backstop for the picker, which drops any ontology whose details are null. The BioPortal list
         // path already sets details.hasSubmissions from summaryOnly upstream; this covers the
         // locally-served (catalog) path, whose ontologies are always browsable.
@@ -145,6 +172,7 @@ public class Cache {
             "Ontology list came back with only " + map.size() + " entries (expected at least "
                 + MIN_EXPECTED_ONTOLOGIES + "); treating it as a failed load rather than serving a partial list."));
       }
+      classCounts.fill(map.values(), AbstractTerminologyServerResource.terminologyService(), bioPortalApiKey());
       return map;
     } catch (IOException e) {
       throw new ExecutionException(e);
@@ -154,7 +182,7 @@ public class Cache {
   /** A single ontology by id, fetched live. Wraps {@link IOException} in {@link ExecutionException}. */
   public static Ontology getOntology(String id) throws ExecutionException {
     try {
-      return AbstractTerminologyServerResource.terminologyService().findOntology(id, true, BP_PUBLIC_API_KEY);
+      return AbstractTerminologyServerResource.terminologyService().findOntology(id, true, bioPortalApiKey());
     } catch (IOException e) {
       throw new ExecutionException(e);
     }
@@ -164,7 +192,7 @@ public class Cache {
   public static LinkedHashMap<String, ValueSet> getValueSets() throws ExecutionException {
     try {
       LinkedHashMap<String, ValueSet> map = new LinkedHashMap<>();
-      for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(BP_PUBLIC_API_KEY)) {
+      for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(bioPortalApiKey())) {
         map.put(vs.getId(), vs);
       }
       return map;
@@ -203,7 +231,7 @@ public class Cache {
       return held;
     }
     Set<String> fetched = new HashSet<>();
-    for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(BP_PUBLIC_API_KEY)) {
+    for (ValueSet vs : AbstractTerminologyServerResource.terminologyService().findAllValueSets(bioPortalApiKey())) {
       fetched.add(vs.getId());
     }
     Set<String> immutable = Set.copyOf(fetched);

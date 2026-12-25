@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.jspecify.annotations.Nullable;
@@ -612,6 +613,8 @@ public class RoutingTerminologyService implements ITerminologyService {
     // wins for an ontology present in both: its list metadata (full display name, submission details)
     // is richer than the catalog's, and the picker shows that name — overwriting DOID's
     // "Human Disease Ontology" with the bare acronym would degrade every migrated ontology's label.
+    // The class count is the exception. It comes from the local release, whose classes are the ones
+    // this server offers as values.
     if (local != null) {
       List<Ontology> served = local.findAllOntologies(includeDetails, apiKey);
       if (localOnly) {
@@ -623,12 +626,33 @@ public class RoutingTerminologyService implements ITerminologyService {
           merged.put(o.getId(), o);
         }
         for (Ontology o : served) {   // add only ontologies BioPortal omits; never clobber its metadata
-          merged.putIfAbsent(o.getId(), o);
+          Ontology registered = merged.putIfAbsent(o.getId(), o);
+          if (registered != null) {
+            takeClassCount(registered, o.getDetails());
+          }
         }
         return new ArrayList<>(merged.values());
       }
     }
     return remote.findAllOntologies(includeDetails, apiKey);
+  }
+
+  private static void takeClassCount(Ontology registered, @Nullable OntologyDetails local) {
+    if (local == null || !local.getMetricsAvailable()) {
+      return;
+    }
+    OntologyDetails details = registered.getDetails();
+    if (details == null) {
+      registered.setDetails(local);
+    } else {
+      details.recordClassCount(local.getNumberOfClasses());
+    }
+  }
+
+  @Override
+  public Map<String, Integer> findClassCounts(String apiKey) throws IOException {
+    // The ontologies served locally already carry their counts in the list.
+    return localOnly ? Map.of() : remote.findClassCounts(apiKey);
   }
 
   @Override

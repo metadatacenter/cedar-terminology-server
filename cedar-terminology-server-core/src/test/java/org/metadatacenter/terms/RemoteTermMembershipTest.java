@@ -44,12 +44,22 @@ class RemoteTermMembershipTest {
     if (server != null) server.stop(0);
   }
 
-  @ParameterizedTest @ValueSource(ints = {401, 403, 429, 500, 502, 503, 504})
+  @ParameterizedTest @ValueSource(ints = {401, 403, 500, 502, 503, 504})
   void provisionalNotFoundCannotHideARegularLookupFailure(int status) throws Exception {
     regularStatus = status;
     HTTPException legacy = assertThrows(HTTPException.class, () -> remote.findClass(BASE + "child", "EX", "key"));
     assertEquals(404, legacy.getStatusCode(), "the existing details API retains its fallback status");
     assertEquals(status, ((HTTPException) legacy.getSuppressed()[0]).getStatusCode());
+    assertEquals("unavailable", check(ONTOLOGY).status());
+  }
+
+  /** BioPortal counts by the second, so the provisional lookup can be answered just after the regular one is refused. */
+  @Test void aRateLimitedLookupIsNotReportedAsNotFound() throws Exception {
+    regularStatus = 429;
+    assertEquals(429, assertThrows(HTTPException.class, () -> remote.findClass(BASE + "child", "EX", "key"))
+        .getStatusCode());
+    assertEquals(429, assertThrows(HTTPException.class, () -> remote.findValueSet(BASE + "child", "EX", "key"))
+        .getStatusCode());
     assertEquals("unavailable", check(ONTOLOGY).status());
   }
 

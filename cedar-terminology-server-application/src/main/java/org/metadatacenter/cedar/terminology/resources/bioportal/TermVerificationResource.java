@@ -97,7 +97,9 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
       + "sends termIri together with system or code, or one that sends only one of system and code. A composed rule "
       + "the server cannot read names its reason, such as unsupported-operator for an unknown operand type.", content = @Content(schema = @Schema(implementation = CedarError.class)))
   @ApiResponse(responseCode = "415", description = "Unsupported media type", content = @Content(schema = @Schema(implementation = CedarError.class)))
+  @ApiResponse(responseCode = "429", description = ANONYMOUS_RATE_LIMITED, content = @Content(schema = @Schema(implementation = CedarError.class)))
   public Response verify(@Parameter(hidden = true) @Nullable JsonNode body) {
+    chargeBioPortalAllowance();
     try {
       if (body == null || !body.isObject() || !body.path("valueConstraints").isObject()) {
         throw ValueConstraintsInput.refused(SHAPE);

@@ -220,8 +220,16 @@ public class BioPortalService implements IBioPortalService {
     return bpOntologyDAO.getOntologyMetrics(id, apiKey);
   }
 
+  public List<BpOntologyMetrics> findAllOntologyMetrics(String apiKey) throws IOException {
+    return bpOntologyDAO.getAllOntologyMetrics(apiKey);
+  }
+
   public List<BpOntologyCategory> findOntologyCategories(@Nullable String id, String apiKey) throws IOException {
     return bpOntologyDAO.getOntologyCategories(id, apiKey);
+  }
+
+  public List<BpOntologyCategory> findAllCategories(String apiKey) throws IOException {
+    return bpOntologyDAO.getAllCategories(apiKey);
   }
 
   public List<BpClass> getRootClasses(String ontologyId, String apiKey) throws IOException {

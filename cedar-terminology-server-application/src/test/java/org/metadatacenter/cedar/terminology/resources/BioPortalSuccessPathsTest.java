@@ -94,6 +94,42 @@ public class BioPortalSuccessPathsTest {
   }
 
   /**
+   * The list takes its class counts from the one request for every ontology's metrics, which it does not wait for. A
+   * list read once the answer is in shows them, and none for an ontology BioPortal holds as metadata only.
+   */
+  @Test
+  void theListCarriesClassCountsOnceTheyAreIn() throws Exception {
+    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(20).toNanos();
+    JsonNode counted = listedDetails(ONTOLOGY);
+    while (!counted.get("metricsAvailable").asBoolean() && System.nanoTime() < deadline) {
+      Thread.sleep(50);
+      counted = listedDetails(ONTOLOGY);
+    }
+    assertEquals(4, counted.get("numberOfClasses").asInt(), counted.toString());
+    assertTrue(counted.get("metricsAvailable").asBoolean(), counted.toString());
+    assertFalse(listedDetails(SUMMARY_ONLY).get("metricsAvailable").asBoolean());
+    assertEquals(1, BIOPORTAL.requests().stream().filter(r -> trimmed(r.path()).equals("/metrics")).count(),
+        "one request answers for every list");
+  }
+
+  /** The categories come with the list, and name the same ones the ontology's own details do. */
+  @Test
+  void theListCarriesTheCategoriesOfEachOntology() {
+    assertEquals(List.of("Anatomy"), strings(listedDetails(ONTOLOGY).get("categories")));
+    assertEquals(List.of("Anatomy"), strings(get("/bioportal/ontologies/" + ONTOLOGY).get("details").get("categories")));
+    assertEquals(List.of(), strings(listedDetails(VIRUSES).get("categories")), "BioPortal sorts it into none");
+  }
+
+  private static JsonNode listedDetails(String acronym) {
+    for (JsonNode ontology : get("/bioportal/ontologies")) {
+      if (acronym.equals(ontology.get("id").asText())) {
+        return ontology.get("details");
+      }
+    }
+    throw new AssertionError(acronym + " is not listed");
+  }
+
+  /**
    * An ontology without a parsed latest submission is still described. One BioPortal holds as metadata only has no
    * submissions and no metrics. One whose latest submission failed to parse keeps the metrics of an earlier one, so
    * it has submissions and a class count, and no submission details.
@@ -332,27 +368,17 @@ public class BioPortalSuccessPathsTest {
     assertEquals("true", propertySearch.parameter("display_links"), propertySearch.target());
   }
 
-  /**
-   * The literal public key goes only with the registry and value-set reads {@code Cache} makes. Every other request
-   * carries the configured key, so a new caller of that literal fails here rather than in production.
-   */
+  /** The registry and value-set reads {@code Cache} makes carry the configured key, as every other request does. */
   @Test
-  void onlyTheCacheSendsThePublicKey() {
-    get("/bioportal/ontologies");
-    get("/bioportal/ontologies/" + ONTOLOGY);
-    get("/bioportal/value-sets");
-    List<FakeBioPortal.Request> withPublicKey = BIOPORTAL.requests().stream()
-        .filter(r -> PUBLIC_API_KEY.equals(r.key())).toList();
-    assertFalse(withPublicKey.isEmpty(), "Cache sends the public key until the configured one replaces it");
-    for (FakeBioPortal.Request request : withPublicKey) {
-      String path = trimmed(request.path());
-      boolean registry = path.matches("/ontologies(/[^/]+(/(latest_submission|metrics|categories))?)?");
-      boolean valueSets = path.equals("/search") && "true".equals(request.parameter("valueset_roots_only"));
-      assertTrue(registry || valueSets, "only Cache's reads may send the public key: " + request.target());
+  void theCacheSendsTheConfiguredKey() {
+    for (String route : List.of("/bioportal/ontologies", "/bioportal/ontologies/" + ONTOLOGY, "/bioportal/value-sets")) {
+      int before = BIOPORTAL.requests().size();
+      get(route);
+      assertTrue(BIOPORTAL.requests().size() > before, route + " asked BioPortal nothing");
     }
     for (FakeBioPortal.Request request : BIOPORTAL.requests()) {
       assertEquals("GET", request.method(), request.target());
-      assertTrue(API_KEY.equals(request.key()) || PUBLIC_API_KEY.equals(request.key()), request.target());
+      assertEquals(API_KEY, request.key(), request.target());
     }
   }
 

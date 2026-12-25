@@ -66,25 +66,10 @@ public class Util {
   }
 
   /**
-   * Check that the value set collection is appropriate. Currently, creation is restricted to
-   * the CEDARVS collection
+   * Whether a value-set collection is named. A value set from any collection may be read.
    */
-  public static boolean validVsCollection(String vsCollection, boolean creation, String bpApiBase) {
-    if ((vsCollection == null) || (vsCollection.length() == 0)) {
-      return false;
-    }
-    // Reading is unrestricted: a value set from any collection may be read. (The historical
-    // CEDARVS/NLMVS/CADSR-VS allow-list was removed.) Creation of provisional value sets stays
-    // restricted to CEDAR's own collection — you cannot write into a third party's BioPortal ontology.
-    if (!creation) {
-      return true;
-    }
-    for (String vc : BP_VS_COLLECTIONS_WRITE) {
-      if ((vsCollection.compareTo(vc) == 0) || (vsCollection.compareTo(bpApiBase + BP_VS_COLLECTIONS + vc) == 0)) {
-        return true;
-      }
-    }
-    return false;
+  public static boolean validVsCollection(@Nullable String vsCollection) {
+    return vsCollection != null && !vsCollection.isEmpty();
   }
 
   // TODO: This is not a good practice. Use org.apache.commons.validator.routines.UrlValidator instead.
