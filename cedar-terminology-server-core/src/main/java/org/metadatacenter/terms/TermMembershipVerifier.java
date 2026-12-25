@@ -52,6 +52,9 @@ public final class TermMembershipVerifier {
   }
 
   /** One source a constraint names: its acronym, release, canonical IRI and source system. */
+  /** The source of an answer that a list defines itself; the artifact library's version freezer reads the same one. */
+  private static final String LIST_SOURCE = "LOCAL";
+
   private record Scope(String acronym, ReleaseSelector release, @Nullable String iri, @Nullable String sourceSystem) {
     /** The release as request text, for messages and the remote service; null for latest. */
     @Nullable String version() {
@@ -150,7 +153,16 @@ public final class TermMembershipVerifier {
     // An explicit class list proves admission by equality, but the admitted term must resolve
     // in its declared source/release, and be active there unless the field admits inactive
     // terms. A stored label is not evidence of existence.
-    return () -> c.getUri().equals(iri) && contains(scope, iri, inactive, apiKey, budget);
+    return () -> c.getUri().equals(iri) && (definedByTheList(scope) || contains(scope, iri, inactive, apiKey, budget));
+  }
+
+  /**
+   * Whether an answer is defined by the list that states it. The caDSR importer writes this source for a permissible
+   * value, which belongs to no vocabulary, so there is no release to find it in and the list is the evidence.
+   */
+  private static boolean definedByTheList(Scope scope) {
+    return LIST_SOURCE.equals(scope.acronym()) && !pinned(scope.release()) && scope.iri() == null
+        && !nonBioPortal(scope.sourceSystem());
   }
 
   /* ------------------------------------------------------------------------------------------------
@@ -242,7 +254,8 @@ public final class TermMembershipVerifier {
         Scope scope = scope(named);
         yield () -> {
           boolean same = named.getUri().equals(iri);
-          boolean held = contains(scope, named.getUri(), inactive || !same, apiKey, budget);
+          boolean held = definedByTheList(scope)
+              || contains(scope, named.getUri(), inactive || !same, apiKey, budget);
           return same && held;
         };
       }
