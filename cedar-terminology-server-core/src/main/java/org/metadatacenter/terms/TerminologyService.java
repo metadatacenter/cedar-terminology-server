@@ -86,7 +86,7 @@ public class TerminologyService implements ITerminologyService {
                                                             int pageSize, String apiKey) throws IOException {
 
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
+    if (Util.validVsCollection(vsCollection)) {
       PagedResults<SearchResult> results = null;
       // Find the value set and check if it is regular or provisional
       ValueSet vs = findValueSet(vsId, vsCollection, apiKey);
@@ -1131,7 +1131,7 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<ValueSet> findValueSetsByVsCollection(String vsCollection, int page, int pageSize, String
       apiKey) throws IOException {
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
+    if (Util.validVsCollection(vsCollection)) {
       BpPagedResults<BpClass> bpResults = bpService.findValueSetsByValueSetCollection(vsCollection, page, pageSize,
           apiKey);
       return ObjectConverter.toValueSetResults(bpResults);
@@ -1144,7 +1144,7 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<Value> findValuesByValueSet(String vsId, String vsCollection, int page, int pageSize, String
       apiKey) throws IOException {
     // Check that vsCollection is a valid Value Set Collection
-    if (Util.validVsCollection(vsCollection, false, bpApiBase)) {
+    if (Util.validVsCollection(vsCollection)) {
       PagedResults<Value> results = null;
       // Check whether the value set is regular or provisional from its identifier
       boolean isProvisional = Util.isProvisionalClass(vsId);
