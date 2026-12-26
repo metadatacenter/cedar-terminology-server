@@ -14,7 +14,8 @@ import org.jspecify.annotations.Nullable;
  * @param system        the canonical URI of the term's code system, else the vocabulary's acronym
  * @param version       the identifier of the release the term was read from
  * @param inactive      whether the release marks the term obsolete or retired
- * @param sourceAcronym the acronym of the vocabulary the term was read from
+ * @param sourceAcronym the acronym of the vocabulary the term was read from, or LOCAL for an answer the value
+ *                      constraint defines itself, which has no code, code system or release
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 @Schema(name = "ExpandedMember", description = "One term a value constraint admits, as the local release it was read "

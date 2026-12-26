@@ -1157,6 +1157,9 @@ public class SqliteTerminologyService implements ITerminologyService {
   private PagedResults<SearchResult> classCandidate(
       org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand term, String query)
       throws IOException {
+    if (TermMembershipVerifier.definedByTheList(term)) {
+      return listedCandidate(term, query);
+    }
     try {
       String sys = SourceKey.normalizeSystem(term.getSourceSystem());
       String acronym = term.getSourceAcronym();
@@ -1178,6 +1181,18 @@ public class SqliteTerminologyService implements ITerminologyService {
     } catch (SQLException e) {
       throw new IOException(e);
     }
+  }
+
+  /** An answer the rule itself defines, which no release holds, when the text matches its stated label or IRI. */
+  private PagedResults<SearchResult> listedCandidate(
+      org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassOperand term, String query) {
+    if (!query.isEmpty() && !query.equals(term.getTermIri())
+        && !term.getTermLabel().toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT))) {
+      return new PagedResults<>(0, false, List.of());
+    }
+    SearchResult result = ObjectConverter.toSearchResult(term.asConstraint(), bpApiBase);
+    result.setSourceSystem(SourceKey.normalizeSystem(term.getSourceSystem()));
+    return new PagedResults<>(1, false, List.of(result));
   }
 
   private static <T> List<T> listOf(List<T> list) {

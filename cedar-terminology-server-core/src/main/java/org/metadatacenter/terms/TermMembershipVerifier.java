@@ -169,8 +169,19 @@ public final class TermMembershipVerifier {
    * value, which belongs to no vocabulary, so there is no release to find it in and the list is the evidence.
    */
   private static boolean definedByTheList(Scope scope) {
-    return LIST_SOURCE.equals(scope.acronym()) && !pinned(scope.release()) && scope.iri() == null
-        && !nonBioPortal(scope.sourceSystem());
+    return definedByTheList(scope.sourceSystem(), scope.acronym(), scope.release(), scope.iri());
+  }
+
+  /** As {@link #definedByTheList(Scope)}, for the source, release and identity a class entry states. */
+  public static boolean definedByTheList(@Nullable String sourceSystem, String acronym, ReleaseSelector release,
+                                         @Nullable String sourceIri) {
+    return LIST_SOURCE.equals(acronym) && !pinned(release) && sourceIri == null && !nonBioPortal(sourceSystem);
+  }
+
+  /** Whether a composed rule's operand is an answer that the rule itself defines. */
+  static boolean definedByTheList(AtomicCodedOperand atom) {
+    return atom instanceof ClassOperand term && definedByTheList(term.getSourceSystem(), term.getSourceAcronym(),
+        ConstraintReleases.of(term), term.getSourceIri());
   }
 
   /* ------------------------------------------------------------------------------------------------
@@ -288,6 +299,7 @@ public final class TermMembershipVerifier {
     List<ReferenceOperand> unresolved = rule.unresolved();
     if (!unresolved.isEmpty()) throw new UnresolvedReferenceException(unresolved.get(0));
     for (AtomicCodedOperand atom : rule.sources()) {
+      if (definedByTheList(atom)) continue;
       Scope scope = new Scope(ComposedRule.acronym(atom), ConstraintReleases.of(atom), sourceIri(atom),
           ComposedRule.sourceSystem(atom));
       Optional<SnapshotStore> store;

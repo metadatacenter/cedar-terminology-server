@@ -187,6 +187,11 @@ public final class ValueConstraintEvaluationService {
         return needle == null || contains(iri, needle) || contains(label, needle)
             || contains(context.code(store, source, iri), needle);
       }
+
+      @Override
+      public boolean keepsListed(String iri, @Nullable String label) {
+        return needle == null || contains(iri, needle) || contains(label, needle);
+      }
     };
   }
 
@@ -645,6 +650,10 @@ public final class ValueConstraintEvaluationService {
         // A mapping pins its id exactly; a legacy bare string is a selector, exact only in the form of a hash.
         ReleaseSelector selector = pin.isObject() ? ReleaseSelector.pin(pin.path("id").textValue())
             : ReleaseSelector.parse(pin.textValue());
+        if (kind.equals("classes") && TermMembershipVerifier.definedByTheList(object.path("sourceSystem").textValue(),
+            named.substring(named.lastIndexOf('/') + 1), selector, object.path("iri").textValue())) {
+          continue;
+        }
         String exact = release(object.path("sourceSystem").textValue(), named.substring(named.lastIndexOf('/') + 1),
             selector, problems);
         if (exact != null) object.put("version", exact);
@@ -677,6 +686,11 @@ public final class ValueConstraintEvaluationService {
         JsonNode pin = object.path("version");
         ReleaseSelector selector = pin.isObject() ? ReleaseSelector.pin(pin.path("id").textValue())
             : ReleaseSelector.LATEST;
+        if (type.equals(CodedOperand.CLASS) && TermMembershipVerifier.definedByTheList(
+            object.path("sourceSystem").textValue(), object.path("sourceAcronym").asText(""), selector,
+            object.path("sourceIri").textValue())) {
+          continue;
+        }
         String exact = release(object.path("sourceSystem").textValue(), object.path("sourceAcronym").asText(""),
             selector, problems);
         if (exact != null) object.set("version", JSON.createObjectNode().put("id", exact));
@@ -744,6 +758,8 @@ public final class ValueConstraintEvaluationService {
     Facts facts(Member member) throws SQLException {
       Source source = member.source();
       if (source == null) return Facts.NONE;
+      // An answer the list itself defines has no release, code or code system. Its source says so.
+      if (source.resolved() == null) return new Facts(null, null, null, source.acronym());
       Optional<SnapshotStore> store = store(source);
       String code = store.isPresent() ? code(store.get(), source, member.iri()) : null;
       Optional<CodeSystemEntry> entry = entry(source);

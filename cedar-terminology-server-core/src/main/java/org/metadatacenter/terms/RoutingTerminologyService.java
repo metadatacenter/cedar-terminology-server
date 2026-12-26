@@ -321,6 +321,7 @@ public class RoutingTerminologyService implements ITerminologyService {
           + "served snapshots, and this server serves none.");
     }
     for (var atom : ComposedRule.of(constraints).sources()) {
+      if (TermMembershipVerifier.definedByTheList(atom)) continue;
       String acronym = ComposedRule.acronym(atom);
       if (!availability.isLocal(ComposedRule.sourceSystem(atom), acronym)) {
         String version = ComposedRule.version(atom);
