@@ -1,4 +1,4 @@
-# Offline CETP ranking validation
+# Offline term-picker ranking validation
 
 The [decision protocol](VALIDATION.md) separates reconstructed choices from independent
 judgments. Run from the terminology server repository in a CEDAR checkout. Use Java 17,
@@ -355,9 +355,9 @@ node shadow_picker.mjs "$BROWSER_DIST" "$STORE" > "$OUT/browser.json"
 test imports the sibling picker's Playwright installation and uses Chromium. The capture
 commands require fresh output paths and limit each pass to 1,000 distinct requests.
 
-The browser test delivers the untouched response to CETP before sending its copy to a
+The browser test delivers the untouched response to the term picker before sending its copy to a
 separate Python process. It uses the actual applied field state before each query and
-blocks selection reports. The worker never returns data to CETP. It can suggest moving
+blocks selection reports. The worker never returns data to the term picker. It can suggest moving
 the fourth or fifth hit into third within one verified tier. Scope, pins, mixed sources,
 unknown releases, errors, different match types and non-Terms searches cause abstention.
 The browser checks rendered source order and emitted choices, including scripted switches.

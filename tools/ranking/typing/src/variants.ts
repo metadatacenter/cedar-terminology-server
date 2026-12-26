@@ -1,5 +1,5 @@
 /**
- * Controlled CETP build variants for isolated scratch compilation and strict diff validation.
+ * Controlled term-picker build variants for isolated scratch compilation and strict diff validation.
  * No production checkout is ever modified.
  */
 
@@ -116,7 +116,7 @@ export const VARIANT_SPECS: readonly VariantSpec[] = [
   {
     id: 'baseline-250ms',
     role: 'control',
-    description: 'Unmodified CETP source compiled in isolated scratch copy (DEBOUNCE_MS=250ms)',
+    description: 'Unmodified term-picker source compiled in isolated scratch copy (DEBOUNCE_MS=250ms)',
     debouncePolicy: 'fixed:250ms',
     targetRelPath: CETP_COMPONENT_REL_PATH,
     expectedChangedFiles: [],
@@ -124,7 +124,7 @@ export const VARIANT_SPECS: readonly VariantSpec[] = [
     maxRemovedLines: 0,
     apply(originalContent: string): string {
       if (!originalContent.includes('const DEBOUNCE_MS = 250;')) {
-        throw new Error('Expected actual constant `const DEBOUNCE_MS = 250;` in CETP source');
+        throw new Error('Expected actual constant `const DEBOUNCE_MS = 250;` in term-picker source');
       }
       return originalContent;
     },

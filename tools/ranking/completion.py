@@ -1,4 +1,4 @@
-"""Make and score paired first-page requests through SearchReplay.java and CETP fold.mjs."""
+"""Make and score paired first-page requests through SearchReplay.java and CEVCD fold.mjs."""
 import argparse
 from collections import defaultdict
 import hashlib

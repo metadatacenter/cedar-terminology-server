@@ -17,7 +17,7 @@ import {
   LAB_ROOT,
   VARIANTS_DIR,
   ensureLabDirs,
-  resolveCetpCheckout,
+  resolveCevcdCheckout,
   resolveNodeBin,
   resolveTerminologyServerCheckout,
 } from './config.ts';
@@ -316,7 +316,7 @@ export function buildVariant(cetpCheckout: string, spec: VariantSpec, nodeBin: s
 
 export function buildVariants(variantIds?: readonly string[]): BuildManifest {
   ensureLabDirs();
-  const cetpCheckout = resolveCetpCheckout();
+  const cetpCheckout = resolveCevcdCheckout();
   const nodeBin = resolveNodeBin();
   const termServer = resolveTerminologyServerCheckout();
 
@@ -375,7 +375,7 @@ export function buildVariants(variantIds?: readonly string[]): BuildManifest {
   // Verify read-only checkout remained clean after all builds
   const postDirty = gitOutput(cetpCheckout, ['status', '--porcelain']).length > 0;
   if (postDirty !== cetpGitDirty) {
-    throw new Error('Safety invariant violated: read-only CETP checkout dirty state changed during build!');
+    throw new Error('Safety invariant violated: read-only CEVCD checkout dirty state changed during build!');
   }
 
   const manifest: BuildManifest = {

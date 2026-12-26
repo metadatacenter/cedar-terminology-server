@@ -9,17 +9,17 @@ export const RESULTS_DIR = join(LAB_ROOT, 'results');
 export const FIREFOX_HOME = join(LAB_ROOT, '.firefox-home');
 
 /**
- * Resolves the read-only CEVCD/CETP checkout path without baking machine-specific paths into source.
- * Precedence: CEVCD_CHECKOUT / CETP_CHECKOUT env -> $CEDAR_HOME/cedar-embeddable-value-constraint-designer
+ * Resolves the read-only CEVCD checkout path without baking machine-specific paths into source.
+ * Precedence: CEVCD_CHECKOUT env -> $CEDAR_HOME/cedar-embeddable-value-constraint-designer
  * -> ~/CEDAR/cedar-embeddable-value-constraint-designer.
  */
-export function resolveCetpCheckout(): string {
+export function resolveCevcdCheckout(): string {
   const candidates: string[] = [];
-  const explicit = process.env['CEVCD_CHECKOUT'] || process.env['CETP_CHECKOUT'];
+  const explicit = process.env['CEVCD_CHECKOUT'];
   if (explicit) {
     const dir = resolve(explicit);
     if (!existsSync(join(dir, 'src/app/cedar-embeddable-term-picker.ts'))) {
-      throw new Error('Invalid CEVCD_CHECKOUT/CETP_CHECKOUT');
+      throw new Error('Invalid CEVCD_CHECKOUT');
     }
     return dir;
   }
@@ -59,11 +59,11 @@ export function resolveTerminologyServerCheckout(): string | null {
 }
 
 /**
- * Resolves the Node 24 binary matching CETP's .nvmrc when available, falling back to process.execPath.
+ * Resolves the Node 24 binary matching CEVCD's .nvmrc when available, falling back to process.execPath.
  */
 export function resolveNodeBin(): string {
-  if (process.env['CETP_NODE_BIN'] && existsSync(process.env['CETP_NODE_BIN'])) {
-    return process.env['CETP_NODE_BIN'];
+  if (process.env['CEVCD_NODE_BIN'] && existsSync(process.env['CEVCD_NODE_BIN'])) {
+    return process.env['CEVCD_NODE_BIN'];
   }
   const brewNode24 = '/opt/homebrew/opt/node@24/bin/node';
   if (existsSync(brewNode24)) {

@@ -1,5 +1,5 @@
 /**
- * Browser-side instrumentation injected via page.addInitScript / page.evaluate without touching CETP source.
+ * Browser-side instrumentation injected via page.addInitScript / page.evaluate without touching term-picker source.
  *
  * Captures:
  * 1. Exact in-page monotonic timestamps (performance.now()) for fetch dispatch, decode, cancellations,
