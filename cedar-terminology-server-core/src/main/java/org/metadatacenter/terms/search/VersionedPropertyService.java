@@ -218,8 +218,7 @@ public final class VersionedPropertyService {
       total += count;
     }
     all.sort(
-        Comparator.comparing(
-                (PropertySearchIndex.Hit h) -> h.property().label().toLowerCase(Locale.ROOT))
+        Comparator.comparing(PropertySearchIndex.Hit::property, PropertyRank.comparator(request.query()))
             .thenComparing(h -> h.property().iri())
             .thenComparing(PropertySearchIndex.Hit::sourceSystem)
             .thenComparing(PropertySearchIndex.Hit::sourceAcronym)

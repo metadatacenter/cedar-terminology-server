@@ -2255,6 +2255,24 @@ public class SearchIndexStore implements AutoCloseable {
     return out.toString();
   }
 
+  /** As {@link #prefixExpr}, for tokens the name has to hold as whole words. */
+  private static String wordExpr(List<String> tokens) {
+    return prefixExpr(tokens).replace("*", "");
+  }
+
+  /**
+   * Whether a query is single letters set apart by symbols, as "C++", "K+" and "H&E" are.
+   *
+   * The index holds no symbols, so each of these reaches it as one-letter tokens. Matched as a
+   * prefix, "C++" asked for the 11 million names with a word that begins with c and took 12
+   * seconds on 2026-12-27. The symbol says the letter is complete, so it is matched as a word.
+   * A letter typed alone can be the start of a longer word, and stays a prefix.
+   */
+  private static boolean isLettersAndSymbols(String query, List<String> tokens) {
+    return tokens.stream().allMatch(t -> t.length() == 1)
+        && query.codePoints().anyMatch(c -> !Character.isLetterOrDigit(c) && !Character.isWhitespace(c));
+  }
+
   /**
    * How a query is put to the index: an FTS expression, and the tokens held back from it.
    */
@@ -2302,6 +2320,9 @@ public class SearchIndexStore implements AutoCloseable {
     List<String> tokens = matchTokens(query);
     if (tokens.isEmpty()) {
       return new MatchPlan("", List.of());
+    }
+    if (isLettersAndSymbols(query, tokens)) {
+      return new MatchPlan(wordExpr(tokens), List.of());
     }
     boolean canDrive = tokens.stream().anyMatch(t -> t.length() >= DRIVING_LENGTH);
     boolean canCarry = tokens.stream().anyMatch(t -> t.length() >= MIN_SELECTIVE_LENGTH);

@@ -103,7 +103,7 @@ class SnapshotPropertiesValidationTest {
 
       SnapshotProperties.Page narrowed = properties.search("has part", List.of("annotation", "datatype"), 0, 10);
       assertEquals(2, narrowed.total());
-      assertEquals(List.of("urn:dt", "urn:ann"),
+      assertEquals(List.of("urn:ann", "urn:dt"),
           narrowed.items().stream().map(SnapshotProperties.Summary::iri).toList());
       assertEquals(List.of("datatype"),
           properties.search("has", List.of("datatype"), 0, 10).items().stream()

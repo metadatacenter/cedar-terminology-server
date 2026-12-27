@@ -41,7 +41,7 @@ class PropertySearchIndexTest {
   }
 
   @Test
-  void searchesAcrossSourceSystemsInLabelOrderAndFiltersByKind() throws Exception {
+  void searchesAcrossSourceSystemsBestLabelFirstAndFiltersByKind() throws Exception {
     try (SearchIndexStore index = SearchIndexStore.openInMemory()) {
       index.initSchema();
       PropertySearchIndex properties = index.properties();
@@ -53,17 +53,17 @@ class PropertySearchIndexTest {
       var page = properties.searchByKey("part",
           List.of(SourceKey.bioPortal("EX"), SourceKey.of("agroportal", "AG")), List.of(), 0, 10);
       assertEquals(3, page.total());
-      assertEquals(List.of("http://ex/directPartOf", "http://ag/partOf", "http://ex/partOf"), iris(page));
-      assertEquals(List.of(SourceKey.bioPortal("EX"), SourceKey.of("agroportal", "AG"), SourceKey.bioPortal("EX")),
+      assertEquals(List.of("http://ag/partOf", "http://ex/partOf", "http://ex/directPartOf"), iris(page));
+      assertEquals(List.of(SourceKey.of("agroportal", "AG"), SourceKey.bioPortal("EX"), SourceKey.bioPortal("EX")),
           page.items().stream().map(PropertySearchIndex.Hit::sourceKey).toList());
-      assertEquals(List.of("v1", "a1", "v1"), page.items().stream().map(PropertySearchIndex.Hit::versionId).toList());
-      assertTrue(page.items().get(2).property().hasChildren(), "a property with a sub-property is a branch");
-      assertFalse(page.items().get(0).property().hasChildren());
+      assertEquals(List.of("a1", "v1", "v1"), page.items().stream().map(PropertySearchIndex.Hit::versionId).toList());
+      assertTrue(page.items().get(1).property().hasChildren(), "a property with a sub-property is a branch");
+      assertFalse(page.items().get(2).property().hasChildren());
 
       var paged = properties.searchByKey("part",
           List.of(SourceKey.bioPortal("EX"), SourceKey.of("agroportal", "AG")), List.of("object"), 1, 1);
       assertEquals(3, paged.total());
-      assertEquals(List.of("http://ag/partOf"), iris(paged));
+      assertEquals(List.of("http://ex/partOf"), iris(paged));
 
       var annotations = properties.searchByKey("part", List.of(SourceKey.bioPortal("EX")), List.of("annotation"), 0, 10);
       assertEquals(0, annotations.total());
@@ -73,6 +73,38 @@ class PropertySearchIndexTest {
           properties.searchByKey("part", List.of(), List.of(), 0, 10));
       assertEquals(Optional.of("a1"), properties.version("agroportal", "AG"));
       assertEquals(Optional.empty(), properties.version("AG"));
+    }
+  }
+
+  @Test
+  void theLabelThatIsTheQueryLeadsWhicheverOfTheThreeSearchesReadsIt() throws Exception {
+    var held = List.of(
+        property("http://ex/1", "alternate name"),
+        property("http://ex/2", "Common_Name"),
+        property("http://ex/3", "hasOBONamespace"),
+        property("http://ex/4", "name"),
+        property("http://ex/5", "Name of the author"),
+        property("http://ex/6", "namespace"),
+        new SnapshotProperties.Property("http://ex/7", "object", "title", false,
+            List.of(new SnapshotProperties.Literal("http://www.w3.org/2004/02/skos/core#altLabel", "en", "name")),
+            List.of()));
+    // The label itself, then labels it opens, holds as a word, begins and holds, then other names.
+    var ranked = List.of("http://ex/4", "http://ex/5", "http://ex/2", "http://ex/1", "http://ex/6", "http://ex/7");
+    try (SearchIndexStore index = SearchIndexStore.openInMemory();
+         SnapshotStore snapshot = SnapshotStore.openInMemory()) {
+      index.initSchema();
+      index.properties().replace("EX", "v1", held);
+      var keys = List.of(SourceKey.bioPortal("EX"));
+      assertEquals(ranked, iris(index.properties().searchByKey("name", keys, List.of(), 0, 10)));
+      assertEquals(ranked.subList(2, 4), iris(index.properties().searchByKey("NAME", keys, List.of(), 2, 2)));
+      assertEquals("http://ex/2", iris(index.properties().searchByKey("common name", keys, List.of(), 0, 10)).get(0));
+
+      snapshot.initSchema();
+      snapshot.properties().write(held);
+      var one = snapshot.properties().search("name", List.of(), 0, 10).items();
+      assertEquals(ranked, one.stream().map(SnapshotProperties.Summary::iri).toList());
+      assertEquals(one, one.reversed().stream().sorted(PropertyRank.comparator("name")).toList(),
+          "releases merged in memory keep the order each was read in");
     }
   }
 
@@ -132,10 +164,10 @@ class PropertySearchIndexTest {
           List.of(SourceKey.bioPortal("EX"), SourceKey.bioPortal("OTHER"), SourceKey.of("agroportal", "EX")),
           List.of(), 0, 10);
       assertEquals(3, page.total());
-      assertEquals(List.of("http://ex/hasPart", "http://ex/partOf", "http://other/partOf"), iris(page));
-      assertEquals(List.of("v1", "v1", "o1"), page.items().stream().map(PropertySearchIndex.Hit::versionId).toList());
+      assertEquals(List.of("http://ex/partOf", "http://other/partOf", "http://ex/hasPart"), iris(page));
+      assertEquals(List.of("v1", "o1", "v1"), page.items().stream().map(PropertySearchIndex.Hit::versionId).toList());
       assertTrue(page.items().stream().allMatch(hit -> hit.sourceSystem().equals("bioportal")));
-      assertTrue(page.items().get(1).property().hasChildren());
+      assertTrue(page.items().get(0).property().hasChildren());
 
       assertEquals(new PropertySearchIndex.Page(0, List.of()),
           properties.searchByKey("part", List.of(SourceKey.of("agroportal", "EX")), List.of(), 0, 10));
@@ -170,7 +202,7 @@ class PropertySearchIndexTest {
       assertTrue(hasColumn(c, "property_index", "source_system"));
       assertTrue(c.getAutoCommit());
       assertEquals(Optional.of("v1"), properties.version("bioportal", "EX"));
-      assertEquals(List.of("http://ex/hasPart", "http://ex/partOf"),
+      assertEquals(List.of("http://ex/partOf", "http://ex/hasPart"),
           iris(properties.search("part", List.of("EX"), List.of(), 0, 10)));
 
       properties.replace("agroportal", "EX", "a1", List.of(property("http://ag/partOf", "part of")));

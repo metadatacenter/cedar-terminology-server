@@ -362,17 +362,18 @@ public final class PropertySearchIndex {
         }
       }
       List<Hit> items = new ArrayList<>();
+      args.addAll(PropertyRank.bindings(query));
       args.add(limit);
       args.add(offset);
       String select = scoped
           ? "SELECT p.*,v.version FROM property_index p JOIN property_indexed_snapshot v ON"
               + " v.source_system=p.source_system AND v.acronym=p.acronym"
               + where
-              + " ORDER BY lower(p.label),p.iri,p.source_system,p.acronym,p.kind LIMIT ? OFFSET ?"
+              + " ORDER BY " + PropertyRank.SQL + ",p.iri,p.source_system,p.acronym,p.kind LIMIT ? OFFSET ?"
           : "SELECT p.*,v.version FROM property_index p JOIN property_indexed_snapshot v ON"
               + " v.acronym=p.acronym"
               + where
-              + " ORDER BY lower(p.label),p.iri,p.acronym,p.kind LIMIT ? OFFSET ?";
+              + " ORDER BY " + PropertyRank.SQL + ",p.iri,p.acronym,p.kind LIMIT ? OFFSET ?";
       try (PreparedStatement p = c.prepareStatement(select)) {
         SnapshotProperties.bind(p, args);
         try (ResultSet r = p.executeQuery()) {

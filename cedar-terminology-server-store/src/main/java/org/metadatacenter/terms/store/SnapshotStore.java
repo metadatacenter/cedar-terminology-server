@@ -2747,9 +2747,10 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   // Internally a zero window omits that type. A negative limit retains the uncapped single-type API.
-  private LabelMatches labelSearch(@Nullable String rootIri, String query, boolean prefixOnly,
+  private LabelMatches labelSearch(@Nullable String rootIri, String asked, boolean prefixOnly,
                                    int classLimit, int branchLimit, int maxDepth, BranchOperator operator,
                                    boolean includeInactive) throws SQLException {
+    String query = asked == null ? null : TermIdentifiers.inOneRelease(asked);
     boolean branchesOnly = classLimit == 0;
     String escaped = escapeLike(query == null ? "" : query);
     // A search finds a name holding every word of the query, as BioPortal does: "breast carcinoma" finds

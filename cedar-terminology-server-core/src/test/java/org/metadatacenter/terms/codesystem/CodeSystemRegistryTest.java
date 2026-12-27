@@ -10,9 +10,12 @@ import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.TermIdentifiers;
 
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +46,17 @@ class CodeSystemRegistryTest {
         FhirCanonical.parse("urn:oid:2.16.840.1.113883.3.26.1.1", null));
     assertEquals("urn:oid:2.16.840.1.113883.3.26.1.1", urn.system());
     assertNull(urn.version());
+  }
+
+  @Test
+  void theCodesASearchAcceptsAreThoseOfTheReviewedRegistry() throws Exception {
+    Map<String, String> reviewed = new HashMap<>();
+    for (CodeSystemEntry entry : CodeSystemRegistry.loadDefault().curatedEntries()) {
+      if (entry.sourceSystem().equals("bioportal") && entry.codeStyle().equals("suffix")) {
+        reviewed.put(entry.sourceAcronym(), entry.iriPrefix());
+      }
+    }
+    assertEquals(reviewed, TermIdentifiers.CODE_PREFIXES);
   }
 
   @Test
