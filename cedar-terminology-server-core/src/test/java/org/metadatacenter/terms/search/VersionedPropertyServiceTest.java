@@ -67,6 +67,16 @@ class VersionedPropertyServiceTest {
             service
                 .search(VersionedPropertyService.Request.paged("After", null, null, null, null))
                 .totalCount());
+        for (List<VersionedPropertyService.Source> sources :
+            Arrays.asList(null, List.of(new VersionedPropertyService.Source("EX", latest))))
+          assertEquals(
+              List.of("Example"),
+              service
+                  .search(VersionedPropertyService.Request.paged("After", sources, null, null, null))
+                  .items()
+                  .stream()
+                  .map(PropertySearchIndex.Hit::sourceName)
+                  .toList());
         assertEquals(
             0,
             service

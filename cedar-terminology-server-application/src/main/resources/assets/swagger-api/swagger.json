@@ -5538,6 +5538,9 @@
           "sourceAcronym" : {
             "type" : "string"
           },
+          "sourceName" : {
+            "type" : "string"
+          },
           "sourceSystem" : {
             "type" : "string"
           },

@@ -4484,6 +4484,8 @@ components:
           $ref: "#/components/schemas/Summary"
         sourceAcronym:
           type: string
+        sourceName:
+          type: string
         sourceSystem:
           type: string
         versionId:
