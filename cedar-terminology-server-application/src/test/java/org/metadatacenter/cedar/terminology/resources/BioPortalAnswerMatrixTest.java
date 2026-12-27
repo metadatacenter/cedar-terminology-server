@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -156,6 +157,8 @@ public class BioPortalAnswerMatrixTest {
 
   private static final AtomicReference<Answer> ANSWER = new AtomicReference<>(Answer.SERVER_ERROR);
   private static final AtomicInteger ASKED = new AtomicInteger();
+  /** Whether BioPortal holds the vocabulary itself, whatever it answers to every other request. */
+  private static final AtomicBoolean HOLDS_VOCABULARY = new AtomicBoolean();
 
   static {
     Map<String, String> environment = new HashMap<>(CedarEnvironmentSource.getAll());
@@ -265,21 +268,31 @@ public class BioPortalAnswerMatrixTest {
   }
 
   /**
-   * Term verification reports a BioPortal it could not read as unavailable, never as a failed membership check, and
-   * a class BioPortal does not hold as failed.
+   * Term verification reports a BioPortal it could not read as unavailable, never as a failed membership check. A
+   * class missing from a vocabulary BioPortal holds has failed. One of a vocabulary it does not hold is unavailable.
    */
   @ParameterizedTest(name = "BioPortal answering {0}")
   @MethodSource("verificationCases")
   public void termVerificationReportsWhatBioPortalCouldNotAnswer(Answer answer) throws Exception {
     ANSWER.set(answer);
     ASKED.set(0);
+    assertEquals("unavailable", verification());
+    HOLDS_VOCABULARY.set(true);
+    try {
+      assertEquals(answer == Answer.NOT_FOUND ? "failed" : "unavailable", verification());
+    } finally {
+      HOLDS_VOCABULARY.set(false);
+    }
+  }
+
+  /** The status term verification reports for a class of the vocabulary. */
+  private static String verification() throws Exception {
     HttpResponse<String> response = send("/bioportal/validate-term {\"termIri\":\""
         + URLDecoder.decode(CLASS, StandardCharsets.UTF_8) + "\",\"valueConstraints\":" + CONSTRAINTS + "}");
 
     assertTrue(ASKED.get() > 0, "verification did not ask BioPortal: " + response.body());
     assertEquals(200, response.statusCode(), response.body());
-    String expected = answer == Answer.NOT_FOUND ? "failed" : "unavailable";
-    assertEquals(expected, JSON.readTree(response.body()).path("status").asText(), response.body());
+    return JSON.readTree(response.body()).path("status").asText();
   }
 
   static Stream<Answer> verificationCases() {
@@ -346,10 +359,13 @@ public class BioPortalAnswerMatrixTest {
         Thread.currentThread().interrupt();
       }
     }
-    String body = requireNonNull(answer.body);
+    boolean held = HOLDS_VOCABULARY.get() && exchange.getRequestURI().getPath().endsWith("/ontologies/NCIT");
+    String body = held
+        ? "{\"@id\":\"https://data.bioontology.org/ontologies/NCIT\",\"acronym\":\"NCIT\",\"name\":\"NCI Thesaurus\"}"
+        : requireNonNull(answer.body);
     byte[] payload = body.getBytes(StandardCharsets.UTF_8);
     exchange.getResponseHeaders().set("Content-Type", body.startsWith("<") ? "text/html" : "application/json");
-    exchange.sendResponseHeaders(answer.status, payload.length);
+    exchange.sendResponseHeaders(held ? 200 : answer.status, payload.length);
     try (OutputStream out = exchange.getResponseBody()) {
       out.write(payload);
     }

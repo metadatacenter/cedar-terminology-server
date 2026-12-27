@@ -403,7 +403,26 @@ public final class TermMembershipVerifier {
     }
     ITerminologyService remote = requireRemote(scope);
     OntologyClass found = remoteClass(remote, scope, iri, apiKey, budget);
+    if (found == null) requireKnown(remote, scope, apiKey, budget);
     return found != null && (inactive || !found.isObsolete());
+  }
+
+  /**
+   * Requires that the remote service holds the scope's vocabulary. A form can name a source that is no vocabulary,
+   * such as ENUM, and a term missing from a source nobody holds has not been shown to be absent.
+   */
+  private static void requireKnown(ITerminologyService remote, Scope scope, String apiKey, LookupBudget budget)
+      throws IOException {
+    try {
+      budget.use();
+      remote.findOntology(scope.acronym(), false, apiKey);
+    } catch (HTTPException e) {
+      if (!definitiveNotFound(e)) throw e;
+      throw new UnsupportedOperationException("The vocabulary is not known, so the term could not be looked up in it: "
+          + scope.acronym());
+    } catch (RuntimeException e) {
+      throw new IOException("The terminology service returned an unreadable vocabulary answer.", e);
+    }
   }
 
   /** Whether the snapshot holds the term, and holds it active unless {@code inactive}. */
