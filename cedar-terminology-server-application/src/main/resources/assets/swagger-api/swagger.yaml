@@ -1781,7 +1781,9 @@ paths:
       description: "Returns passed, failed, notChecked or unavailable independently\
         \ of save policy. An unavailable release, incomplete lookup or outage is never\
         \ a failed membership check. No constraints means notChecked, not proof of\
-        \ existence. Identifier spelling is preserved. A branch admits what its operator\
+        \ existence. Identifier spelling is preserved. Send the field's constraints\
+        \ as it stores them: literals and the rules for text, numbers and dates say\
+        \ nothing about a term and are ignored. A branch admits what its operator\
         \ states: is-a (the default) admits the branch class and every class below\
         \ it, descendant-of every class below it, and descendant-leaf the classes\
         \ below it that have no subclasses. Unless includeInactive is true, a term\
@@ -2967,7 +2969,9 @@ paths:
         \ obsolete flag or replacement changed. Each list holds at most 5,000 entries;\
         \ its count counts every entry, and truncated reports a cut. A side that cannot\
         \ be read locally, or that holds more than the expansion ceiling of 50,000\
-        \ terms, makes the diff unavailable, with diagnostics that say why."
+        \ terms, makes the diff unavailable, with diagnostics that say why. As on\
+        \ the expand route, literals and the rules for text, numbers and dates are\
+        \ ignored."
       operationId: diffValueConstraints
       requestBody:
         content:
@@ -3012,7 +3016,9 @@ paths:
         \ makes the answer unavailable, with no members and diagnostics that say why.\
         \ Members are ordered active before inactive, then by display label ignoring\
         \ case, then by IRI, and a page is a slice of that order. An expansion stops\
-        \ at a ceiling of 50,000 terms and then reports totalCapped."
+        \ at a ceiling of 50,000 terms and then reports totalCapped. A field's complete\
+        \ constraints are accepted: literals and the rules for text, numbers and dates\
+        \ admit no term and are ignored."
       operationId: expandValueConstraints
       requestBody:
         content:

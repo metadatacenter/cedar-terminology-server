@@ -76,6 +76,8 @@ public class TermVerificationResource extends AbstractTerminologyServerResource 
       description = "Returns passed, failed, notChecked or unavailable independently of save policy. "
           + "An unavailable release, incomplete lookup or outage is never a failed membership check. "
           + "No constraints means notChecked, not proof of existence. Identifier spelling is preserved. "
+          + "Send the field's constraints as it stores them: literals and the rules for text, numbers and dates say "
+          + "nothing about a term and are ignored. "
           + "A branch admits what its operator states: is-a (the default) admits the branch class and every class "
           + "below it, descendant-of every class below it, and descendant-leaf the classes below it that have no "
           + "subclasses. Unless includeInactive is true, a term its source marks obsolete is admitted by no "

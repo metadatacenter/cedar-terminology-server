@@ -11,6 +11,7 @@ import jakarta.ws.rs.core.Response;
 import org.metadatacenter.cedar.terminology.CodedCompositionRefusalMapper;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.CodedCompositionException;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
+import org.metadatacenter.model.ModelNodeNames;
 import org.metadatacenter.model.validation.IriReference;
 import org.metadatacenter.terms.store.BranchOperator;
 import org.metadatacenter.util.http.CedarResponse;
@@ -48,10 +49,33 @@ public final class ValueConstraintsInput {
       .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
   private static final Validator VALIDATOR = Validation.buildDefaultValidatorFactory().getValidator();
   private static final Set<String> ARRAYS = Set.of("ontologies", "branches", "classes", "valueSets");
+  // What a field states about values that are not terms: the literals it lists, and its rules for text, numbers and
+  // dates. None of them changes which terms the field admits.
+  private static final Set<String> NOT_TERM_RULES = Set.of(ModelNodeNames.VALUE_CONSTRAINTS_LITERALS,
+      ModelNodeNames.VALUE_CONSTRAINTS_DATATYPE, ModelNodeNames.VALUE_CONSTRAINTS_MIN_STRING_LENGTH,
+      ModelNodeNames.VALUE_CONSTRAINTS_MAX_STRING_LENGTH, ModelNodeNames.VALUE_CONSTRAINTS_REGEX,
+      ModelNodeNames.VALUE_CONSTRAINTS_NUMBER_TYPE, ModelNodeNames.VALUE_CONSTRAINTS_MIN_NUMBER_VALUE,
+      ModelNodeNames.VALUE_CONSTRAINTS_MAX_NUMBER_VALUE, ModelNodeNames.VALUE_CONSTRAINTS_DECIMAL_PLACE,
+      ModelNodeNames.VALUE_CONSTRAINTS_DECIMAL_PLACES, ModelNodeNames.VALUE_CONSTRAINTS_UNIT_OF_MEASURE,
+      ModelNodeNames.VALUE_CONSTRAINTS_UNIT, ModelNodeNames.VALUE_CONSTRAINTS_TEMPORAL_TYPE,
+      ModelNodeNames.VALUE_CONSTRAINTS_TEMPORAL_GRANULARITY, ModelNodeNames.VALUE_CONSTRAINTS_FINEST_GRANULARITY,
+      ModelNodeNames.VALUE_CONSTRAINTS_COARSEST_GRANULARITY, ModelNodeNames.VALUE_CONSTRAINTS_TIMEZONE_ENABLED,
+      ModelNodeNames.VALUE_CONSTRAINTS_DURATION_TYPE, ModelNodeNames.VALUE_CONSTRAINTS_BOOLEAN_TYPE);
   // The shape of a BCP-47 tag: a primary subtag and optional subtags, such as fr, pt-BR or zh-Hant-TW.
   private static final Pattern LANGUAGE_TAG = Pattern.compile("[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*");
 
   private ValueConstraintsInput() {
+  }
+
+  /**
+   * What {@code input} states about terms. A caller sends a field's complete constraints, as the field stores them,
+   * so the keys that say nothing about terms are left out here. A key no field declares stays, and is refused.
+   */
+  public static JsonNode termRules(JsonNode input) {
+    if (!(input instanceof ObjectNode object)) return input;
+    ObjectNode rules = object.deepCopy();
+    rules.remove(NOT_TERM_RULES);
+    return rules;
   }
 
   /**
@@ -95,7 +119,7 @@ public final class ValueConstraintsInput {
     if (!node.isObject()) {
       throw refused("The value constraints must be an object.");
     }
-    ObjectNode input = node.deepCopy();
+    ObjectNode input = termRules(node).deepCopy();
     for (String array : ARRAYS) {
       if (!input.has(array)) input.putArray(array);
       if (!input.path(array).isArray() || input.path(array).size() > 1000) {

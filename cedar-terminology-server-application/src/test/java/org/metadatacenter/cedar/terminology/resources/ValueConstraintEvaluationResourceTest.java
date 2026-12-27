@@ -344,6 +344,34 @@ class ValueConstraintEvaluationResourceTest {
   }
 
   @Test
+  void aFieldsCompleteConstraintsAreAcceptedAndOnlyItsTermRulesDecide() throws Exception {
+    for (String other : List.of("'literals':[]", "'literals':[{'label':'Not known'}]", "'datatype':'iri'",
+        "'minLength':1", "'maxLength':25", "'regex':'[A-Z]+'", "'numberType':'xsd:float'", "'minValue':0",
+        "'maxValue':9", "'decimalPlace':0", "'decimalPlaces':0", "'unitOfMeasure':'mm'", "'unit':'mm'",
+        "'temporalType':'xsd:date'", "'temporalGranularity':'day'", "'finestGranularity':'day'",
+        "'coarsestGranularity':'year'", "'timezoneEnabled':false", "'durationType':'xsd:duration'",
+        "'booleanType':'xsd:boolean'")) {
+      String belowB = "{'requiredValue':false,'multipleChoice':false," + other + "," + BELOW_B.substring(1);
+      Answer inside = verify("{'termIri':'" + D + "','valueConstraints':" + belowB + "}");
+      assertEquals(200, inside.status(), other + " " + inside.body());
+      assertEquals("passed", inside.body().path("status").asText(), other + " " + inside.body());
+      Answer outside = verify(codeRequest(HP_SYSTEM, "HP:0000002", belowB));
+      assertEquals("failed", outside.body().path("status").asText(), other + " " + outside.body());
+
+      Answer expansion = expand("{'valueConstraints':" + belowB + "}");
+      assertEquals(200, expansion.status(), other + " " + expansion.body());
+      assertEquals(expand("{'valueConstraints':" + BELOW_B + "}").body(), expansion.body(), other);
+      Answer difference = diff("{'before':" + BELOW_B + ",'after':" + belowB + "}");
+      assertEquals(200, difference.status(), other + " " + difference.body());
+      assertEquals(diff("{'before':" + BELOW_B + ",'after':" + BELOW_B + "}").body(), difference.body(), other);
+    }
+    String unknown = "{'maximumLength':25," + BELOW_B.substring(1);
+    assertRefused(verify("{'termIri':'" + D + "','valueConstraints':" + unknown + "}"));
+    assertRefused(expand("{'valueConstraints':" + unknown + "}"));
+    assertRefused(diff("{'before':" + BELOW_B + ",'after':" + unknown + "}"));
+  }
+
+  @Test
   void aRequestMustIdentifyTheTermOneWay() throws Exception {
     assertRefused(verify("{'termIri':'" + B + "','system':'" + HP_SYSTEM + "','code':'HP:0000003',"
         + "'valueConstraints':" + BELOW_R + "}"));

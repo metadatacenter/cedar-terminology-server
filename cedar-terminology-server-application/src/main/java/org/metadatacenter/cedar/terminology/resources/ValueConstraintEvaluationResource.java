@@ -106,7 +106,8 @@ public class ValueConstraintEvaluationResource {
           + "and serve, a pinned release it does not hold, or a reference without resolved rules makes the answer "
           + "unavailable, with no members and diagnostics that say why. Members are ordered active before inactive, "
           + "then by display label ignoring case, then by IRI, and a page is a slice of that order. An expansion stops "
-          + "at a ceiling of 50,000 terms and then reports totalCapped.")
+          + "at a ceiling of 50,000 terms and then reports totalCapped. A field's complete constraints are accepted: "
+          + "literals and the rules for text, numbers and dates admit no term and are ignored.")
   @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ExpansionRequest.class)))
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The page of the expansion, or why it is unavailable",
@@ -125,7 +126,7 @@ public class ValueConstraintEvaluationResource {
         throw ValueConstraintsInput.refused(EXPANSION_SHAPE);
       }
       knownKeys(body, EXPANSION_KEYS, EXPANSION_SHAPE);
-      JsonNode constraints = body.path("valueConstraints");
+      JsonNode constraints = ValueConstraintsInput.termRules(body.path("valueConstraints"));
       ValueConstraintsInput.read(constraints, "The value constraints are malformed.");
       Integer limit = optionalInt(body, "limit", LIMIT);
       Integer count = optionalInt(body, "count", LIMIT.replace("limit", "count"));
@@ -168,7 +169,8 @@ public class ValueConstraintEvaluationResource {
           + "changed, whose path to the base of their branch changed, or whose obsolete flag or replacement changed. "
           + "Each list holds at most 5,000 entries; its count counts every entry, and truncated reports a cut. A side "
           + "that cannot be read locally, or that holds more than the expansion ceiling of 50,000 terms, makes the "
-          + "diff unavailable, with diagnostics that say why.")
+          + "diff unavailable, with diagnostics that say why. As on the expand route, literals and the rules for text, "
+          + "numbers and dates are ignored.")
   @RequestBody(required = true, content = @Content(schema = @Schema(implementation = DiffRequest.class)))
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The difference between the two expansions, or why it is "
@@ -186,8 +188,8 @@ public class ValueConstraintEvaluationResource {
         throw ValueConstraintsInput.refused(DIFF_SHAPE);
       }
       knownKeys(body, DIFF_KEYS, DIFF_SHAPE);
-      JsonNode before = body.path("before");
-      JsonNode after = body.path("after");
+      JsonNode before = ValueConstraintsInput.termRules(body.path("before"));
+      JsonNode after = ValueConstraintsInput.termRules(body.path("after"));
       ValueConstraintsInput.read(before, "The before value constraints are malformed.");
       ValueConstraintsInput.read(after, "The after value constraints are malformed.");
       String lang = language(body);
