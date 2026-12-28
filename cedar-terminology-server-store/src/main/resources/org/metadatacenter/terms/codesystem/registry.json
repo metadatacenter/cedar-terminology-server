@@ -285,7 +285,7 @@
     },
     {
       "canonicalSystem": "http://www.ncbi.nlm.nih.gov/snp",
-      "aliases": [],
+      "aliases": ["http://www.ncbi.nlm.nih.gov/projects/SNP"],
       "name": "NCBI dbSNP",
       "authority": "NCBI",
       "sourceSystem": "external",
@@ -297,7 +297,7 @@
     },
     {
       "canonicalSystem": "http://purl.obolibrary.org/obo/hp.owl",
-      "aliases": ["http://purl.obolibrary.org/obo/hp"],
+      "aliases": ["http://purl.obolibrary.org/obo/hp", "http://human-phenotype-ontology.org"],
       "name": "Human Phenotype Ontology (HPO)",
       "authority": "OBO Foundry",
       "sourceSystem": "bioportal",
@@ -309,7 +309,7 @@
     },
     {
       "canonicalSystem": "http://purl.obolibrary.org/obo/so.owl",
-      "aliases": ["http://purl.obolibrary.org/obo/so"],
+      "aliases": ["http://purl.obolibrary.org/obo/so", "http://www.sequenceontology.org"],
       "name": "Sequence Ontology (SO)",
       "authority": "OBO Foundry",
       "sourceSystem": "bioportal",

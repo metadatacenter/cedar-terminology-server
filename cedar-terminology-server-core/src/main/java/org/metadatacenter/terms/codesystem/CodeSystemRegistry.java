@@ -384,9 +384,11 @@ public final class CodeSystemRegistry {
     List<CandidateMatch> resolvedMatches = new ArrayList<>();
     CodeSystemEntry fallbackEntry = candidates.get(0);
     CodeSystemVersionResolver.VersionResolution fallbackRes = null;
+    String preferredReleaseId = full == null ? null : full.release();
     for (CodeSystemEntry candidate : candidates) {
       var res = CodeSystemVersionResolver.resolve(
-          catalog, candidate.sourceKey(), candidate.canonicalSystem(), candidate.versionStyle(), requestedVersion);
+          catalog, candidate.sourceKey(), candidate.canonicalSystem(), candidate.versionStyle(),
+          requestedVersion, preferredReleaseId);
       if (res instanceof CodeSystemVersionResolver.Resolved r
           && !releaseMatchesSystemUri(candidate, r.version().id(), systemUri)) {
         res = new CodeSystemVersionResolver.Unheld(

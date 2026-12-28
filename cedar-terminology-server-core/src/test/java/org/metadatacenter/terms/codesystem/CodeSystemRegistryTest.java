@@ -1275,4 +1275,50 @@ class CodeSystemRegistryTest {
       assertTrue(term == null || ALPHA.equals(term), "identifier alone returned " + term);
     }
   }
+
+  @Test
+  void wholeCodeMappingDisambiguatesSharedPublisherVersion(@TempDir Path dir) throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      var registry = swappedCodes(catalog, dir, "1.0");
+      CodeMapping olderMap = exportAlpha(registry, "1.0");
+      JsonNode whole = JSON.valueToTree(olderMap);
+
+      // Without the mapping, shared declared version "1.0" is ambiguous and defaults to the newer release.
+      var plain = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, "1.0", "10"));
+      assertEquals("resolved", plain.status());
+      assertEquals(Boolean.TRUE, plain.versionAmbiguous());
+      assertEquals(NEWER, plain.version().id());
+
+      // With the whole mapping for the older release, "1.0" disambiguates cleanly to OLDER and ALPHA.
+      var disambiguated = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, "1.0", "10", whole));
+      assertEquals("resolved", disambiguated.status());
+      assertEquals(Boolean.FALSE, disambiguated.versionAmbiguous());
+      assertEquals(OLDER, disambiguated.version().id());
+      assertEquals(ALPHA, disambiguated.termIri());
+    }
+  }
+
+  @Test
+  void genomicsCanonicalAliasesResolveToExpectedAuthorities() throws Exception {
+    var registry = CodeSystemRegistry.loadDefault();
+    var hp = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+        "http://human-phenotype-ontology.org", null, "HP:0001250"));
+    assertEquals("bioportal", hp.sourceSystem());
+    assertEquals("HP", hp.sourceAcronym());
+    assertEquals("http://purl.obolibrary.org/obo/hp.owl", hp.canonicalSystem());
+    assertEquals("http://purl.obolibrary.org/obo/HP_0001250", hp.termIri());
+
+    var so = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+        "http://www.sequenceontology.org", null, "SO:0001583"));
+    assertEquals("bioportal", so.sourceSystem());
+    assertEquals("SO", so.sourceAcronym());
+    assertEquals("http://purl.obolibrary.org/obo/so.owl", so.canonicalSystem());
+    assertEquals("http://purl.obolibrary.org/obo/SO_0001583", so.termIri());
+
+    var dbsnp = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+        "http://www.ncbi.nlm.nih.gov/projects/SNP", null, "rs121913529"));
+    assertEquals("external", dbsnp.sourceSystem());
+    assertEquals("DBSNP", dbsnp.sourceAcronym());
+    assertEquals("http://www.ncbi.nlm.nih.gov/snp", dbsnp.canonicalSystem());
+  }
 }

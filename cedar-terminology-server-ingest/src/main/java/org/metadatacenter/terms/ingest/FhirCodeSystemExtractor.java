@@ -104,7 +104,7 @@ public final class FhirCodeSystemExtractor {
   static final String NOTATION_CAPTURE_REVISION = "1";
 
   /** Bump when the concepts, labels or hierarchy extracted from a CodeSystem can change. */
-  static final String EXTRACTION_REVISION = "1";
+  static final String EXTRACTION_REVISION = "2";
 
   public static Optional<Extracted> extract(byte[] jsonBytes, SnapshotStore store, boolean includeExamples)
       throws IOException, SQLException {
@@ -300,10 +300,13 @@ public final class FhirCodeSystemExtractor {
       if ("status".equalsIgnoreCase(code)) {
         String val = text(prop, "valueCode");
         if (val == null) val = text(prop, "valueString");
-        if (val != null && ("retired".equalsIgnoreCase(val) || "deprecated".equalsIgnoreCase(val))) {
+        if (val != null && ("retired".equalsIgnoreCase(val)
+            || "deprecated".equalsIgnoreCase(val)
+            || "inactive".equalsIgnoreCase(val))) {
           return true;
         }
-      } else if ("deprecated".equalsIgnoreCase(code) && prop.path("valueBoolean").asBoolean(false)) {
+      } else if (("deprecated".equalsIgnoreCase(code) || "inactive".equalsIgnoreCase(code))
+          && prop.path("valueBoolean").asBoolean(false)) {
         return true;
       } else if ("notSelectable".equalsIgnoreCase(code)) {
         // Abstract grouping concepts remain active hierarchy nodes, not obsolete.
