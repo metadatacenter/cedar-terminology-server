@@ -133,6 +133,9 @@ public final class FhirCodeSystemExtractor {
     }
     String content = text(root, "content");
     String rawUrl = text(root, "url");
+    if (content == null || rawUrl == null || rawUrl.isBlank()) {
+      return Optional.empty();
+    }
 
     String canonicalUrl = stripInlineVersion(rawUrl);
     String inlineVersion = extractInlineVersion(rawUrl);
