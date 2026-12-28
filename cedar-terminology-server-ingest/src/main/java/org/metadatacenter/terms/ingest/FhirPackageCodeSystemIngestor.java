@@ -97,39 +97,39 @@ public final class FhirPackageCodeSystemIngestor {
       }
     }
 
-    int scanned = 0;
-    int ingested = 0;
-    int reused = 0;
-    int skipped = 0;
-    int failed = 0;
+    int[] counts = new int[5]; // scanned, ingested, reused, skipped, failed
     Set<String> slugs = new LinkedHashSet<>();
+    final String finalPackageName = packageName;
+    final String finalPackageVersion = packageVersion;
 
-    for (Map.Entry<String, byte[]> entry : codeSystemEntries.entrySet()) {
-      scanned++;
-      String entryName = entry.getKey();
-      byte[] payload = entry.getValue();
-      try {
-        IngestOneResult outcome = ingestOne(payload, packageName, packageVersion, entryName);
-        if (outcome == null) {
-          skipped++;
-        } else {
-          slugs.add(outcome.slug());
-          if (outcome.reused()) {
-            reused++;
+    catalog.inTransaction(() -> {
+      for (Map.Entry<String, byte[]> entry : codeSystemEntries.entrySet()) {
+        counts[0]++;
+        String entryName = entry.getKey();
+        byte[] payload = entry.getValue();
+        try {
+          IngestOneResult outcome = ingestOne(payload, finalPackageName, finalPackageVersion, entryName);
+          if (outcome == null) {
+            counts[3]++;
           } else {
-            ingested++;
+            slugs.add(outcome.slug());
+            if (outcome.reused()) {
+              counts[2]++;
+            } else {
+              counts[1]++;
+            }
           }
+        } catch (Exception e) {
+          counts[4]++;
+          log.warn("Failed to ingest FHIR CodeSystem {} from {}@{}: {}",
+              entryName, finalPackageName, finalPackageVersion, e.getMessage());
         }
-      } catch (Exception e) {
-        failed++;
-        log.warn("Failed to ingest FHIR CodeSystem {} from {}@{}: {}",
-            entryName, packageName, packageVersion, e.getMessage());
       }
-    }
+    });
 
     log.info("FHIR package {}@{}: scanned={}, ingested={}, reused={}, skipped={}, failed={}",
-        packageName, packageVersion, scanned, ingested, reused, skipped, failed);
-    return new Report(packageName, packageVersion, scanned, ingested, reused, skipped, failed, List.copyOf(slugs));
+        packageName, packageVersion, counts[0], counts[1], counts[2], counts[3], counts[4]);
+    return new Report(packageName, packageVersion, counts[0], counts[1], counts[2], counts[3], counts[4], List.copyOf(slugs));
   }
 
   private record IngestOneResult(String slug, String versionId, boolean reused) {}
@@ -137,23 +137,36 @@ public final class FhirPackageCodeSystemIngestor {
   private @Nullable IngestOneResult ingestOne(
       byte[] payload, String packageName, @Nullable String packageVersion, String entryName)
       throws IOException, SQLException {
+    JsonNode root = JSON.readTree(payload);
+    if (!FhirCodeSystemExtractor.mayExtract(root, includeExamples)) {
+      return null;
+    }
     Path tempFile = Files.createTempFile("fhir-cs-", ".sqlite");
     try {
-      Optional<FhirCodeSystemExtractor.Extracted> extractedOpt;
-      List<SnapshotStore.NotationRow> observedNotations = List.of();
-      boolean observedCaptured = false;
-      Boolean observedCaseSensitive = null;
-      String observedNotationDigest = null;
-      try (SnapshotStore store = SnapshotStore.openFile(tempFile.toString())) {
-        store.initSchema();
-        extractedOpt = FhirCodeSystemExtractor.extract(payload, store, includeExamples);
-        if (extractedOpt.isPresent()) {
-          observedNotations = store.allNotations();
-          observedCaptured = store.notationsCaptured();
-          observedCaseSensitive = store.codeCaseSensitive();
-          observedNotationDigest = store.notationMapDigest();
-        }
+      @SuppressWarnings("unchecked")
+      Optional<FhirCodeSystemExtractor.Extracted>[] extractedRef = new Optional[] {Optional.empty()};
+      @SuppressWarnings("unchecked")
+      List<SnapshotStore.NotationRow>[] notationsRef = new List[] {List.of()};
+      boolean[] capturedRef = new boolean[1];
+      Boolean[] caseSensitiveRef = new Boolean[1];
+      String[] digestRef = new String[1];
+      try (SnapshotStore store = SnapshotStore.openStagingFile(tempFile.toString())) {
+        store.inTransaction(() -> {
+          store.initSchema();
+          extractedRef[0] = FhirCodeSystemExtractor.extract(root, store, includeExamples);
+          if (extractedRef[0].isPresent()) {
+            notationsRef[0] = store.allNotations();
+            capturedRef[0] = store.notationsCaptured();
+            caseSensitiveRef[0] = store.codeCaseSensitive();
+            digestRef[0] = store.notationMapDigest();
+          }
+        });
       }
+      Optional<FhirCodeSystemExtractor.Extracted> extractedOpt = extractedRef[0];
+      List<SnapshotStore.NotationRow> observedNotations = notationsRef[0];
+      boolean observedCaptured = capturedRef[0];
+      Boolean observedCaseSensitive = caseSensitiveRef[0];
+      String observedNotationDigest = digestRef[0];
       if (extractedOpt.isEmpty()) {
         return null;
       }
@@ -199,51 +212,55 @@ public final class FhirPackageCodeSystemIngestor {
         }
       }
 
-      catalog.upsertOntology(new CatalogStore.OntologyInfo(
-          FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.name(), ex.canonicalUrl(),
-          FhirCodeSystemExtractor.FORMAT));
-      catalog.setOntologyIri(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.canonicalUrl(), null);
-      catalog.addSnapshot(new CatalogStore.SnapshotInfo(
-          ex.versionId(), ex.slug(), ex.declaredVersion(), ex.releasedAt(), now,
-          FhirCodeSystemExtractor.FORMAT, ex.hierarchyStatus(), ex.conceptCount(), ex.edgeCount(),
-          finalPath.toString(), rawHash, "open", FhirCodeSystemExtractor.SOURCE_SYSTEM));
-      catalog.setSnapshotBackend(ex.versionId(), FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(),
-          FhirCodeSystemExtractor.BACKEND);
-      if (catalog.snapshotIdentity(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId()).isEmpty()) {
-        catalog.recordSnapshotIdentity(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId(),
-            new CatalogStore.SnapshotIdentity(ex.name(), ex.canonicalUrl(), null));
-      }
+      final Path recordedPath = finalPath;
+      final String recordedDigest = observedNotationDigest;
+      catalog.inTransaction(() -> {
+        catalog.upsertOntology(new CatalogStore.OntologyInfo(
+            FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.name(), ex.canonicalUrl(),
+            FhirCodeSystemExtractor.FORMAT));
+        catalog.setOntologyIri(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.canonicalUrl(), null);
+        catalog.addSnapshot(new CatalogStore.SnapshotInfo(
+            ex.versionId(), ex.slug(), ex.declaredVersion(), ex.releasedAt(), now,
+            FhirCodeSystemExtractor.FORMAT, ex.hierarchyStatus(), ex.conceptCount(), ex.edgeCount(),
+            recordedPath.toString(), rawHash, "open", FhirCodeSystemExtractor.SOURCE_SYSTEM));
+        catalog.setSnapshotBackend(ex.versionId(), FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(),
+            FhirCodeSystemExtractor.BACKEND);
+        if (catalog.snapshotIdentity(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId()).isEmpty()) {
+          catalog.recordSnapshotIdentity(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId(),
+              new CatalogStore.SnapshotIdentity(ex.name(), ex.canonicalUrl(), null));
+        }
 
-      if (setLatest || catalog.resolveLatest(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug()).isEmpty()) {
-        catalog.setTag(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), CatalogStore.TAG_LATEST, ex.versionId(),
-            TagHistory.Reason.INGEST);
-      }
+        if (setLatest || catalog.resolveLatest(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug()).isEmpty()) {
+          catalog.setTag(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), CatalogStore.TAG_LATEST, ex.versionId(),
+              TagHistory.Reason.INGEST);
+        }
 
-      String sourceRef = packageVersion == null
-          ? "fhir-package:" + packageName + "/" + entryName
-          : "fhir-package:" + packageName + "@" + packageVersion + "/" + entryName;
-      String eventId = java.util.UUID.randomUUID().toString();
-      catalog.recordIngestEvent(new CatalogStore.IngestEvent(
-          eventId,
-          ex.slug(),
-          ex.versionId(),
-          "ingest",
-          "succeeded",
-          FhirCodeSystemExtractor.BACKEND,
-          null,
-          ex.declaredVersion(),
-          ex.releasedAt(),
-          ex.releasedAt(),
-          now,
-          now,
-          now,
-          sourceRef,
-          rawHash,
-          null,
-          FhirCodeSystemExtractor.SOURCE_SYSTEM));
-      if (observedNotationDigest != null) {
-        catalog.recordEventNotationMap(eventId, observedNotationDigest);
-      }
+        String sourceRef = packageVersion == null
+            ? "fhir-package:" + packageName + "/" + entryName
+            : "fhir-package:" + packageName + "@" + packageVersion + "/" + entryName;
+        String eventId = java.util.UUID.randomUUID().toString();
+        catalog.recordIngestEvent(new CatalogStore.IngestEvent(
+            eventId,
+            ex.slug(),
+            ex.versionId(),
+            "ingest",
+            "succeeded",
+            FhirCodeSystemExtractor.BACKEND,
+            null,
+            ex.declaredVersion(),
+            ex.releasedAt(),
+            ex.releasedAt(),
+            now,
+            now,
+            now,
+            sourceRef,
+            rawHash,
+            null,
+            FhirCodeSystemExtractor.SOURCE_SYSTEM));
+        if (recordedDigest != null) {
+          catalog.recordEventNotationMap(eventId, recordedDigest);
+        }
+      });
 
       return new IngestOneResult(ex.slug(), ex.versionId(), alreadyHeld);
     } finally {

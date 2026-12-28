@@ -163,6 +163,23 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   /**
+   * Opens a private temporary SQLite file for one-shot staging prior to atomic publication.
+   * Disables per-statement journal syncs while building the unshared file; callers publish only
+   * after closing the store cleanly.
+   */
+  public static SnapshotStore openStagingFile(String path) throws SQLException {
+    Connection db = openConnection("jdbc:sqlite:" + path);
+    try (Statement s = db.createStatement()) {
+      s.execute("PRAGMA journal_mode = MEMORY");
+      s.execute("PRAGMA synchronous = OFF");
+    } catch (SQLException | RuntimeException e) {
+      try { db.close(); } catch (SQLException closing) { e.addSuppressed(closing); }
+      throw e;
+    }
+    return new SnapshotStore(db, null, null);
+  }
+
+  /**
    * Opens a snapshot to answer queries, where lookups arrive on many threads at once.
    *
    * A snapshot opened this way writes nothing. An ingest opens the same file with

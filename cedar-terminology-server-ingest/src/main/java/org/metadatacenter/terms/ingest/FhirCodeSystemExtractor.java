@@ -112,26 +112,27 @@ public final class FhirCodeSystemExtractor {
     return extract(root, store, includeExamples);
   }
 
+  /** Fast structural pre-check so package ingestion skips ineligible resources before creating a temp SQLite file. */
+  static boolean mayExtract(@Nullable JsonNode root, boolean includeExamples) {
+    if (root == null || !root.isObject()) return false;
+    if (!"CodeSystem".equals(text(root, "resourceType"))) return false;
+    String content = text(root, "content");
+    if (content == null) return false;
+    if (!"complete".equals(content) && !(includeExamples && "example".equals(content))) return false;
+    String rawUrl = text(root, "url");
+    if (rawUrl == null || rawUrl.isBlank()) return false;
+    JsonNode concepts = root.get("concept");
+    if ((concepts == null || (concepts.isArray() && concepts.isEmpty())) && root.path("count").asInt() == 0) return false;
+    return true;
+  }
+
   public static Optional<Extracted> extract(JsonNode root, SnapshotStore store, boolean includeExamples)
       throws SQLException {
-    if (root == null || !root.isObject()) {
-      return Optional.empty();
-    }
-    if (!"CodeSystem".equals(text(root, "resourceType"))) {
+    if (!mayExtract(root, includeExamples)) {
       return Optional.empty();
     }
     String content = text(root, "content");
-    if (content == null) {
-      return Optional.empty();
-    }
-    boolean allowedContent = "complete".equals(content) || (includeExamples && "example".equals(content));
-    if (!allowedContent) {
-      return Optional.empty();
-    }
     String rawUrl = text(root, "url");
-    if (rawUrl == null || rawUrl.isBlank()) {
-      return Optional.empty();
-    }
 
     String canonicalUrl = stripInlineVersion(rawUrl);
     String inlineVersion = extractInlineVersion(rawUrl);
@@ -159,36 +160,40 @@ public final class FhirCodeSystemExtractor {
     if (conceptStates.isEmpty()) {
       throw new IllegalArgumentException("No valid concept codes for " + canonicalUrl);
     }
-    // Every concept is written before any edge, since an edge joins on both of its concepts.
-    for (Map.Entry<String, ConceptState> concept : conceptStates.entrySet()) {
-      ConceptState state = concept.getValue();
-      store.addConcept(concept.getKey(), state.prefLabel, state.obsolete, state.replacedBy);
-    }
-    for (String[] edge : edges) {
-      store.addEdge(edge[0], edge[1], "rdfs:subClassOf");
-    }
     int[] counts = {conceptStates.size(), edges.size()}; // [concepts, edges]
+    String[] versionIdRef = new String[1];
+    store.inTransaction(() -> {
+      // Every concept is written before any edge, since an edge joins on both of its concepts.
+      for (Map.Entry<String, ConceptState> concept : conceptStates.entrySet()) {
+        ConceptState state = concept.getValue();
+        store.addConcept(concept.getKey(), state.prefLabel, state.obsolete, state.replacedBy);
+      }
+      for (String[] edge : edges) {
+        store.addEdge(edge[0], edge[1], "rdfs:subClassOf");
+      }
 
-    if (!notations.isEmpty()) {
-      store.addNotations(notations);
-    }
-    if (!definitions.isEmpty()) {
-      store.addDefinitions(definitions);
-    }
-    if (!labels.isEmpty()) {
-      store.addLabels(labels);
-    }
+      if (!notations.isEmpty()) {
+        store.addNotations(notations);
+      }
+      if (!definitions.isEmpty()) {
+        store.addDefinitions(definitions);
+      }
+      if (!labels.isEmpty()) {
+        store.addLabels(labels);
+      }
 
-    store.materialize();
-    // Every concept's code is captured as its notation. The CodeSystem says whether its codes are case sensitive.
-    JsonNode caseSensitive = root.get("caseSensitive");
-    store.recordNotationCapture("fhir:" + NOTATION_CAPTURE_REVISION,
-        caseSensitive != null && caseSensitive.isBoolean() ? caseSensitive.booleanValue() : null);
-    writePresentation(store, canonicalUrl);
-    int conflictingDisplays = (int) conceptStates.values().stream().filter(c -> c.conflictingDisplay).count();
-    ExtractionProvenance.recordFhir(store, EXTRACTION_REVISION, conflictingDisplays);
-    store.selectContentFormat(SnapshotStore.CURRENT_CONTENT_FORMAT);
-    String versionId = store.normalizedContentHash(true);
+      store.materialize();
+      // Every concept's code is captured as its notation. The CodeSystem says whether its codes are case sensitive.
+      JsonNode caseSensitive = root.get("caseSensitive");
+      store.recordNotationCapture("fhir:" + NOTATION_CAPTURE_REVISION,
+          caseSensitive != null && caseSensitive.isBoolean() ? caseSensitive.booleanValue() : null);
+      writePresentation(store, canonicalUrl);
+      int conflictingDisplays = (int) conceptStates.values().stream().filter(c -> c.conflictingDisplay).count();
+      ExtractionProvenance.recordFhir(store, EXTRACTION_REVISION, conflictingDisplays);
+      store.selectContentFormat(SnapshotStore.CURRENT_CONTENT_FORMAT);
+      versionIdRef[0] = store.normalizedContentHash(true);
+    });
+    String versionId = versionIdRef[0];
     String hierarchyStatus = counts[1] > 0 ? "subsumption" : "flat";
     return Optional.of(new Extracted(
         slug, canonicalUrl, name, declaredVersion, releasedAt, content, hierarchyStatus,

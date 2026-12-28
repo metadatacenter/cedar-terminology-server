@@ -2372,17 +2372,40 @@ public class CatalogStore implements AutoCloseable {
    * ({@link #cutoverToContentHash}). Foreign keys stay enforced, so the work must write in dependency
    * order (ontology_source before snapshot before version_tag).
    */
+  private long savepointSeq = 0;
+
   public void inTransaction(TransactionalWork work) throws SQLException {
-    boolean autoCommit = connection().getAutoCommit();
-    connection().setAutoCommit(false);
+    Connection c = connection();
+    if (!c.getAutoCommit()) {
+      String sp = "sp_" + (++savepointSeq);
+      try (Statement s = c.createStatement()) {
+        s.execute("SAVEPOINT " + sp);
+      }
+      try {
+        work.run();
+        try (Statement s = c.createStatement()) {
+          s.execute("RELEASE SAVEPOINT " + sp);
+        }
+      } catch (SQLException | RuntimeException | Error e) {
+        try (Statement s = c.createStatement()) {
+          s.execute("ROLLBACK TO SAVEPOINT " + sp);
+          s.execute("RELEASE SAVEPOINT " + sp);
+        } catch (SQLException suppressed) {
+          e.addSuppressed(suppressed);
+        }
+        throw e;
+      }
+      return;
+    }
+    c.setAutoCommit(false);
     try {
       work.run();
-      connection().commit();
+      c.commit();
     } catch (SQLException | RuntimeException | Error e) {
-      connection().rollback();
+      c.rollback();
       throw e;
     } finally {
-      connection().setAutoCommit(autoCommit);
+      c.setAutoCommit(true);
     }
   }
 
