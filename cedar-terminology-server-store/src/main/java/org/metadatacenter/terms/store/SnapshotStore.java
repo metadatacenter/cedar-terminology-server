@@ -2842,7 +2842,7 @@ public class SnapshotStore implements AutoCloseable {
     if (!includeInactive) {
       sql.append("c.obsolete = 0 AND ");
     }
-    String grams = schema != null && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
+    String grams = schema != null && query != null && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
         ? candidateTrigrams(query, commonIriPrefix()) : "";
     if (!grams.isEmpty()) {
       if (searchNotations) {
