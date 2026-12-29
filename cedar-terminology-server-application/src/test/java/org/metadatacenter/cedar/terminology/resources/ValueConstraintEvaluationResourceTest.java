@@ -74,7 +74,10 @@ class ValueConstraintEvaluationResourceTest {
         for (String child : List.of(A, B)) s.addEdge(child, R, "rdfs:subClassOf");
         s.addEdge(C, A, "rdfs:subClassOf");
         for (String child : List.of(D, O)) s.addEdge(child, B, "rdfs:subClassOf");
-        s.addLabels(List.of(new SnapshotStore.LabelRow(A, "rdfs:label", "fr", "Anomalie de la taille")));
+        s.addLabels(List.of(
+            new SnapshotStore.LabelRow(A, "rdfs:label", "fr", "Anomalie de la taille"),
+            new SnapshotStore.LabelRow(B, "skos:altLabel", "en", "Multicystic renal dysplasia"),
+            new SnapshotStore.LabelRow(B, "oboInOwl:hasExactSynonym", "en", "MCDK")));
         s.addNotations(List.of(new SnapshotStore.NotationRow(D, "skos:notation", "X-MOI-9")));
         s.materialize();
         HP_VERSION = s.normalizedContentHash(true);
@@ -195,6 +198,26 @@ class ValueConstraintEvaluationResourceTest {
     assertTrue(last.body().path("members").get(0).path("inactive").asBoolean());
     assertEquals(2, last.body().path("limit").asInt(), "count is another name for limit");
     assertEquals(3, expand("{'valueConstraints':" + EVERY_TERM + ",'limit':3,'count':3}").body().path("members").size());
+  }
+
+  @Test
+  void anExpansionIncludesSynonymsOnlyWhenRequested() throws Exception {
+    Answer without = expand("{'valueConstraints':{'branches':[{'acronym':'HP','uri':'" + B + "'}]}}");
+    assertEquals(200, without.status(), without.body().toString());
+    for (JsonNode member : without.body().path("members")) {
+      assertFalse(member.has("synonyms"), "synonyms must be omitted unless requested: " + member);
+    }
+
+    Answer with = expand("{'valueConstraints':{'branches':[{'acronym':'HP','uri':'" + B + "'}]},'includeSynonyms':true}");
+    assertEquals(200, with.status(), with.body().toString());
+    JsonNode members = with.body().path("members");
+    assertEquals(List.of(D, B), iris(members));
+    assertFalse(members.get(0).has("synonyms"), "a term with no synonyms omits the key: " + members.get(0));
+    List<String> synonyms = new ArrayList<>();
+    members.get(1).path("synonyms").forEach(n -> synonyms.add(n.asText()));
+    assertEquals(List.of("MCDK", "Multicystic renal dysplasia"), synonyms);
+
+    assertRefused(expand("{'valueConstraints':" + EVERY_TERM + ",'includeSynonyms':'yes'}"));
   }
 
   @Test

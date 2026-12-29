@@ -60,7 +60,10 @@ public class ValueConstraintEvaluationResource {
       @Schema(description = "A BCP-47 language tag, such as fr. Each member displays its label in that language when "
           + "its release holds one, and its preferred label otherwise. The filter reads the label displayed.",
           nullable = true)
-      @Nullable String lang) {}
+      @Nullable String lang,
+      @Schema(description = "When true, each returned member includes alternate labels and synonyms its release "
+          + "declares for that term. Defaults to false.", nullable = true)
+      @Nullable Boolean includeSynonyms) {}
 
   @Schema(name = "ValueConstraintDiffRequest", additionalProperties = Schema.AdditionalPropertiesValue.FALSE,
       description = "Two value constraints to compare, typically one field's constraints before and after an edit or a "
@@ -73,11 +76,11 @@ public class ValueConstraintEvaluationResource {
       @Nullable String lang) {}
 
   private static final Set<String> EXPANSION_KEYS =
-      Set.of("valueConstraints", "filter", "limit", "count", "offset", "activeOnly", "lang");
+      Set.of("valueConstraints", "filter", "limit", "count", "offset", "activeOnly", "lang", "includeSynonyms");
   private static final Set<String> DIFF_KEYS = Set.of("before", "after", "lang");
   private static final String EXPANSION_SHAPE = "Expected an object containing valueConstraints (object) and, "
-      + "optionally, filter (string), limit or count (integer), offset (integer), activeOnly (Boolean) and lang "
-      + "(string).";
+      + "optionally, filter (string), limit or count (integer), offset (integer), activeOnly (Boolean), lang (string) "
+      + "and includeSynonyms (Boolean).";
   private static final String DIFF_SHAPE = "Expected an object containing before (object), after (object) and, "
       + "optionally, lang (string).";
   private static final String LIMIT = "limit must be an integer from 1 to " + ExpansionOptions.MAX_LIMIT + ".";
@@ -142,7 +145,7 @@ public class ValueConstraintEvaluationResource {
       int from = offset == null ? 0 : offset;
       if (from < 0) throw ValueConstraintsInput.refused("offset must be a nonnegative integer.");
       ExpansionOptions options = new ExpansionOptions(optionalText(body, "filter"), size, from,
-          optionalBoolean(body, "activeOnly"), language(body));
+          optionalBoolean(body, "activeOnly"), language(body), optionalBoolean(body, "includeSynonyms"));
       ValueConstraintEvaluationService evaluation = service;
       if (evaluation == null) {
         return Response.ok(ValueConstraintExpansionResponse.unavailable(from, size, List.of(NOT_CONFIGURED))).build();

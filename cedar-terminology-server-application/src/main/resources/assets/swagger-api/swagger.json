@@ -5306,6 +5306,14 @@
             "type" : "string",
             "description" : "The acronym of the vocabulary the term was read from."
           },
+          "synonyms" : {
+            "type" : "array",
+            "description" : "Distinct alternate labels and synonym terms declared by the release for this term, included only when includeSynonyms is true.",
+            "items" : {
+              "type" : "string",
+              "description" : "Distinct alternate labels and synonym terms declared by the release for this term, included only when includeSynonyms is true."
+            }
+          },
           "system" : {
             "type" : "string",
             "description" : "The canonical URI of the term's code system, else the vocabulary's acronym."
@@ -6753,6 +6761,11 @@
             "items" : {
               "$ref" : "#/components/schemas/FhirToCedarRequest"
             }
+          },
+          "verifyUnheldLive" : {
+            "type" : "boolean",
+            "description" : "When true, verify unpinned unheld BioPortal terms (such as SNOMED CT) live against BioPortal without storing local snapshots.",
+            "nullable" : true
           }
         }
       },
@@ -7803,6 +7816,11 @@
           "filter" : {
             "type" : "string",
             "description" : "Keeps only the terms whose displayed label, IRI or code contains this text, ignoring case.",
+            "nullable" : true
+          },
+          "includeSynonyms" : {
+            "type" : "boolean",
+            "description" : "When true, each returned member includes alternate labels and synonyms its release declares for that term. Defaults to false.",
             "nullable" : true
           },
           "lang" : {
