@@ -32,7 +32,7 @@ Usage: ./run.sh [--mode all|build|unit|gate|benchmark] [--seed SEED] [--cycles N
 Environment overrides (optional, machine-path independent):
   CEVCD_CHECKOUT       Path to read-only cedar-embeddable-value-constraint-designer checkout
   CEDAR_HOME           CEDAR root containing cedar-embeddable-value-constraint-designer
-  CEVCD_NODE_BIN       Path to Node 24 binary (auto-detects Homebrew node@24 or PATH node)
+  CEVCD_NODE_BIN       Path to Node 26 binary (auto-detects Homebrew node or PATH node)
   TYPING_LAB_WORKERS   Playwright workers for correctness gate (default: 2)
 USAGE
       exit 0
@@ -50,8 +50,8 @@ if [[ -n "${CEVCD_NODE_BIN:-}" && -x "$CEVCD_NODE_BIN" ]]; then
   NODE_BIN="$CEVCD_NODE_BIN"
 elif [[ -x "$managed" ]]; then
   NODE_BIN="$managed"
-elif [[ -x "/opt/homebrew/opt/node@24/bin/node" ]]; then
-  NODE_BIN="/opt/homebrew/opt/node@24/bin/node"
+elif [[ -x "/opt/homebrew/opt/node/bin/node" ]]; then
+  NODE_BIN="/opt/homebrew/opt/node/bin/node"
 else
   NODE_BIN="$(command -v node)"
 fi

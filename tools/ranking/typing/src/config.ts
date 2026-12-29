@@ -65,9 +65,9 @@ export function resolveNodeBin(): string {
   if (process.env['CEVCD_NODE_BIN'] && existsSync(process.env['CEVCD_NODE_BIN'])) {
     return process.env['CEVCD_NODE_BIN'];
   }
-  const brewNode24 = '/opt/homebrew/opt/node@24/bin/node';
-  if (existsSync(brewNode24)) {
-    return brewNode24;
+  const brewNode = '/opt/homebrew/opt/node/bin/node';
+  if (existsSync(brewNode)) {
+    return brewNode;
   }
   return process.execPath;
 }
