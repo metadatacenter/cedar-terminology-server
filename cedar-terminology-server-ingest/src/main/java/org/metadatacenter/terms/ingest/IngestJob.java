@@ -1948,6 +1948,7 @@ public class IngestJob {
     boolean includeExamples = false;
     boolean setLatest = false;
     List<Path> fhirPackages = new ArrayList<>();
+    List<Path> fhirFiles = new ArrayList<>();
     String sourceName = "bioportal";
     boolean explicitSource = false;
     String sourceSystem = null;
@@ -2003,6 +2004,8 @@ public class IngestJob {
           backfillSourceSystems = true;
         } else if ("--package".equals(args[i]) && i + 1 < args.length) {
           fhirPackages.add(Path.of(args[++i]));
+        } else if ("--file".equals(args[i]) && i + 1 < args.length) {
+          fhirFiles.add(Path.of(args[++i]));
         } else if ("--include-examples".equals(args[i])) {
           includeExamples = true;
         } else if ("--set-latest".equals(args[i])) {
@@ -2050,9 +2053,10 @@ public class IngestJob {
     }
     boolean publisherOnly = !acronyms.isEmpty() && publishers.keySet().containsAll(acronyms);
     boolean fhirPackageMode = "fhir-package".equalsIgnoreCase(sourceName);
+    boolean fhirCodeSystemMode = "fhir-codesystem".equalsIgnoreCase(sourceName);
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
-        || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans || fhirPackageMode || freezeIdentities
-        || contentFormatCutover || publisherOnly)
+        || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans || fhirPackageMode
+        || fhirCodeSystemMode || freezeIdentities || contentFormatCutover || publisherOnly)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     // The EPA lists are the one collection of value sets this job builds, so the source decides the kind.
     boolean valuesets = source instanceof EpaPfasSource;
@@ -2061,7 +2065,8 @@ public class IngestJob {
       if (apply || freezeIdentities || contentFormatCutover || pruneOrphans || backfillSourceSystems
           || backfillLabels || backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
           || backfillHeaderIri || refetchDefinitions || retainRawByHash || all || currentOnly
-          || !acronyms.isEmpty() || !submissionIds.isEmpty() || fhirPackageMode || !fhirPackages.isEmpty()) {
+          || !acronyms.isEmpty() || !submissionIds.isEmpty() || fhirPackageMode || !fhirPackages.isEmpty()
+          || fhirCodeSystemMode || !fhirFiles.isEmpty()) {
         throw new IllegalArgumentException("Run --verify separately from other operations");
       }
       if (!Files.isRegularFile(catalogPath) || !Files.isDirectory(snapshotDir)) {
@@ -2227,6 +2232,24 @@ public class IngestJob {
                 + "after ownership review: %d now identified, %d still acronym-only%n",
             sum.targets(), sum.headerFound(), sum.noHeader(), sum.failed(),
             sum.nowIdentified(), sum.stillAcronymOnly());
+        return;
+      }
+      if (fhirCodeSystemMode) {
+        if (fhirFiles.isEmpty()) {
+          throw new IllegalArgumentException("--source fhir-codesystem requires at least one --file <path.json>");
+        }
+        if (acronyms.size() > 1 || (acronyms.size() == 1 && fhirFiles.size() > 1)) {
+          throw new IllegalArgumentException("Specify at most one positional acronym when ingesting a single --file");
+        }
+        FhirPackageCodeSystemIngestor ingestor = new FhirPackageCodeSystemIngestor(
+            catalog, snapshotDir, includeExamples, setLatest);
+        String explicitAcronym = acronyms.isEmpty() ? null : acronyms.get(0);
+        for (Path file : fhirFiles) {
+          FhirPackageCodeSystemIngestor.SingleFileReport r =
+              ingestor.ingestCodeSystemFile(file, sourceSystem, explicitAcronym);
+          System.out.printf("fhir-codesystem %s:%s (%s): version=%s, concepts=%d, edges=%d, reused=%s%n",
+              r.sourceSystem(), r.acronym(), r.canonicalUrl(), r.versionId(), r.conceptCount(), r.edgeCount(), r.reused());
+        }
         return;
       }
       if (fhirPackageMode) {

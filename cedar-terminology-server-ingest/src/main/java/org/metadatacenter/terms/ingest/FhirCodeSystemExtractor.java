@@ -128,6 +128,16 @@ public final class FhirCodeSystemExtractor {
 
   public static Optional<Extracted> extract(JsonNode root, SnapshotStore store, boolean includeExamples)
       throws SQLException {
+    return extract(root, store, includeExamples, null, null);
+  }
+
+  public static Optional<Extracted> extract(
+      JsonNode root,
+      SnapshotStore store,
+      boolean includeExamples,
+      @Nullable String sourceSystemOverride,
+      @Nullable String authorityLabelOverride)
+      throws SQLException {
     if (!mayExtract(root, includeExamples)) {
       return Optional.empty();
     }
@@ -143,6 +153,11 @@ public final class FhirCodeSystemExtractor {
     String releasedAt = normalizeReleaseDate(text(root, "date"));
     String slug = deriveSlug(canonicalUrl);
     String name = firstNonBlank(text(root, "title"), text(root, "name"), text(root, "id"), slug);
+    String effectiveSourceSystem = (sourceSystemOverride == null || sourceSystemOverride.isBlank())
+        ? SOURCE_SYSTEM : sourceSystemOverride.trim().toLowerCase(Locale.ROOT);
+    String effectiveAuthority = (authorityLabelOverride != null && !authorityLabelOverride.isBlank())
+        ? authorityLabelOverride.trim()
+        : (SOURCE_SYSTEM.equals(effectiveSourceSystem) ? "HL7 FHIR" : firstNonBlank(text(root, "publisher"), effectiveSourceSystem.toUpperCase(Locale.ROOT)));
 
     List<SnapshotStore.NotationRow> notations = new ArrayList<>();
     List<SnapshotStore.DefinitionRow> definitions = new ArrayList<>();
@@ -190,7 +205,7 @@ public final class FhirCodeSystemExtractor {
       JsonNode caseSensitive = root.get("caseSensitive");
       store.recordNotationCapture("fhir:" + NOTATION_CAPTURE_REVISION,
           caseSensitive != null && caseSensitive.isBoolean() ? caseSensitive.booleanValue() : null);
-      writePresentation(store, canonicalUrl);
+      writePresentation(store, canonicalUrl, effectiveSourceSystem, effectiveAuthority);
       int conflictingDisplays = (int) conceptStates.values().stream().filter(c -> c.conflictingDisplay).count();
       ExtractionProvenance.recordFhir(store, EXTRACTION_REVISION, conflictingDisplays);
       store.selectContentFormat(SnapshotStore.CURRENT_CONTENT_FORMAT);
@@ -347,14 +362,15 @@ public final class FhirCodeSystemExtractor {
     return "skos:altLabel";
   }
 
-  private static void writePresentation(SnapshotStore store, String canonicalUrl) throws SQLException {
+  private static void writePresentation(
+      SnapshotStore store, String canonicalUrl, String sourceSystem, String authorityLabel) throws SQLException {
     Map<String, SourcePresentation.LinkPattern> links = new LinkedHashMap<>();
     if (canonicalUrl.startsWith("http://") || canonicalUrl.startsWith("https://")) {
       links.put("ontology", new SourcePresentation.LinkPattern(canonicalUrl, null));
       links.put("class", new SourcePresentation.LinkPattern("{termIriRaw}", null));
       links.put("branch", new SourcePresentation.LinkPattern("{termIriRaw}", null));
     }
-    SourcePresentation presentation = new SourcePresentation(SOURCE_SYSTEM, "HL7 FHIR", links, Map.of());
+    SourcePresentation presentation = new SourcePresentation(sourceSystem, authorityLabel, links, Map.of());
     try {
       store.setMeta(SourcePresentation.META_KEY, JSON.writeValueAsString(presentation));
     } catch (IOException e) {

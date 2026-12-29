@@ -43,6 +43,19 @@ public final class FhirPackageCodeSystemIngestor {
   private static final Logger log = LoggerFactory.getLogger(FhirPackageCodeSystemIngestor.class);
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final int TAR_BLOCK = 512;
+  private static final String REGISTRY_RESOURCE = "/org/metadatacenter/terms/codesystem/registry.json";
+
+  private record CuratedTarget(String sourceSystem, String acronym, String authority) {}
+  private static final Map<String, CuratedTarget> CURATED_BY_CANONICAL = loadCuratedTargets();
+
+  public record SingleFileReport(
+      String sourceSystem,
+      String acronym,
+      String canonicalUrl,
+      String versionId,
+      int conceptCount,
+      int edgeCount,
+      boolean reused) {}
 
   private final CatalogStore catalog;
   private final Path snapshotDir;
@@ -132,10 +145,70 @@ public final class FhirPackageCodeSystemIngestor {
     return new Report(packageName, packageVersion, counts[0], counts[1], counts[2], counts[3], counts[4], List.copyOf(slugs));
   }
 
-  private record IngestOneResult(String slug, String versionId, boolean reused) {}
+  /**
+   * Ingests a single standalone FHIR {@code CodeSystem} JSON file. When {@code sourceSystemOverride}
+   * is supplied (for example {@code "external"}) and {@code acronymOverride} is omitted, the
+   * canonical URL is matched against the curated CodeSystem registry to select its authoritative
+   * acronym and authority label automatically.
+   */
+  public SingleFileReport ingestCodeSystemFile(
+      Path jsonPath, @Nullable String sourceSystemOverride, @Nullable String acronymOverride)
+      throws IOException, SQLException {
+    byte[] payload = Files.readAllBytes(jsonPath);
+    JsonNode root = JSON.readTree(payload);
+    String rawUrl = root.path("url").isTextual() ? root.get("url").asText().trim() : "";
+    String canonicalUrl = FhirCodeSystemExtractor.stripInlineVersion(rawUrl);
+    CuratedTarget curated = CURATED_BY_CANONICAL.get(canonicalUrl);
+    String targetSystem = (sourceSystemOverride != null && !sourceSystemOverride.isBlank())
+        ? sourceSystemOverride.trim().toLowerCase(java.util.Locale.ROOT)
+        : (curated != null ? curated.sourceSystem() : FhirCodeSystemExtractor.SOURCE_SYSTEM);
+    String targetAcronym = (acronymOverride != null && !acronymOverride.isBlank())
+        ? acronymOverride.trim()
+        : (curated != null && curated.sourceSystem().equals(targetSystem) ? curated.acronym() : null);
+    String authorityLabel = curated != null ? curated.authority() : null;
+    String backend = FhirCodeSystemExtractor.SOURCE_SYSTEM.equals(targetSystem)
+        ? FhirCodeSystemExtractor.BACKEND : "external-codesystem";
+    String fileName = jsonPath.getFileName() != null ? jsonPath.getFileName().toString() : jsonPath.toString();
+
+    IngestOneResult[] resultRef = new IngestOneResult[1];
+    IOException[] ioErr = new IOException[1];
+    catalog.inTransaction(() -> {
+      try {
+        resultRef[0] = ingestOne(
+            payload, "file", null, fileName, targetSystem, targetAcronym, authorityLabel, backend);
+      } catch (IOException e) {
+        ioErr[0] = e;
+      }
+    });
+    if (ioErr[0] != null) {
+      throw ioErr[0];
+    }
+    IngestOneResult outcome = resultRef[0];
+    if (outcome == null) {
+      throw new IllegalArgumentException("File is not an extractable FHIR CodeSystem: " + jsonPath);
+    }
+    return new SingleFileReport(targetSystem, outcome.slug(), outcome.canonicalUrl(),
+        outcome.versionId(), outcome.conceptCount(), outcome.edgeCount(), outcome.reused());
+  }
+
+  private record IngestOneResult(String slug, String canonicalUrl, String versionId, int conceptCount, int edgeCount, boolean reused) {}
 
   private @Nullable IngestOneResult ingestOne(
       byte[] payload, String packageName, @Nullable String packageVersion, String entryName)
+      throws IOException, SQLException {
+    return ingestOne(payload, packageName, packageVersion, entryName,
+        FhirCodeSystemExtractor.SOURCE_SYSTEM, null, null, FhirCodeSystemExtractor.BACKEND);
+  }
+
+  private @Nullable IngestOneResult ingestOne(
+      byte[] payload,
+      String packageName,
+      @Nullable String packageVersion,
+      String entryName,
+      String targetSourceSystem,
+      @Nullable String acronymOverride,
+      @Nullable String authorityLabelOverride,
+      String backend)
       throws IOException, SQLException {
     JsonNode root = JSON.readTree(payload);
     if (!FhirCodeSystemExtractor.mayExtract(root, includeExamples)) {
@@ -153,7 +226,8 @@ public final class FhirPackageCodeSystemIngestor {
       try (SnapshotStore store = SnapshotStore.openStagingFile(tempFile.toString())) {
         store.inTransaction(() -> {
           store.initSchema();
-          extractedRef[0] = FhirCodeSystemExtractor.extract(root, store, includeExamples);
+          extractedRef[0] = FhirCodeSystemExtractor.extract(
+              root, store, includeExamples, targetSourceSystem, authorityLabelOverride);
           if (extractedRef[0].isPresent()) {
             notationsRef[0] = store.allNotations();
             capturedRef[0] = store.notationsCaptured();
@@ -171,7 +245,8 @@ public final class FhirPackageCodeSystemIngestor {
         return null;
       }
       FhirCodeSystemExtractor.Extracted ex = extractedOpt.get();
-      Path targetDir = snapshotDir.resolve(FhirCodeSystemExtractor.SOURCE_SYSTEM).resolve(ex.slug());
+      String targetAcronym = (acronymOverride != null && !acronymOverride.isBlank()) ? acronymOverride : ex.slug();
+      Path targetDir = snapshotDir.resolve(targetSourceSystem).resolve(targetAcronym);
       Files.createDirectories(targetDir);
       Path finalPath = targetDir.resolve(ex.versionId() + ".sqlite");
       String now = Instant.now().toString();
@@ -181,13 +256,13 @@ public final class FhirPackageCodeSystemIngestor {
       // carries a different caseSensitive policy or notation map, archive that map inside the held snapshot and
       // bind the release event to its digest so both observations resolve under their actual code policies.
       Optional<CatalogStore.SnapshotInfo> held = catalog.resolveVersion(
-          FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId());
+          targetSourceSystem, targetAcronym, ex.versionId());
       boolean alreadyHeld = held.isPresent();
       if (alreadyHeld) {
         String heldPath = held.get().requireFilePath();
         Path heldFile = catalog.baseDir().map(b -> b.resolve(heldPath)).orElse(Path.of(heldPath));
         if (!Files.isRegularFile(heldFile)) {
-          throw new IOException("Held snapshot file is missing; restore it before ingesting " + ex.slug());
+          throw new IOException("Held snapshot file is missing; restore it before ingesting " + targetAcronym);
         }
         boolean needsArchive;
         try (SnapshotStore heldRead = SnapshotStore.openForRead(heldFile.toString())) {
@@ -216,22 +291,21 @@ public final class FhirPackageCodeSystemIngestor {
       final String recordedDigest = observedNotationDigest;
       catalog.inTransaction(() -> {
         catalog.upsertOntology(new CatalogStore.OntologyInfo(
-            FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.name(), ex.canonicalUrl(),
+            targetSourceSystem, targetAcronym, ex.name(), ex.canonicalUrl(),
             FhirCodeSystemExtractor.FORMAT));
-        catalog.setOntologyIri(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.canonicalUrl(), null);
+        catalog.setOntologyIri(targetSourceSystem, targetAcronym, ex.canonicalUrl(), null);
         catalog.addSnapshot(new CatalogStore.SnapshotInfo(
-            ex.versionId(), ex.slug(), ex.declaredVersion(), ex.releasedAt(), now,
+            ex.versionId(), targetAcronym, ex.declaredVersion(), ex.releasedAt(), now,
             FhirCodeSystemExtractor.FORMAT, ex.hierarchyStatus(), ex.conceptCount(), ex.edgeCount(),
-            recordedPath.toString(), rawHash, "open", FhirCodeSystemExtractor.SOURCE_SYSTEM));
-        catalog.setSnapshotBackend(ex.versionId(), FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(),
-            FhirCodeSystemExtractor.BACKEND);
-        if (catalog.snapshotIdentity(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId()).isEmpty()) {
-          catalog.recordSnapshotIdentity(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), ex.versionId(),
+            recordedPath.toString(), rawHash, "open", targetSourceSystem));
+        catalog.setSnapshotBackend(ex.versionId(), targetSourceSystem, targetAcronym, backend);
+        if (catalog.snapshotIdentity(targetSourceSystem, targetAcronym, ex.versionId()).isEmpty()) {
+          catalog.recordSnapshotIdentity(targetSourceSystem, targetAcronym, ex.versionId(),
               new CatalogStore.SnapshotIdentity(ex.name(), ex.canonicalUrl(), null));
         }
 
-        if (setLatest || catalog.resolveLatest(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug()).isEmpty()) {
-          catalog.setTag(FhirCodeSystemExtractor.SOURCE_SYSTEM, ex.slug(), CatalogStore.TAG_LATEST, ex.versionId(),
+        if (setLatest || catalog.resolveLatest(targetSourceSystem, targetAcronym).isEmpty()) {
+          catalog.setTag(targetSourceSystem, targetAcronym, CatalogStore.TAG_LATEST, ex.versionId(),
               TagHistory.Reason.INGEST);
         }
 
@@ -241,11 +315,11 @@ public final class FhirPackageCodeSystemIngestor {
         String eventId = java.util.UUID.randomUUID().toString();
         catalog.recordIngestEvent(new CatalogStore.IngestEvent(
             eventId,
-            ex.slug(),
+            targetAcronym,
             ex.versionId(),
             "ingest",
             "succeeded",
-            FhirCodeSystemExtractor.BACKEND,
+            backend,
             null,
             ex.declaredVersion(),
             ex.releasedAt(),
@@ -256,16 +330,44 @@ public final class FhirPackageCodeSystemIngestor {
             sourceRef,
             rawHash,
             null,
-            FhirCodeSystemExtractor.SOURCE_SYSTEM));
+            targetSourceSystem));
         if (recordedDigest != null) {
           catalog.recordEventNotationMap(eventId, recordedDigest);
         }
       });
 
-      return new IngestOneResult(ex.slug(), ex.versionId(), alreadyHeld);
+      return new IngestOneResult(targetAcronym, ex.canonicalUrl(), ex.versionId(), ex.conceptCount(), ex.edgeCount(), alreadyHeld);
     } finally {
       Files.deleteIfExists(tempFile);
     }
+  }
+
+  private static Map<String, CuratedTarget> loadCuratedTargets() {
+    Map<String, CuratedTarget> map = new LinkedHashMap<>();
+    try (InputStream in = FhirPackageCodeSystemIngestor.class.getResourceAsStream(REGISTRY_RESOURCE)) {
+      if (in == null) {
+        return Map.of();
+      }
+      JsonNode root = JSON.readTree(in);
+      for (JsonNode e : root.path("entries")) {
+        String canonical = e.path("canonicalSystem").asText("");
+        String sys = e.path("sourceSystem").asText("");
+        String acr = e.path("sourceAcronym").asText("");
+        String auth = e.path("authority").asText("");
+        if (!canonical.isBlank() && !sys.isBlank() && !acr.isBlank()) {
+          CuratedTarget target = new CuratedTarget(sys, acr, auth);
+          map.put(canonical, target);
+          for (JsonNode alias : e.path("aliases")) {
+            if (alias.isTextual() && !alias.asText().isBlank()) {
+              map.putIfAbsent(alias.asText(), target);
+            }
+          }
+        }
+      }
+    } catch (IOException e) {
+      log.warn("Could not read curated CodeSystem registry from {}: {}", REGISTRY_RESOURCE, e.getMessage());
+    }
+    return Map.copyOf(map);
   }
 
   /* ----------------------------------------------------------------------------------------------
