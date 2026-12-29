@@ -1321,4 +1321,61 @@ class CodeSystemRegistryTest {
     assertEquals("DBSNP", dbsnp.sourceAcronym());
     assertEquals("http://www.ncbi.nlm.nih.gov/snp", dbsnp.canonicalSystem());
   }
+
+  @Test
+  void liveBioPortalVerificationChecksUnpinnedUnheldSnomedWithoutStoringSnapshots() throws Exception {
+    java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+    CodeSystemRegistry.LiveTermVerifier verifier = (acronym, iri) -> {
+      calls.incrementAndGet();
+      if ("SNOMEDCT".equals(acronym) && "http://purl.bioontology.org/ontology/SNOMEDCT/73211009".equals(iri)) {
+        return CodeSystemRegistry.LiveTermVerifier.Verification.found("Diabetes mellitus", false);
+      }
+      if ("SNOMEDCT".equals(acronym) && "http://purl.bioontology.org/ontology/SNOMEDCT/503".equals(iri)) {
+        return CodeSystemRegistry.LiveTermVerifier.Verification.unavailable("BioPortal HTTP 503.");
+      }
+      return CodeSystemRegistry.LiveTermVerifier.Verification.notFound();
+    };
+    CodeSystemRegistry registry = CodeSystemRegistry.withLiveVerifier(verifier);
+
+    // Default (verifyUnheldLive absent/false): verifier is never called.
+    var defaultResp = registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(
+        List.of(new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct", null, "73211009")), null));
+    assertEquals(0, calls.get());
+    assertEquals("resolvedUnheld", defaultResp.fhirToCedar().get(0).status());
+    assertEquals(Boolean.FALSE, defaultResp.fhirToCedar().get(0).termVerified());
+
+    // Opt-in verifyUnheldLive=true: verifies unpinned SNOMED live, rejects nonexistent, skips version-pinned.
+    var liveResp = registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(
+        List.of(
+            new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct", null, "73211009"),
+            new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct", null, "9999999999"),
+            new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct", null, "503"),
+            new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct",
+                "http://snomed.info/sct/731000124108/version/20250901", "73211009")),
+        null, Boolean.TRUE));
+    assertEquals(3, calls.get());
+
+    var found = liveResp.fhirToCedar().get(0);
+    assertEquals("resolvedUnheld", found.status());
+    assertEquals("Diabetes mellitus", found.termLabel());
+    assertEquals(Boolean.TRUE, found.termVerified());
+    assertEquals("liveBioPortal", found.matchedBy());
+    assertEquals("verifiedLiveBioPortal", found.reason());
+    assertFalse(found.sourceHeld());
+
+    var missing = liveResp.fhirToCedar().get(1);
+    assertEquals("unmapped", missing.status());
+    assertEquals(Boolean.FALSE, missing.termVerified());
+    assertEquals("codeNotFoundInLiveSource", missing.reason());
+
+    var unavailable = liveResp.fhirToCedar().get(2);
+    assertEquals("resolvedUnheld", unavailable.status());
+    assertEquals(Boolean.FALSE, unavailable.termVerified());
+    assertEquals("liveVerificationUnavailable", unavailable.reason());
+
+    var pinned = liveResp.fhirToCedar().get(3);
+    assertEquals("unheld", pinned.status());
+    assertNull(pinned.termIri());
+    assertEquals(Boolean.FALSE, pinned.termVerified());
+  }
 }

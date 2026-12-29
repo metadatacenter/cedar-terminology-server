@@ -158,7 +158,11 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     VersionAwareSearchResource.injectTelemetryWriter(null);
     VersionedPropertyResource.injectService(null);
     ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(null));
-    CodeSystemResource.injectRegistry(CodeSystemRegistry.loadDefault());
+    String bpApiKey = cedarConfig.getTerminologyConfig().getBioPortal().getApiKey();
+    CodeSystemRegistry.LiveTermVerifier liveVerifier = (bpApiKey == null || bpApiKey.isBlank())
+        ? null
+        : new org.metadatacenter.terms.codesystem.BioPortalLiveTermVerifier(bioPortalService, bpApiKey);
+    CodeSystemResource.injectRegistry(CodeSystemRegistry.withLiveVerifier(liveVerifier));
     ValueConstraintEvaluationResource.injectService(null);
     TermVerificationResource.injectEvaluationService(null);
     Set<String> localOntologies = parseAllowlist(firstNonBlank(System.getProperty(PROP_LOCAL_ONTOLOGIES),
@@ -213,7 +217,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       pickerTelemetryWriter = openPickerTelemetry(catalogPath);
       VersionAwareSearchResource.injectTelemetryWriter(pickerTelemetryWriter);
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));
-      CodeSystemRegistry registry = CodeSystemRegistry.withProvider(provider);
+      CodeSystemRegistry registry = CodeSystemRegistry.withProviderAndLiveVerifier(provider, liveVerifier);
       CodeSystemResource.injectRegistry(registry);
       // Expansion, diff and code verification read the served snapshots alone, so they share the provider's
       // allowlist and the registry that maps a code system to the vocabulary that holds it.

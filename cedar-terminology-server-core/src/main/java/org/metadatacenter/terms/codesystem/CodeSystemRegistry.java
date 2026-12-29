@@ -83,29 +83,72 @@ public final class CodeSystemRegistry {
       Map<SourceKey, CodeSystemEntry> bySourceKey,
       Map<String, CodeSystemEntry> bySourceIri) {}
 
+  /**
+   * Optional live remote verifier for unpinned unheld BioPortal sources (such as SNOMED CT),
+   * invoked only when a resolve request explicitly sets {@code verifyUnheldLive = true}.
+   */
+  @FunctionalInterface
+  public interface LiveTermVerifier {
+    record Verification(boolean found, @Nullable String prefLabel, @Nullable Boolean obsolete, @Nullable String error) {
+      public static Verification found(@Nullable String prefLabel, @Nullable Boolean obsolete) {
+        return new Verification(true, prefLabel, obsolete, null);
+      }
+
+      public static Verification notFound() {
+        return new Verification(false, null, null, null);
+      }
+
+      public static Verification unavailable(String error) {
+        return new Verification(false, null, null, error);
+      }
+    }
+
+    Verification verify(String sourceAcronym, String termIri);
+  }
+
   private final RegistryData data;
   private final @Nullable CatalogSnapshotProvider provider;
   private final @Nullable CatalogStore catalog;
+  private final @Nullable LiveTermVerifier liveVerifier;
 
-  private CodeSystemRegistry(RegistryData data, @Nullable CatalogSnapshotProvider provider, @Nullable CatalogStore catalog) {
+  private CodeSystemRegistry(RegistryData data, @Nullable CatalogSnapshotProvider provider,
+                             @Nullable CatalogStore catalog, @Nullable LiveTermVerifier liveVerifier) {
     this.data = data;
     this.provider = provider;
     this.catalog = catalog != null ? catalog : (provider == null ? null : provider.catalog());
+    this.liveVerifier = liveVerifier;
   }
 
   /** Registry backed only by the versioned curated table (no local catalog). */
   public static CodeSystemRegistry loadDefault() {
-    return new CodeSystemRegistry(DEFAULT_DATA, null, null);
+    return new CodeSystemRegistry(DEFAULT_DATA, null, null, null);
+  }
+
+  /** Registry backed by the curated table plus an optional live BioPortal verifier. */
+  public static CodeSystemRegistry withLiveVerifier(@Nullable LiveTermVerifier liveVerifier) {
+    return new CodeSystemRegistry(DEFAULT_DATA, null, null, liveVerifier);
   }
 
   /** Registry backed by the curated table plus a live {@link CatalogSnapshotProvider}. */
   public static CodeSystemRegistry withProvider(@Nullable CatalogSnapshotProvider provider) {
-    return new CodeSystemRegistry(DEFAULT_DATA, provider, provider == null ? null : provider.catalog());
+    return withProviderAndLiveVerifier(provider, null);
+  }
+
+  /** Registry backed by the curated table, a live {@link CatalogSnapshotProvider}, and an optional live verifier. */
+  public static CodeSystemRegistry withProviderAndLiveVerifier(
+      @Nullable CatalogSnapshotProvider provider, @Nullable LiveTermVerifier liveVerifier) {
+    return new CodeSystemRegistry(DEFAULT_DATA, provider, provider == null ? null : provider.catalog(), liveVerifier);
   }
 
   /** Registry backed by the curated table plus a {@link CatalogStore} (for tests/offline tools). */
   public static CodeSystemRegistry withCatalog(@Nullable CatalogStore catalog) {
-    return new CodeSystemRegistry(DEFAULT_DATA, null, catalog);
+    return withCatalogAndLiveVerifier(catalog, null);
+  }
+
+  /** Registry backed by the curated table, a {@link CatalogStore}, and an optional live verifier. */
+  public static CodeSystemRegistry withCatalogAndLiveVerifier(
+      @Nullable CatalogStore catalog, @Nullable LiveTermVerifier liveVerifier) {
+    return new CodeSystemRegistry(DEFAULT_DATA, null, catalog, liveVerifier);
   }
 
   public String registryVersion() {
@@ -257,7 +300,15 @@ public final class CodeSystemRegistry {
   @Schema(additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
   public record ResolveRequest(
       @Nullable List<FhirToCedarRequest> fhirToCedar,
-      @Nullable List<CedarToFhirRequest> cedarToFhir) {}
+      @Nullable List<CedarToFhirRequest> cedarToFhir,
+      @Schema(description = "When true, verify unpinned unheld BioPortal terms (such as SNOMED CT) live against BioPortal without storing local snapshots.", nullable = true)
+      @Nullable Boolean verifyUnheldLive) {
+    public ResolveRequest(
+        @Nullable List<FhirToCedarRequest> fhirToCedar,
+        @Nullable List<CedarToFhirRequest> cedarToFhir) {
+      this(fhirToCedar, cedarToFhir, null);
+    }
+  }
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record ResolveResponse(
@@ -319,9 +370,10 @@ public final class CodeSystemRegistry {
     if (f2c.size() > MAX_BATCH_ITEMS || c2f.size() > MAX_BATCH_ITEMS) {
       throw new IllegalArgumentException("At most " + MAX_BATCH_ITEMS + " items per direction may be resolved in one request.");
     }
+    boolean verifyLive = Boolean.TRUE.equals(request.verifyUnheldLive());
     List<FhirToCedarResult> f2cOut = new ArrayList<>(f2c.size());
     for (FhirToCedarRequest item : f2c) {
-      f2cOut.add(fhirToCedar(item));
+      f2cOut.add(fhirToCedar(item, verifyLive));
     }
     List<CedarToFhirResult> c2fOut = new ArrayList<>(c2f.size());
     for (CedarToFhirRequest item : c2f) {
@@ -335,6 +387,10 @@ public final class CodeSystemRegistry {
    * ------------------------------------------------------------------------------------------- */
 
   public FhirToCedarResult fhirToCedar(@Nullable FhirToCedarRequest request) throws SQLException {
+    return fhirToCedar(request, false);
+  }
+
+  public FhirToCedarResult fhirToCedar(@Nullable FhirToCedarRequest request, boolean verifyUnheldLive) throws SQLException {
     if (request == null) {
       return invalidFhir(null, null, null, "invalidRequest", "Request item must not be null.");
     }
@@ -345,7 +401,7 @@ public final class CodeSystemRegistry {
       return invalidFhir(request.system(), request.version(), request.code(), "invalidCodeMapping",
           String.valueOf(e.getMessage()));
     }
-    return fhirToCedar(request, mapping);
+    return fhirToCedar(request, mapping, verifyUnheldLive);
   }
 
   /**
@@ -353,6 +409,12 @@ public final class CodeSystemRegistry {
    * when the request names none.
    */
   public FhirToCedarResult fhirToCedar(FhirToCedarRequest request, CodeMapping.@Nullable Requested mapping)
+      throws SQLException {
+    return fhirToCedar(request, mapping, false);
+  }
+
+  private FhirToCedarResult fhirToCedar(
+      FhirToCedarRequest request, CodeMapping.@Nullable Requested mapping, boolean verifyUnheldLive)
       throws SQLException {
     String code = blankToNull(request.code());
     FhirCanonical.ParseResult parsed = FhirCanonical.parse(request.system(), request.version());
@@ -461,6 +523,35 @@ public final class CodeSystemRegistry {
       }
       String termIri = code == null || requestedVersion != null ? null : chosen.codeToIri(code);
       String status = requestedVersion != null ? "unheld" : "resolvedUnheld";
+      if (verifyUnheldLive && liveVerifier != null && requestedVersion == null && code != null && termIri != null
+          && SourceKey.DEFAULT_SYSTEM.equals(chosen.sourceSystem())) {
+        LiveTermVerifier.Verification v = liveVerifier.verify(chosen.sourceAcronym(), termIri);
+        if (v.found()) {
+          return new FhirToCedarResult(
+              "resolvedUnheld", chosen.canonicalSystem(), null, code,
+              chosen.sourceSystem(), chosen.sourceAcronym(), chosen.sourceIri(), chosen.tier(),
+              sourceHeld, null, null, null, unheld.heldVersions(),
+              termIri, v.prefLabel(), code, Boolean.TRUE,
+              "verifiedLiveBioPortal",
+              "Verified live against BioPortal (" + chosen.sourceAcronym() + "); no local snapshot held.",
+              null, "liveBioPortal", null);
+        }
+        if (v.error() == null) {
+          return new FhirToCedarResult(
+              "unmapped", chosen.canonicalSystem(), null, code,
+              chosen.sourceSystem(), chosen.sourceAcronym(), chosen.sourceIri(), chosen.tier(),
+              sourceHeld, null, null, null, unheld.heldVersions(),
+              termIri, null, null, Boolean.FALSE,
+              "codeNotFoundInLiveSource",
+              "Code '" + code + "' was not found live in BioPortal " + chosen.sourceAcronym() + ".");
+        }
+        return new FhirToCedarResult(
+            "resolvedUnheld", chosen.canonicalSystem(), null, code,
+            chosen.sourceSystem(), chosen.sourceAcronym(), chosen.sourceIri(), chosen.tier(),
+            sourceHeld, null, null, null, unheld.heldVersions(),
+            termIri, null, null, Boolean.FALSE,
+            "liveVerificationUnavailable", v.error());
+      }
       return new FhirToCedarResult(
           status, chosen.canonicalSystem(), requestedVersion, code,
           chosen.sourceSystem(), chosen.sourceAcronym(), chosen.sourceIri(), chosen.tier(),
