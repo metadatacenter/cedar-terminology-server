@@ -997,4 +997,20 @@ public class CatalogStoreTest {
       assertEquals(2, rw.listOntologies().size());
     }
   }
+
+  @Test
+  void nestedInTransactionUsesSavepointSoInnerFailurePreservesOuterWrites() throws Exception {
+    try (CatalogStore store = CatalogStore.openInMemory()) {
+      store.initSchema();
+      store.inTransaction(() -> {
+        store.upsertOntology(new OntologyInfo("fhir", "kept", "Kept", "http://example.org/kept", "FHIR"));
+        assertThrows(IllegalStateException.class, () -> store.inTransaction(() -> {
+          store.upsertOntology(new OntologyInfo("fhir", "rolled-back", "Rolled Back", "http://example.org/rb", "FHIR"));
+          throw new IllegalStateException("boom");
+        }));
+      });
+      var slugs = store.listOntologies().stream().map(OntologyInfo::acronym).toList();
+      assertEquals(List.of("kept"), slugs);
+    }
+  }
 }

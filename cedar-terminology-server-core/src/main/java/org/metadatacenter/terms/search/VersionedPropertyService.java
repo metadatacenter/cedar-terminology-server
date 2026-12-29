@@ -192,7 +192,7 @@ public final class VersionedPropertyService {
         if (provider.servesForCorpusSearch(ontology.key())) allowed.add(ontology.key());
       var results =
           index.properties().searchByKey(request.query(), allowed, kinds, start, size);
-      return Result.at(results.total(), start, size, results.items());
+      return Result.at(results.total(), start, size, named(results.items()));
     }
     List<PropertySearchIndex.Hit> all = new ArrayList<>();
     long total = 0;
@@ -218,14 +218,26 @@ public final class VersionedPropertyService {
       total += count;
     }
     all.sort(
-        Comparator.comparing(
-                (PropertySearchIndex.Hit h) -> h.property().label().toLowerCase(Locale.ROOT))
+        Comparator.comparing(PropertySearchIndex.Hit::property, PropertyRank.comparator(request.query()))
             .thenComparing(h -> h.property().iri())
             .thenComparing(PropertySearchIndex.Hit::sourceSystem)
             .thenComparing(PropertySearchIndex.Hit::sourceAcronym)
             .thenComparing(h -> h.property().kind())
             .thenComparing(PropertySearchIndex.Hit::versionId));
-    return Result.at(total, start, size, all.stream().skip(start).limit(size).toList());
+    return Result.at(total, start, size, named(all.stream().skip(start).limit(size).toList()));
+  }
+
+  /** A page of hits with the name the catalog records for each ontology, read once an ontology. */
+  private List<PropertySearchIndex.Hit> named(List<PropertySearchIndex.Hit> hits) throws SQLException {
+    Map<SourceKey, @Nullable String> names = new HashMap<>();
+    List<PropertySearchIndex.Hit> out = new ArrayList<>(hits.size());
+    for (var hit : hits) {
+      SourceKey key = hit.sourceKey();
+      if (!names.containsKey(key))
+        names.put(key, provider.catalog().ontologyName(hit.sourceSystem(), hit.sourceAcronym()));
+      out.add(hit.named(names.get(key)));
+    }
+    return out;
   }
 
   public List<Version> versions(String acronym) throws SQLException {

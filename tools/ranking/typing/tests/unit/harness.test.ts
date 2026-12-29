@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { VARIANTS_DIR, resolveCetpCheckout } from '../../src/config.ts';
+import { VARIANTS_DIR, resolveCevcdCheckout } from '../../src/config.ts';
 import { createRng, rotatedOrder } from '../../src/prng.ts';
 import { percentile, summarizeTrials, type TrialRecord } from '../../src/stats.ts';
 import {
@@ -27,7 +27,7 @@ import {
 } from '../../src/variants.ts';
 
 /**
- * Mirrors CETP's response-validation.ts rules so synthetic answers are guaranteed to be
+ * Mirrors the term picker's response-validation.ts rules so synthetic answers are guaranteed to be
  * accepted by the real compiled component at the transport boundary.
  */
 function assertValidCetpSearchEnvelope(payload: unknown): void {
@@ -212,9 +212,9 @@ describe('schema-faithful synthetic corpus', () => {
 });
 
 describe('variant diff validator and build manifest integrity', () => {
-  it('validates all 5 controlled variants against read-only CETP component source', () => {
-    const cetp = resolveCetpCheckout();
-    const original = readFileSync(join(cetp, 'src/app/cedar-embeddable-term-picker.ts'), 'utf8');
+  it('validates all 5 controlled variants against read-only CEVCD component source', () => {
+    const cevcd = resolveCevcdCheckout();
+    const original = readFileSync(join(cevcd, 'src/app/cedar-embeddable-term-picker.ts'), 'utf8');
     for (const spec of VARIANT_SPECS) {
       const patched = spec.apply(original);
       const diff = computeLineDiff(original, patched);

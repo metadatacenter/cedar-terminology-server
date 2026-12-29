@@ -1,4 +1,4 @@
-# CETP ranking evaluation protocol
+# Term-picker ranking evaluation protocol
 
 Freeze the input manifest and these proposed gates before inspecting final results. Existing
 goldens and the November reconstruction are development diagnostics. Neither is a held-out

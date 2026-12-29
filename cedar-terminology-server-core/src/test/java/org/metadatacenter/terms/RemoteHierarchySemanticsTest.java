@@ -76,7 +76,7 @@ class RemoteHierarchySemanticsTest {
               String q = ((String) args[0]).toLowerCase();
               List<BpClass> matches = new ArrayList<>(classes.values());
               matches.removeIf(c -> !java.util.Objects.requireNonNull(c.getPrefLabel()).toLowerCase().contains(q));
-              yield page(matches, (int) args[7], (int) args[8]);
+              yield page(matches, (int) args[6], (int) args[7]);
             }
             default -> throw new UnsupportedOperationException(method.getName());
           };

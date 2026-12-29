@@ -1,6 +1,5 @@
 package org.metadatacenter.cedar.terminology.util;
 
-import java.util.List;
 
 /**
  * Constants of general utility.
@@ -24,8 +23,6 @@ public class Constants
   /** Search endpoint - Search scopes */
   public static final String BP_SEARCH_SCOPE_ALL = "all";
   public static final String BP_SEARCH_SCOPE_CLASSES = "classes";
-  public static final String BP_SEARCH_SCOPE_VALUE_SETS = "value_sets";
-  public static final String BP_SEARCH_SCOPE_VALUES = "values";
 
   /** Legacy pagination parameters (withdrawn in favor of limit/offset) */
   public static final String BP_PAGE_PARAM = "page";
@@ -45,15 +42,8 @@ public class Constants
 
   /** Other constants **/
   public static final String CEDAR_PROVISIONAL_CLASSES_ONTOLOGY = "CEDARPC";
-  public static final String CEDAR_VALUE_SETS_ONTOLOGY = "CEDARVS";
-  public static final String NLM_VALUE_SETS_ONTOLOGY = "NLMVS";
-  public static final String CADSR_VALUE_SETS_ONTOLOGY = "CADSR-VS";
-  // BioPortal VS collections
-  public static final List<String> BP_VS_COLLECTIONS_READ = List.of(CEDAR_VALUE_SETS_ONTOLOGY, NLM_VALUE_SETS_ONTOLOGY, CADSR_VALUE_SETS_ONTOLOGY);
-  // Used by the values in the CADSR value sets ontology
   public static final String SKOS_IRI = "http://www.w3.org/2004/02/skos/core#";
   public static final String SKOS_NOTATION_IRI = SKOS_IRI + "notation";
-  public static final String SKOS_RELATEDMATCH_IRI = SKOS_IRI + "relatedMatch";
   // Value arrangements
   public static final String CEDAR_VALUE_ARRANGEMENTS_ACTION_MOVE = "move";
   public static final String CEDAR_VALUE_ARRANGEMENTS_ACTION_DELETE = "delete";
@@ -63,15 +53,11 @@ public class Constants
 
   /** Resource types **/
   public static final String CEDAR_TYPE_CLASS = "OntologyClass";
-  public static final String CEDAR_TYPE_VALUE = "Value";
   public static final String BP_ONTOLOGY_TYPE_VS_COLLECTION = "ontology_types/VALUE_SET_COLLECTION";
   public static final String BP_TYPE_BASE = "http://data.bioontology.org/metadata/";
   public static final String BP_TYPE_CLASS = "OntologyClass";
   public static final String BP_TYPE_PROPERTY = "OntologyProperty";
-  public static final String BP_TYPE_VS = "ValueSet";
-  public static final String BP_TYPE_VALUE = "Value";
   public static final String BP_TYPE_ONTOLOGY = "Ontology";
-  public static final String BP_TYPE_VS_COLLECTION = "ValueSetCollection";
   public static final String BP_TYPE_RELATION = "Relation";
 
   /** Object Types **/

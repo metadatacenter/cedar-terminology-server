@@ -24,11 +24,14 @@ import static org.metadatacenter.util.json.JsonMapper.STRICT_MAPPER;
 class RemoteTermMembershipTest {
   private static final String BASE = "https://example.org/";
   private static final String ONTOLOGY = "{\"ontologies\":[{\"acronym\":\"EX\"}]}";
+  private static final String LISTED = "{\"classes\":[{\"source\":\"EX\",\"uri\":\"" + BASE
+      + "child\",\"label\":\"Child\",\"prefLabel\":\"Child\",\"type\":\"OntologyClass\"}]}";
   private static final String BRANCH = "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + BASE + "root\",\"maxDepth\":1}]}";
   private HttpServer server;
   private TerminologyService remote;
   private volatile int regularStatus = 200;
   private volatile int provisionalStatus = 404;
+  private volatile int ontologyStatus = 200;
   private volatile @Nullable String regularBody;
   private volatile String provisionalBody = "{}";
   private volatile String parentsBody = "[]";
@@ -58,14 +61,34 @@ class RemoteTermMembershipTest {
     regularStatus = 429;
     assertEquals(429, assertThrows(HTTPException.class, () -> remote.findClass(BASE + "child", "EX", "key"))
         .getStatusCode());
-    assertEquals(429, assertThrows(HTTPException.class, () -> remote.findValueSet(BASE + "child", "EX", "key"))
-        .getStatusCode());
     assertEquals("unavailable", check(ONTOLOGY).status());
+  }
+
+  /** Only a local release answers for a value set, so BioPortal's classes neither admit nor refuse a term of one. */
+  @Test void aValueSetIsNotVerifiedAgainstBioPortal() throws Exception {
+    var verdict = check("{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + BASE + "root\",\"name\":\"Root\"}]}");
+    assertEquals("unavailable", verdict.status());
+    assertTrue(verdict.toString().contains("not served locally"), verdict.toString());
   }
 
   @Test void twoAuthoritativeNotFoundAnswersRemainFailed() throws Exception {
     regularStatus = 404;
     assertEquals("failed", check(ONTOLOGY).status());
+    assertEquals("failed", check(LISTED).status(), "a listed class its vocabulary does not hold");
+  }
+
+  /** A form can name a source that is no vocabulary, such as ENUM, for a class it lists. */
+  @Test void aTermOfAnUnknownVocabularyIsUnverifiedRatherThanRefused() throws Exception {
+    regularStatus = 404;
+    ontologyStatus = 404;
+    for (String constraints : new String[] {ONTOLOGY, LISTED}) {
+      var verdict = check(constraints);
+      assertEquals("unavailable", verdict.status(), constraints);
+      assertTrue(verdict.toString().contains("The vocabulary is not known"), verdict.toString());
+    }
+    ontologyStatus = 503;
+    assertEquals("unavailable", check(LISTED).status(), "an outage does not show the vocabulary is held");
+    assertEquals("failed", check(LISTED.replace("child", "other")).status(), "another class is refused without a lookup");
   }
 
   @ParameterizedTest @ValueSource(strings = {"EX", "http://data.bioontology.org/ontologies/EX", "https://data.bioontology.org/ontologies/EX"})
@@ -153,8 +176,10 @@ class RemoteTermMembershipTest {
   private void answer(HttpExchange exchange) throws IOException {
     String path = exchange.getRequestURI().getPath();
     boolean provisional = path.startsWith("/provisional_classes/");
-    int status = provisional ? provisionalStatus : regularStatus;
+    boolean vocabulary = path.endsWith("/ontologies/EX");
+    int status = provisional ? provisionalStatus : vocabulary ? ontologyStatus : regularStatus;
     String body = provisional ? provisionalBody : path.endsWith("/parents") ? parentsBody
+        : vocabulary ? "{\"acronym\":\"EX\",\"name\":\"Example\",\"@id\":\"" + BASE + "EX\"}"
         : regularBody != null ? regularBody : concept(BASE + (path.contains("root") ? "root" : "child"), "EX");
     byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
     exchange.getResponseHeaders().add("Content-Type", "application/json");

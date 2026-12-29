@@ -193,6 +193,71 @@ class ValueConstraintEvaluationServiceTest {
         "an unpinned source reads the latest release held, in which D is retired");
   }
 
+  private static final String CDE = "https://repo.metadatacenter.org/cadsr/value-domains/2015151/codes/";
+
+  /** A caDSR permissible value as a CDE's own list states it: no source system, identity or release. */
+  private static String answer(String code, String label) {
+    return "{'type':'class','sourceAcronym':'LOCAL','termIri':'" + CDE + code + "','termType':'value','termLabel':'"
+        + label + "'}";
+  }
+
+  private static String groupedAnswer(String code, String label) {
+    return "{'uri':'" + CDE + code + "','source':'LOCAL','prefLabel':'" + label + "','type':'Value'}";
+  }
+
+  @Test
+  void anAnswerItsOwnListDefinesIsAMemberUnderItsStatedLabelAndReadFromNoRelease() throws Exception {
+    for (String rule : List.of("{'classes':[" + groupedAnswer("Dead", "DEAD") + "," + groupedAnswer("Alive", "ALIVE") + "]}",
+        "{'values':[" + answer("Dead", "DEAD") + "," + answer("Alive", "ALIVE") + "]}")) {
+      var result = expand(rule);
+      assertEquals(set(CDE + "Alive", CDE + "Dead"), iris(result), rule);
+      assertEquals(List.of("ALIVE", "DEAD"), result.members().stream().map(ExpandedMember::display).toList());
+      var first = result.members().get(0);
+      assertEquals("LOCAL", first.sourceAcronym());
+      assertFalse(first.inactive());
+      assertNull(first.version());
+      assertNull(first.system());
+      assertNull(first.code());
+      assertEquals(set(CDE + "Dead"), iris(expand(rule, options("dea", 25, 0, false, null))), "a filter reads the label");
+      assertEquals(2, expand(rule, options(null, 1, 1, true, "fr")).total(), "every such answer is active");
+    }
+  }
+
+  @Test
+  void aListsOwnAnswersComposeWithVocabulariesExclusionsIntersectionsAndReferences() throws Exception {
+    String both = answer("Alive", "ALIVE") + "," + answer("Dead", "DEAD");
+    assertEquals(set(CDE + "Alive", A), iris(expand("{'values':[" + both + "," + term(A, "hp-1") + "],'exclude':["
+        + answer("Dead", "DEAD") + "]}")));
+    String referenced = reference("{'values':[" + both + "]}");
+    assertEquals(set(CDE + "Alive", CDE + "Dead"), iris(expand("{'values':[" + referenced + "]}")));
+    assertEquals(set(CDE + "Dead"), iris(expand("{'values':[{'type':'intersection','of':[" + referenced + ","
+        + answer("Dead", "DEAD") + "]}]}")));
+    assertEquals(set(CDE + "Dead"), iris(expand("{'values':[" + referenced + "]}", options("DEAD", 25, 0, false, null))));
+    var capped = new ValueConstraintEvaluationService(provider, CodeSystemRegistry.withProvider(provider), 1, 5)
+        .expand(json("{'classes':[" + groupedAnswer("Dead", "DEAD") + "," + groupedAnswer("Alive", "ALIVE") + "]}"),
+            ExpansionOptions.firstPage());
+    assertTrue(capped.totalCapped());
+    assertEquals(1, capped.total());
+  }
+
+  @Test
+  void anEntryNamedLocalThatStatesAnIdentityReleaseOrOtherSystemIsNotTheListsOwn() throws Exception {
+    for (String stated : List.of("'iri':'https://example.org/vocabulary'", "'version':'1'", "'sourceSystem':'fhir'")) {
+      var result = expand("{'classes':[" + groupedAnswer("Alive", "ALIVE").replace("}", "," + stated + "}") + "]}");
+      assertEquals("unavailable", result.status(), stated);
+    }
+  }
+
+  @Test
+  void aDiffComparesAListsOwnAnswers() throws Exception {
+    var diff = service.diff(json("{'values':[" + answer("Alive", "ALIVE") + "," + answer("Dead", "DEAD") + "]}"),
+        json("{'values':[" + answer("Alive", "Living") + "," + answer("Unknown", "UNKNOWN") + "]}"), null);
+    assertEquals("complete", diff.status(), diff.diagnostics().toString());
+    assertEquals(List.of(CDE + "Unknown"), diff.added().stream().map(DiffMember::iri).toList());
+    assertEquals(List.of(CDE + "Dead"), diff.removed().stream().map(DiffMember::iri).toList());
+    assertEquals(List.of("Living"), diff.labelsChanged().stream().map(LabelChange::afterDisplay).toList());
+  }
+
   @Test
   void actionsDeleteTermsOfTheUnionAndAStoredMoveAddsNone() throws Exception {
     var result = expand("{'branches':[{'acronym':'HP','uri':'" + B + "','operator':'descendant-of','version':'hp-1'}],"

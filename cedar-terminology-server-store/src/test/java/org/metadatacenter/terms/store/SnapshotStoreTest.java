@@ -436,6 +436,22 @@ public class SnapshotStoreTest {
   }
 
   @Test
+  public void aCodeWrittenAfterItsVocabularyFindsItsTermInOneRelease() throws Exception {
+    try (SnapshotStore s = SnapshotStore.openInMemory()) {
+      s.initSchema();
+      s.addConcept("http://purl.bioontology.org/ontology/MESH/D000001", "Calcimycin");
+      s.addConcept("http://purl.bioontology.org/ontology/MESH/D000002", "Temefos");
+      s.materialize();
+
+      for (String code : List.of("MESH:D000002", "mesh:d000002", "D000002")) {
+        assertEquals(List.of("Temefos"),
+            s.searchByLabel(code, false, 10).stream().map(SnapshotStore.Concept::prefLabel).toList(), code);
+      }
+      assertTrue(s.searchByLabel("NCIT:D000002", false, 10).isEmpty(), "another vocabulary's code");
+    }
+  }
+
+  @Test
   public void dominantOwnIdspace_emptySnapshotIsEmpty() throws Exception {
     try (SnapshotStore s = SnapshotStore.openInMemory()) {
       s.initSchema();

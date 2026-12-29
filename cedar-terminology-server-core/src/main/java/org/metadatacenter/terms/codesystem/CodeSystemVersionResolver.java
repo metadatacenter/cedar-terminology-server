@@ -78,6 +78,23 @@ public final class CodeSystemVersionResolver {
       String canonicalSystem,
       String versionStyle,
       @Nullable String requestedVersion) throws SQLException {
+    return resolve(catalog, key, canonicalSystem, versionStyle, requestedVersion, null);
+  }
+
+  /**
+   * Resolves {@code requestedVersion} (or latest when {@code null}) against {@code catalog} for
+   * {@code key}. When {@code preferredReleaseId} is supplied (for example from a saved
+   * {@link CodeMapping}) and matches one of multiple snapshots carrying the same declared version,
+   * that snapshot is selected unambiguously; if {@code preferredReleaseId} does not match
+   * {@code requestedVersion}, normal resolution proceeds unchanged so callers can reject conflicts.
+   */
+  public static VersionResolution resolve(
+      @Nullable CatalogStore catalog,
+      SourceKey key,
+      String canonicalSystem,
+      String versionStyle,
+      @Nullable String requestedVersion,
+      @Nullable String preferredReleaseId) throws SQLException {
     String req = requestedVersion;
     if (req != null && (req.isBlank() || !req.equals(req.strip()))) {
       return new Unheld(canonicalSystem, req, List.of(), "invalidVersion",
@@ -129,13 +146,13 @@ public final class CodeSystemVersionResolver {
         catalog.listDeclaredObservations(key.sourceSystem(), key.acronym());
 
     if (CodeSystemEntry.VERSION_STYLE_SNOMED.equals(versionStyle)) {
-      return resolveSnomed(canonicalSystem, req, observations, newestFirst, held);
+      return resolveSnomed(canonicalSystem, req, observations, newestFirst, held, preferredReleaseId);
     }
     if (CodeSystemEntry.VERSION_STYLE_LOINC.equals(versionStyle)) {
-      return resolveLoinc(canonicalSystem, req, observations, held);
+      return resolveLoinc(canonicalSystem, req, observations, held, preferredReleaseId);
     }
     if (CodeSystemEntry.VERSION_STYLE_OBO_DATE.equals(versionStyle)) {
-      return resolveOboDate(canonicalSystem, req, observations, newestFirst, held);
+      return resolveOboDate(canonicalSystem, req, observations, newestFirst, held, preferredReleaseId);
     }
 
     // 3. Exact / FHIR version matching (unified over snapshots and release-event aliases)
@@ -143,7 +160,7 @@ public final class CodeSystemVersionResolver {
         .filter(o -> o.declaredVersion().trim().equalsIgnoreCase(req))
         .toList();
     if (!exactDeclared.isEmpty()) {
-      return resolvedObservation(exactDeclared, "declaredVersion");
+      return resolvedObservation(exactDeclared, "declaredVersion", preferredReleaseId);
     }
 
     // 4. Pure ISO date (YYYY-MM-DD) match on releasedAt
@@ -152,7 +169,7 @@ public final class CodeSystemVersionResolver {
           .filter(s -> s.releasedAt() != null && s.releasedAt().startsWith(req))
           .toList();
       if (!byDate.isEmpty()) {
-        return new Resolved(toTriple(byDate.get(0)), byDate.size() > 1, "releaseDate");
+        return resolvedSnapshot(byDate, "releaseDate", preferredReleaseId);
       }
     }
 
@@ -160,7 +177,31 @@ public final class CodeSystemVersionResolver {
         "Requested version '" + req + "' of " + canonicalSystem + " is not held locally.");
   }
 
-  private static Resolved resolvedObservation(List<CatalogStore.DeclaredObservation> matches, String matchKind) {
+  private static Resolved resolvedSnapshot(
+      List<CatalogStore.SnapshotInfo> matches, String matchKind, @Nullable String preferredReleaseId) {
+    if (preferredReleaseId != null) {
+      for (CatalogStore.SnapshotInfo snap : matches) {
+        if (preferredReleaseId.equals(snap.versionId())) {
+          return new Resolved(toTriple(snap), false, matchKind);
+        }
+      }
+    }
+    return new Resolved(toTriple(matches.get(0)), matches.size() > 1, matchKind);
+  }
+
+  private static Resolved resolvedObservation(
+      List<CatalogStore.DeclaredObservation> matches, String matchKind, @Nullable String preferredReleaseId) {
+    if (preferredReleaseId != null) {
+      List<CatalogStore.DeclaredObservation> matchingRelease = matches.stream()
+          .filter(obs -> preferredReleaseId.equals(obs.snapshot().versionId()))
+          .toList();
+      if (!matchingRelease.isEmpty()) {
+        CatalogStore.DeclaredObservation chosen = matchingRelease.get(0);
+        VersionTriple triple = new VersionTriple(chosen.snapshot().versionId(),
+            chosen.snapshot().effectiveDate(), chosen.declaredVersion());
+        return new Resolved(triple, false, matchKind, chosen.notationMapDigest());
+      }
+    }
     CatalogStore.DeclaredObservation chosen = matches.get(0);
     java.util.LinkedHashSet<String> distinctTargets = new java.util.LinkedHashSet<>();
     for (CatalogStore.DeclaredObservation obs : matches) {
@@ -174,7 +215,7 @@ public final class CodeSystemVersionResolver {
 
   private static VersionResolution resolveLoinc(
       String canonicalSystem, String req, List<CatalogStore.DeclaredObservation> observations,
-      List<VersionTriple> held) {
+      List<VersionTriple> held, @Nullable String preferredReleaseId) {
     String normReq = normalizeLoincVersion(req);
     List<CatalogStore.DeclaredObservation> matches = observations.stream()
         .filter(o -> normalizeLoincVersion(o.declaredVersion()).equalsIgnoreCase(normReq))
@@ -182,7 +223,7 @@ public final class CodeSystemVersionResolver {
     if (!matches.isEmpty()) {
       String matchKind = matches.get(0).declaredVersion().trim().equalsIgnoreCase(req)
           ? "declaredVersion" : "normalizedLoincVersion";
-      return resolvedObservation(matches, matchKind);
+      return resolvedObservation(matches, matchKind, preferredReleaseId);
     }
     return new Unheld(canonicalSystem, req, held, "versionNotHeld",
         "Requested LOINC version '" + req + "' is not held locally.");
@@ -190,13 +231,13 @@ public final class CodeSystemVersionResolver {
 
   private static VersionResolution resolveOboDate(
       String canonicalSystem, String req, List<CatalogStore.DeclaredObservation> observations,
-      List<CatalogStore.SnapshotInfo> newestFirst, List<VersionTriple> held) {
+      List<CatalogStore.SnapshotInfo> newestFirst, List<VersionTriple> held, @Nullable String preferredReleaseId) {
     // Exact declared match first (including event aliases)
     List<CatalogStore.DeclaredObservation> exact = observations.stream()
         .filter(o -> o.declaredVersion().trim().equalsIgnoreCase(req))
         .toList();
     if (!exact.isEmpty()) {
-      return resolvedObservation(exact, "declaredVersion");
+      return resolvedObservation(exact, "declaredVersion", preferredReleaseId);
     }
     String reqDate = extractIsoDate(req);
     if (reqDate != null) {
@@ -210,13 +251,13 @@ public final class CodeSystemVersionResolver {
           })
           .toList();
       if (!byObsDate.isEmpty()) {
-        return resolvedObservation(byObsDate, "normalizedOboDate");
+        return resolvedObservation(byObsDate, "normalizedOboDate", preferredReleaseId);
       }
       List<CatalogStore.SnapshotInfo> byDate = newestFirst.stream()
           .filter(s -> s.releasedAt() != null && s.releasedAt().startsWith(reqDate))
           .toList();
       if (!byDate.isEmpty()) {
-        return new Resolved(toTriple(byDate.get(0)), byDate.size() > 1, "normalizedOboDate");
+        return resolvedSnapshot(byDate, "normalizedOboDate", preferredReleaseId);
       }
     }
     return new Unheld(canonicalSystem, req, held, "versionNotHeld",
@@ -225,7 +266,7 @@ public final class CodeSystemVersionResolver {
 
   private static VersionResolution resolveSnomed(
       String canonicalSystem, String req, List<CatalogStore.DeclaredObservation> observations,
-      List<CatalogStore.SnapshotInfo> newestFirst, List<VersionTriple> held) {
+      List<CatalogStore.SnapshotInfo> newestFirst, List<VersionTriple> held, @Nullable String preferredReleaseId) {
     Matcher m = SNOMED_URI.matcher(req);
     if (m.matches()) {
       String editionId = m.group(1);
@@ -247,25 +288,25 @@ public final class CodeSystemVersionResolver {
               "Requested SNOMED CT edition " + editionId + " is not held locally; refusing to substitute another edition.");
         }
         if (compactDate == null) {
-          return new Resolved(toTriple(snapEditions.get(0)), snapEditions.size() > 1, "snomedEdition");
+          return resolvedSnapshot(snapEditions, "snomedEdition", preferredReleaseId);
         }
         List<CatalogStore.SnapshotInfo> dateMatches = snapEditions.stream()
             .filter(s -> snapshotMatchesDate(s, compactDate, isoDate))
             .toList();
         if (!dateMatches.isEmpty()) {
-          return new Resolved(toTriple(dateMatches.get(0)), dateMatches.size() > 1, "snomedEditionVersion");
+          return resolvedSnapshot(dateMatches, "snomedEditionVersion", preferredReleaseId);
         }
         return new Unheld(canonicalSystem, req, held, "versionNotHeld",
             "Requested SNOMED CT edition " + editionId + " version " + compactDate + " is not held locally.");
       }
       if (compactDate == null) {
-        return resolvedObservation(editionMatches, "snomedEdition");
+        return resolvedObservation(editionMatches, "snomedEdition", preferredReleaseId);
       }
       List<CatalogStore.DeclaredObservation> dateMatches = editionMatches.stream()
           .filter(o -> observationMatchesDate(o, compactDate, isoDate))
           .toList();
       if (!dateMatches.isEmpty()) {
-        return resolvedObservation(dateMatches, "snomedEditionVersion");
+        return resolvedObservation(dateMatches, "snomedEditionVersion", preferredReleaseId);
       }
       return new Unheld(canonicalSystem, req, held, "versionNotHeld",
           "Requested SNOMED CT edition " + editionId + " version " + compactDate + " is not held locally.");
@@ -276,7 +317,7 @@ public final class CodeSystemVersionResolver {
         .filter(o -> o.declaredVersion().trim().equalsIgnoreCase(req))
         .toList();
     if (!exact.isEmpty()) {
-      return resolvedObservation(exact, "declaredVersion");
+      return resolvedObservation(exact, "declaredVersion", preferredReleaseId);
     }
     Matcher compact = COMPACT_DATE.matcher(req);
     if (compact.matches()) {
@@ -285,13 +326,13 @@ public final class CodeSystemVersionResolver {
           .filter(o -> observationMatchesDate(o, req, iso))
           .toList();
       if (!byObsDate.isEmpty()) {
-        return resolvedObservation(byObsDate, "snomedDate");
+        return resolvedObservation(byObsDate, "snomedDate", preferredReleaseId);
       }
       List<CatalogStore.SnapshotInfo> byDate = newestFirst.stream()
           .filter(s -> snapshotMatchesDate(s, req, iso))
           .toList();
       if (!byDate.isEmpty()) {
-        return new Resolved(toTriple(byDate.get(0)), byDate.size() > 1, "snomedDate");
+        return resolvedSnapshot(byDate, "snomedDate", preferredReleaseId);
       }
     }
     return new Unheld(canonicalSystem, req, held, "versionNotHeld",

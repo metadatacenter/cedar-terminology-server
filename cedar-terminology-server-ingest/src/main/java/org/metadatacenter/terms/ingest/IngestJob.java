@@ -135,10 +135,9 @@ public class IngestJob {
   }
 
   /**
-   * Ingests the latest submission of a BioPortal value-set collection and points {@code latest} at
-   * it. A collection is an ontology of type {@code VALUE_SET_COLLECTION} in BioPortal — fetched,
-   * downloaded, hashed, and snapshotted through the exact same content-hash mechanism as an ontology
-   * ({@link #ingestSubmission}); the only difference is that the catalog row is marked
+   * Ingests the latest release of a value-set collection and points {@code latest} at it. A
+   * collection is fetched, hashed, and snapshotted through the exact same content-hash mechanism as
+   * an ontology ({@link #ingestSubmission}); the only difference is that the catalog row is marked
    * {@link CatalogStore#KIND_VALUE_SET_COLLECTION} so its version resolves separately. This is what
    * lets a value-set-valued constraint be frozen on publish.
    */
@@ -1895,7 +1894,7 @@ public class IngestJob {
       "Usage: IngestJob <catalogPath> <snapshotDir> [options] <acronym> [acronym...]",
       "  Ingest:      [--source bioportal|obofoundry|url|epa-pfas] [--source-system <name>] [--url <URL>]",
       "               [--format OWL|SKOS] [--backend <name>] [--base-url <ontoportal-api>] [--release <date>]",
-      "               [--all] [--valuesets] [--submission <id>] [--presentation <public-resource-profile.json>]",
+      "               [--all] [--submission <id>] [--presentation <public-resource-profile.json>]",
       "  Default latest uses full MONDO, Library of Congress MARC-LANGUAGES and reviewed VIVO Core 1.8.0.",
       "  Explicit sources retain their own editions.",
       "  Maintenance: --backfill-labels | --backfill-labels-from-raw | --backfill-definitions-from-raw [--current-only]",
@@ -1928,7 +1927,6 @@ public class IngestJob {
     List<Path> protectedCatalogs = new ArrayList<>();
 
     boolean all = false;
-    boolean valuesets = false;
     boolean backfillLabels = false;
     boolean backfillLabelsFromRaw = false;
     boolean backfillDefinitionsFromRaw = false;
@@ -1950,6 +1948,7 @@ public class IngestJob {
     boolean includeExamples = false;
     boolean setLatest = false;
     List<Path> fhirPackages = new ArrayList<>();
+    List<Path> fhirFiles = new ArrayList<>();
     String sourceName = "bioportal";
     boolean explicitSource = false;
     String sourceSystem = null;
@@ -1965,8 +1964,6 @@ public class IngestJob {
       for (int i = 2; i < args.length; i++) {
         if ("--all".equals(args[i])) {
           all = true;
-        } else if ("--valuesets".equals(args[i])) {
-          valuesets = true;
         } else if ("--backfill-labels".equals(args[i])) {
           backfillLabels = true;
         } else if ("--backfill-labels-from-raw".equals(args[i])) {
@@ -2007,6 +2004,8 @@ public class IngestJob {
           backfillSourceSystems = true;
         } else if ("--package".equals(args[i]) && i + 1 < args.length) {
           fhirPackages.add(Path.of(args[++i]));
+        } else if ("--file".equals(args[i]) && i + 1 < args.length) {
+          fhirFiles.add(Path.of(args[++i]));
         } else if ("--include-examples".equals(args[i])) {
           includeExamples = true;
         } else if ("--set-latest".equals(args[i])) {
@@ -2044,7 +2043,7 @@ public class IngestJob {
     // A raw-file backfill, the integrity check, and the orphan prune read only local files, so they need
     // no source or credentials.
     boolean defaultLatest = !explicitSource && baseUrl == null && backend == null && oboRelease == null
-        && url == null && format == null && !all && !valuesets && submissionIds.isEmpty()
+        && url == null && format == null && !all && submissionIds.isEmpty()
         && !backfillLabels && !refetchDefinitions && !retainRawByHash;
     // A publisher-only batch must not require credentials for an unused BioPortal client.
     Map<String, Publisher> publishers = new HashMap<>();
@@ -2054,17 +2053,20 @@ public class IngestJob {
     }
     boolean publisherOnly = !acronyms.isEmpty() && publishers.keySet().containsAll(acronyms);
     boolean fhirPackageMode = "fhir-package".equalsIgnoreCase(sourceName);
+    boolean fhirCodeSystemMode = "fhir-codesystem".equalsIgnoreCase(sourceName);
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
-        || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans || fhirPackageMode || freezeIdentities
-        || contentFormatCutover || publisherOnly)
+        || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans || fhirPackageMode
+        || fhirCodeSystemMode || freezeIdentities || contentFormatCutover || publisherOnly)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
-    if (source instanceof EpaPfasSource) valuesets = true;
+    // The EPA lists are the one collection of value sets this job builds, so the source decides the kind.
+    boolean valuesets = source instanceof EpaPfasSource;
     IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem).withLegacyLiveImports(legacyLiveImports);
     if (verify) {
       if (apply || freezeIdentities || contentFormatCutover || pruneOrphans || backfillSourceSystems
           || backfillLabels || backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
-          || backfillHeaderIri || refetchDefinitions || retainRawByHash || all || valuesets || currentOnly
-          || !acronyms.isEmpty() || !submissionIds.isEmpty() || fhirPackageMode || !fhirPackages.isEmpty()) {
+          || backfillHeaderIri || refetchDefinitions || retainRawByHash || all || currentOnly
+          || !acronyms.isEmpty() || !submissionIds.isEmpty() || fhirPackageMode || !fhirPackages.isEmpty()
+          || fhirCodeSystemMode || !fhirFiles.isEmpty()) {
         throw new IllegalArgumentException("Run --verify separately from other operations");
       }
       if (!Files.isRegularFile(catalogPath) || !Files.isDirectory(snapshotDir)) {
@@ -2129,7 +2131,7 @@ public class IngestJob {
     if (pruneOrphans) {
       if (verify || deep || backfillLabels || backfillLabelsFromRaw || backfillDefinitionsFromRaw
           || backfillNotationsFromRaw || backfillHeaderIri || refetchDefinitions || retainRawByHash || all
-          || valuesets || currentOnly || !acronyms.isEmpty() || !submissionIds.isEmpty()) {
+          || currentOnly || !acronyms.isEmpty() || !submissionIds.isEmpty()) {
         throw new IllegalArgumentException("Run --prune-orphans separately from other operations");
       }
       if (!Files.isRegularFile(catalogPath) || !Files.isDirectory(snapshotDir)) {
@@ -2230,6 +2232,24 @@ public class IngestJob {
                 + "after ownership review: %d now identified, %d still acronym-only%n",
             sum.targets(), sum.headerFound(), sum.noHeader(), sum.failed(),
             sum.nowIdentified(), sum.stillAcronymOnly());
+        return;
+      }
+      if (fhirCodeSystemMode) {
+        if (fhirFiles.isEmpty()) {
+          throw new IllegalArgumentException("--source fhir-codesystem requires at least one --file <path.json>");
+        }
+        if (acronyms.size() > 1 || (acronyms.size() == 1 && fhirFiles.size() > 1)) {
+          throw new IllegalArgumentException("Specify at most one positional acronym when ingesting a single --file");
+        }
+        FhirPackageCodeSystemIngestor ingestor = new FhirPackageCodeSystemIngestor(
+            catalog, snapshotDir, includeExamples, setLatest);
+        String explicitAcronym = acronyms.isEmpty() ? null : acronyms.get(0);
+        for (Path file : fhirFiles) {
+          FhirPackageCodeSystemIngestor.SingleFileReport r =
+              ingestor.ingestCodeSystemFile(file, sourceSystem, explicitAcronym);
+          System.out.printf("fhir-codesystem %s:%s (%s): version=%s, concepts=%d, edges=%d, reused=%s%n",
+              r.sourceSystem(), r.acronym(), r.canonicalUrl(), r.versionId(), r.conceptCount(), r.edgeCount(), r.reused());
+        }
         return;
       }
       if (fhirPackageMode) {

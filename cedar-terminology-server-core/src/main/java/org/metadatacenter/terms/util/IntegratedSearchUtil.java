@@ -9,7 +9,7 @@ import java.util.List;
 public class IntegratedSearchUtil {
 
   public enum SourceType {
-    CLASSES, ONTOLOGIES, BRANCHES, VALUE_SETS
+    CLASSES, ONTOLOGIES, BRANCHES
   }
 
   public static List<String> extractOntologyAcronyms(List<OntologyValueConstraint> ontologyVCs) {
@@ -21,7 +21,7 @@ public class IntegratedSearchUtil {
   }
 
   public static boolean hasMultipleSources(ValueConstraints valueConstraints) {
-    int totalSources = valueConstraints.getOntologies().size() + valueConstraints.getBranches().size() + valueConstraints.getValueSets().size();
+    int totalSources = valueConstraints.getOntologies().size() + valueConstraints.getBranches().size();
     if (valueConstraints.getClasses().size() > 0) {
       totalSources++;
     }
@@ -40,8 +40,6 @@ public class IntegratedSearchUtil {
       return valueConstraints.getOntologies().size();
     } else if (sourceType.equals(SourceType.BRANCHES)) {
       return valueConstraints.getBranches().size();
-    } else if (sourceType.equals(SourceType.VALUE_SETS)) {
-      return valueConstraints.getValueSets().size();
     } else {
       throw Util.badRequest("Invalid source type: " + sourceType);
     }

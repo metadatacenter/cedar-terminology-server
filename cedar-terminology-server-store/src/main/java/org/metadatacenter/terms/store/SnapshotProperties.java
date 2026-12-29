@@ -315,11 +315,12 @@ public final class SnapshotProperties {
         total = r.getLong(1);
       }
     }
+    args.addAll(PropertyRank.bindings(query));
     args.add(limit);
     args.add(offset);
     return new Page(
         total,
-        read(SELECT + where + " ORDER BY lower(p.label),p.iri,p.kind LIMIT ? OFFSET ?", args));
+        read(SELECT + where + " ORDER BY " + PropertyRank.SQL + ",p.iri,p.kind LIMIT ? OFFSET ?", args));
   }
 
   static void bind(PreparedStatement p, List<?> args) throws SQLException {

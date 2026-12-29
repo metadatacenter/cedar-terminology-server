@@ -8,8 +8,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.metadatacenter.cedar.terminology.resources.bioportal.ValueResource;
-import org.metadatacenter.cedar.terminology.resources.bioportal.ValueSetResource;
 import org.metadatacenter.cedar.util.dw.CedarMicroserviceIndexResource;
 import org.metadatacenter.util.json.JsonMapper;
 import org.metadatacenter.util.test.RouteSurface;
@@ -273,8 +271,8 @@ public class TerminologyServerApplicationSmokeTest {
    * <p>The probe reaches only as far as the logged-in assertion, so it needs no BioPortal, and it
    * catches what a refactor breaks: a resource dropped from registration, a path that stopped
    * matching, a verb that changed, or a gate that was lost.
-   * {@code findValueSetByValue} went without its gate long enough to be found by an audit rather
-   * than by a test, which is the case this probe exists to make impossible.
+   * One route went without its gate long enough to be found by an audit rather than by a test,
+   * which is the case this probe exists to make impossible.
    *
    * <p>The route list comes from Jersey's own registration, so a resource added to the application
    * is probed without anyone remembering to add it here.
@@ -292,7 +290,7 @@ public class TerminologyServerApplicationSmokeTest {
         // the method body reaches the gate. It is probed with a query below instead.
         .filter(endpoint -> !endpoint.key().equals("GET /bioportal/property-search"))
         .toList();
-    Assertions.assertTrue(gated.size() >= 31,
+    Assertions.assertTrue(gated.size() >= 21,
         "the gated terminology surface should be nearly the whole route list: " + gated);
     RouteSurface.assertEveryRouteAnswers("http://localhost:" + SERVER.getLocalPort(), gated, 401);
   }

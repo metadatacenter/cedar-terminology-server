@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Single repeatable entrypoint for the offline CETP interactive typing harness.
-# Machine-path independent: honors CEVCD_CHECKOUT, CETP_CHECKOUT, CEDAR_HOME, CETP_NODE_BIN,
+# Single repeatable entrypoint for the offline term-picker interactive typing harness.
+# Machine-path independent: honors CEVCD_CHECKOUT, CEDAR_HOME, CEVCD_NODE_BIN,
 # TYPING_LAB_SEED, TYPING_LAB_CYCLES, TYPING_LAB_ENGINES, TYPING_LAB_WORKERS.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,9 +31,8 @@ Usage: ./run.sh [--mode all|build|unit|gate|benchmark] [--seed SEED] [--cycles N
 
 Environment overrides (optional, machine-path independent):
   CEVCD_CHECKOUT       Path to read-only cedar-embeddable-value-constraint-designer checkout
-  CETP_CHECKOUT        Legacy alias for CEVCD_CHECKOUT
   CEDAR_HOME           CEDAR root containing cedar-embeddable-value-constraint-designer
-  CETP_NODE_BIN        Path to Node 24 binary (auto-detects Homebrew node@24 or PATH node)
+  CEVCD_NODE_BIN       Path to Node 24 binary (auto-detects Homebrew node@24 or PATH node)
   TYPING_LAB_WORKERS   Playwright workers for correctness gate (default: 2)
 USAGE
       exit 0
@@ -45,10 +44,10 @@ USAGE
   esac
 done
 
-picker="${CEVCD_CHECKOUT:-${CETP_CHECKOUT:-${CEDAR_HOME:-$HOME/CEDAR}/cedar-embeddable-value-constraint-designer}}"
+picker="${CEVCD_CHECKOUT:-${CEDAR_HOME:-$HOME/CEDAR}/cedar-embeddable-value-constraint-designer}"
 managed="${CEDAR_HOME:-$HOME/CEDAR}/.cedar/toolchains/node-v$(cat "$picker/.nvmrc")-darwin-arm64/bin/node"
-if [[ -n "${CETP_NODE_BIN:-}" && -x "$CETP_NODE_BIN" ]]; then
-  NODE_BIN="$CETP_NODE_BIN"
+if [[ -n "${CEVCD_NODE_BIN:-}" && -x "$CEVCD_NODE_BIN" ]]; then
+  NODE_BIN="$CEVCD_NODE_BIN"
 elif [[ -x "$managed" ]]; then
   NODE_BIN="$managed"
 elif [[ -x "/opt/homebrew/opt/node@24/bin/node" ]]; then
@@ -57,7 +56,7 @@ else
   NODE_BIN="$(command -v node)"
 fi
 
-export CETP_NODE_BIN="$NODE_BIN"
+export CEVCD_NODE_BIN="$NODE_BIN"
 export TYPING_LAB_ENGINES="$ENGINES"
 
 echo "==> [cedar-typing-lab] mode=$MODE node=$($NODE_BIN -v) engines=$ENGINES seed=$SEED cycles=$CYCLES"
@@ -70,7 +69,7 @@ run_typecheck() {
 }
 
 run_build() {
-  echo "==> Building & validating isolated CETP variants..."
+  echo "==> Building & validating isolated term-picker variants..."
   "$NODE_BIN" src/build-variants.ts
 }
 

@@ -287,6 +287,32 @@ class ComposedConstraintAgreementTest {
 
   /* --- Fail closed. --- */
 
+  /** A caDSR permissible value, which its own list defines and no vocabulary holds. */
+  @Test
+  void anAnswerItsOwnListDefinesIsAdmittedOnEverySurface() throws Exception {
+    String alive = "https://repo.metadatacenter.org/cadsr/value-domains/1/codes/Alive";
+    String dead = "https://repo.metadatacenter.org/cadsr/value-domains/1/codes/Dead";
+    String entry = "{\"type\":\"class\",\"sourceAcronym\":\"LOCAL\",\"termIri\":\"%s\",\"termType\":\"value\","
+        + "\"termLabel\":\"%s\"}";
+    String both = rule(List.of(entry.formatted(alive, "ALIVE"), entry.formatted(dead, "DEAD")), List.of());
+    String composed = rule(List.of(ref("cde", both), term("A")), List.of(entry.formatted(dead, "DEAD")));
+    Set<String> expected = new TreeSet<>(iris("A"));
+    expected.add(alive);
+    ValueConstraints constraints = JSON.readValue(composed, ValueConstraints.class);
+
+    assertEquals("passed", verifier.verify(alive, constraints, "").status());
+    assertEquals("failed", verifier.verify(dead, constraints, "").status());
+    assertEquals(expected, ids(service.integratedSearch(Optional.empty(), constraints, 1, 100, "", null)));
+    assertEquals(Set.of(alive), ids(service.integratedSearch(Optional.of("aliv"), constraints, 1, 100, "", null)));
+    assertEquals(Set.of(alive), ids(service.integratedSearch(Optional.of(alive), constraints, 1, 100, "", null)));
+    assertEquals(expected, ids(service.integratedRetrieve(constraints, 1, 100, "")));
+    var expansion = evaluator.evaluate(JSON.readTree(composed), Map.of(EX, "v1"), List.of(alive, dead), null);
+    assertEquals("complete", expansion.status(), expansion.diagnostics().toString());
+    assertEquals(expected, new TreeSet<>(expansion.members().keySet()));
+    assertEquals("passed", requireNonNull(expansion.checks().get(alive)).verification().status());
+    assertEquals("failed", requireNonNull(expansion.checks().get(dead)).verification().status());
+  }
+
   @Test
   void anUnresolvedReferenceAnywhereFailsEverySurface() throws Exception {
     assertFailsClosed(rule(List.of(branch("R2")), List.of(ref("withdrawn", null))), UnresolvedReferenceException.class);
@@ -360,6 +386,11 @@ class ComposedConstraintAgreementTest {
     RoutingTerminologyService router = new RoutingTerminologyService(remote, service, EX::equals);
     assertEquals(iris("A", "C", "D", "F"), ids(router.integratedSearch(Optional.empty(), constraints, 1, 100, "", null)));
     assertEquals(iris("A", "C", "D", "F"), ids(router.integratedRetrieve(constraints, 1, 100, "")));
+
+    // An answer its own list defines names no vocabulary, so there is none for the router to require.
+    ValueConstraints listed = JSON.readValue(rule(List.of(term("A"), "{\"type\":\"class\",\"sourceAcronym\":\"LOCAL\","
+        + "\"termIri\":\"" + BASE + "yes\",\"termType\":\"value\",\"termLabel\":\"Yes\"}"), List.of()), ValueConstraints.class);
+    assertEquals(iris("A", "yes"), ids(router.integratedSearch(Optional.empty(), listed, 1, 100, "", null)));
 
     RoutingTerminologyService narrow = new RoutingTerminologyService(remote, service, "OT"::equals);
     assertThrows(UnsupportedConstraintException.class,

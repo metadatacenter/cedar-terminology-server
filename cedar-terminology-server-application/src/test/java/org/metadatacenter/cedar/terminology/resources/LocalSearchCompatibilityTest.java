@@ -87,23 +87,20 @@ class LocalSearchCompatibilityTest {
     return send("/bioportal/search?q=" + URLEncoder.encode(query, StandardCharsets.UTF_8)
         + "&sources=" + source + "&scope=" + scope + "&limit=1&offset=" + offset, null);
   }
-  @Test void valuesPickerCanSelectLocalClassWhenRemoteSearchIsEmpty() throws Exception {
-    var answer = search("audio", FakeBioPortal.SUMMARY_ONLY, "classes,values", 0);
-    assertEquals(1, answer.path("totalCount").asInt());
-    assertEquals(IRI, answer.path("collection").get(0).path("@id").asText());
-    assertEquals("audio", answer.path("collection").get(0).path("prefLabel").asText());
-    assertTrue(search("audio", FakeBioPortal.SUMMARY_ONLY, "classes,values", 1).path("collection").isEmpty());
-    assertTrue(search("audio", FakeBioPortal.SUMMARY_ONLY, "values", 0).path("collection").isEmpty());
-    assertTrue(search("not present", FakeBioPortal.SUMMARY_ONLY, "classes,values", 0).path("collection").isEmpty());
+  @Test void aLocallyServedClassIsFoundWhicheverScopeIsNamed() throws Exception {
+    for (String scope : List.of("classes", "all")) {
+      var answer = search("audio", FakeBioPortal.SUMMARY_ONLY, scope, 0);
+      assertEquals(1, answer.path("totalCount").asInt());
+      assertEquals(IRI, answer.path("collection").get(0).path("@id").asText());
+      assertEquals("audio", answer.path("collection").get(0).path("prefLabel").asText());
+      assertTrue(search("audio", FakeBioPortal.SUMMARY_ONLY, scope, 1).path("collection").isEmpty());
+      assertTrue(search("not present", FakeBioPortal.SUMMARY_ONLY, scope, 0).path("collection").isEmpty());
+    }
   }
-  @Test void nonemptyRemoteClassAndValueResultsArePreserved() throws Exception {
-    assertEquals(FakeBioPortal.HEART, search("heart", FakeBioPortal.ONTOLOGY, "classes,values", 0)
-        .path("collection").get(0).path("@id").asText());
-    assertFalse(search("yes", FakeBioPortal.VS_COLLECTION, "classes,values", 0).path("collection").isEmpty());
-  }
+
   @Test void escapedLabelSurvivesGetAndJsonPostTransport() throws Exception {
     for (String query : List.of("4\"-O-methyl", "4\\\"-O-methyl")) {
-      for (String scope : List.of("classes", "classes,values")) {
+      for (String scope : List.of("classes", "all")) {
         var result = search(query, FakeBioPortal.SUMMARY_ONLY, scope, 0).path("collection").get(0);
         assertEquals(QUOTED, result.path("@id").asText());
         assertEquals("4\"-O-methyl", result.path("prefLabel").asText());

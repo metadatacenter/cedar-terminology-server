@@ -85,7 +85,7 @@ class VersionedPropertyPagingTest {
   }
 
   @Test
-  void walkingTwoSourcesByOffsetVisitsTheMergedListOnceInLabelOrder() throws Exception {
+  void walkingTwoSourcesByOffsetVisitsTheMergedListOnceShortestLabelFirst() throws Exception {
     List<String> seen = new ArrayList<>();
     for (int offset = 0; offset < 30; offset += 4) {
       seen.addAll(labels(service.search(
@@ -94,7 +94,7 @@ class VersionedPropertyPagingTest {
 
     assertEquals(30, seen.size());
     List<String> sorted = new ArrayList<>(seen);
-    sorted.sort(String.CASE_INSENSITIVE_ORDER);
+    sorted.sort(Comparator.comparingInt(String::length).thenComparing(String.CASE_INSENSITIVE_ORDER));
     assertEquals(sorted, seen);
     assertEquals(30, new HashSet<>(seen).size());
   }

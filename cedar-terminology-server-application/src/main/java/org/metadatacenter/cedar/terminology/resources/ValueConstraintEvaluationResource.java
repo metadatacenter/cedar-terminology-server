@@ -60,7 +60,10 @@ public class ValueConstraintEvaluationResource {
       @Schema(description = "A BCP-47 language tag, such as fr. Each member displays its label in that language when "
           + "its release holds one, and its preferred label otherwise. The filter reads the label displayed.",
           nullable = true)
-      @Nullable String lang) {}
+      @Nullable String lang,
+      @Schema(description = "When true, each returned member includes alternate labels and synonyms its release "
+          + "declares for that term. Defaults to false.", nullable = true)
+      @Nullable Boolean includeSynonyms) {}
 
   @Schema(name = "ValueConstraintDiffRequest", additionalProperties = Schema.AdditionalPropertiesValue.FALSE,
       description = "Two value constraints to compare, typically one field's constraints before and after an edit or a "
@@ -73,11 +76,11 @@ public class ValueConstraintEvaluationResource {
       @Nullable String lang) {}
 
   private static final Set<String> EXPANSION_KEYS =
-      Set.of("valueConstraints", "filter", "limit", "count", "offset", "activeOnly", "lang");
+      Set.of("valueConstraints", "filter", "limit", "count", "offset", "activeOnly", "lang", "includeSynonyms");
   private static final Set<String> DIFF_KEYS = Set.of("before", "after", "lang");
   private static final String EXPANSION_SHAPE = "Expected an object containing valueConstraints (object) and, "
-      + "optionally, filter (string), limit or count (integer), offset (integer), activeOnly (Boolean) and lang "
-      + "(string).";
+      + "optionally, filter (string), limit or count (integer), offset (integer), activeOnly (Boolean), lang (string) "
+      + "and includeSynonyms (Boolean).";
   private static final String DIFF_SHAPE = "Expected an object containing before (object), after (object) and, "
       + "optionally, lang (string).";
   private static final String LIMIT = "limit must be an integer from 1 to " + ExpansionOptions.MAX_LIMIT + ".";
@@ -106,7 +109,8 @@ public class ValueConstraintEvaluationResource {
           + "and serve, a pinned release it does not hold, or a reference without resolved rules makes the answer "
           + "unavailable, with no members and diagnostics that say why. Members are ordered active before inactive, "
           + "then by display label ignoring case, then by IRI, and a page is a slice of that order. An expansion stops "
-          + "at a ceiling of 50,000 terms and then reports totalCapped.")
+          + "at a ceiling of 50,000 terms and then reports totalCapped. A field's complete constraints are accepted: "
+          + "literals and the rules for text, numbers and dates admit no term and are ignored.")
   @RequestBody(required = true, content = @Content(schema = @Schema(implementation = ExpansionRequest.class)))
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The page of the expansion, or why it is unavailable",
@@ -125,7 +129,7 @@ public class ValueConstraintEvaluationResource {
         throw ValueConstraintsInput.refused(EXPANSION_SHAPE);
       }
       knownKeys(body, EXPANSION_KEYS, EXPANSION_SHAPE);
-      JsonNode constraints = body.path("valueConstraints");
+      JsonNode constraints = ValueConstraintsInput.termRules(body.path("valueConstraints"));
       ValueConstraintsInput.read(constraints, "The value constraints are malformed.");
       Integer limit = optionalInt(body, "limit", LIMIT);
       Integer count = optionalInt(body, "count", LIMIT.replace("limit", "count"));
@@ -141,7 +145,7 @@ public class ValueConstraintEvaluationResource {
       int from = offset == null ? 0 : offset;
       if (from < 0) throw ValueConstraintsInput.refused("offset must be a nonnegative integer.");
       ExpansionOptions options = new ExpansionOptions(optionalText(body, "filter"), size, from,
-          optionalBoolean(body, "activeOnly"), language(body));
+          optionalBoolean(body, "activeOnly"), language(body), optionalBoolean(body, "includeSynonyms"));
       ValueConstraintEvaluationService evaluation = service;
       if (evaluation == null) {
         return Response.ok(ValueConstraintExpansionResponse.unavailable(from, size, List.of(NOT_CONFIGURED))).build();
@@ -168,7 +172,8 @@ public class ValueConstraintEvaluationResource {
           + "changed, whose path to the base of their branch changed, or whose obsolete flag or replacement changed. "
           + "Each list holds at most 5,000 entries; its count counts every entry, and truncated reports a cut. A side "
           + "that cannot be read locally, or that holds more than the expansion ceiling of 50,000 terms, makes the "
-          + "diff unavailable, with diagnostics that say why.")
+          + "diff unavailable, with diagnostics that say why. As on the expand route, literals and the rules for text, "
+          + "numbers and dates are ignored.")
   @RequestBody(required = true, content = @Content(schema = @Schema(implementation = DiffRequest.class)))
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The difference between the two expansions, or why it is "
@@ -186,8 +191,8 @@ public class ValueConstraintEvaluationResource {
         throw ValueConstraintsInput.refused(DIFF_SHAPE);
       }
       knownKeys(body, DIFF_KEYS, DIFF_SHAPE);
-      JsonNode before = body.path("before");
-      JsonNode after = body.path("after");
+      JsonNode before = ValueConstraintsInput.termRules(body.path("before"));
+      JsonNode after = ValueConstraintsInput.termRules(body.path("after"));
       ValueConstraintsInput.read(before, "The before value constraints are malformed.");
       ValueConstraintsInput.read(after, "The after value constraints are malformed.");
       String lang = language(body);

@@ -10,9 +10,12 @@ import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.metadatacenter.terms.store.SourceKey;
+import org.metadatacenter.terms.store.TermIdentifiers;
 
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +46,17 @@ class CodeSystemRegistryTest {
         FhirCanonical.parse("urn:oid:2.16.840.1.113883.3.26.1.1", null));
     assertEquals("urn:oid:2.16.840.1.113883.3.26.1.1", urn.system());
     assertNull(urn.version());
+  }
+
+  @Test
+  void theCodesASearchAcceptsAreThoseOfTheReviewedRegistry() throws Exception {
+    Map<String, String> reviewed = new HashMap<>();
+    for (CodeSystemEntry entry : CodeSystemRegistry.loadDefault().curatedEntries()) {
+      if (entry.sourceSystem().equals("bioportal") && entry.codeStyle().equals("suffix")) {
+        reviewed.put(entry.sourceAcronym(), entry.iriPrefix());
+      }
+    }
+    assertEquals(reviewed, TermIdentifiers.CODE_PREFIXES);
   }
 
   @Test
@@ -1260,5 +1274,108 @@ class CodeSystemRegistryTest {
       String term = termUnlessRefused(registry, new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, null, "10", id));
       assertTrue(term == null || ALPHA.equals(term), "identifier alone returned " + term);
     }
+  }
+
+  @Test
+  void wholeCodeMappingDisambiguatesSharedPublisherVersion(@TempDir Path dir) throws Exception {
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      var registry = swappedCodes(catalog, dir, "1.0");
+      CodeMapping olderMap = exportAlpha(registry, "1.0");
+      JsonNode whole = JSON.valueToTree(olderMap);
+
+      // Without the mapping, shared declared version "1.0" is ambiguous and defaults to the newer release.
+      var plain = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, "1.0", "10"));
+      assertEquals("resolved", plain.status());
+      assertEquals(Boolean.TRUE, plain.versionAmbiguous());
+      assertEquals(NEWER, plain.version().id());
+
+      // With the whole mapping for the older release, "1.0" disambiguates cleanly to OLDER and ALPHA.
+      var disambiguated = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(SWAPPED, "1.0", "10", whole));
+      assertEquals("resolved", disambiguated.status());
+      assertEquals(Boolean.FALSE, disambiguated.versionAmbiguous());
+      assertEquals(OLDER, disambiguated.version().id());
+      assertEquals(ALPHA, disambiguated.termIri());
+    }
+  }
+
+  @Test
+  void genomicsCanonicalAliasesResolveToExpectedAuthorities() throws Exception {
+    var registry = CodeSystemRegistry.loadDefault();
+    var hp = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+        "http://human-phenotype-ontology.org", null, "HP:0001250"));
+    assertEquals("bioportal", hp.sourceSystem());
+    assertEquals("HP", hp.sourceAcronym());
+    assertEquals("http://purl.obolibrary.org/obo/hp.owl", hp.canonicalSystem());
+    assertEquals("http://purl.obolibrary.org/obo/HP_0001250", hp.termIri());
+
+    var so = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+        "http://www.sequenceontology.org", null, "SO:0001583"));
+    assertEquals("bioportal", so.sourceSystem());
+    assertEquals("SO", so.sourceAcronym());
+    assertEquals("http://purl.obolibrary.org/obo/so.owl", so.canonicalSystem());
+    assertEquals("http://purl.obolibrary.org/obo/SO_0001583", so.termIri());
+
+    var dbsnp = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+        "http://www.ncbi.nlm.nih.gov/projects/SNP", null, "rs121913529"));
+    assertEquals("external", dbsnp.sourceSystem());
+    assertEquals("DBSNP", dbsnp.sourceAcronym());
+    assertEquals("http://www.ncbi.nlm.nih.gov/snp", dbsnp.canonicalSystem());
+  }
+
+  @Test
+  void liveBioPortalVerificationChecksUnpinnedUnheldSnomedWithoutStoringSnapshots() throws Exception {
+    java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+    CodeSystemRegistry.LiveTermVerifier verifier = (acronym, iri) -> {
+      calls.incrementAndGet();
+      if ("SNOMEDCT".equals(acronym) && "http://purl.bioontology.org/ontology/SNOMEDCT/73211009".equals(iri)) {
+        return CodeSystemRegistry.LiveTermVerifier.Verification.found("Diabetes mellitus", false);
+      }
+      if ("SNOMEDCT".equals(acronym) && "http://purl.bioontology.org/ontology/SNOMEDCT/503".equals(iri)) {
+        return CodeSystemRegistry.LiveTermVerifier.Verification.unavailable("BioPortal HTTP 503.");
+      }
+      return CodeSystemRegistry.LiveTermVerifier.Verification.notFound();
+    };
+    CodeSystemRegistry registry = CodeSystemRegistry.withLiveVerifier(verifier);
+
+    // Default (verifyUnheldLive absent/false): verifier is never called.
+    var defaultResp = registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(
+        List.of(new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct", null, "73211009")), null));
+    assertEquals(0, calls.get());
+    assertEquals("resolvedUnheld", defaultResp.fhirToCedar().get(0).status());
+    assertEquals(Boolean.FALSE, defaultResp.fhirToCedar().get(0).termVerified());
+
+    // Opt-in verifyUnheldLive=true: verifies unpinned SNOMED live, rejects nonexistent, skips version-pinned.
+    var liveResp = registry.resolveBatch(new CodeSystemRegistry.ResolveRequest(
+        List.of(
+            new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct", null, "73211009"),
+            new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct", null, "9999999999"),
+            new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct", null, "503"),
+            new CodeSystemRegistry.FhirToCedarRequest("http://snomed.info/sct",
+                "http://snomed.info/sct/731000124108/version/20250901", "73211009")),
+        null, Boolean.TRUE));
+    assertEquals(3, calls.get());
+
+    var found = liveResp.fhirToCedar().get(0);
+    assertEquals("resolvedUnheld", found.status());
+    assertEquals("Diabetes mellitus", found.termLabel());
+    assertEquals(Boolean.TRUE, found.termVerified());
+    assertEquals("liveBioPortal", found.matchedBy());
+    assertEquals("verifiedLiveBioPortal", found.reason());
+    assertFalse(found.sourceHeld());
+
+    var missing = liveResp.fhirToCedar().get(1);
+    assertEquals("unmapped", missing.status());
+    assertEquals(Boolean.FALSE, missing.termVerified());
+    assertEquals("codeNotFoundInLiveSource", missing.reason());
+
+    var unavailable = liveResp.fhirToCedar().get(2);
+    assertEquals("resolvedUnheld", unavailable.status());
+    assertEquals(Boolean.FALSE, unavailable.termVerified());
+    assertEquals("liveVerificationUnavailable", unavailable.reason());
+
+    var pinned = liveResp.fhirToCedar().get(3);
+    assertEquals("unheld", pinned.status());
+    assertNull(pinned.termIri());
+    assertEquals(Boolean.FALSE, pinned.termVerified());
   }
 }

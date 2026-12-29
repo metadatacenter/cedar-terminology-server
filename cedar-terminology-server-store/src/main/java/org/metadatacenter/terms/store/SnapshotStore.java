@@ -163,6 +163,23 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   /**
+   * Opens a private temporary SQLite file for one-shot staging prior to atomic publication.
+   * Disables per-statement journal syncs while building the unshared file; callers publish only
+   * after closing the store cleanly.
+   */
+  public static SnapshotStore openStagingFile(String path) throws SQLException {
+    Connection db = openConnection("jdbc:sqlite:" + path);
+    try (Statement s = db.createStatement()) {
+      s.execute("PRAGMA journal_mode = MEMORY");
+      s.execute("PRAGMA synchronous = OFF");
+    } catch (SQLException | RuntimeException e) {
+      try { db.close(); } catch (SQLException closing) { e.addSuppressed(closing); }
+      throw e;
+    }
+    return new SnapshotStore(db, null, null);
+  }
+
+  /**
    * Opens a snapshot to answer queries, where lookups arrive on many threads at once.
    *
    * A snapshot opened this way writes nothing. An ingest opens the same file with
@@ -2747,9 +2764,10 @@ public class SnapshotStore implements AutoCloseable {
   }
 
   // Internally a zero window omits that type. A negative limit retains the uncapped single-type API.
-  private LabelMatches labelSearch(@Nullable String rootIri, String query, boolean prefixOnly,
+  private LabelMatches labelSearch(@Nullable String rootIri, String asked, boolean prefixOnly,
                                    int classLimit, int branchLimit, int maxDepth, BranchOperator operator,
                                    boolean includeInactive) throws SQLException {
+    String query = asked == null ? null : TermIdentifiers.inOneRelease(asked);
     boolean branchesOnly = classLimit == 0;
     String escaped = escapeLike(query == null ? "" : query);
     // A search finds a name holding every word of the query, as BioPortal does: "breast carcinoma" finds
@@ -2824,7 +2842,7 @@ public class SnapshotStore implements AutoCloseable {
     if (!includeInactive) {
       sql.append("c.obsolete = 0 AND ");
     }
-    String grams = schema != null && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
+    String grams = schema != null && query != null && query.indexOf(0) < 0 && ASCII_RUN.matcher(query).find()
         ? candidateTrigrams(query, commonIriPrefix()) : "";
     if (!grams.isEmpty()) {
       if (searchNotations) {

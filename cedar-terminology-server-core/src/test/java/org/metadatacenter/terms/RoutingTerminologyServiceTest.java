@@ -14,7 +14,6 @@ import org.metadatacenter.terms.domainObjects.OntologyDetails;
 import org.metadatacenter.terms.domainObjects.SearchResult;
 import org.metadatacenter.terms.domainObjects.TreeNode;
 import org.metadatacenter.terms.store.SnapshotStore;
-import org.metadatacenter.terms.util.ValueSetIds;
 
 import java.lang.reflect.Proxy;
 import java.util.LinkedHashMap;
@@ -118,16 +117,16 @@ public class RoutingTerminologyServiceTest {
   @Test
   public void searchScopedToOneLocalOntology_servedByLocal() throws Exception {
     // Labels containing "a" in EX: Cat, Mammal — from the local store, not the REMOTE sentinel.
-    PagedResults<SearchResult> r = router.search("a", List.of("classes"), List.of(EX), false, null, null, 0, 1, 50,
-        false, false, UNUSED_API_KEY, ValueSetIds.NONE);
+    PagedResults<SearchResult> r = router.search("a", List.of(EX), false, null, null, 0, 1, 50,
+        false, false, UNUSED_API_KEY);
     assertEquals(List.of(iri("cat"), iri("mammal")), ldIds(r));
   }
 
   @Test
   public void branchSearchInLocalOntology_servedByLocal() throws Exception {
     // The branch is the root's descendants (cat, dog); the root mammal is excluded. "a" matches Cat.
-    PagedResults<SearchResult> r = router.search("a", List.of("classes"), List.of(), false, EX, iri("mammal"), 0, 1, 50,
-        false, false, UNUSED_API_KEY, ValueSetIds.NONE);
+    PagedResults<SearchResult> r = router.search("a", List.of(), false, EX, iri("mammal"), 0, 1, 50,
+        false, false, UNUSED_API_KEY);
     assertEquals(List.of(iri("cat")), ldIds(r));
   }
 
@@ -145,91 +144,16 @@ public class RoutingTerminologyServiceTest {
 
   @Test
   public void searchAcrossMultipleSources_servedByRemote() throws Exception {
-    PagedResults<SearchResult> r = router.search("a", List.of("classes"), List.of(EX, "OTHER"), false, null, null, 0,
-        1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE);
-    assertEquals(REMOTE, r.getCollection().get(0).getPrefLabel());
-  }
-
-  @Test
-  public void searchNonClassScopeInLocalOntology_fallsBackToRemote() throws Exception {
-    // Single local source, but a value-set scope the local backend cannot serve -> remote sentinel.
-    PagedResults<SearchResult> r = router.search("a", List.of("value_sets"), List.of(EX), false, null, null, 0, 1, 50,
-        false, false, UNUSED_API_KEY, ValueSetIds.NONE);
+    PagedResults<SearchResult> r = router.search("a", List.of(EX, "OTHER"), false, null, null, 0,
+        1, 50, false, false, UNUSED_API_KEY);
     assertEquals(REMOTE, r.getCollection().get(0).getPrefLabel());
   }
 
   @Test
   public void searchInNonLocalOntology_servedByRemote() throws Exception {
-    PagedResults<SearchResult> r = router.search("a", List.of("classes"), List.of("OTHER"), false, null, null, 0, 1,
-        50, false, false, UNUSED_API_KEY, ValueSetIds.NONE);
+    PagedResults<SearchResult> r = router.search("a", List.of("OTHER"), false, null, null, 0, 1,
+        50, false, false, UNUSED_API_KEY);
     assertEquals(REMOTE, r.getCollection().get(0).getPrefLabel());
-  }
-
-
-  private RoutingTerminologyService withRemoteAnswer(PagedResults<SearchResult> answer, boolean localOnly) {
-    ITerminologyService remote = (ITerminologyService) Proxy.newProxyInstance(
-        getClass().getClassLoader(), new Class[]{ITerminologyService.class}, (proxy, method, args) -> {
-          assertEquals("search", method.getName());
-          return answer;
-        });
-    SqliteTerminologyService local = new SqliteTerminologyService(
-        ontology -> EX.equals(ontology) ? Optional.of(store) : Optional.empty());
-    return new RoutingTerminologyService(remote, local, local::isAvailable, localOnly);
-  }
-
-  private PagedResults<SearchResult> mixedSearch(RoutingTerminologyService service, int page) throws Exception {
-    return service.search("a", List.of("classes", "values"), List.of(EX), true, null, null, 0,
-        page, 1, false, false, UNUSED_API_KEY, () -> { throw new AssertionError("Must not fetch value-set IDs"); });
-  }
-
-  @Test
-  public void emptyRemoteValuesSearchFallsBackToLocalClassesWithPaging() throws Exception {
-    var fallback = withRemoteAnswer(new PagedResults<>(0, false, List.of()), false);
-    var first = mixedSearch(fallback, 1);
-    assertEquals(List.of(iri("cat")), ldIds(first));
-    assertEquals(2, first.getTotalCount());
-    assertTrue(first.hasNextPage());
-    assertEquals(List.of(iri("mammal")), ldIds(mixedSearch(fallback, 2)));
-    assertEquals(List.of(), ldIds(mixedSearch(fallback, 3)));
-  }
-
-  @Test
-  public void remoteValuesAndTheirOrderingRemainUnchanged() throws Exception {
-    var value = new SearchResult("value", iri("value"), null, "Value", "Remote value", null, null, EX, null, null);
-    var answer = new PagedResults<>(1, false, List.of(value));
-    org.junit.jupiter.api.Assertions.assertSame(answer, mixedSearch(withRemoteAnswer(answer, false), 1));
-    assertEquals(List.of(iri("remote")), ldIds(mixedSearch(router, 1)));
-  }
-
-  @Test
-  public void unknownPartialAndBeyondLastRemotePagesDoNotFallBack() throws Exception {
-    for (Integer total : java.util.Arrays.asList(null, 1, 20)) {
-      var answer = new PagedResults<SearchResult>(total, false, List.of());
-      org.junit.jupiter.api.Assertions.assertSame(answer, mixedSearch(withRemoteAnswer(answer, false), 2));
-    }
-    var capped = new PagedResults<SearchResult>(0, false, List.of());
-    capped.setCountCapped(true);
-    org.junit.jupiter.api.Assertions.assertSame(capped, mixedSearch(withRemoteAnswer(capped, false), 1));
-    var more = new PagedResults<SearchResult>(0, true, List.of());
-    org.junit.jupiter.api.Assertions.assertSame(more, mixedSearch(withRemoteAnswer(more, false), 1));
-  }
-
-  @Test
-  public void emptyRemoteFallbackDoesNotBroadenOtherSearchShapes() throws Exception {
-    var empty = new PagedResults<SearchResult>(0, false, List.of());
-    var fallback = withRemoteAnswer(empty, false);
-    for (List<String> scope : List.of(List.of("values"), List.of("all"), List.of("value_sets"),
-        List.of("classes", "values", "properties"))) {
-      org.junit.jupiter.api.Assertions.assertSame(empty, fallback.search("a", scope, List.of(EX), false,
-          null, null, 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE));
-    }
-    for (List<String> sources : List.of(List.of(EX, "OTHER"), List.of("OTHER"), List.<String>of())) {
-      org.junit.jupiter.api.Assertions.assertSame(empty, fallback.search("a", List.of("classes", "values"),
-          sources, false, null, null, 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE));
-    }
-    org.junit.jupiter.api.Assertions.assertSame(empty, fallback.search("a", List.of("classes", "values"),
-        List.of(EX), false, EX, iri("mammal"), 0, 1, 50, false, false, UNUSED_API_KEY, ValueSetIds.NONE));
-    assertThrows(UnsupportedOperationException.class, () -> mixedSearch(withRemoteAnswer(empty, true), 1));
   }
 
   @Test
@@ -238,9 +162,28 @@ public class RoutingTerminologyServiceTest {
         getClass().getClassLoader(), new Class[]{ITerminologyService.class}, (proxy, method, args) -> {
           throw new java.io.IOException("BioPortal unavailable");
         });
-    SqliteTerminologyService local = new SqliteTerminologyService(ontology -> Optional.of(store));
-    assertThrows(java.io.IOException.class, () -> mixedSearch(
-        new RoutingTerminologyService(failed, local, local::isAvailable), 1));
+    SqliteTerminologyService local = new SqliteTerminologyService(ontology -> Optional.empty());
+    RoutingTerminologyService routed = new RoutingTerminologyService(failed, local, local::isAvailable);
+    assertThrows(java.io.IOException.class, () -> routed.search("a", List.of(EX), true, null, null, 0, 1, 1, false,
+        false, UNUSED_API_KEY));
+  }
+
+  /** A value set is answered by the local store or refused. BioPortal is asked for neither its values nor the rest. */
+  @Test
+  public void aValueSetIsAnsweredLocallyOrRefused() throws Exception {
+    String valueSet = "{\"ontologies\":[],\"branches\":[],\"classes\":[],\"valueSets\":[{\"vsCollection\":\"%s\","
+        + "\"uri\":\"" + iri("mammal") + "\",\"name\":\"Mammal\"}]}";
+    ValueConstraints served = new ObjectMapper().readValue(valueSet.formatted(EX), ValueConstraints.class);
+    assertEquals(List.of(iri("cat"), iri("dog")), ldIds(router.integratedRetrieve(served, 1, 50, UNUSED_API_KEY)));
+    assertEquals(List.of(iri("cat")), ldIds(router.integratedSearch(Optional.of("cat"), served, 1, 50, UNUSED_API_KEY)));
+
+    ValueConstraints elsewhere = new ObjectMapper().readValue(valueSet.formatted("CEDARVS"), ValueConstraints.class);
+    assertThrows(UnsupportedConstraintException.class, () -> router.integratedRetrieve(elsewhere, 1, 50, UNUSED_API_KEY));
+    RoutingTerminologyService live = new RoutingTerminologyService(
+        new TerminologyService("http://127.0.0.1:1/", 100, 100), null, ontology -> false);
+    assertThrows(UnsupportedConstraintException.class,
+        () -> live.integratedSearch(Optional.of("cat"), elsewhere, 1, 50, UNUSED_API_KEY));
+    assertThrows(UnsupportedConstraintException.class, () -> live.integratedRetrieve(elsewhere, 1, 50, UNUSED_API_KEY));
   }
 
   /* integratedSearch routing — the CEE surface */

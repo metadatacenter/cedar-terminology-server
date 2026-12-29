@@ -155,9 +155,9 @@ public final class ValueConstraintEvaluationService {
     List<ExpandedMember> page = new ArrayList<>(to - from);
     try {
       for (Member member : members.subList(from, to)) {
-        Facts facts = context.facts(member);
+        Facts facts = context.facts(member, options.includeSynonyms());
         page.add(new ExpandedMember(member.iri(), facts.code(), member.display(), facts.system(), facts.version(),
-            member.inactive(), facts.acronym()));
+            member.inactive(), facts.acronym(), facts.synonyms()));
       }
     } catch (SQLException e) {
       return ValueConstraintExpansionResponse.unavailable(options.offset(), options.limit(), List.of(READ_FAILURE));
@@ -186,6 +186,11 @@ public final class ValueConstraintEvaluationService {
         }
         return needle == null || contains(iri, needle) || contains(label, needle)
             || contains(context.code(store, source, iri), needle);
+      }
+
+      @Override
+      public boolean keepsListed(String iri, @Nullable String label) {
+        return needle == null || contains(iri, needle) || contains(label, needle);
       }
     };
   }
@@ -645,6 +650,10 @@ public final class ValueConstraintEvaluationService {
         // A mapping pins its id exactly; a legacy bare string is a selector, exact only in the form of a hash.
         ReleaseSelector selector = pin.isObject() ? ReleaseSelector.pin(pin.path("id").textValue())
             : ReleaseSelector.parse(pin.textValue());
+        if (kind.equals("classes") && TermMembershipVerifier.definedByTheList(object.path("sourceSystem").textValue(),
+            named.substring(named.lastIndexOf('/') + 1), selector, object.path("iri").textValue())) {
+          continue;
+        }
         String exact = release(object.path("sourceSystem").textValue(), named.substring(named.lastIndexOf('/') + 1),
             selector, problems);
         if (exact != null) object.put("version", exact);
@@ -677,6 +686,11 @@ public final class ValueConstraintEvaluationService {
         JsonNode pin = object.path("version");
         ReleaseSelector selector = pin.isObject() ? ReleaseSelector.pin(pin.path("id").textValue())
             : ReleaseSelector.LATEST;
+        if (type.equals(CodedOperand.CLASS) && TermMembershipVerifier.definedByTheList(
+            object.path("sourceSystem").textValue(), object.path("sourceAcronym").asText(""), selector,
+            object.path("sourceIri").textValue())) {
+          continue;
+        }
         String exact = release(object.path("sourceSystem").textValue(), object.path("sourceAcronym").asText(""),
             selector, problems);
         if (exact != null) object.set("version", JSON.createObjectNode().put("id", exact));
@@ -730,10 +744,10 @@ public final class ValueConstraintEvaluationService {
    * Describing members
    * -------------------------------------------------------------------------------------------- */
 
-  /** What a member's release says about it beyond its label: its code, code system, release and vocabulary. */
+  /** What a member's release says about it beyond its label: its code, code system, release, vocabulary and optional synonyms. */
   private record Facts(@Nullable String code, @Nullable String system, @Nullable String version,
-                       @Nullable String acronym) {
-    static final Facts NONE = new Facts(null, null, null, null);
+                       @Nullable String acronym, @Nullable List<String> synonyms) {
+    static final Facts NONE = new Facts(null, null, null, null, null);
   }
 
   /** What one request has looked up, so that each source's code system and snapshot are found once. */
@@ -742,15 +756,28 @@ public final class ValueConstraintEvaluationService {
     private final Map<Source, Optional<SnapshotStore>> stores = new HashMap<>();
 
     Facts facts(Member member) throws SQLException {
+      return facts(member, false);
+    }
+
+    Facts facts(Member member, boolean includeSynonyms) throws SQLException {
       Source source = member.source();
       if (source == null) return Facts.NONE;
+      // An answer the list itself defines has no release, code or code system. Its source says so.
+      if (source.resolved() == null) return new Facts(null, null, null, source.acronym(), null);
       Optional<SnapshotStore> store = store(source);
       String code = store.isPresent() ? code(store.get(), source, member.iri()) : null;
+      List<String> synonyms = null;
+      if (includeSynonyms && store.isPresent()) {
+        List<String> rawSynonyms = store.get().synonyms(member.iri());
+        if (!rawSynonyms.isEmpty()) {
+          synonyms = List.copyOf(rawSynonyms);
+        }
+      }
       Optional<CodeSystemEntry> entry = entry(source);
       String system = entry.isPresent() ? entry.get().canonicalSystem()
           : SourceKey.of(source.sourceSystem(), source.acronym()).format();
       String version = source.resolved() != null ? source.resolved() : source.declared();
-      return new Facts(code, system, version, source.acronym());
+      return new Facts(code, system, version, source.acronym(), synonyms);
     }
 
     /**

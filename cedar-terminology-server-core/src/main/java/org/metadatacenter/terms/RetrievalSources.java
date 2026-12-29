@@ -41,6 +41,11 @@ final class RetrievalSources {
         || list(constraints.getValueSets()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()));
   }
 
+  /** Whether only the local store can answer these entries: they name another system, or a value set. */
+  static boolean localOnly(ValueConstraints constraints) {
+    return !list(constraints.getValueSets()).isEmpty() || namesAnotherSystem(constraints);
+  }
+
   private static boolean anotherSystem(@Nullable String system) {
     return !SourceKey.DEFAULT_SYSTEM.equals(SourceKey.normalizeSystem(system));
   }

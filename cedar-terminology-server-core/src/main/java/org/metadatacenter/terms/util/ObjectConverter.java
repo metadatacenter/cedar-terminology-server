@@ -9,11 +9,9 @@ import org.metadatacenter.terms.bioportal.domainObjects.*;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.*;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
 import static org.metadatacenter.cedar.terminology.util.Constants.*;
 import static org.metadatacenter.util.json.JsonMapper.TOLERANT_MAPPER;
@@ -67,66 +65,10 @@ public class ObjectConverter {
     return converted;
   }
 
-  public static ValueSet toValueSet(BpProvisionalClass pc) {
-    boolean provisional = true;
-    List<Relation> relations = new ArrayList<>();
-    if (pc.getRelations() != null) {
-      for (BpProvisionalRelation pr : pc.getRelations()) {
-        relations.add(toRelation(pr));
-      }
-    }
-    return new ValueSet(Util.getShortIdentifier(pc.getId()), pc.getId(), pc.getLabel(), pc.getCreator(),
-        pc.getOntology(), pc.getDefinition(), pc.getSynonym(), relations, provisional, pc.getCreated());
-  }
-
   public static Relation toRelation(BpProvisionalRelation pr) {
     return new Relation(Util.getShortIdentifier(pr.getId()), pr.getId(), pr.getSource(), pr.getRelationType(), pr
         .getTargetClassId(),
         pr.getTargetClassOntology(), pr.getCreated(), pr.getCreator());
-  }
-
-  public static ValueSet toValueSet(BpClass c) {
-    return new ValueSet(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(), null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()),
-        c.getSynonym(), null, c.isProvisional(), null);
-  }
-
-  public static Value toValue(BpClass c) {
-    String notation = null;
-    String relatedMatch = null;
-    if (CADSR_VALUE_SETS_ONTOLOGY.equals(Util.getShortIdentifier(Util.linkedOntology(c.getLinks(), c.getId())))) {
-      if (c.getProperties() != null) {
-        if (c.getProperties().containsKey(SKOS_NOTATION_IRI) && c.getProperties().get(SKOS_NOTATION_IRI).size() > 0) {
-          notation = c.getProperties().get(SKOS_NOTATION_IRI).get(0);
-        }
-        if (c.getProperties().containsKey(SKOS_RELATEDMATCH_IRI) && c.getProperties().get(SKOS_RELATEDMATCH_IRI).size() > 0) {
-          relatedMatch = c.getProperties().get(SKOS_RELATEDMATCH_IRI).get(0);
-        }
-      }
-    }
-
-    if (relatedMatch != null)
-      return new Value(Util.getShortIdentifier(c.getId()), relatedMatch, c.getPrefLabel(), notation, relatedMatch, null,
-        null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()), c.getSynonym(), null, c.isProvisional(),
-        null);
-    else
-      return new Value(Util.getShortIdentifier(c.getId()), c.getId(), c.getPrefLabel(), notation, relatedMatch, null,
-        null, Util.linkedOntology(c.getLinks(), c.getId()), toListOfString(c.getDefinition()), c.getSynonym(), null, c.isProvisional(),
-        null);
-  }
-
-  public static Value toValue(BpProvisionalClass pc) {
-    boolean provisional = true;
-    String notation = null;
-    String relatedMatch = null;
-    List<Relation> relations = new ArrayList<>();
-    if (pc.getRelations() != null) {
-      for (BpProvisionalRelation pr : pc.getRelations()) {
-        relations.add(toRelation(pr));
-      }
-    }
-    return new Value(Util.getShortIdentifier(pc.getId()), pc.getId(), pc.getLabel(), notation, relatedMatch,
-        pc.getCreator(), pc.getSubclassOf(), pc.getOntology(), pc.getDefinition(),
-        pc.getSynonym(), relations, provisional, pc.getCreated());
   }
 
   public static OntologyProperty toOntologyProperty(BpProperty p) {
@@ -136,22 +78,6 @@ public class ObjectConverter {
         p.getPrefLabel(),
         p.getLabel() == null ? new ArrayList<>() : p.getLabel(),
         p.getDefinition() == null ? new ArrayList<>() : p.getDefinition(), ontology, p.getHasChildren());
-  }
-
-  public static PagedResults<ValueSet> toValueSetResults(BpPagedResults<BpClass> bpr) {
-    List<ValueSet> valueSets = new ArrayList<>();
-    for (BpClass c : bpr.getCollection()) {
-      valueSets.add(toValueSet(c));
-    }
-    return new PagedResults<>(bpr.getTotalCount(), bpr.getNextPage() != null, valueSets);
-  }
-
-  public static PagedResults<Value> toValueResults(BpPagedResults<BpClass> bpr) {
-    List<Value> values = new ArrayList<>();
-    for (BpClass c : bpr.getCollection()) {
-      values.add(toValue(c));
-    }
-    return new PagedResults<>(bpr.getTotalCount(), bpr.getNextPage() != null, values);
   }
 
   public static PagedResults<OntologyClass> toClassResults(BpPagedResults<BpClass> bpr) {
@@ -172,40 +98,10 @@ public class ObjectConverter {
     return new PagedResults<>(bpr.getTotalCount(), bpr.getNextPage() != null, classes);
   }
 
-  /**
-   * Convert BioPortal search results, classifying each one as a class, a value set or a value.
-   *
-   * <p>{@code valueSetIds} is resolved at most once, and only if a result comes from a value-set
-   * collection, because resolving it costs a BioPortal call per collection. See {@link ValueSetIds}.
-   */
-  public static PagedResults<SearchResult> toPagedSearchResults(BpPagedResults<BpClass> bpr, ValueSetIds valueSetIds,
-                                                                String query) throws IOException {
+  /** Converts BioPortal search results, each of which is an ontology class. */
+  public static PagedResults<SearchResult> toPagedSearchResults(BpPagedResults<BpClass> bpr, String query) {
     List<SearchResult> results = new ArrayList<>();
-    Set<String> resolvedValueSetIds = null;
     for (BpClass c : bpr.getCollection()) {
-      // Assign information depending on the result type
-      String type = null;
-      String ontology = Util.getShortIdentifier(Util.linkedOntology(c.getLinks(), c.getId()));
-      // If the ontology is a value set collection
-      if (BP_VS_COLLECTIONS_READ.contains(ontology)) {
-        if (resolvedValueSetIds == null) {
-          resolvedValueSetIds = valueSetIds.get();
-        }
-        String shortId = Util.getShortIdentifier(c.getId());
-        // It is a Value Set
-        if (resolvedValueSetIds.contains(shortId)) {
-          type = BP_TYPE_VS;
-        }
-        // It is a Value
-        else {
-          type = BP_TYPE_VALUE;
-        }
-      }
-      // It is a class
-      else {
-        type = BP_TYPE_CLASS;
-      }
-
       String definition = null;
       if (c.getDefinition() != null && c.getDefinition().size() > 0) {
         definition = toListOfString(c.getDefinition()).get(0);
@@ -217,7 +113,7 @@ public class ObjectConverter {
       if (query != null && "synonym".equals(c.getMatchType())) {
         matchedSynonyms = calculateMatchedSynonyms(c.getPrefLabel(), c.getSynonym(), query);
       }
-      SearchResult r = new SearchResult(c.getId(), c.getId(), BP_TYPE_BASE + type, type,
+      SearchResult r = new SearchResult(c.getId(), c.getId(), BP_TYPE_BASE + BP_TYPE_CLASS, BP_TYPE_CLASS,
           c.getPrefLabel(), null, definition, source, c.getMatchType(), matchedSynonyms);
       r.setObsolete(c.isObsolete());
       results.add(r);
@@ -264,25 +160,6 @@ public class ObjectConverter {
     return new TreeNode(bpTreeNode.getId(), bpTreeNode.getId(), ldType, type, bpTreeNode.getPrefLabel(), Util.linkedOntology(bpTreeNode.getLinks(), bpTreeNode.getId()), bpTreeNode.getHasChildren(), children, bpTreeNode.isObsolete());
   }
 
-  // Transforms a value set and its values into a tree node
-  public static TreeNode toTreeNode(ValueSet vs, @Nullable List<Value> values) {
-    List<TreeNode> children = new ArrayList<>();
-    boolean hasChildren = false;
-    if (!Util.orEmpty(values).isEmpty()) {
-      hasChildren = true;
-      for (Value v : Util.orEmpty(values)) {
-        children.add(toTreeNode(v));
-      }
-    }
-    return new TreeNode(vs.getId(), vs.getLdId(), vs.getLdType(), vs.getType(), vs.getPrefLabel(), vs.getVsCollection(), hasChildren, children, false);
-  }
-
-  public static TreeNode toTreeNode(Value value) {
-    // Values do not have any children -> Emtpy list
-    List<TreeNode> children = new ArrayList<>();
-    return new TreeNode(value.getId(), value.getLdId(), value.getLdType(), value.getType(), value.getPrefLabel(), value.getVsCollection(), false, children, false);
-  }
-
   public static TreeNode toTreeNodeNoChildren(OntologyClass c) {
     List<TreeNode> children = new ArrayList<>();
     return new TreeNode(c.getId(), c.getLdId(), c.getLdType(), c.getType(), c.getPrefLabel(), c.getOntology(),  false, children, false);
@@ -291,31 +168,6 @@ public class ObjectConverter {
   /**
    * From Terminology Server object to a different Terminology Server object
    */
-
-  public static Value toValue(OntologyClass c) {
-    String relatedMatch = null;
-    return new Value(c.getId(), c.getLdId(), c.getPrefLabel(), c.getNotation(), relatedMatch, c.getCreator(),
-        c.getSubclassOf(), c.getOntology(), c.getDefinitions(),
-        c.getSynonyms(), c.getRelations(), c.isProvisional(), c.getCreated());
-  }
-
-  public static ValueSetCollection toVSCollection(Ontology o) {
-    return new ValueSetCollection(o.getId(), o.getLdId(), o.getName(), toVSCollectionDetails(o.getDetails()));
-  }
-
-  public static @Nullable ValueSetCollectionDetails toVSCollectionDetails(@Nullable OntologyDetails d) {
-    if (d == null) {
-      return null;
-    }
-    return new ValueSetCollectionDetails(d.getDescription(), d.getNumberOfClasses(), d.getCategories(), d
-        .getHasOntologyLanguage(), d.getReleased(), d.getCreationDate(), d.getHomepage(), d.getPublication(), d
-        .getDocumentation(), d.getVersion());
-  }
-
-  public static ValueSet toValueSet(OntologyClass c) {
-    return new ValueSet(c.getId(), c.getLdId(), c.getPrefLabel(), c.getCreator(), c.getOntology(), c.getDefinitions(), c
-        .getSynonyms(), c.getRelations(), c.isProvisional(), c.getCreated());
-  }
 
   public static SearchResult toSearchResult(OntologyClass c) {
 
@@ -328,17 +180,6 @@ public class ObjectConverter {
         c.getNotation(), definition, c.getOntology(), null, new ArrayList<>());
     result.setObsolete(c.isObsolete());
     return result;
-  }
-
-  public static SearchResult toSearchResult(Value v) {
-
-    String definition = null;
-    if (v.getDefinitions() != null && v.getDefinitions().size() > 0) {
-      definition = v.getDefinitions().get(0);
-    }
-
-    return new SearchResult(v.getId(), v.getLdId(), v.getLdType(), v.getType(), v.getPrefLabel(), v.getNotation(),
-        definition, v.getVsCollection(), null, new ArrayList<>());
   }
 
   public static SearchResult toSearchResult(ClassValueConstraint c, String bpApiBase) {
@@ -365,16 +206,6 @@ public class ObjectConverter {
     }
 
     return new PagedResults<>(classPagedResults.getTotalCount(), classPagedResults.hasNextPage(), results);
-  }
-
-  public static PagedResults<SearchResult> valueResultsToSearchResults(PagedResults<Value> valuePagedResults) {
-
-    List<SearchResult>  results = new ArrayList<>();
-    for (Value v : valuePagedResults.getCollection()) {
-      results.add(toSearchResult(v));
-    }
-
-    return new PagedResults<>(valuePagedResults.getTotalCount(), valuePagedResults.hasNextPage(), results);
   }
 
   /**

@@ -316,6 +316,111 @@ class FhirPackageCodeSystemIngestorTest {
     }
   }
 
+  @Test
+  void ingestsStandaloneExternalCodeSystemsWithCuratedAcronymsAndHierarchy(@TempDir Path dir) throws Exception {
+    String ucumJson = """
+        {
+          "resourceType": "CodeSystem",
+          "url": "http://unitsofmeasure.org",
+          "version": "2.3",
+          "name": "UCUM",
+          "title": "Unified Code for Units of Measure",
+          "status": "active",
+          "content": "complete",
+          "caseSensitive": true,
+          "concept": [
+            {"code": "mg/dL", "display": "milligram per deciliter"},
+            {"code": "mm[Hg]", "display": "millimeter of mercury"}
+          ]
+        }
+        """;
+    String nuccJson = """
+        {
+          "resourceType": "CodeSystem",
+          "url": "http://nucc.org/provider-taxonomy",
+          "version": "26.1",
+          "name": "NUCC",
+          "title": "NUCC Health Care Provider Taxonomy",
+          "status": "active",
+          "content": "complete",
+          "caseSensitive": true,
+          "concept": [
+            {
+              "code": "122300000X",
+              "display": "Dentist",
+              "concept": [
+                {"code": "1223G0001X", "display": "General Practice Dentistry"}
+              ]
+            }
+          ]
+        }
+        """;
+    String skippedJson = """
+        {"resourceType":"CodeSystem","url":"http://example.org/not-present","content":"not-present"}
+        """;
+    Path ucumFile = dir.resolve("UCUM.json");
+    Path nuccFile = dir.resolve("NUCC.json");
+    Path skippedFile = dir.resolve("skipped.json");
+    Files.writeString(ucumFile, ucumJson);
+    Files.writeString(nuccFile, nuccJson);
+    Files.writeString(skippedFile, skippedJson);
+
+    Path snapDir = dir.resolve("snapshots");
+    try (CatalogStore catalog = CatalogStore.openFile(dir.resolve("catalog.sqlite").toString())) {
+      catalog.initSchema();
+      FhirPackageCodeSystemIngestor ingestor = new FhirPackageCodeSystemIngestor(catalog, snapDir, false, true);
+
+      var ucumRep = ingestor.ingestCodeSystemFile(ucumFile, "external", null);
+      assertEquals("external", ucumRep.sourceSystem());
+      assertEquals("UCUM", ucumRep.acronym());
+      assertEquals(2, ucumRep.conceptCount());
+      assertEquals(0, ucumRep.edgeCount());
+      assertFalse(ucumRep.reused());
+
+      // Re-ingesting is idempotent
+      var ucumAgain = ingestor.ingestCodeSystemFile(ucumFile, "external", null);
+      assertTrue(ucumAgain.reused());
+      assertEquals(ucumRep.versionId(), ucumAgain.versionId());
+
+      var nuccRep = ingestor.ingestCodeSystemFile(nuccFile, "external", null);
+      assertEquals("external", nuccRep.sourceSystem());
+      assertEquals("NUCC", nuccRep.acronym());
+      assertEquals(2, nuccRep.conceptCount());
+      assertEquals(1, nuccRep.edgeCount());
+
+      assertThrows(IllegalArgumentException.class,
+          () -> ingestor.ingestCodeSystemFile(skippedFile, "external", null));
+
+      try (CatalogSnapshotProvider provider = new CatalogSnapshotProvider(catalog, Set.of("external:*"))) {
+        assertTrue(provider.serves(SourceKey.of("external", "UCUM")));
+        assertFalse(provider.servesForCorpusSearch(SourceKey.of("external", "UCUM")));
+
+        CodeSystemRegistry registry = CodeSystemRegistry.withProvider(provider);
+        var resolved = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+            "http://unitsofmeasure.org", null, "mg/dL"));
+        assertEquals("resolved", resolved.status());
+        assertEquals("external", resolved.sourceSystem());
+        assertEquals("UCUM", resolved.sourceAcronym());
+        assertEquals("http://unitsofmeasure.org#mg%2FdL", resolved.termIri());
+        assertEquals("milligram per deciliter", resolved.termLabel());
+        assertEquals(Boolean.TRUE, resolved.termVerified());
+
+        var roundTrip = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
+            "external", "UCUM", null, java.util.Objects.requireNonNull(resolved.version()).id(), resolved.termIri()));
+        assertEquals("resolved", roundTrip.status());
+        assertEquals("http://unitsofmeasure.org", roundTrip.canonicalSystem());
+        assertEquals("mg/dL", roundTrip.code());
+        assertEquals("milligram per deciliter", roundTrip.display());
+
+        var nuccResolved = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
+            "http://nucc.org/provider-taxonomy", null, "122300000X"));
+        assertEquals("resolved", nuccResolved.status());
+        assertEquals("NUCC", nuccResolved.sourceAcronym());
+        assertEquals(Boolean.TRUE, nuccResolved.termVerified());
+      }
+    }
+  }
+
   /** Writes a standard POSIX ustar .tgz archive in memory for testing. */
   private static void writeTgz(Path dest, Map<String, String> entries) throws IOException {
     ByteArrayOutputStream tar = new ByteArrayOutputStream();

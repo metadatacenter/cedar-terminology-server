@@ -180,25 +180,22 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
   }
 
   /**
-   * Search Values in Value Sets
+   * Value Sets
    */
 
+  /** A value set is answered from the local store alone, so one BioPortal holds is refused and never asked for. */
   @Test
-  public void searchValuesNonProvisionalValueSetEmptyInputText() { // It should retrieve all the values, by label
-    PagedResults<SearchResult> results = search(generateRequestBody("", none(), none(),
-        valueSet(NLMVS, CORONAVIRUS_VACCINES), none(), Optional.empty(), Optional.of(200)));
-    Assertions.assertEquals(List.of("Inactivated virus vaccine", "mRNA coronavirus vaccine",
-        "Viral vector coronavirus vaccine"), labels(results));
-    assertPaging(results, 3, 200, 0);
-  }
-
-  @Test
-  public void searchValuesNonProvisionalValueSet() { // Search for values that match the inputText in the value set
-    PagedResults<SearchResult> results = search(generateRequestBody("coronavirus", none(), none(),
-        valueSet(NLMVS, CORONAVIRUS_VACCINES), none(), Optional.empty(), Optional.empty()));
-    Assertions.assertEquals(List.of(MRNA_VACCINE, VECTOR_VACCINE),
-        results.getCollection().stream().map(SearchResult::getLdId).toList());
-    assertPaging(results, 2, 100, 0);
+  public void aValueSetHeldByBioPortalIsRefused() {
+    for (ArrayNode ontologies : List.of(none(), ontology(ONTOLOGY))) {
+      ObjectNode body = generateRequestBody("coronavirus", ontologies, none(),
+          valueSet(NLMVS, CORONAVIRUS_VACCINES), none(), Optional.empty(), Optional.empty());
+      int before = bioPortal.requests().size();
+      Assertions.assertEquals(STATUS_CODE_UNPROCESSABLE_ENTITY, statusOfPost(baseUrlBpIntegratedSearch, body));
+      body.remove("inputText");
+      Assertions.assertEquals(STATUS_CODE_UNPROCESSABLE_ENTITY, statusOfPost(baseUrlBpIntegratedRetrieve, body));
+      Assertions.assertTrue(bioPortal.requests().subList(before, bioPortal.requests().size()).stream()
+          .noneMatch(r -> r.target().contains(NLMVS)), "BioPortal was asked for the value set");
+    }
   }
 
   /**

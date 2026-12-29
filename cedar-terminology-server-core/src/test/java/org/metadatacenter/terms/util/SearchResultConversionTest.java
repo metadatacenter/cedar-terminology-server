@@ -26,7 +26,7 @@ class SearchResultConversionTest {
 
   private static List<SearchResult> convert(BpClass... hits) throws Exception {
     BpPagedResults<BpClass> page = new BpPagedResults<>(1, 1, hits.length, null, null, List.of(hits));
-    PagedResults<SearchResult> results = ObjectConverter.toPagedSearchResults(page, ValueSetIds.NONE, "UBERON:0000948");
+    PagedResults<SearchResult> results = ObjectConverter.toPagedSearchResults(page, "UBERON:0000948");
     return results.getCollection();
   }
 

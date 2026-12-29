@@ -78,18 +78,18 @@ class IntegratedSearchPagingTest {
           }
           case "search" -> {
             String q = ((String) args[0]).toLowerCase();
-            @SuppressWarnings("unchecked") List<String> sources = (List<String>) args[2];
+            @SuppressWarnings("unchecked") List<String> sources = (List<String>) args[1];
             List<BpClass> matches = new ArrayList<>();
-            if (args[5] != null) {
-              matches.addAll(branches.get((String) args[5]));
+            if (args[4] != null) {
+              matches.addAll(branches.get((String) args[4]));
             } else {
               for (String acronym : sources) {
                 matches.addAll(ontologies.get(acronym));
               }
             }
             matches.removeIf(c -> !requireNonNull(c.getPrefLabel()).toLowerCase().contains(q));
-            upstreamCalls.add("search:" + args[7]);
-            yield page(matches, (int) args[7], (int) args[8]);
+            upstreamCalls.add("search:" + args[6]);
+            yield page(matches, (int) args[6], (int) args[7]);
           }
           case "findBpClassById" -> {
             upstreamCalls.add(method.getName() + ":" + args[0]);

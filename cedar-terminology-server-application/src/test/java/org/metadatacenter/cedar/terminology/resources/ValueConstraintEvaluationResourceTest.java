@@ -74,7 +74,10 @@ class ValueConstraintEvaluationResourceTest {
         for (String child : List.of(A, B)) s.addEdge(child, R, "rdfs:subClassOf");
         s.addEdge(C, A, "rdfs:subClassOf");
         for (String child : List.of(D, O)) s.addEdge(child, B, "rdfs:subClassOf");
-        s.addLabels(List.of(new SnapshotStore.LabelRow(A, "rdfs:label", "fr", "Anomalie de la taille")));
+        s.addLabels(List.of(
+            new SnapshotStore.LabelRow(A, "rdfs:label", "fr", "Anomalie de la taille"),
+            new SnapshotStore.LabelRow(B, "skos:altLabel", "en", "Multicystic renal dysplasia"),
+            new SnapshotStore.LabelRow(B, "oboInOwl:hasExactSynonym", "en", "MCDK")));
         s.addNotations(List.of(new SnapshotStore.NotationRow(D, "skos:notation", "X-MOI-9")));
         s.materialize();
         HP_VERSION = s.normalizedContentHash(true);
@@ -195,6 +198,26 @@ class ValueConstraintEvaluationResourceTest {
     assertTrue(last.body().path("members").get(0).path("inactive").asBoolean());
     assertEquals(2, last.body().path("limit").asInt(), "count is another name for limit");
     assertEquals(3, expand("{'valueConstraints':" + EVERY_TERM + ",'limit':3,'count':3}").body().path("members").size());
+  }
+
+  @Test
+  void anExpansionIncludesSynonymsOnlyWhenRequested() throws Exception {
+    Answer without = expand("{'valueConstraints':{'branches':[{'acronym':'HP','uri':'" + B + "'}]}}");
+    assertEquals(200, without.status(), without.body().toString());
+    for (JsonNode member : without.body().path("members")) {
+      assertFalse(member.has("synonyms"), "synonyms must be omitted unless requested: " + member);
+    }
+
+    Answer with = expand("{'valueConstraints':{'branches':[{'acronym':'HP','uri':'" + B + "'}]},'includeSynonyms':true}");
+    assertEquals(200, with.status(), with.body().toString());
+    JsonNode members = with.body().path("members");
+    assertEquals(List.of(D, B), iris(members));
+    assertFalse(members.get(0).has("synonyms"), "a term with no synonyms omits the key: " + members.get(0));
+    List<String> synonyms = new ArrayList<>();
+    members.get(1).path("synonyms").forEach(n -> synonyms.add(n.asText()));
+    assertEquals(List.of("MCDK", "Multicystic renal dysplasia"), synonyms);
+
+    assertRefused(expand("{'valueConstraints':" + EVERY_TERM + ",'includeSynonyms':'yes'}"));
   }
 
   @Test
@@ -341,6 +364,34 @@ class ValueConstraintEvaluationResourceTest {
     assertEquals("unavailable", unknownSystem.body().path("status").asText());
     assertEquals("unavailable", verify(codeRequest("OTHER", "X", BELOW_R)).body().path("status").asText(),
         "a vocabulary the server holds but does not serve");
+  }
+
+  @Test
+  void aFieldsCompleteConstraintsAreAcceptedAndOnlyItsTermRulesDecide() throws Exception {
+    for (String other : List.of("'literals':[]", "'literals':[{'label':'Not known'}]", "'datatype':'iri'",
+        "'minLength':1", "'maxLength':25", "'regex':'[A-Z]+'", "'numberType':'xsd:float'", "'minValue':0",
+        "'maxValue':9", "'decimalPlace':0", "'decimalPlaces':0", "'unitOfMeasure':'mm'", "'unit':'mm'",
+        "'temporalType':'xsd:date'", "'temporalGranularity':'day'", "'finestGranularity':'day'",
+        "'coarsestGranularity':'year'", "'timezoneEnabled':false", "'durationType':'xsd:duration'",
+        "'booleanType':'xsd:boolean'")) {
+      String belowB = "{'requiredValue':false,'multipleChoice':false," + other + "," + BELOW_B.substring(1);
+      Answer inside = verify("{'termIri':'" + D + "','valueConstraints':" + belowB + "}");
+      assertEquals(200, inside.status(), other + " " + inside.body());
+      assertEquals("passed", inside.body().path("status").asText(), other + " " + inside.body());
+      Answer outside = verify(codeRequest(HP_SYSTEM, "HP:0000002", belowB));
+      assertEquals("failed", outside.body().path("status").asText(), other + " " + outside.body());
+
+      Answer expansion = expand("{'valueConstraints':" + belowB + "}");
+      assertEquals(200, expansion.status(), other + " " + expansion.body());
+      assertEquals(expand("{'valueConstraints':" + BELOW_B + "}").body(), expansion.body(), other);
+      Answer difference = diff("{'before':" + BELOW_B + ",'after':" + belowB + "}");
+      assertEquals(200, difference.status(), other + " " + difference.body());
+      assertEquals(diff("{'before':" + BELOW_B + ",'after':" + BELOW_B + "}").body(), difference.body(), other);
+    }
+    String unknown = "{'maximumLength':25," + BELOW_B.substring(1);
+    assertRefused(verify("{'termIri':'" + D + "','valueConstraints':" + unknown + "}"));
+    assertRefused(expand("{'valueConstraints':" + unknown + "}"));
+    assertRefused(diff("{'before':" + BELOW_B + ",'after':" + unknown + "}"));
   }
 
   @Test

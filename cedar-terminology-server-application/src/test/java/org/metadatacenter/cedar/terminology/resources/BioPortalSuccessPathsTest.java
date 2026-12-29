@@ -236,9 +236,9 @@ public class BioPortalSuccessPathsTest {
         .anyMatch(r -> r.target().contains("&" + expected + "&")), route);
   }
 
-  /** A search names each result's kind: a class of an ontology, or a value set or value of a collection. */
+  /** A search finds an ontology's classes, and nothing in the value-set collections BioPortal also holds. */
   @Test
-  void aSearchClassifiesWhatItFinds() {
+  void aSearchFindsClassesAlone() {
     JsonNode byLabel = get("/bioportal/search?q=heart&scope=classes&sources=" + ONTOLOGY).get("collection");
     assertEquals(List.of("Heart"), labels(byLabel));
     assertEquals("OntologyClass", byLabel.get(0).get("type").asText());
@@ -247,39 +247,10 @@ public class BioPortalSuccessPathsTest {
     assertEquals("synonym", bySynonym.get(0).get("matchType").asText(), bySynonym.toString());
     assertEquals(List.of("Cor"), strings(bySynonym.get(0).get("matchedSynonyms")));
 
-    Map<String, String> kinds = new HashMap<>();
-    for (JsonNode result : get("/bioportal/search?q=yes&scope=all&sources=" + VS_COLLECTION).get("collection")) {
-      kinds.put(result.get("prefLabel").asText(), result.get("type").asText());
-    }
-    assertEquals(Map.of("Yes No", "ValueSet", "Yes", "Value"), kinds);
+    assertEquals(List.of(), labels(get("/bioportal/search?q=yes&scope=all&sources=" + VS_COLLECTION).get("collection")));
 
     JsonNode properties = get("/bioportal/property-search?q=part&sources=" + ONTOLOGY).get("collection");
     assertEquals(List.of("has part"), labels(properties));
-  }
-
-  @Test
-  void valueSetsAndTheirValuesAreRead() {
-    String collection = "/bioportal/vs-collections/" + VS_COLLECTION;
-    assertTrue(ids(get("/bioportal/vs-collections")).contains(VS_COLLECTION));
-    assertEquals(List.of("Yes No"), labels(get(collection + "/value-sets").get("collection")));
-    assertEquals("Yes No", get(collection + "/value-sets/" + enc(VALUE_SET)).get("prefLabel").asText());
-
-    JsonNode values = get(collection + "/value-sets/" + enc(VALUE_SET) + "/values").get("collection");
-    assertEquals(List.of("Yes", "No"), labels(values));
-    JsonNode yes = values.get(0);
-    assertEquals("Y", yes.get("notation").asText());
-    assertEquals(YES_CONCEPT, yes.get("@id").asText(), "a caDSR value is identified by the concept it matches");
-    assertEquals("N", values.get(1).get("notation").asText());
-    assertEquals(NO, values.get(1).get("@id").asText());
-
-    assertEquals("Yes", get(collection + "/values/" + enc(YES)).get("prefLabel").asText());
-    assertEquals("Yes No", get(collection + "/values/" + enc(YES) + "/value-set").get("prefLabel").asText());
-    assertEquals(2, get(collection + "/values/" + enc(YES) + "/all-values").get("collection").size());
-    JsonNode valueTree = get(collection + "/values/" + enc(YES) + "/tree");
-    assertEquals("Yes No", valueTree.get("prefLabel").asText(), valueTree.toString());
-    assertEquals(2, valueTree.get("children").size());
-    assertEquals(2, get(collection + "/value-sets/" + enc(VALUE_SET) + "/tree").get("children").size());
-    assertTrue(labels(get("/bioportal/value-sets")).contains("Yes No"));
   }
 
   /** The integrated search reads every source a field's constraints name, and the retrieve lists them unsearched. */
@@ -289,18 +260,17 @@ public class BioPortalSuccessPathsTest {
         .put("name", "Test Ontology");
     ObjectNode branch = JSON.createObjectNode().put("acronym", ONTOLOGY).put("uri", ORGAN).put("name", "Organ")
         .put("source", "Test Ontology (" + ONTOLOGY + ")").put("maxDepth", 3);
-    ObjectNode valueSet = JSON.createObjectNode().put("vsCollection", VS_COLLECTION).put("uri", VALUE_SET).put("name", "Yes No");
 
     assertEquals(List.of("Heart"), labels(integrated("integrated-search", "heart", constraints("ontologies", ontology))));
     assertEquals(List.of("Heart"), labels(integrated("integrated-search", "heart", constraints("branches", branch))));
-    assertEquals(List.of("Yes"), labels(integrated("integrated-search", "yes", constraints("valueSets", valueSet))));
 
     ObjectNode both = constraints("ontologies", ontology);
-    both.withArray("valueSets").add(valueSet);
+    both.withArray("branches").add(branch);
     List<String> everything = labels(integrated("integrated-search", null, both));
-    assertTrue(everything.containsAll(List.of("Root", "Organ", "Tissue", "Heart", "Yes", "No")), everything.toString());
+    assertTrue(everything.containsAll(List.of("Root", "Organ", "Tissue", "Heart")), everything.toString());
 
-    assertEquals(List.of("Yes", "No"), labels(integrated("integrated-retrieve", null, constraints("valueSets", valueSet))));
+    assertEquals(List.of("Root", "Organ", "Tissue", "Heart").stream().sorted().toList(),
+        labels(integrated("integrated-retrieve", null, constraints("ontologies", ontology))).stream().sorted().toList());
   }
 
   /**
@@ -311,11 +281,9 @@ public class BioPortalSuccessPathsTest {
   void aProxiedHitNamesBioPortalAndNoRelease() {
     ObjectNode ontology = JSON.createObjectNode().put("acronym", ONTOLOGY).put("uri", BIOPORTAL.base() + "ontologies/" + ONTOLOGY)
         .put("name", "Test Ontology");
-    ObjectNode valueSet = JSON.createObjectNode().put("vsCollection", VS_COLLECTION).put("uri", VALUE_SET).put("name", "Yes No");
     List<JsonNode> hits = new ArrayList<>();
     integrated("integrated-search", "heart", constraints("ontologies", ontology)).forEach(hits::add);
-    integrated("integrated-search", "yes", constraints("valueSets", valueSet)).forEach(hits::add);
-    integrated("integrated-retrieve", null, constraints("valueSets", valueSet)).forEach(hits::add);
+    integrated("integrated-retrieve", null, constraints("ontologies", ontology)).forEach(hits::add);
     assertFalse(hits.isEmpty());
     for (JsonNode hit : hits) {
       List<String> keys = new ArrayList<>();
@@ -339,21 +307,16 @@ public class BioPortalSuccessPathsTest {
 
   /**
    * What each DAO sends BioPortal: a GET carrying the configured key, asking for the attributes the server reads. The
-   * class reads name {@code properties} only where the server reads a value's notation and matched concept, a single
-   * class read asks for {@code obsolete}, which decides whether a field that admits no inactive term admits the class,
+   * read of a single class asks for its {@code properties} and for {@code obsolete}, which decides whether a field that admits no inactive term admits the class,
    * and the searches ask for links, which every search result is read through.
    */
   @Test
   void eachDaoSendsTheRequestBioPortalExpects() {
     String classes = "/bioportal/ontologies/" + ONTOLOGY + "/classes/";
-    String collection = "/bioportal/vs-collections/" + VS_COLLECTION;
     String attributes = "prefLabel,hasChildren,created,synonym,definition";
 
     FakeBioPortal.Request classRead = sent(classes + enc(HEART), "/ontologies/" + ONTOLOGY + "/classes/" + HEART);
     assertEquals(attributes + ",properties,obsolete", classRead.parameter("include"));
-    FakeBioPortal.Request values = sent(collection + "/value-sets/" + enc(VALUE_SET) + "/values",
-        "/ontologies/" + VS_COLLECTION + "/classes/" + VALUE_SET + "/children");
-    assertEquals(attributes + ",properties", values.parameter("include"), "a caDSR value is read with its properties");
     FakeBioPortal.Request roots = sent(classes + "roots", "/ontologies/" + ONTOLOGY + "/classes/roots");
     assertEquals(attributes, roots.parameter("include"));
     sent("/bioportal/ontologies/" + ONTOLOGY + "/properties/" + enc(HAS_PART),
@@ -368,10 +331,10 @@ public class BioPortalSuccessPathsTest {
     assertEquals("true", propertySearch.parameter("display_links"), propertySearch.target());
   }
 
-  /** The registry and value-set reads {@code Cache} makes carry the configured key, as every other request does. */
+  /** The registry reads {@code Cache} makes carry the configured key, as every other request does. */
   @Test
   void theCacheSendsTheConfiguredKey() {
-    for (String route : List.of("/bioportal/ontologies", "/bioportal/ontologies/" + ONTOLOGY, "/bioportal/value-sets")) {
+    for (String route : List.of("/bioportal/ontologies", "/bioportal/ontologies/" + ONTOLOGY)) {
       int before = BIOPORTAL.requests().size();
       get(route);
       assertTrue(BIOPORTAL.requests().size() > before, route + " asked BioPortal nothing");

@@ -158,7 +158,11 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     VersionAwareSearchResource.injectTelemetryWriter(null);
     VersionedPropertyResource.injectService(null);
     ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(null));
-    CodeSystemResource.injectRegistry(CodeSystemRegistry.loadDefault());
+    String bpApiKey = cedarConfig.getTerminologyConfig().getBioPortal().getApiKey();
+    CodeSystemRegistry.LiveTermVerifier liveVerifier = (bpApiKey == null || bpApiKey.isBlank())
+        ? null
+        : new org.metadatacenter.terms.codesystem.BioPortalLiveTermVerifier(bioPortalService, bpApiKey);
+    CodeSystemResource.injectRegistry(CodeSystemRegistry.withLiveVerifier(liveVerifier));
     ValueConstraintEvaluationResource.injectService(null);
     TermVerificationResource.injectEvaluationService(null);
     Set<String> localOntologies = parseAllowlist(firstNonBlank(System.getProperty(PROP_LOCAL_ONTOLOGIES),
@@ -213,7 +217,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       pickerTelemetryWriter = openPickerTelemetry(catalogPath);
       VersionAwareSearchResource.injectTelemetryWriter(pickerTelemetryWriter);
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));
-      CodeSystemRegistry registry = CodeSystemRegistry.withProvider(provider);
+      CodeSystemRegistry registry = CodeSystemRegistry.withProviderAndLiveVerifier(provider, liveVerifier);
       CodeSystemResource.injectRegistry(registry);
       // Expansion, diff and code verification read the served snapshots alone, so they share the provider's
       // allowlist and the registry that maps a code system to the vocabulary that holds it.
@@ -431,8 +435,6 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.CurrentVersionResource(cedarConfig));
     environment.jersey().register(new OntologyResource(cedarConfig));
     environment.jersey().register(new RelationResource(cedarConfig));
-    environment.jersey().register(new ValueSetCollectionResource(cedarConfig));
-    environment.jersey().register(new ValueSetResource(cedarConfig));
     AsyncPickerTelemetryWriter writer = pickerTelemetryWriter;
     if (writer != null) {
       environment.lifecycle().manage(new io.dropwizard.lifecycle.Managed() {
@@ -445,7 +447,6 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
         }
       });
     }
-    environment.jersey().register(new ValueResource(cedarConfig));
     environment.jersey().register(new PropertyResource(cedarConfig));
 
     // Register logging filter

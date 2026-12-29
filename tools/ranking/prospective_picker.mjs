@@ -1,4 +1,4 @@
-// Isolated local CETP study. No selection requests reach the live service.
+// Isolated local term-picker study. No selection requests reach the live service.
 import {chromium} from '../../../cedar-embeddable-value-constraint-designer/browser/node_modules/playwright/index.mjs';
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
@@ -71,7 +71,7 @@ async function run(label, actions, cancel = false) {
     if (url.pathname === '/search/hierarchy' && req.method() === 'GET')
       return route.fulfill({response:await route.fetch({maxRedirects:0})});
     if (url.pathname !== '/search' || req.method() !== 'POST') return route.abort();
-    // CETP can prefetch the next page while the first exact group is still expanded.
+    // The term picker can prefetch the next page while the first exact group is still expanded.
     // It must not replace the first-page presentation. Reject a nonzero selection offset.
     if (req.postDataJSON().offset) return route.fulfill({response:await route.fetch({maxRedirects:0})});
     const id = ++generation;

@@ -39,12 +39,11 @@ import java.util.function.Predicate;
  * metrics and latest submission answer 404. UNPARSEDONT's latest submission failed to parse, so that answers 404
  * while the metrics of an earlier submission still answer.
  * <p>
- * Three value-set collections hold value sets, each a root with its values as children. CADSR-VS holds Yes No, with
- * the values Yes and No. CEDARVS holds Study File Type, with four values, and Study Type and Role In Study, with one
- * value each. NLMVS holds Coronavirus Vaccines, whose three values come from another vocabulary, as NLMVS values do.
+ * The registry also lists three value-set collections, CADSR-VS, CEDARVS and NLMVS. NLMVS holds the value set
+ * Coronavirus Vaccines with one value, which CEDAR's listings and searches leave out.
  * <p>
  * A search matches labels and synonyms, and property values when the request asks for them. It honours the ontology
- * types, value-set roots and subtree the request names. A search naming a source this world does not hold answers
+ * types and subtree the request names. A search naming a source this world does not hold answers
  * 404, as BioPortal does, and an answer with no results reports no pages.
  * <p>
  * It also holds a request to what BioPortal permits and returns. A request must be a GET carrying an API key in the
@@ -101,21 +100,8 @@ public final class FakeBioPortal implements AutoCloseable {
   public static final String HAS_HUMAN_HOST = VIRUS_NS + "hasHumanHost";
   public static final String HAS_HOST_RANGE = VIRUS_NS + "hasHostRange";
 
-  public static final String VALUE_SET = "https://cadsr.nci.nih.gov/metadata/CADSR-VS/VD100v1";
-  public static final String YES = "https://cadsr.nci.nih.gov/metadata/CADSR-VS/VM1v1";
-  public static final String NO = "https://cadsr.nci.nih.gov/metadata/CADSR-VS/VM2v1";
-  public static final String YES_CONCEPT = "http://ncicb.nci.nih.gov/xml/owl/EVS/Thesaurus.owl#C49488";
-
-  public static final String CEDARVS_NS = "http://example.org/cedarvs#";
-  public static final String STUDY_FILE_TYPE = CEDARVS_NS + "Study_File_Type";
-  public static final String STUDY_MEDICATION = CEDARVS_NS + "Study_Medication";
-  public static final String STUDY_TYPE = CEDARVS_NS + "Study_Type";
-  public static final String ROLE_IN_STUDY = CEDARVS_NS + "Role_In_Study";
-
   public static final String CORONAVIRUS_VACCINES = "http://example.org/nlmvs#Coronavirus_Vaccines";
   public static final String MRNA_VACCINE = "http://example.org/cvx#207";
-  public static final String VECTOR_VACCINE = "http://example.org/cvx#212";
-  public static final String INACTIVATED_VACCINE = "http://example.org/cvx#510";
 
   public static final String PROVISIONAL_CLASS =
       "https://data.bioontology.org/provisional_classes/0b9e1f8a-1111-2222-3333-444455556666";
@@ -130,7 +116,7 @@ public final class FakeBioPortal implements AutoCloseable {
   private static final List<String> SOURCES =
       List.of(ONTOLOGY, VIRUSES, SUMMARY_ONLY, UNPARSED, CEDARVS, NLMVS, VS_COLLECTION);
 
-  /** A class, value set, value or property. A null definition means the term has none. */
+  /** A class, a term of a value-set collection, or a property. A null definition means the term has none. */
   private record Term(String iri, String label, String ontology, @Nullable String parent, @Nullable String definition,
                       List<String> synonyms, Map<String, List<String>> properties) {
 
@@ -155,23 +141,8 @@ public final class FakeBioPortal implements AutoCloseable {
       term(BACTERIUM, "Bacterium", VIRUSES, ORGANISM),
       term(VACCINE, "Vaccine", VIRUSES, null),
       term(CORONAVIRUS_VACCINE, "Coronavirus vaccine", VIRUSES, VACCINE),
-      term(VALUE_SET, "Yes No", VS_COLLECTION, null),
-      term(YES, "Yes", VS_COLLECTION, VALUE_SET)
-          .with(Map.of(SKOS + "notation", List.of("Y"), SKOS + "relatedMatch", List.of(YES_CONCEPT))),
-      term(NO, "No", VS_COLLECTION, VALUE_SET).with(Map.of(SKOS + "notation", List.of("N"))),
-      term(STUDY_FILE_TYPE, "Study File Type", CEDARVS, null),
-      term(STUDY_MEDICATION, "Study Medication", CEDARVS, STUDY_FILE_TYPE),
-      term(CEDARVS_NS + "Adverse_Events", "Adverse Events", CEDARVS, STUDY_FILE_TYPE),
-      term(CEDARVS_NS + "Demographics", "Demographics", CEDARVS, STUDY_FILE_TYPE),
-      term(CEDARVS_NS + "Lab_Test_Results", "Lab Test Results", CEDARVS, STUDY_FILE_TYPE),
-      term(STUDY_TYPE, "Study Type", CEDARVS, null),
-      term(CEDARVS_NS + "Interventional", "Interventional", CEDARVS, STUDY_TYPE),
-      term(ROLE_IN_STUDY, "Role In Study", CEDARVS, null),
-      term(CEDARVS_NS + "Investigator", "Investigator", CEDARVS, ROLE_IN_STUDY),
       term(CORONAVIRUS_VACCINES, "Coronavirus Vaccines", NLMVS, null),
-      term(MRNA_VACCINE, "mRNA coronavirus vaccine", NLMVS, CORONAVIRUS_VACCINES),
-      term(VECTOR_VACCINE, "Viral vector coronavirus vaccine", NLMVS, CORONAVIRUS_VACCINES),
-      term(INACTIVATED_VACCINE, "Inactivated virus vaccine", NLMVS, CORONAVIRUS_VACCINES));
+      term(MRNA_VACCINE, "mRNA coronavirus vaccine", NLMVS, CORONAVIRUS_VACCINES));
   private static final List<Term> PROPERTIES = List.of(
       new Term(HAS_PART, "has part", ONTOLOGY, null, "Relates a whole to its part.", List.of(), Map.of()),
       new Term(HAS_CHAMBER, "has chamber", ONTOLOGY, HAS_PART, "Relates a whole to its chamber.", List.of(), Map.of()),
@@ -236,7 +207,7 @@ public final class FakeBioPortal implements AutoCloseable {
     server.stop(0);
   }
 
-  /** A class or value whose definition is drawn from its label, as every class and value here is. */
+  /** A class or collection term whose definition is drawn from its label, as every one here is. */
   private static Term term(String iri, String label, String ontology, @Nullable String parent, String... synonyms) {
     return new Term(iri, label, ontology, parent, "The " + label.toLowerCase(Locale.ROOT) + ".", List.of(synonyms),
         Map.of());
@@ -398,8 +369,7 @@ public final class FakeBioPortal implements AutoCloseable {
   }
 
   /**
-   * A search by text, within a subtree, or for a collection's value sets. An ontology type keeps the ontologies'
-   * classes or the collections' terms; value-set roots are kept alone or left out on request.
+   * A search by text or within a subtree. An ontology type keeps the ontologies' classes or the collections' terms.
    */
   private @Nullable Object search(Map<String, String> query) {
     List<String> sources = sources(query.containsKey("ontology") ? query.get("ontology") : query.get("ontologies"));
@@ -411,12 +381,6 @@ public final class FakeBioPortal implements AutoCloseable {
     if (query.containsKey("ontology_types")) {
       boolean collections = query.get("ontology_types").equals("VALUE_SET_COLLECTION");
       found = found.stream().filter(t -> COLLECTIONS.contains(t.ontology()) == collections).toList();
-    }
-    if ("true".equals(query.get("valueset_roots_only"))) {
-      found = found.stream().filter(FakeBioPortal::isValueSet).toList();
-    }
-    if ("true".equals(query.get("valueset_exclude_roots"))) {
-      found = found.stream().filter(t -> !isValueSet(t)).toList();
     }
     if (query.containsKey("subtree_root_id")) {
       List<Term> subtree = descendantsOf(CLASSES, query.get("subtree_root_id"));
@@ -463,10 +427,6 @@ public final class FakeBioPortal implements AutoCloseable {
 
   private static boolean contains(String text, String q) {
     return text.toLowerCase(Locale.ROOT).contains(q.toLowerCase(Locale.ROOT));
-  }
-
-  private static boolean isValueSet(Term term) {
-    return COLLECTIONS.contains(term.ontology()) && term.parent() == null;
   }
 
   private ObjectNode ontology(String acronym) {

@@ -144,8 +144,16 @@ public final class TermMembershipVerifier {
   private Check check(ValueSetValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
     Scope scope = scope(c);
     // Value-set values are the direct children, not every descendant of the value-set node.
-    return () -> !c.getExclusions().contains(iri) && !c.getUri().equals(iri)
+    return () -> !c.getExclusions().contains(iri) && !c.getUri().equals(iri) && servedLocally(scope)
         && inBranch(scope, c.getUri(), iri, 1, BranchOperator.DESCENDANT_OF, inactive, apiKey, budget);
+  }
+
+  /** Whether a value set's collection is served locally. Only a local release answers for a value set. */
+  private boolean servedLocally(Scope scope) throws SQLException {
+    if (snapshot(scope).isEmpty()) {
+      throw new UnsupportedOperationException("The value-set collection is not served locally: " + scope.acronym());
+    }
+    return true;
   }
 
   private Check check(ClassValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
@@ -161,8 +169,19 @@ public final class TermMembershipVerifier {
    * value, which belongs to no vocabulary, so there is no release to find it in and the list is the evidence.
    */
   private static boolean definedByTheList(Scope scope) {
-    return LIST_SOURCE.equals(scope.acronym()) && !pinned(scope.release()) && scope.iri() == null
-        && !nonBioPortal(scope.sourceSystem());
+    return definedByTheList(scope.sourceSystem(), scope.acronym(), scope.release(), scope.iri());
+  }
+
+  /** As {@link #definedByTheList(Scope)}, for the source, release and identity a class entry states. */
+  public static boolean definedByTheList(@Nullable String sourceSystem, String acronym, ReleaseSelector release,
+                                         @Nullable String sourceIri) {
+    return LIST_SOURCE.equals(acronym) && !pinned(release) && sourceIri == null && !nonBioPortal(sourceSystem);
+  }
+
+  /** Whether a composed rule's operand is an answer that the rule itself defines. */
+  static boolean definedByTheList(AtomicCodedOperand atom) {
+    return atom instanceof ClassOperand term && definedByTheList(term.getSourceSystem(), term.getSourceAcronym(),
+        ConstraintReleases.of(term), term.getSourceIri());
   }
 
   /* ------------------------------------------------------------------------------------------------
@@ -280,6 +299,7 @@ public final class TermMembershipVerifier {
     List<ReferenceOperand> unresolved = rule.unresolved();
     if (!unresolved.isEmpty()) throw new UnresolvedReferenceException(unresolved.get(0));
     for (AtomicCodedOperand atom : rule.sources()) {
+      if (definedByTheList(atom)) continue;
       Scope scope = new Scope(ComposedRule.acronym(atom), ConstraintReleases.of(atom), sourceIri(atom),
           ComposedRule.sourceSystem(atom));
       Optional<SnapshotStore> store;
@@ -383,7 +403,26 @@ public final class TermMembershipVerifier {
     }
     ITerminologyService remote = requireRemote(scope);
     OntologyClass found = remoteClass(remote, scope, iri, apiKey, budget);
+    if (found == null) requireKnown(remote, scope, apiKey, budget);
     return found != null && (inactive || !found.isObsolete());
+  }
+
+  /**
+   * Requires that the remote service holds the scope's vocabulary. A form can name a source that is no vocabulary,
+   * such as ENUM, and a term missing from a source nobody holds has not been shown to be absent.
+   */
+  private static void requireKnown(ITerminologyService remote, Scope scope, String apiKey, LookupBudget budget)
+      throws IOException {
+    try {
+      budget.use();
+      remote.findOntology(scope.acronym(), false, apiKey);
+    } catch (HTTPException e) {
+      if (!definitiveNotFound(e)) throw e;
+      throw new UnsupportedOperationException("The vocabulary is not known, so the term could not be looked up in it: "
+          + scope.acronym());
+    } catch (RuntimeException e) {
+      throw new IOException("The terminology service returned an unreadable vocabulary answer.", e);
+    }
   }
 
   /** Whether the snapshot holds the term, and holds it active unless {@code inactive}. */

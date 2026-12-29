@@ -12,6 +12,7 @@ import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueCon
 import org.metadatacenter.terms.domainObjects.SearchResult;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SnapshotStore;
+import org.metadatacenter.terms.store.SourcePresentation;
 import org.metadatacenter.terms.util.ObjectConverter;
 import org.metadatacenter.terms.util.OffsetPaging;
 import org.metadatacenter.terms.util.Util;
@@ -111,7 +112,7 @@ class SourceSystemRetrieveTest {
           constraints.getClasses().forEach(c -> hits.add(ObjectConverter.toSearchResult(c, BP)));
           constraints.getOntologies().forEach(o -> hits.addAll(remoteTerms(o.getAcronym())));
           constraints.getBranches().forEach(b -> hits.addAll(remoteTerms(b.getAcronym())));
-          constraints.getValueSets().forEach(v -> hits.addAll(remoteTerms(v.getVsCollection())));
+          assertTrue(constraints.getValueSets().isEmpty(), "BioPortal is asked for no value set");
           return Util.generatePaginatedResults(hits, (int) args[1], (int) args[2], Optional.empty());
         });
   }
@@ -331,11 +332,58 @@ class SourceSystemRetrieveTest {
     assertEquals(0, proxied.size());
   }
 
+  /** A catalog written before sources carried their authority files another authority's lists under BioPortal. */
+  @Test
+  void aSourceFiledUnderBioPortalAnswersUnderTheSystemItsSnapshotRecords() throws Exception {
+    String lists = "http://example.org/lists/";
+    hold("bioportal", "LISTS", lists);
+    try (SnapshotStore s = SnapshotStore.openFile(dir.resolve("bioportal-LISTS.sqlite").toString())) {
+      s.setMeta(SourcePresentation.META_KEY, new ObjectMapper().writeValueAsString(
+          new SourcePresentation("epa", "EPA", java.util.Map.of(), java.util.Map.of())));
+    }
+    try (var older = new CatalogSnapshotProvider(catalog, Set.of("EX", "LISTS", "epa:EX", "epa:LISTS", "fhir:LISTS"))) {
+      var local = new SqliteTerminologyService(older);
+      var routed = new RoutingTerminologyService(remote, local, new RoutingTerminologyService.LocalAvailability() {
+        @Override public boolean isLocal(String ontology) { return isLocal("bioportal", ontology); }
+        @Override public boolean isLocal(@Nullable String system, String ontology) {
+          return older.serves(system, ontology) && local.isAvailable(system, ontology);
+        }
+      });
+      for (String version : List.of("", ",\"version\":\"hash-bioportal-LISTS\"")) {
+        var saved = only("valueSets", "epa", "LISTS", lists, version);
+        var retrieved = routed.integratedRetrieve(saved, 1, 50, "unused").getCollection();
+        assertEquals(List.of(lists + "b", lists + "c"), iris(retrieved));
+        retrieved.forEach(hit -> assertEquals("epa", hit.getSourceSystem()));
+        assertEquals(List.of(lists + "b"),
+            iris(routed.integratedSearch(Optional.of("b"), saved, 1, 50, "unused").getCollection()));
+      }
+      assertEquals("hash-bioportal-LISTS", java.util.Objects.requireNonNull(
+          local.resolveCurrentVersion("epa", "LISTS")).id());
+      assertEquals(1, local.getVersions("epa", "LISTS").size());
+      // The snapshot must record the system asked for, and its own rows are the only ones a pin can name.
+      for (var refused : List.of(only("valueSets", "epa", "EX", EX, ""), only("valueSets", "fhir", "LISTS", lists, ""),
+          only("valueSets", "epa", "LISTS", lists, ",\"version\":\"hash-bioportal-EX\""))) {
+        assertThrows(RuntimeException.class, () -> routed.integratedRetrieve(refused, 1, 50, "unused"));
+      }
+      assertEquals(0, proxied.size());
+    }
+  }
+
+  @Test
+  void aValueSetFiledUnderBioPortalIsAnsweredLocallyOrRefused() throws Exception {
+    for (String system : java.util.Arrays.asList(null, "", "bioportal", "BioPortal", " bioportal ")) {
+      assertEquals(List.of(EX + "b", EX + "c"), iris(retrieve(only("valueSets", system, "EX", EX, ""))));
+      assertThrows(UnsupportedConstraintException.class, () -> retrieve(only("valueSets", system, "R1", EX, "")));
+    }
+    assertEquals(0, proxied.size());
+  }
+
   @Test
   void aBioPortalSourceIsStillProxiedWholeEvenWhenHeldLocally() throws Exception {
     for (String system : java.util.Arrays.asList(null, "", "bioportal", "BioPortal", " bioportal ")) {
       for (String acronym : List.of("EX", "GAZ", "R1")) {
         for (String kind : KINDS) {
+          if (kind.equals("valueSets")) continue;
           proxied.clear();
           var constraints = only(kind, system, acronym, EX, "");
           for (SearchResult hit : retrieve(constraints)) {

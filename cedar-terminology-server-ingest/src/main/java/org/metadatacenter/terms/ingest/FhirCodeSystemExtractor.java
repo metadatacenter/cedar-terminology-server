@@ -104,7 +104,7 @@ public final class FhirCodeSystemExtractor {
   static final String NOTATION_CAPTURE_REVISION = "1";
 
   /** Bump when the concepts, labels or hierarchy extracted from a CodeSystem can change. */
-  static final String EXTRACTION_REVISION = "1";
+  static final String EXTRACTION_REVISION = "2";
 
   public static Optional<Extracted> extract(byte[] jsonBytes, SnapshotStore store, boolean includeExamples)
       throws IOException, SQLException {
@@ -112,24 +112,38 @@ public final class FhirCodeSystemExtractor {
     return extract(root, store, includeExamples);
   }
 
+  /** Fast structural pre-check so package ingestion skips ineligible resources before creating a temp SQLite file. */
+  static boolean mayExtract(@Nullable JsonNode root, boolean includeExamples) {
+    if (root == null || !root.isObject()) return false;
+    if (!"CodeSystem".equals(text(root, "resourceType"))) return false;
+    String content = text(root, "content");
+    if (content == null) return false;
+    if (!"complete".equals(content) && !(includeExamples && "example".equals(content))) return false;
+    String rawUrl = text(root, "url");
+    if (rawUrl == null || rawUrl.isBlank()) return false;
+    JsonNode concepts = root.get("concept");
+    if ((concepts == null || (concepts.isArray() && concepts.isEmpty())) && root.path("count").asInt() == 0) return false;
+    return true;
+  }
+
   public static Optional<Extracted> extract(JsonNode root, SnapshotStore store, boolean includeExamples)
       throws SQLException {
-    if (root == null || !root.isObject()) {
-      return Optional.empty();
-    }
-    if (!"CodeSystem".equals(text(root, "resourceType"))) {
+    return extract(root, store, includeExamples, null, null);
+  }
+
+  public static Optional<Extracted> extract(
+      JsonNode root,
+      SnapshotStore store,
+      boolean includeExamples,
+      @Nullable String sourceSystemOverride,
+      @Nullable String authorityLabelOverride)
+      throws SQLException {
+    if (!mayExtract(root, includeExamples)) {
       return Optional.empty();
     }
     String content = text(root, "content");
-    if (content == null) {
-      return Optional.empty();
-    }
-    boolean allowedContent = "complete".equals(content) || (includeExamples && "example".equals(content));
-    if (!allowedContent) {
-      return Optional.empty();
-    }
     String rawUrl = text(root, "url");
-    if (rawUrl == null || rawUrl.isBlank()) {
+    if (content == null || rawUrl == null || rawUrl.isBlank()) {
       return Optional.empty();
     }
 
@@ -139,6 +153,11 @@ public final class FhirCodeSystemExtractor {
     String releasedAt = normalizeReleaseDate(text(root, "date"));
     String slug = deriveSlug(canonicalUrl);
     String name = firstNonBlank(text(root, "title"), text(root, "name"), text(root, "id"), slug);
+    String effectiveSourceSystem = (sourceSystemOverride == null || sourceSystemOverride.isBlank())
+        ? SOURCE_SYSTEM : sourceSystemOverride.trim().toLowerCase(Locale.ROOT);
+    String effectiveAuthority = (authorityLabelOverride != null && !authorityLabelOverride.isBlank())
+        ? authorityLabelOverride.trim()
+        : (SOURCE_SYSTEM.equals(effectiveSourceSystem) ? "HL7 FHIR" : firstNonBlank(text(root, "publisher"), effectiveSourceSystem.toUpperCase(Locale.ROOT)));
 
     List<SnapshotStore.NotationRow> notations = new ArrayList<>();
     List<SnapshotStore.DefinitionRow> definitions = new ArrayList<>();
@@ -159,36 +178,40 @@ public final class FhirCodeSystemExtractor {
     if (conceptStates.isEmpty()) {
       throw new IllegalArgumentException("No valid concept codes for " + canonicalUrl);
     }
-    // Every concept is written before any edge, since an edge joins on both of its concepts.
-    for (Map.Entry<String, ConceptState> concept : conceptStates.entrySet()) {
-      ConceptState state = concept.getValue();
-      store.addConcept(concept.getKey(), state.prefLabel, state.obsolete, state.replacedBy);
-    }
-    for (String[] edge : edges) {
-      store.addEdge(edge[0], edge[1], "rdfs:subClassOf");
-    }
     int[] counts = {conceptStates.size(), edges.size()}; // [concepts, edges]
+    String[] versionIdRef = new String[1];
+    store.inTransaction(() -> {
+      // Every concept is written before any edge, since an edge joins on both of its concepts.
+      for (Map.Entry<String, ConceptState> concept : conceptStates.entrySet()) {
+        ConceptState state = concept.getValue();
+        store.addConcept(concept.getKey(), state.prefLabel, state.obsolete, state.replacedBy);
+      }
+      for (String[] edge : edges) {
+        store.addEdge(edge[0], edge[1], "rdfs:subClassOf");
+      }
 
-    if (!notations.isEmpty()) {
-      store.addNotations(notations);
-    }
-    if (!definitions.isEmpty()) {
-      store.addDefinitions(definitions);
-    }
-    if (!labels.isEmpty()) {
-      store.addLabels(labels);
-    }
+      if (!notations.isEmpty()) {
+        store.addNotations(notations);
+      }
+      if (!definitions.isEmpty()) {
+        store.addDefinitions(definitions);
+      }
+      if (!labels.isEmpty()) {
+        store.addLabels(labels);
+      }
 
-    store.materialize();
-    // Every concept's code is captured as its notation. The CodeSystem says whether its codes are case sensitive.
-    JsonNode caseSensitive = root.get("caseSensitive");
-    store.recordNotationCapture("fhir:" + NOTATION_CAPTURE_REVISION,
-        caseSensitive != null && caseSensitive.isBoolean() ? caseSensitive.booleanValue() : null);
-    writePresentation(store, canonicalUrl);
-    int conflictingDisplays = (int) conceptStates.values().stream().filter(c -> c.conflictingDisplay).count();
-    ExtractionProvenance.recordFhir(store, EXTRACTION_REVISION, conflictingDisplays);
-    store.selectContentFormat(SnapshotStore.CURRENT_CONTENT_FORMAT);
-    String versionId = store.normalizedContentHash(true);
+      store.materialize();
+      // Every concept's code is captured as its notation. The CodeSystem says whether its codes are case sensitive.
+      JsonNode caseSensitive = root.get("caseSensitive");
+      store.recordNotationCapture("fhir:" + NOTATION_CAPTURE_REVISION,
+          caseSensitive != null && caseSensitive.isBoolean() ? caseSensitive.booleanValue() : null);
+      writePresentation(store, canonicalUrl, effectiveSourceSystem, effectiveAuthority);
+      int conflictingDisplays = (int) conceptStates.values().stream().filter(c -> c.conflictingDisplay).count();
+      ExtractionProvenance.recordFhir(store, EXTRACTION_REVISION, conflictingDisplays);
+      store.selectContentFormat(SnapshotStore.CURRENT_CONTENT_FORMAT);
+      versionIdRef[0] = store.normalizedContentHash(true);
+    });
+    String versionId = versionIdRef[0];
     String hierarchyStatus = counts[1] > 0 ? "subsumption" : "flat";
     return Optional.of(new Extracted(
         slug, canonicalUrl, name, declaredVersion, releasedAt, content, hierarchyStatus,
@@ -292,10 +315,13 @@ public final class FhirCodeSystemExtractor {
       if ("status".equalsIgnoreCase(code)) {
         String val = text(prop, "valueCode");
         if (val == null) val = text(prop, "valueString");
-        if (val != null && ("retired".equalsIgnoreCase(val) || "deprecated".equalsIgnoreCase(val))) {
+        if (val != null && ("retired".equalsIgnoreCase(val)
+            || "deprecated".equalsIgnoreCase(val)
+            || "inactive".equalsIgnoreCase(val))) {
           return true;
         }
-      } else if ("deprecated".equalsIgnoreCase(code) && prop.path("valueBoolean").asBoolean(false)) {
+      } else if (("deprecated".equalsIgnoreCase(code) || "inactive".equalsIgnoreCase(code))
+          && prop.path("valueBoolean").asBoolean(false)) {
         return true;
       } else if ("notSelectable".equalsIgnoreCase(code)) {
         // Abstract grouping concepts remain active hierarchy nodes, not obsolete.
@@ -336,14 +362,15 @@ public final class FhirCodeSystemExtractor {
     return "skos:altLabel";
   }
 
-  private static void writePresentation(SnapshotStore store, String canonicalUrl) throws SQLException {
+  private static void writePresentation(
+      SnapshotStore store, String canonicalUrl, String sourceSystem, String authorityLabel) throws SQLException {
     Map<String, SourcePresentation.LinkPattern> links = new LinkedHashMap<>();
     if (canonicalUrl.startsWith("http://") || canonicalUrl.startsWith("https://")) {
       links.put("ontology", new SourcePresentation.LinkPattern(canonicalUrl, null));
       links.put("class", new SourcePresentation.LinkPattern("{termIriRaw}", null));
       links.put("branch", new SourcePresentation.LinkPattern("{termIriRaw}", null));
     }
-    SourcePresentation presentation = new SourcePresentation(SOURCE_SYSTEM, "HL7 FHIR", links, Map.of());
+    SourcePresentation presentation = new SourcePresentation(sourceSystem, authorityLabel, links, Map.of());
     try {
       store.setMeta(SourcePresentation.META_KEY, JSON.writeValueAsString(presentation));
     } catch (IOException e) {

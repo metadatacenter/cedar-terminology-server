@@ -57,6 +57,8 @@ class ValueConstraintEvaluationRequestTest {
     assertEquals(400, resource.diff(json("{'before':[],'after':{}}")).getStatus());
     assertEquals(400, resource.expand(json("{'valueConstraints':{},'filter':3}")).getStatus());
     assertEquals(400, resource.expand(json("{'valueConstraints':{},'offset':1.5}")).getStatus());
+    assertEquals(400, resource.expand(json("{'valueConstraints':{},'includeSynonyms':'true'}")).getStatus());
+    assertEquals(200, resource.expand(json("{'valueConstraints':{},'includeSynonyms':true}")).getStatus());
   }
 
   @Test

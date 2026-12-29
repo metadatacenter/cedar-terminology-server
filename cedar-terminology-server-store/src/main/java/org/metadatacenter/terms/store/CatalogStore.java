@@ -183,11 +183,10 @@ public class CatalogStore implements AutoCloseable {
   /** {@code ontology.kind} for a regular ontology — the default for every existing row. */
   public static final String KIND_ONTOLOGY = "ontology";
   /**
-   * {@code ontology.kind} for a BioPortal value-set collection. A collection is a distinct BioPortal
-   * artifact type (its members are value sets, not ontology classes), but it is ingested and versioned
-   * through the same content-hash mechanism as an ontology, so it lives in the same tables with this
-   * discriminator. The discriminator keeps a value-set-collection version lookup from answering for an
-   * ontology of the same acronym, and vice versa.
+   * {@code ontology.kind} for a value-set collection, whose members are value sets rather than ontology classes.
+   * It is ingested and versioned through the same content-hash mechanism as an ontology, so it lives in the same
+   * tables with this discriminator. The discriminator keeps a value-set-collection version lookup from answering
+   * for an ontology of the same acronym, and vice versa.
    */
   public static final String KIND_VALUE_SET_COLLECTION = "value_set_collection";
 
@@ -1774,7 +1773,7 @@ public class CatalogStore implements AutoCloseable {
    * Every BioPortal acronym the catalog marks as a value-set collection.
    *
    * A value set is reached through the collection that holds it, so a search that names no source
-   * still has a bounded set to look in — one, as it happens, across the whole served catalog.
+   * still has a bounded set to look in.
    */
   public List<String> listValueSetCollections() throws SQLException {
     List<String> out = new ArrayList<>();
@@ -2373,17 +2372,40 @@ public class CatalogStore implements AutoCloseable {
    * ({@link #cutoverToContentHash}). Foreign keys stay enforced, so the work must write in dependency
    * order (ontology_source before snapshot before version_tag).
    */
+  private long savepointSeq = 0;
+
   public void inTransaction(TransactionalWork work) throws SQLException {
-    boolean autoCommit = connection().getAutoCommit();
-    connection().setAutoCommit(false);
+    Connection c = connection();
+    if (!c.getAutoCommit()) {
+      String sp = "sp_" + (++savepointSeq);
+      try (Statement s = c.createStatement()) {
+        s.execute("SAVEPOINT " + sp);
+      }
+      try {
+        work.run();
+        try (Statement s = c.createStatement()) {
+          s.execute("RELEASE SAVEPOINT " + sp);
+        }
+      } catch (SQLException | RuntimeException | Error e) {
+        try (Statement s = c.createStatement()) {
+          s.execute("ROLLBACK TO SAVEPOINT " + sp);
+          s.execute("RELEASE SAVEPOINT " + sp);
+        } catch (SQLException suppressed) {
+          e.addSuppressed(suppressed);
+        }
+        throw e;
+      }
+      return;
+    }
+    c.setAutoCommit(false);
     try {
       work.run();
-      connection().commit();
+      c.commit();
     } catch (SQLException | RuntimeException | Error e) {
-      connection().rollback();
+      c.rollback();
       throw e;
     } finally {
-      connection().setAutoCommit(autoCommit);
+      c.setAutoCommit(true);
     }
   }
 

@@ -176,29 +176,18 @@ public final class ResourceDescriptionService {
       snapshot = provider.forOntology(catalogSystem, acronym, UnversionedSource.current(catalogSystem) ? null : resolvedInfo.versionId())
           .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
     } else {
+      catalogSystem = provider.filedUnder(requestedSystem, acronym);
       // Hash-shaped text resolves exactly or not at all; other text is a selector (see ReleaseSelector.parse).
-      var directInfo = provider.snapshotInfo(requestedSystem, acronym, selector);
-      if (directInfo.isPresent()) {
-        resolvedInfo = directInfo.get();
-        snapshot = provider.forOntology(requestedSystem, acronym, UnversionedSource.current(requestedSystem) ? null : resolvedInfo.versionId())
-            .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
-      } else if (!SourceKey.DEFAULT_SYSTEM.equals(requestedSystem)) {
-        // Pre-backfill catalog compatibility: a snapshot stored under bioportal whose stored
-        // SourcePresentation explicitly declares requestedSystem (e.g. epa for EPA-PFAS).
-        var legacyInfo = provider.snapshotInfo(SourceKey.DEFAULT_SYSTEM, acronym, selector)
-            .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
-        var legacySnapshot = provider.forOntology(SourceKey.DEFAULT_SYSTEM, acronym, legacyInfo.versionId())
-            .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
-        var legacyProfile = presentation(legacySnapshot);
-        if (legacyProfile.isEmpty() || !requestedSystem.equals(legacyProfile.get().sourceSystem())) {
-          throw new NotFoundException("The source identity does not match");
-        }
-        catalogSystem = SourceKey.DEFAULT_SYSTEM;
-        resolvedInfo = legacyInfo;
-        snapshot = legacySnapshot;
-      } else {
-        throw new NotFoundException(pinned ? "The requested version is not held" : "The source is not served");
+      var held = provider.snapshotInfo(catalogSystem, acronym, selector);
+      if (held.isEmpty()) {
+        boolean anotherSystems = !SourceKey.DEFAULT_SYSTEM.equals(catalogSystem)
+            && provider.snapshotInfo(SourceKey.DEFAULT_SYSTEM, acronym, selector).isPresent();
+        throw new NotFoundException(anotherSystems ? "The source identity does not match"
+            : pinned ? "The requested version is not held" : "The source is not served");
       }
+      resolvedInfo = held.get();
+      snapshot = provider.forOntology(catalogSystem, acronym, UnversionedSource.current(catalogSystem) ? null : resolvedInfo.versionId())
+          .orElseThrow(() -> new NotFoundException(pinned ? "The requested version is not held" : "The source is not served"));
       metadata = cached(catalogSystem, acronym, resolvedInfo.versionId());
       if (metadata == null) {
         var profile = presentation(snapshot);

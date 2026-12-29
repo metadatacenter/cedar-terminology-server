@@ -693,6 +693,18 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void lettersSetApartBySymbolsAreMatchedAsWords() {
+    // As a prefix the letter of "C++" asks for every name with a word that begins with c.
+    assertEquals("\"c\"", SearchIndexStore.toMatchPlan("C++").match());
+    assertEquals("\"k\"", SearchIndexStore.toMatchPlan("K+", true).match());
+    assertEquals("\"h\" \"e\"", SearchIndexStore.toMatchPlan("H&E").match());
+    // A letter with no symbol, and a word with one, can still be the start of a longer word.
+    assertEquals("\"c\"*", SearchIndexStore.toMatchPlan("c").match());
+    assertEquals("\"h\"* \"e\"*", SearchIndexStore.toMatchPlan("h e").match());
+    assertEquals("\"er\"*", SearchIndexStore.toMatchPlan("ER+").match());
+  }
+
+  @Test
   public void aSingleLetterCanBeHeldBackWhereverAWordRemains() {
     // A possessive leaves a one-letter token, because the index splits on the apostrophe.
     SearchIndexStore.MatchPlan held = SearchIndexStore.toMatchPlan("Crohn's disease", true);

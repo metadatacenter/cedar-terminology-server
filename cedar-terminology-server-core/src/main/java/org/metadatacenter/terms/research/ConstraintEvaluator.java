@@ -11,6 +11,7 @@ import org.metadatacenter.terms.SqliteTerminologyService.SnapshotProvider;
 import org.metadatacenter.terms.TermMembershipVerifier;
 import org.metadatacenter.terms.TermVerification;
 import org.metadatacenter.terms.store.BranchOperator;
+import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.SnapshotStore;
 
 import org.jspecify.annotations.Nullable;
@@ -38,7 +39,10 @@ import java.util.*;
  * a bounded evaluator stops each operand whose terms the rule admits at its cap. Stopping such an operand early can
  * only leave members out, so the expansion stays exact for the members it reports and says it was capped. An
  * operand whose terms the rule removes is never stopped early: it is read completely or the expansion is
- * unavailable. */
+ * unavailable.
+ *
+ * <p>A class that the rule itself defines, such as a caDSR permissible value, belongs to no vocabulary. The entry is
+ * the only evidence for it, so it is a member under its stated label, active, and read from no release. */
 public final class ConstraintEvaluator {
   /**
    * How a branch that states no operator is read. {@link #DECLARED} reads it as the default,
@@ -155,6 +159,11 @@ public final class ConstraintEvaluator {
     /** Whether to keep a term the rule's union admits, given the label recorded for it. */
     default boolean keeps(SnapshotStore store, Source source, String iri, @Nullable String label, boolean obsolete)
         throws SQLException {
+      return true;
+    }
+
+    /** Whether to keep an answer the rule itself defines, which no snapshot holds, given its stated label. */
+    default boolean keepsListed(String iri, @Nullable String label) {
       return true;
     }
   }
@@ -274,6 +283,13 @@ public final class ConstraintEvaluator {
           String target = kind.equals("ontologies") ? "" : required(entry, "uri");
           JsonNode pin = entry.path("version");
           String declared = pin.isObject() ? required(pin, "id") : pin.textValue();
+          if (kind.equals("classes") && TermMembershipVerifier.definedByTheList(entry.path("sourceSystem").textValue(),
+              name, ReleaseSelector.parse(declared), entry.path("iri").textValue())) {
+            Source source = new Source(kind, i, name, null, null, target, 0, null, entry.path("sourceSystem").textValue());
+            state.sources.add(source);
+            state.listed.put(source, stated(entry, "prefLabel", "label"));
+            continue;
+          }
           if (pin.isArray() || (pin.isValueNode() && !pin.isNull() && !pin.isTextual())) throw new IllegalArgumentException();
           String resolved = declared;
           boolean upgradePin = upgrade != null && name.equals(upgrade.acronym) && upgrade.baseline.equals(declared);
@@ -322,6 +338,11 @@ public final class ConstraintEvaluator {
       if (state.sources.isEmpty() && composed == null) state.problems.add("No supported terminology constraint");
       if (composed != null) state.evaluate(composed, constraints, projection);
       else for (Source source : state.sources) {
+        if (state.listed.containsKey(source)) {
+          if (projection == null) state.readOperand(true, () -> state.addListed(source, state.members));
+          else if (projection.contains(source.target)) state.members.putIfAbsent(source.target, new ArrayList<>());
+          continue;
+        }
         if (source.resolved == null) continue;
         JsonNode entry = copy.path(source.kind).path(source.ordinal);
         SnapshotStore store = resolve(source, entry, state);
@@ -365,7 +386,8 @@ public final class ConstraintEvaluator {
     for (String iri : probes) {
       String decision = result.decision(iri);
       // An unassigned scenario must never reach the provider's implicit latest lookup.
-      TermVerification original = constraints == null || state.unresolved || state.sources.stream().anyMatch(s -> s.resolved == null)
+      TermVerification original = constraints == null || state.unresolved || state.sources.stream()
+              .anyMatch(s -> s.resolved == null && !state.listed.containsKey(s))
           ? TermVerification.unavailable(iri, "Cannot bind every source to an exact release.")
           : verifier.verify(iri, constraints, "");
       String reason = state.actions.getOrDefault(iri, switch (decision) {
@@ -385,12 +407,22 @@ public final class ConstraintEvaluator {
       for (var record : observations) for (var iri : record) {
         if (iri == null || iri.isBlank() || state.members.containsKey(iri) || !checked.add(iri)) continue;
         boolean found = false;
+        for (var source : state.listed.keySet()) if (source.target.equals(iri)) { found = true; break; }
         for (var store : state.stores) if (store.contains(iri)) { found = true; break; }
         if (!found) unknown.add(iri);
       }
     }
     return new Expansion(status, state.sources, state.members, state.warnings, checks, result.measure(observations, unknown),
         state.capped);
+  }
+
+  /** The first of these properties that the entry states as text, or null. */
+  private static @Nullable String stated(JsonNode entry, String... keys) {
+    for (String key : keys) {
+      String value = entry.path(key).textValue();
+      if (value != null && !value.isBlank()) return value;
+    }
+    return null;
   }
 
   private static String required(JsonNode entry, String key) {
@@ -477,6 +509,8 @@ public final class ConstraintEvaluator {
     final Set<String> roots = new HashSet<>();
     // The terms an ontology or value set entry names as left out of it.
     final Map<Source,Set<String>> excluded = new HashMap<>();
+    // The classes the rule itself defines, each with the label it states.
+    final Map<Source,@Nullable String> listed = new HashMap<>();
     final Lens lens;
     boolean unresolved;
     // Whether an obsolete term can be a member, as the field states; absent is false.
@@ -603,6 +637,15 @@ public final class ConstraintEvaluator {
           new Evidence(source, path, label, meta.obsolete(), meta.replacedBy()));
     }
 
+    /** Adds an answer the rule itself defines. */
+    void addListed(Source source, Map<String,List<Evidence>> into) {
+      String label = listed.get(source);
+      if (filtering && !lens.keepsListed(source.target, label)) return;
+      charge(1);
+      into.computeIfAbsent(source.target, ignored -> new ArrayList<>()).add(
+          new Evidence(source, List.of(source.target), label, false, null));
+    }
+
     // Breadth first, preserving one deterministic shortest explanation per source and member. An
     // inactive or, under descendant-leaf, inner term is walked through but is not a member.
     void walk(SnapshotStore store, Source source) throws SQLException {
@@ -686,6 +729,14 @@ public final class ConstraintEvaluator {
       String target = kind.equals("ontologies") ? "" : required(object, kind.equals("classes") ? "termIri" : "termBaseIri");
       JsonNode pin = object.path("version");
       String declared = pin.isObject() ? required(pin, "id") : null;
+      if (kind.equals("classes") && TermMembershipVerifier.definedByTheList(object.path("sourceSystem").textValue(), name,
+          ReleaseSelector.parse(declared), object.path("sourceIri").textValue())) {
+        Source own = new Source(kind, sources.size(), name, null, null, target, 0, null,
+            object.path("sourceSystem").textValue());
+        sources.add(own);
+        listed.put(own, stated(object, "termLabel", "termDisplayLabel"));
+        return new Atom(own, object);
+      }
       String resolved = declared;
       boolean upgradePin = upgrade != null && name.equals(upgrade.acronym) && upgrade.baseline.equals(declared);
       if (upgradePin || declared == null) {
@@ -807,8 +858,14 @@ public final class ConstraintEvaluator {
       }
       Atom atom = (Atom) operand;
       Source source = atom.source();
-      SnapshotStore store = Objects.requireNonNull(selected.get(source));
       Map<String,List<Evidence>> found = new TreeMap<>();
+      if (listed.containsKey(source)) {
+        readOperand(own, () -> addListed(source, found));
+        Map<String,Hit> stated = new TreeMap<>();
+        found.forEach((iri, evidence) -> stated.put(iri, new Hit(true, evidence)));
+        return stated;
+      }
+      SnapshotStore store = Objects.requireNonNull(selected.get(source));
       readOperand(own, () -> {
         switch (source.kind) {
           case "ontologies" -> ontology(store, source, found, true);
@@ -832,6 +889,7 @@ public final class ConstraintEvaluator {
         List<Evidence> evidence = new ArrayList<>();
         for (Evidence e : entry.getValue().evidence()) {
           SnapshotStore store = selected.get(e.source());
+          if (listed.containsKey(e.source()) && lens.keepsListed(entry.getKey(), e.label())) evidence.add(e);
           if (store != null && lens.keeps(store, e.source(), entry.getKey(), e.label(), e.obsolete())) evidence.add(e);
         }
         if (!evidence.isEmpty()) out.put(entry.getKey(), new Hit(entry.getValue().active(), evidence));

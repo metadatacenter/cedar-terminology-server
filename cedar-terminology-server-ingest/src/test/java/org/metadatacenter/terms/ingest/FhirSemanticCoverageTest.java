@@ -105,20 +105,19 @@ class FhirSemanticCoverageTest {
         .put("code", "status").put("valueCode", "deprecated"));
     assertSupported("deprecated true", cs -> properties(concept(cs, "a")).addObject()
         .put("code", "deprecated").put("valueBoolean", true));
+    assertSupported("inactive", cs -> properties(concept(cs, "a")).addObject()
+        .put("code", "inactive").put("valueBoolean", true));
+    assertSupported("status inactive", cs -> properties(concept(cs, "a")).addObject()
+        .put("code", "status").put("valueCode", "inactive"));
     assertSupported("replacedBy", cs -> properties(concept(cs, "a")).addObject()
         .put("code", "replacedBy").put("valueCode", "b"));
   }
 
   @Test
-  void selectabilityInactivityAndPropertyHierarchyAreOutsideTheModel() throws Exception {
-    // Concepts a ValueSet expansion may exclude stay in the snapshot as ordinary active concepts: the FHIR coverage
-    // finding measured that removing them wholesale loses expected members.
+  void selectabilityAndPropertyHierarchyAreOutsideTheModel() throws Exception {
+    // Abstract grouping concepts remain active hierarchy nodes, distinct from obsolete/inactive concepts.
     assertOutsideTheModel("notSelectable", cs -> properties(concept(cs, "a")).addObject()
         .put("code", "notSelectable").put("valueBoolean", true));
-    assertOutsideTheModel("inactive", cs -> properties(concept(cs, "a")).addObject()
-        .put("code", "inactive").put("valueBoolean", true));
-    assertOutsideTheModel("status inactive", cs -> properties(concept(cs, "a")).addObject()
-        .put("code", "status").put("valueCode", "inactive"));
     assertOutsideTheModel("a parent property", cs -> properties(concept(cs, "a")).addObject()
         .put("code", "parent").put("valueCode", "b"));
     assertOutsideTheModel("hierarchyMeaning", cs -> cs.put("hierarchyMeaning", "grouped-by"));

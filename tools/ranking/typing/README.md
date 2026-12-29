@@ -4,7 +4,7 @@ Run from this directory on a workstation with the sibling
 `cedar-embeddable-value-constraint-designer` checkout, its Node version, installed Angular and
 browser dependencies, and the three Playwright browsers. The scripts borrow those
 dependencies via local symlinks. Do not run an install in this directory. Use
-`CEVCD_CHECKOUT` (or `CETP_CHECKOUT`) and `CETP_NODE_BIN` for a nonstandard checkout or Node location.
+`CEVCD_CHECKOUT` and `CEVCD_NODE_BIN` for a nonstandard checkout or Node location.
 
 ```bash
 ./run.sh --mode gate

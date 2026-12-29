@@ -2,12 +2,24 @@ package org.metadatacenter.terms.store;
 
 import java.sql.*;
 import java.util.*;
+import org.jspecify.annotations.Nullable;
 
 /** Derived property search tables in the existing cross-snapshot search-index.sqlite. */
 public final class PropertySearchIndex {
-  public record Hit(String sourceSystem, String sourceAcronym, String versionId, SnapshotProperties.Summary property) {
+  /** A property found, with the ontology that holds it. {@code sourceName} is null where the catalog records no name. */
+  public record Hit(String sourceSystem, String sourceAcronym, String versionId, SnapshotProperties.Summary property,
+                    @Nullable String sourceName) {
     public Hit {
       sourceSystem = SourceKey.normalizeSystem(sourceSystem);
+    }
+
+    public Hit(String sourceSystem, String sourceAcronym, String versionId, SnapshotProperties.Summary property) {
+      this(sourceSystem, sourceAcronym, versionId, property, null);
+    }
+
+    /** This hit with the name of its ontology. */
+    public Hit named(@Nullable String name) {
+      return new Hit(sourceSystem, sourceAcronym, versionId, property, name);
     }
 
     public Hit(String sourceAcronym, String versionId, SnapshotProperties.Summary property) {
@@ -362,17 +374,18 @@ public final class PropertySearchIndex {
         }
       }
       List<Hit> items = new ArrayList<>();
+      args.addAll(PropertyRank.bindings(query));
       args.add(limit);
       args.add(offset);
       String select = scoped
           ? "SELECT p.*,v.version FROM property_index p JOIN property_indexed_snapshot v ON"
               + " v.source_system=p.source_system AND v.acronym=p.acronym"
               + where
-              + " ORDER BY lower(p.label),p.iri,p.source_system,p.acronym,p.kind LIMIT ? OFFSET ?"
+              + " ORDER BY " + PropertyRank.SQL + ",p.iri,p.source_system,p.acronym,p.kind LIMIT ? OFFSET ?"
           : "SELECT p.*,v.version FROM property_index p JOIN property_indexed_snapshot v ON"
               + " v.acronym=p.acronym"
               + where
-              + " ORDER BY lower(p.label),p.iri,p.acronym,p.kind LIMIT ? OFFSET ?";
+              + " ORDER BY " + PropertyRank.SQL + ",p.iri,p.acronym,p.kind LIMIT ? OFFSET ?";
       try (PreparedStatement p = c.prepareStatement(select)) {
         SnapshotProperties.bind(p, args);
         try (ResultSet r = p.executeQuery()) {

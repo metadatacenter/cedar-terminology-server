@@ -211,7 +211,7 @@ async function runSlowFirstFastSecondRace(
   return { probe, router };
 }
 
-test.describe('Deterministic CETP typing correctness gate', () => {
+test.describe('Deterministic term-picker typing correctness gate', () => {
   test('T01: slow-first / fast-second race (abortable and buffered transport) never flashes stale results', async ({
     page,
   }) => {

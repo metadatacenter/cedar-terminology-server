@@ -7,13 +7,11 @@ import org.junit.jupiter.api.Test;
 import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerResource;
 import org.metadatacenter.terms.ITerminologyService;
 import org.metadatacenter.terms.domainObjects.Ontology;
-import org.metadatacenter.terms.domainObjects.ValueSet;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,7 +35,6 @@ class CacheTest {
   private @Nullable ITerminologyService saved;
   private @Nullable RuntimeException ontologyFailure;
   private boolean flat;
-  private List<String> valueSetIds = List.of("vs1");
 
   @BeforeEach
   void useAFakeServiceAndClock() {
@@ -54,16 +51,6 @@ class CacheTest {
               Ontology ontology = new Ontology();
               ontology.setIsFlat(flat);
               return ontology;
-            }
-            case "findAllValueSets" -> {
-              asked.add("findAllValueSets");
-              List<ValueSet> valueSets = new ArrayList<>();
-              for (String id : valueSetIds) {
-                ValueSet valueSet = new ValueSet();
-                valueSet.setId(id);
-                valueSets.add(valueSet);
-              }
-              return valueSets;
             }
             default -> throw new UnsupportedOperationException(method.getName());
           }
@@ -104,33 +91,18 @@ class CacheTest {
   }
 
   @Test
-  void valueSetIdentifiersAreHeldForAnHourAndThenFetchedAgain() throws Exception {
-    assertEquals(Set.of("vs1"), Cache.getValueSetIds());
-    valueSetIds = List.of("vs1", "vs2");
-    now.addAndGet(HOUR - 1);
-    assertEquals(Set.of("vs1"), Cache.getValueSetIds(), "within the hour the held identifiers are served");
-    now.addAndGet(1);
-    assertEquals(Set.of("vs1", "vs2"), Cache.getValueSetIds(), "after the hour they are fetched again");
-    assertEquals(List.of("findAllValueSets", "findAllValueSets"), asked);
-  }
-
-  @Test
   void everyReadSendsTheInjectedKey() throws Exception {
     Cache.isFlat("EX");
     Cache.getOntology("EX");
-    Cache.getValueSets();
-    Cache.getValueSetIds();
-    assertEquals(Collections.nCopies(4, API_KEY), keys);
+    assertEquals(Collections.nCopies(2, API_KEY), keys);
   }
 
   @Test
-  void clearingDropsBothHolds() throws Exception {
+  void clearingDropsTheHeldFlatness() throws Exception {
     flat = true;
     Cache.isFlat("EX");
-    Cache.getValueSetIds();
     Cache.clear();
     Cache.isFlat("EX");
-    Cache.getValueSetIds();
-    assertEquals(List.of("findOntology EX", "findAllValueSets", "findOntology EX", "findAllValueSets"), asked);
+    assertEquals(List.of("findOntology EX", "findOntology EX"), asked);
   }
 }

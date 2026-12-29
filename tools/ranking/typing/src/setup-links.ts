@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readlinkSync, unlinkSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { LAB_ROOT, ensureLabDirs, resolveCetpCheckout } from './config.ts';
+import { LAB_ROOT, ensureLabDirs, resolveCevcdCheckout } from './config.ts';
 
 interface LinkSpec {
   readonly name: string;
@@ -10,7 +10,7 @@ interface LinkSpec {
 
 export function setupLocalLinks(): { readonly cetpCheckout: string; readonly linked: readonly string[] } {
   ensureLabDirs();
-  const cetpCheckout = resolveCetpCheckout();
+  const cetpCheckout = resolveCevcdCheckout();
   const labNodeModules = join(LAB_ROOT, 'node_modules');
   const labBin = join(labNodeModules, '.bin');
   mkdirSync(labNodeModules, { recursive: true });
