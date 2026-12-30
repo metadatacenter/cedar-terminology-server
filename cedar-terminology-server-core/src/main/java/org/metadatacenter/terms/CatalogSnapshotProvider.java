@@ -31,14 +31,11 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Allowlist tokens are either bare acronyms (defaulting to {@code bioportal}, e.g. {@code DOID}),
  * explicit {@code sourceSystem:acronym} pairs (e.g. {@code agroportal:AGROVOC}, {@code epa:EPA-PFAS}),
- * or whole-system wildcards ({@code fhir:*}).
+ * or whole-system wildcards ({@code agroportal:*}).
  */
 public class CatalogSnapshotProvider implements SqliteTerminologyService.SnapshotProvider, AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(CatalogSnapshotProvider.class);
-
-  /** Source system for HL7/FHIR packaged CodeSystems, excluded from default unscoped corpus search. */
-  public static final String FHIR_SYSTEM = "fhir";
 
   /** Source system for curated external standards (UCUM, BCP-47, ISO-3166, NUCC, CVX), excluded from default unscoped corpus search. */
   public static final String EXTERNAL_SYSTEM = "external";
@@ -267,13 +264,12 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
 
   /**
    * Whether {@code key} participates in default un-scoped corpus-wide search.
-   * FHIR wire-protocol CodeSystems ({@code source_system = "fhir"}) and curated external
-   * standards ({@code source_system = "external"}) are excluded from un-scoped corpus search so
-   * protocol/unit/language codes do not pollute ontology picker hits, while remaining fully
+   * Curated external standards ({@code source_system = "external"}) are excluded from un-scoped
+   * corpus search so unit/language codes do not pollute ontology picker hits, while remaining fully
    * searchable when explicitly requested in {@code sources[]}.
    */
   public boolean servesForCorpusSearch(SourceKey key) {
-    return serves(key) && !FHIR_SYSTEM.equals(key.sourceSystem()) && !EXTERNAL_SYSTEM.equals(key.sourceSystem());
+    return serves(key) && !EXTERNAL_SYSTEM.equals(key.sourceSystem());
   }
 
   /**

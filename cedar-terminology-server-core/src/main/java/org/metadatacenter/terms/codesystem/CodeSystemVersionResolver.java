@@ -155,7 +155,7 @@ public final class CodeSystemVersionResolver {
       return resolveOboDate(canonicalSystem, req, observations, newestFirst, held, preferredReleaseId);
     }
 
-    // 3. Exact / FHIR version matching (unified over snapshots and release-event aliases)
+    // 3. Exact version matching (unified over snapshots and release-event aliases)
     List<CatalogStore.DeclaredObservation> exactDeclared = observations.stream()
         .filter(o -> o.declaredVersion().trim().equalsIgnoreCase(req))
         .toList();
@@ -426,26 +426,6 @@ public final class CodeSystemVersionResolver {
 
   private static String compactToIsoDate(String yyyymmdd) {
     return yyyymmdd.substring(0, 4) + "-" + yyyymmdd.substring(4, 6) + "-" + yyyymmdd.substring(6, 8);
-  }
-
-  /**
-   * Formats a locally stored {@code declaredVersion} into its canonical FHIR version string
-   * according to {@code versionStyle} (e.g. LOINC {@code "281"} -> {@code "2.81"}, OBO
-   * {@code "releases/2025-05-06"} -> {@code "2025-05-06"}).
-   */
-  public static @Nullable String toFhirVersion(String versionStyle, @Nullable String declaredVersion) {
-    if (declaredVersion == null || declaredVersion.isBlank()) {
-      return null;
-    }
-    String trimmed = declaredVersion.trim();
-    if (CodeSystemEntry.VERSION_STYLE_LOINC.equals(versionStyle)) {
-      return normalizeLoincVersion(trimmed);
-    }
-    if (CodeSystemEntry.VERSION_STYLE_OBO_DATE.equals(versionStyle)) {
-      String date = extractIsoDate(trimmed);
-      return date != null ? date : trimmed;
-    }
-    return trimmed;
   }
 
   public static VersionTriple toTriple(CatalogStore.SnapshotInfo s) {

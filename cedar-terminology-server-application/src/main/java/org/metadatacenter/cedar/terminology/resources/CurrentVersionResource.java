@@ -23,6 +23,7 @@ import org.metadatacenter.util.http.CedarError;
 import org.metadatacenter.util.http.CedarResponse;
 import org.metadatacenter.util.json.JsonMapper;
 import java.io.IOException;
+import static org.metadatacenter.constant.CedarQueryParameters.QP_COLLECTION;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_ACRONYM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_SYSTEM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TERM_IRI;
@@ -64,7 +65,7 @@ public class CurrentVersionResource extends AbstractTerminologyServerResource {
       @Parameter(description = "Source authority (defaults to bioportal)") @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
       @Parameter(description = "Ontology acronym") @QueryParam(QP_SOURCE_ACRONYM) @Nullable String source,
       @Parameter(description = "IRI of a term whose ontology should be resolved, or that source_acronym must hold") @QueryParam(QP_TERM_IRI) @Nullable String term,
-      @Parameter(hidden = true) @QueryParam("collection") @Nullable String unsupportedCollection)
+      @Parameter(hidden = true) @QueryParam(QP_COLLECTION) @Nullable String unsupportedCollection)
       throws CedarException {
     var selectors = java.util.stream.Stream.of(source, term).filter(java.util.Objects::nonNull).toList();
     boolean termInSource = source != null && term != null;
@@ -83,7 +84,7 @@ public class CurrentVersionResource extends AbstractTerminologyServerResource {
             source, UnversionedSource.warning(source))).build();
       }
       VersionTriple triple = source != null ? terminologyService().resolveCurrentVersion(sourceSystem, source)
-          : terminologyService().resolveCurrentVersionForClass(term);
+          : terminologyService().resolveCurrentVersionForClass(java.util.Objects.requireNonNull(term));
       return triple == null ? CedarResponse.notFound().build()
           : Response.ok(JsonMapper.STRICT_MAPPER.valueToTree(triple)).build();
     } catch (IOException error) {

@@ -152,45 +152,4 @@ class ExtractionProvenanceTest {
       assertTrue(imports.path("manifest").asText().startsWith(hash + "-"), imports.toString());
     }
   }
-
-  private static ObjectNode codeSystemWithDuplicate(String first, String second) {
-    ObjectNode cs = JSON.createObjectNode().put("resourceType", "CodeSystem")
-        .put("url", "http://example.org/fhir/CodeSystem/prov").put("version", "1").put("name", "Prov")
-        .put("status", "active").put("content", "complete");
-    ArrayNode top = cs.putArray("concept");
-    top.addObject().put("code", "p").put("display", "P").putArray("concept").addObject()
-        .put("code", "dup").put("display", first);
-    top.addObject().put("code", "q").put("display", "Q").putArray("concept").addObject()
-        .put("code", "dup").put("display", second);
-    return cs;
-  }
-
-  private record Fhir(String versionId, String label, JsonNode provenance) {}
-
-  private static Fhir fhir(ObjectNode codeSystem) throws Exception {
-    try (SnapshotStore store = SnapshotStore.openInMemory()) {
-      store.initSchema();
-      String versionId = FhirCodeSystemExtractor.extract(JSON.writeValueAsBytes(codeSystem), store, false)
-          .orElseThrow().versionId();
-      String label = store.allConceptStates().stream()
-          .filter(c -> c.iri().equals("http://example.org/fhir/CodeSystem/prov#dup"))
-          .map(c -> String.valueOf(c.prefLabel())).findFirst().orElse("<absent>");
-      return new Fhir(versionId, label, JSON.readTree(store.getMeta(ExtractionProvenance.META_KEY).orElseThrow()));
-    }
-  }
-
-  @Test
-  void aCodeListedTwiceUnderTwoDisplaysTakesTheFirstAndIsCounted() throws Exception {
-    Fhir firstFirst = fhir(codeSystemWithDuplicate("First", "Second"));
-    Fhir secondFirst = fhir(codeSystemWithDuplicate("Second", "First"));
-    assertEquals("First", firstFirst.label());
-    assertEquals("Second", secondFirst.label());
-    assertNotEquals(firstFirst.versionId(), secondFirst.versionId());
-    assertEquals(1, firstFirst.provenance().path("conflictingDisplays").asInt());
-    assertEquals("first occurrence in the document", firstFirst.provenance().path("tiedLabels").asText());
-
-    Fhir agreeing = fhir(codeSystemWithDuplicate("Same", "Same"));
-    assertEquals(0, agreeing.provenance().path("conflictingDisplays").asInt());
-    assertEquals(agreeing.versionId(), fhir(codeSystemWithDuplicate("Same", "Same")).versionId());
-  }
 }

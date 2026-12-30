@@ -144,19 +144,14 @@ class ExactPinResolutionTest {
   }
 
   @Test
-  void codeSystemTranslationDoesNotReadAnotherReleaseForAMissingPin() throws Exception {
+  void codeSystemResolutionDoesNotReadAnotherReleaseForAMissingPin() throws Exception {
     CodeSystemRegistry registry = CodeSystemRegistry.withProvider(provider);
-    var toCedar = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest("http://ex.org/ex", MISSING, "2"));
-    assertEquals("unheld", toCedar.status());
-    assertFalse(Boolean.TRUE.equals(toCedar.termVerified()));
-    var toFhir = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(null, "EX", null, MISSING, BASE + "2"));
-    assertEquals("unheld", toFhir.status(), "missing explicit release pin must fail closed in cedarToFhir");
-    assertEquals("versionNotHeld", toFhir.reason());
-    assertEquals(null, toFhir.code(), "must not derive a code for a missing explicit release");
-    assertEquals(null, toFhir.display(), "the held release's label is not read for a missing pin");
-    var control = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(null, "EX", null, HELD, BASE + "2"));
-    assertEquals("resolved", control.status());
-    assertEquals("Melanoma", control.display());
+    var unheld = registry.resolveSystemCode("http://ex.org/ex", MISSING, "EX:2");
+    assertEquals("unheld", unheld.status());
+    assertFalse(Boolean.TRUE.equals(unheld.termVerified()));
+    var held = registry.resolveSystemCode("http://ex.org/ex", HELD, "EX:2");
+    assertEquals("resolved", held.status());
+    assertEquals("Melanoma", held.termLabel());
   }
 
   @Test

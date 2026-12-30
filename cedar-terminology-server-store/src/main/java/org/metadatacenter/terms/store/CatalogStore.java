@@ -418,7 +418,7 @@ public class CatalogStore implements AutoCloseable {
             name TEXT NOT NULL
           )""");
       // Per-source addressing label, keyed by (source_system, acronym). An acronym only has a
-      // guaranteed meaning inside its addressing system (bioportal, agroportal, epa, fhir, ...).
+      // guaranteed meaning inside its addressing system (bioportal, agroportal, epa, ols, ...).
       // iri links it to its canonical identity (null until derived).
       s.executeUpdate("""
           CREATE TABLE IF NOT EXISTS ontology_source (

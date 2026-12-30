@@ -80,7 +80,7 @@ class TermMembershipVerifierTest {
     assertEquals("failed", check("no", list.formatted("", "")).status());
     assertEquals("failed", check("yes", list.formatted("", ",\"actions\":[{\"action\":\"delete\",\"termUri\":\"" + BASE
         + "yes\",\"sourceUri\":\"" + BASE + "yes\",\"source\":\"LOCAL\",\"type\":\"Value\"}]")).status());
-    for (String identity : List.of("\"version\":\"1\"", "\"iri\":\"https://example.org/vocabulary\"", "\"sourceSystem\":\"fhir\""))
+    for (String identity : List.of("\"version\":\"1\"", "\"iri\":\"https://example.org/vocabulary\"", "\"sourceSystem\":\"agroportal\""))
       assertEquals("unavailable", check("yes", list.formatted("," + identity, "")).status(), identity);
   }
 

@@ -815,48 +815,6 @@ class ExtractionDeterminismTest {
     }
   }
 
-  /* ------------------------------------------------------------------------------------------
-   * FHIR
-   * ---------------------------------------------------------------------------------------- */
-
-  private static final String CODE_SYSTEM = "http://example.org/fhir/CodeSystem/det";
-
-  /**
-   * A CodeSystem with a code listed under two parents, once retired and once not; a retired code
-   * naming three successors among other properties; and designations in several languages.
-   */
-  private static ObjectNode codeSystem() {
-    ObjectNode cs = JSON.createObjectNode().put("resourceType", "CodeSystem").put("url", CODE_SYSTEM)
-        .put("version", "1").put("name", "Det").put("status", "active").put("content", "complete");
-    ArrayNode top = cs.putArray("concept");
-    ObjectNode root = concept(top, "root", "Root");
-    root.put("definition", "The root.");
-    ArrayNode designations = root.putArray("designation");
-    designations.addObject().put("language", "en").put("value", "Root").putObject("use").put("code", "display");
-    designations.addObject().put("language", "de").put("value", "Wurzel");
-    designations.addObject().put("language", "fr").put("value", "Racine");
-    ArrayNode underRoot = root.putArray("concept");
-    concept(underRoot, "a", "A").putArray("property").addObject().put("code", "status").put("valueCode", "active");
-    ArrayNode oldProperties = concept(underRoot, "old", "Old").putArray("property");
-    oldProperties.addObject().put("code", "status").put("valueCode", "retired");
-    oldProperties.addObject().put("code", "replacedBy").put("valueCode", "z");
-    oldProperties.addObject().put("code", "replacedBy").put("valueCode", "b");
-    oldProperties.addObject().put("code", "replacedBy").put("valueCode", "m");
-    oldProperties.addObject().put("code", "notSelectable").put("valueBoolean", true);
-    concept(underRoot, "dup", "Duplicate").putArray("property").addObject().put("code", "deprecated")
-        .put("valueBoolean", true);
-    ArrayNode underOther = concept(top, "other", "Other").putArray("concept");
-    concept(underOther, "dup", "Duplicate");
-    for (String code : List.of("b", "m", "z")) {
-      concept(underOther, code, code.toUpperCase(java.util.Locale.ROOT));
-    }
-    return cs;
-  }
-
-  private static ObjectNode concept(ArrayNode into, String code, String display) {
-    return into.addObject().put("code", code).put("display", display);
-  }
-
   /** {@code node} with every array beneath it reordered. */
   private static JsonNode reorderArrays(JsonNode node, long seed, Random random) {
     if (node instanceof ObjectNode object) {
@@ -877,33 +835,6 @@ class ExtractionDeterminismTest {
       return copy;
     }
     return node;
-  }
-
-  private static Fingerprint fhir(byte[] json) throws Exception {
-    try (SnapshotStore store = SnapshotStore.openInMemory()) {
-      store.initSchema();
-      FhirCodeSystemExtractor.Extracted extracted =
-          FhirCodeSystemExtractor.extract(json, store, false).orElseThrow();
-      Fingerprint fingerprint = Fingerprint.of(store);
-      assertEquals(SnapshotStore.CONTENT_FORMAT_V2, store.contentFormat(), "a FHIR extraction names the current form");
-      assertEquals(fingerprint.labelled(), extracted.versionId());
-      return fingerprint;
-    }
-  }
-
-  @Test
-  void fhirExtractionDoesNotDependOnTheOrderOfTheResourceArrays() throws Exception {
-    Map<String, Fingerprint> byOrder = new LinkedHashMap<>();
-    for (long seed : ORDERS) {
-      JsonNode reordered = reorderArrays(codeSystem(), seed, new Random(seed));
-      byOrder.put("fhir " + orderName(seed), fhir(JSON.writeValueAsBytes(reordered)));
-    }
-    assertAllEqual(byOrder);
-    Fingerprint fingerprint = byOrder.values().iterator().next();
-    assertEquals(CODE_SYSTEM + "#old\tOld\ttrue\t" + CODE_SYSTEM + "#b", fingerprint.concept(CODE_SYSTEM + "#old"));
-    assertEquals(CODE_SYSTEM + "#dup\tDuplicate\ttrue\tnull", fingerprint.concept(CODE_SYSTEM + "#dup"));
-    assertEquals("rdfs:subClassOf", fingerprint.edgePredicate(CODE_SYSTEM + "#dup", CODE_SYSTEM + "#root"));
-    assertEquals("rdfs:subClassOf", fingerprint.edgePredicate(CODE_SYSTEM + "#dup", CODE_SYSTEM + "#other"));
   }
 
   /* ------------------------------------------------------------------------------------------
@@ -1086,32 +1017,6 @@ class ExtractionDeterminismTest {
       Fingerprint fingerprint = assertModelOrderFree(file, release.acronym(), extractor);
       assertFalse(fingerprint.concepts().isEmpty(), release.acronym());
     }
-  }
-
-  /**
-   * The version id ingest gave HL7 R4's v3-RoleClass (CC0) in the original form, held here as the served ids are,
-   * and the identity ingest now mints for it in the current form.
-   */
-  private static final String ROLE_CLASS_VERSION_ID =
-      "c1fa739b2b2c30c11d92116fee941580f909eac9dcea7079c67a6b7a4d620b2c";
-  private static final String ROLE_CLASS_CURRENT_ID =
-      "f17ebef383c3cf8d46470f2d7b2e6f0ea3dba0006265f355b5aeef5e2fa52439";
-
-  @Test
-  void aRealFhirCodeSystemExtractsTwiceAndInAnyArrayOrderToOneVersionId() throws Exception {
-    byte[] json = Files.readAllBytes(unpack("fhir-r4-v3-RoleClass.json.gz"));
-    Fingerprint first = fhir(json);
-    assertEquals(first, fhir(json), "v3-RoleClass extracted twice");
-    assertEquals(ROLE_CLASS_VERSION_ID, first.original());
-    assertEquals(ROLE_CLASS_CURRENT_ID, first.labelled());
-    assertTrue(first.edges().size() > 100, "v3-RoleClass is a hierarchy");
-    // Its concepts and their properties are distinct, so no reordering of its arrays changes a row.
-    JsonNode parsed = JSON.readTree(json);
-    for (long seed : ORDERS) {
-      byte[] reordered = JSON.writeValueAsBytes(reorderArrays(parsed, seed, new Random(seed)));
-      assertEquals(first, fhir(reordered), "v3-RoleClass " + orderName(seed));
-    }
-    assertNotNull(first.concept("http://terminology.hl7.org/CodeSystem/v3-RoleClass#ROL"));
   }
 
   /** Probing the all-names hash leaves the snapshot's own identity as it was. */

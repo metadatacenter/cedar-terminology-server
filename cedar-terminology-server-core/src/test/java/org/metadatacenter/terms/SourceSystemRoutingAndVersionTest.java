@@ -67,10 +67,10 @@ class SourceSystemRoutingAndVersionTest {
       s.materialize();
     }
 
-    Path fhirSnap = dir.resolve("fhir_obs.sqlite");
-    try (SnapshotStore s = SnapshotStore.openFile(fhirSnap.toString())) {
+    Path extSnap = dir.resolve("ext_units.sqlite");
+    try (SnapshotStore s = SnapshotStore.openFile(extSnap.toString())) {
       s.initSchema();
-      s.addConcept("http://hl7.org/fhir/observation-status#final", "Final");
+      s.addConcept("http://unitsofmeasure.org#kg", "Kilogram");
       s.materialize();
     }
 
@@ -94,11 +94,11 @@ class SourceSystemRoutingAndVersionTest {
       catalog.setTag("agroportal", "EX", CatalogStore.TAG_LATEST, "agro-v2");
       catalog.setOntologyIri("agroportal", "EX", "http://agro.ex", "http://agro.ex/");
 
-      catalog.upsertOntology(new CatalogStore.OntologyInfo("fhir", "fhir-observation-status", "ObservationStatus", null, "FHIR-JSON"));
-      catalog.addSnapshot(new CatalogStore.SnapshotInfo("fhir-v1", "fhir-observation-status", "4.0.1", "2019-11-01",
-          "2025-01-01T00:00:00Z", "FHIR-JSON", "flat", 1, 0, fhirSnap.toString(), "f-fh", "open", "fhir"));
-      catalog.setTag("fhir", "fhir-observation-status", CatalogStore.TAG_LATEST, "fhir-v1");
-      catalog.setOntologyIri("fhir", "fhir-observation-status", "http://hl7.org/fhir/observation-status", null);
+      catalog.upsertOntology(new CatalogStore.OntologyInfo("external", "UCUM", "UCUM", null, "EXTERNAL"));
+      catalog.addSnapshot(new CatalogStore.SnapshotInfo("ext-v1", "UCUM", "2.1", "2024-01-01",
+          "2025-01-01T00:00:00Z", "EXTERNAL", "flat", 1, 0, extSnap.toString(), "f-ex", "open", "external"));
+      catalog.setTag("external", "UCUM", CatalogStore.TAG_LATEST, "ext-v1");
+      catalog.setOntologyIri("external", "UCUM", "http://unitsofmeasure.org", null);
 
       index.replaceOntology(SourceKey.bioPortal("EX"), "bp-v1", "now", List.of(
           new SearchIndexStore.IndexedTerm("EX", "http://bp.ex/root", "BioRoot", false, null, true, 1, null, null, null, null, "bioportal"),
@@ -109,12 +109,12 @@ class SourceSystemRoutingAndVersionTest {
           new SearchIndexStore.IndexedTerm("EX", "http://agro.ex/crop", "AgroCrop", false, null, false, 0, "http://agro.ex/root", "AgroRoot", null, null, "agroportal"),
           new SearchIndexStore.IndexedTerm("EX", "http://agro.ex/soil", "AgroSoil", false, null, false, 0, "http://agro.ex/root", "AgroRoot", null, null, "agroportal")),
           Map.of());
-      index.replaceOntology(SourceKey.of("fhir", "fhir-observation-status"), "fhir-v1", "now", List.of(
-          new SearchIndexStore.IndexedTerm("fhir-observation-status", "http://hl7.org/fhir/observation-status#final",
-              "Final", false, null, false, 0, null, null, null, "final", "fhir")),
+      index.replaceOntology(SourceKey.of("external", "UCUM"), "ext-v1", "now", List.of(
+          new SearchIndexStore.IndexedTerm("UCUM", "http://unitsofmeasure.org#kg",
+              "Kilogram", false, null, false, 0, null, null, null, "kg", "external")),
           Map.of());
 
-      try (CatalogSnapshotProvider provider = new CatalogSnapshotProvider(catalog, Set.of("EX", "agroportal:EX", "fhir:*"))) {
+      try (CatalogSnapshotProvider provider = new CatalogSnapshotProvider(catalog, Set.of("EX", "agroportal:EX", "external:*"))) {
         SqliteTerminologyService local = new SqliteTerminologyService(provider, index);
         RoutingTerminologyService router = new RoutingTerminologyService(
             new TerminologyService("http://127.0.0.1:1/", 100, 100),
@@ -129,7 +129,7 @@ class SourceSystemRoutingAndVersionTest {
         // Current version & version list stay distinct per authority
         assertEquals("bp-v1", java.util.Objects.requireNonNull(router.resolveCurrentVersion("bioportal", "EX")).id());
         assertEquals("agro-v2", java.util.Objects.requireNonNull(router.resolveCurrentVersion("agroportal", "EX")).id());
-        assertEquals("fhir-v1", java.util.Objects.requireNonNull(router.resolveCurrentVersion("fhir", "fhir-observation-status")).id());
+        assertEquals("ext-v1", java.util.Objects.requireNonNull(router.resolveCurrentVersion("external", "UCUM")).id());
         assertNull(router.resolveCurrentVersion("ecoportal", "EX"));
         assertEquals(1, router.getVersions("bioportal", "EX").size());
         assertEquals(2, router.getVersions("agroportal", "EX").size());
@@ -153,14 +153,14 @@ class SourceSystemRoutingAndVersionTest {
         assertEquals("AgroRoot", agroTree.hierarchy().termLabel());
         assertEquals(2L, agroTree.hierarchy().totalCount());
 
-        // Default un-scoped corpus search excludes fhir:* while explicit scoped search includes it
-        SearchResponse unscoped = search.search(new SearchRequest("Final", List.of("class"), List.of(), null, false, null, null, null));
+        // Default un-scoped corpus search excludes external:* while explicit scoped search includes it
+        SearchResponse unscoped = search.search(new SearchRequest("Kilogram", List.of("class"), List.of(), null, false, null, null, null));
         assertEquals(0, java.util.Objects.requireNonNull(unscoped.results().get("class")).totalCount());
 
-        SearchResponse scopedFhir = search.search(new SearchRequest("Final", List.of("class"),
-            List.of(new SourceSelector("fhir", "fhir-observation-status", null)), null, false, null, null, null));
-        assertEquals(1, java.util.Objects.requireNonNull(scopedFhir.results().get("class")).totalCount());
-        assertEquals("fhir", scopedFhir.sources().get(0).sourceSystem());
+        SearchResponse scopedExternal = search.search(new SearchRequest("Kilogram", List.of("class"),
+            List.of(new SourceSelector("external", "UCUM", null)), null, false, null, null, null));
+        assertEquals(1, java.util.Objects.requireNonNull(scopedExternal.results().get("class")).totalCount());
+        assertEquals("external", scopedExternal.sources().get(0).sourceSystem());
 
         // Property routes resolve per sourceSystem
         VersionedPropertyService props = new VersionedPropertyService(provider, index);

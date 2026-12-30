@@ -1,8 +1,5 @@
 package org.metadatacenter.terms.ingest;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -25,39 +22,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class CurrentFormIngestTest {
 
-  private static final ObjectMapper JSON = new ObjectMapper();
-  private static final String URL = "http://example.org/fhir/CodeSystem/hazard";
+  private static final String URL = "http://example.org/vocab/hazard";
 
   @TempDir Path dir;
 
-  private static ObjectNode codeSystem(String... codeAndDisplay) {
-    ObjectNode cs = JSON.createObjectNode().put("resourceType", "CodeSystem").put("url", URL).put("version", "1")
-        .put("name", "Hazard").put("status", "active").put("content", "complete");
-    ArrayNode concepts = cs.putArray("concept");
-    for (int i = 0; i < codeAndDisplay.length; i += 2) {
-      concepts.addObject().put("code", codeAndDisplay[i]).put("display", codeAndDisplay[i + 1]);
-    }
-    return cs;
-  }
-
   private record Minted(String versionId, String original, String format, long hazards) {}
 
-  private static Minted fhir(ObjectNode cs) throws Exception {
+  private static Minted buildSnapshot(String... codeAndDisplay) throws Exception {
     try (SnapshotStore store = SnapshotStore.openInMemory()) {
       store.initSchema();
-      String versionId = FhirCodeSystemExtractor.extract(JSON.writeValueAsBytes(cs), store, false).orElseThrow()
-          .versionId();
+      for (int i = 0; i < codeAndDisplay.length; i += 2) {
+        store.addConcept(URL + "#" + codeAndDisplay[i], codeAndDisplay[i + 1]);
+      }
+      store.materialize();
+      String versionId = store.normalizedContentHashV2(true);
+      store.setMeta(SnapshotStore.META_CONTENT_FORMAT, SnapshotStore.CONTENT_FORMAT_V2);
       return new Minted(versionId, store.normalizedContentHashV1(true), store.contentFormat(),
           store.v1FramingHazards());
     }
   }
 
   @Test
-  void twoCodeSystemsTheOriginalFormConflatesGetTwoIdentities() throws Exception {
+  void twoVocabulariesTheOriginalFormConflatesGetTwoIdentities() throws Exception {
     // One concept whose display holds a tab, the original form's NUL for a missing value, a line feed and the second
     // concept's record, against two concepts. The original form hashes both to one stream.
-    Minted one = fhir(codeSystem("I1", "a\t\u0000\nC\t" + URL + "#I2\t0\tb"));
-    Minted two = fhir(codeSystem("I1", "a", "I2", "b"));
+    Minted one = buildSnapshot("I1", "a\t\u0000\nC\t" + URL + "#I2\t0\tb");
+    Minted two = buildSnapshot("I1", "a", "I2", "b");
     assertEquals(one.original(), two.original(), "the original form conflates them");
     assertNotEquals(one.versionId(), two.versionId(), "the identity ingest mints does not");
     assertEquals(SnapshotStore.CONTENT_FORMAT_V2, one.format());

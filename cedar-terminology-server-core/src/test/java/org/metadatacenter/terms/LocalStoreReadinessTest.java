@@ -81,8 +81,8 @@ class LocalStoreReadinessTest {
 
   @Test
   void aWildcardAdmitsTheSourcesOfItsSystemOnly() throws Exception {
-    release("fhir", "ADMIN-GENDER", "fhir", Content.CONCEPT, true);
-    acceptsCatalog("fhir:*");
+    release("ols", "ADMIN-GENDER", "ols", Content.CONCEPT, true);
+    acceptsCatalog("ols:*");
     refusesCatalog("agroportal:*");
   }
 

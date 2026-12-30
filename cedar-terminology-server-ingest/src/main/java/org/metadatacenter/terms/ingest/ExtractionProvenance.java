@@ -82,21 +82,6 @@ final class ExtractionProvenance {
     store.setMeta(META_KEY, write(record));
   }
 
-  /**
-   * Records how {@code store} was extracted from a FHIR CodeSystem, with the number of codes that occur more than
-   * once under different displays. Each such code takes the display of its first occurrence, so its label depends on
-   * the order of the CodeSystem's concept arrays.
-   */
-  static void recordFhir(SnapshotStore store, String revision, int conflictingDisplays) throws SQLException {
-    Map<String, Object> record = new LinkedHashMap<>();
-    record.put("format", FORMAT);
-    record.put("extractor", Map.of("name", FhirCodeSystemExtractor.class.getSimpleName(), "revision", revision));
-    record.put("labelPolicy", "fhir-display-" + revision);
-    record.put("tiedLabels", "first occurrence in the document");
-    record.put("conflictingDisplays", conflictingDisplays);
-    store.setMeta(META_KEY, write(record));
-  }
-
   private static String write(Map<String, Object> record) {
     try {
       return JSON.writeValueAsString(record);

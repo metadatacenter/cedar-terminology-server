@@ -20,14 +20,14 @@ import org.metadatacenter.terms.store.CatalogStore;
 
 /**
  * Decide source ownership independently of the model hash and the term namespace.
- * The ingest and FHIR modules read the same versioned resource from the store jar.
+ * The ingest and core modules read the same versioned resource from the store jar.
  * A registry entry reserves its identifiers. It does not excuse conflicting input.
  */
 public final class SourceOwnership {
   private static final String RESOURCE = "/org/metadatacenter/terms/codesystem/registry.json";
   private static final Map<SourceKey, String> CANONICAL = new HashMap<>();
   private static final Map<String, SourceKey> RESERVED = new HashMap<>();
-  // Approved source ownership only. This does not register a FHIR code system or a code prefix.
+  // Approved source ownership only. This does not register a code system or a code prefix.
   // Reserve against competing distributions even before the approved owner arrives.
   private static final Map<SourceKey, String> SOURCE_BINDINGS = Map.ofEntries(
       Map.entry(SourceKey.bioPortal("PO"), "http://purl.obolibrary.org/obo/po.owl"),

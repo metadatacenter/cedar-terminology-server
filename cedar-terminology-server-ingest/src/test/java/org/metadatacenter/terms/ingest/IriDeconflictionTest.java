@@ -66,8 +66,8 @@ public class IriDeconflictionTest {
   @Test
   public void crossAuthoritySharingIsNotAPeerConflict() throws Exception {
     ontology("LOCAL", "https://example.org/shared", "vLocal");
-    catalog.upsertOntology(new OntologyInfo("fhir", "LOCAL", "Other", null, "FHIR"));
-    catalog.setOntologyIri("fhir", "LOCAL", "https://example.org/shared", null);
+    catalog.upsertOntology(new OntologyInfo("ols", "LOCAL", "Other", null, "OWL"));
+    catalog.setOntologyIri("ols", "LOCAL", "https://example.org/shared", null);
     assertTrue(IriDeconfliction.report(catalog).isEmpty());
   }
 }

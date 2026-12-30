@@ -330,15 +330,6 @@ public final class CodeResolver {
     }
   }
 
-  /** Explicit reverse conversion accepts only a mapping of this release and this source's derivation. */
-  static @Nullable CodeMapping select(SnapshotStore store, String release, CodeSystemEntry entry,
-                                      CodeMapping.@Nullable Requested requested) throws SQLException {
-    CodeMapping current = currentMapping(store, release, entry);
-    if (requested == null || requested.id().equals(current.id())) return current;
-    CodeMapping saved = archived(store, release, entry, requested.id());
-    return saved != null && held(store, saved) ? saved : null;
-  }
-
   private static boolean held(SnapshotStore store, CodeMapping mapping) throws SQLException {
     if (!mapping.notationsCaptured()
         && SnapshotStore.uncapturedNotationMap(mapping.caseSensitive()).equals(mapping.notations())) return true;

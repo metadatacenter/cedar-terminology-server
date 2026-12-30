@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * One authoritative CodeSystem mapping between a canonical FHIR system URI and its CEDAR
+ * One authoritative CodeSystem mapping between a canonical code system URI and its CEDAR
  * {@code (sourceSystem, sourceAcronym, sourceIri)} identity plus deterministic code ↔ IRI rules.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -37,7 +37,6 @@ public record CodeSystemEntry(
   public static final String VERSION_STYLE_LOINC = "loinc";
   public static final String VERSION_STYLE_SNOMED = "snomed";
   public static final String VERSION_STYLE_OBO_DATE = "oboDate";
-  public static final String VERSION_STYLE_FHIR = "fhir";
 
   public static final String TIER_CURATED = "curated";
   public static final String TIER_CATALOG = "catalog";
@@ -56,7 +55,7 @@ public record CodeSystemEntry(
   }
 
   /**
-   * Computes the deterministic CEDAR concept IRI for a FHIR code under this CodeSystem.
+   * Computes the deterministic CEDAR concept IRI for a code under this CodeSystem.
    * Callers should prefer local snapshot declared notation lookup when a
    * snapshot is held, falling back to this rule when unheld or when notation capture is absent.
    */
@@ -70,7 +69,7 @@ public record CodeSystemEntry(
   }
 
   /**
-   * Extracts the FHIR code from a CEDAR concept IRI using this CodeSystem's deterministic rule,
+   * Extracts the local code from a CEDAR concept IRI using this CodeSystem's deterministic rule,
    * or {@code null} if {@code termIri} does not match this CodeSystem's prefix/fragment pattern.
    */
   public @Nullable String iriToCode(@Nullable String termIri) {
@@ -153,7 +152,7 @@ public record CodeSystemEntry(
     return null;
   }
 
-  /** Standard percent-encoding for FHIR codes in IRI fragments (spaces as %20, never '+'). */
+  /** Standard percent-encoding for codes in IRI fragments (spaces as %20, never '+'). */
   public static String encodeCode(String code) {
     return URLEncoder.encode(code, StandardCharsets.UTF_8)
         .replace("+", "%20")
@@ -171,12 +170,11 @@ public record CodeSystemEntry(
     }
   }
 
-  /** Creates a Tier 2 catalog-backed entry for any ingested HL7/FHIR or catalog CodeSystem. */
+  /** Creates a Tier 2 catalog-backed entry for any ingested catalog vocabulary. */
   public static CodeSystemEntry fromCatalog(String canonicalSystem, String sourceSystem, String sourceAcronym,
                                             @Nullable String name) {
     String sys = SourceKey.normalizeSystem(sourceSystem);
-    String authority = "fhir".equals(sys) ? "HL7 FHIR" : sys.toUpperCase(Locale.ROOT);
-    String versionStyle = "fhir".equals(sys) ? VERSION_STYLE_FHIR : VERSION_STYLE_EXACT;
+    String authority = sys.toUpperCase(Locale.ROOT);
     String iriPrefix = canonicalSystem.endsWith("/") || canonicalSystem.endsWith("#")
         ? canonicalSystem
         : canonicalSystem + "#";
@@ -190,7 +188,7 @@ public record CodeSystemEntry(
         canonicalSystem,
         iriPrefix,
         CODE_STYLE_HASH_FRAGMENT,
-        versionStyle,
+        VERSION_STYLE_EXACT,
         TIER_CATALOG);
   }
 }

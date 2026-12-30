@@ -113,10 +113,10 @@ class CodeResolutionPolicyTest {
           answer.candidates(), system);
       assertEquals(HELD, Objects.requireNonNull(Objects.requireNonNull(answer.resolution()).release()).id());
     }
-    var fhir = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(NS, null, "SHARED"));
-    assertEquals("ambiguous", fhir.status());
-    assertEquals(List.of(A, B), fhir.candidates());
-    assertNull(fhir.termIri());
+    var resolved = registry.resolveSystemCode(NS, null, "SHARED");
+    assertEquals("ambiguous", resolved.status());
+    assertEquals(List.of(A, B), resolved.candidates());
+    assertNull(resolved.termIri());
   }
 
   @Test
@@ -154,12 +154,12 @@ class CodeResolutionPolicyTest {
   }
 
   @Test
-  void aTermIsTranslatedOnlyToACodeThatResolvesBackToIt() throws Exception {
-    var alpha = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(null, "EX", null, HELD, A));
-    assertEquals("ALPHA", alpha.code(), "SHARED is preferred but names two terms");
-    assertEquals(Boolean.TRUE, alpha.codeFromNotation());
-    var beta = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(null, "EX", null, HELD, B));
-    assertNull(beta.code(), "both of B's codes name another term too");
+  void aTermIsMappedOnlyToACodeThatResolvesBackToIt() throws Exception {
+    try (SnapshotStore s = SnapshotStore.openForRead(file.toString())) {
+      CodeSystemEntry entry = registry.entryFor("bioportal", "EX", null).orElseThrow();
+      assertEquals("ALPHA", CodeResolver.codeFor(s, HELD, entry, A), "SHARED is preferred but names two terms");
+      assertNull(CodeResolver.codeFor(s, HELD, entry, B), "both of B's codes name another term too");
+    }
   }
 
   @Test
@@ -311,48 +311,25 @@ class CodeResolutionPolicyTest {
   }
 
   @Test
-  void separateCodesRequireExplicitSelectionAndReportTheirOrigin() throws Exception {
+  void archivedNotationMapsRequireExplicitSelection() throws Exception {
     String digest;
     try (var db = SnapshotStore.openFile(file.toString())) {
       digest = db.archiveNotationMap(List.of(new SnapshotStore.NotationRow(A, "skos:notation", "LEGACY")),
           true, false, "root-assertions-v1:EX:private", "2026");
     }
-    var listing = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
-        null, "EX", null, HELD, null, null, true));
-    var options = Objects.requireNonNull(listing.availableCodeMappings());
-    assertEquals(2, options.size());
-    assertTrue(options.get(0).current());
-    assertFalse(options.get(1).current());
-    assertEquals(1, options.get(1).entries());
-    assertEquals("root-assertions-v1", options.get(1).origin());
-    assertFalse(JSON.writeValueAsString(listing).contains("private"));
-    var saved = options.get(1).codeMapping();
-    assertEquals(digest, saved.notations());
+    CodeSystemEntry entry = registry.entryFor("bioportal", "EX", null).orElseThrow();
+    CodeMapping saved = CodeMapping.of(HELD, digest, true, false, CodeResolver.POLICY, CodeResolver.derivationOf(entry));
     for (var token : List.<com.fasterxml.jackson.databind.JsonNode>of(
         JSON.valueToTree(saved), JSON.valueToTree(saved.id()))) {
-      var reverse = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
-          "bioportal", "EX", null, HELD, A, token));
-      assertEquals("LEGACY", reverse.code());
-      assertEquals(true, reverse.codeFromNotation());
-      assertEquals(saved, reverse.codeMapping());
-      var forward = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
-          NS, HELD, "legacy", token));
+      var requested = CodeMapping.Requested.read(token);
+      var forward = registry.resolveSystemCode(NS, HELD, "legacy", requested);
       assertEquals(A, forward.termIri());
       assertEquals(saved, forward.codeMapping());
       assertEquals("notationIgnoringCase", forward.matchedBy());
-      assertEquals("invalid", registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
-          null, "EX", null, null, A, token)).status());
+      try (var db = SnapshotStore.openForRead(file.toString())) {
+        assertEquals("LEGACY", CodeResolver.codeFor(db, saved, entry, A));
+      }
     }
-    var wrong = CodeMapping.of("other", digest, true, false, CodeResolver.POLICY, saved.derivation());
-    for (var token : List.<com.fasterxml.jackson.databind.JsonNode>of(
-        JSON.valueToTree(wrong), JSON.valueToTree("f".repeat(64)), JSON.valueToTree("bad"))) {
-      var r = registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(null, "EX", null, HELD, A, token));
-      assertTrue(List.of("invalid", "unavailable").contains(r.status()));
-      assertTrue(r.code() == null);
-    }
-    assertEquals("ALPHA", registry.cedarToFhir(new CodeSystemRegistry.CedarToFhirRequest(
-        null, "EX", null, HELD, A)).code());
-    assertEquals("unmapped", registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(
-        NS, HELD, "LEGACY")).status());
+    assertEquals("unmapped", registry.resolveSystemCode(NS, HELD, "LEGACY").status());
   }
 }

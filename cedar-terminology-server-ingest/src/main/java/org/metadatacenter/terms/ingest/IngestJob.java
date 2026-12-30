@@ -1917,10 +1917,6 @@ public class IngestJob {
     boolean legacyLiveImports = false;
     String cutoverMapping = null;
     boolean apply = false;
-    boolean includeExamples = false;
-    boolean setLatest = false;
-    List<Path> fhirPackages = new ArrayList<>();
-    List<Path> fhirFiles = new ArrayList<>();
     String sourceName = "bioportal";
     boolean explicitSource = false;
     String sourceSystem = null;
@@ -1974,14 +1970,6 @@ public class IngestJob {
           backfillHeaderIri = true;
         } else if ("--backfill-source-systems".equals(args[i])) {
           backfillSourceSystems = true;
-        } else if ("--package".equals(args[i]) && i + 1 < args.length) {
-          fhirPackages.add(Path.of(args[++i]));
-        } else if ("--file".equals(args[i]) && i + 1 < args.length) {
-          fhirFiles.add(Path.of(args[++i]));
-        } else if ("--include-examples".equals(args[i])) {
-          includeExamples = true;
-        } else if ("--set-latest".equals(args[i])) {
-          setLatest = true;
         } else if ("--source".equals(args[i]) && i + 1 < args.length) {
           explicitSource = true;
           sourceName = args[++i];
@@ -2024,19 +2012,16 @@ public class IngestJob {
       if (publisher != null) publishers.put(key, publisher);
     }
     boolean publisherOnly = !acronyms.isEmpty() && publishers.keySet().containsAll(acronyms);
-    boolean fhirPackageMode = "fhir-package".equalsIgnoreCase(sourceName);
-    boolean fhirCodeSystemMode = "fhir-codesystem".equalsIgnoreCase(sourceName);
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
-        || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans || fhirPackageMode
-        || fhirCodeSystemMode || freezeIdentities || contentFormatCutover || publisherOnly)
+        || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans
+        || freezeIdentities || contentFormatCutover || publisherOnly)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
     IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem).withLegacyLiveImports(legacyLiveImports);
     if (verify) {
       if (apply || freezeIdentities || contentFormatCutover || pruneOrphans || backfillSourceSystems
           || backfillLabels || backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
           || backfillHeaderIri || refetchDefinitions || retainRawByHash || all || currentOnly
-          || !acronyms.isEmpty() || !submissionIds.isEmpty() || fhirPackageMode || !fhirPackages.isEmpty()
-          || fhirCodeSystemMode || !fhirFiles.isEmpty()) {
+          || !acronyms.isEmpty() || !submissionIds.isEmpty()) {
         throw new IllegalArgumentException("Run --verify separately from other operations");
       }
       if (!Files.isRegularFile(catalogPath) || !Files.isDirectory(snapshotDir)) {
@@ -2202,41 +2187,6 @@ public class IngestJob {
                 + "after ownership review: %d now identified, %d still acronym-only%n",
             sum.targets(), sum.headerFound(), sum.noHeader(), sum.failed(),
             sum.nowIdentified(), sum.stillAcronymOnly());
-        return;
-      }
-      if (fhirCodeSystemMode) {
-        if (fhirFiles.isEmpty()) {
-          throw new IllegalArgumentException("--source fhir-codesystem requires at least one --file <path.json>");
-        }
-        if (acronyms.size() > 1 || (acronyms.size() == 1 && fhirFiles.size() > 1)) {
-          throw new IllegalArgumentException("Specify at most one positional acronym when ingesting a single --file");
-        }
-        FhirPackageCodeSystemIngestor ingestor = new FhirPackageCodeSystemIngestor(
-            catalog, snapshotDir, includeExamples, setLatest);
-        String explicitAcronym = acronyms.isEmpty() ? null : acronyms.get(0);
-        for (Path file : fhirFiles) {
-          FhirPackageCodeSystemIngestor.SingleFileReport r =
-              ingestor.ingestCodeSystemFile(file, sourceSystem, explicitAcronym);
-          System.out.printf("fhir-codesystem %s:%s (%s): version=%s, concepts=%d, edges=%d, reused=%s%n",
-              r.sourceSystem(), r.acronym(), r.canonicalUrl(), r.versionId(), r.conceptCount(), r.edgeCount(), r.reused());
-        }
-        return;
-      }
-      if (fhirPackageMode) {
-        if (fhirPackages.isEmpty()) {
-          throw new IllegalArgumentException("--source fhir-package requires at least one --package <path.tgz>");
-        }
-        FhirPackageCodeSystemIngestor ingestor = new FhirPackageCodeSystemIngestor(
-            catalog, snapshotDir, includeExamples, setLatest);
-        for (Path pkg : fhirPackages) {
-          FhirPackageCodeSystemIngestor.Report r = ingestor.ingestPackage(pkg);
-          System.out.printf("fhir-package %s@%s: scanned=%d, ingested=%d, reused=%d, skipped=%d, failed=%d%n",
-              r.packageName(), r.packageVersion(), r.scannedCodeSystems(), r.ingested(),
-              r.reused(), r.skipped(), r.failed());
-          if (r.failed() > 0) {
-            throw new IOException("FHIR package ingest had " + r.failed() + " failure(s) for " + pkg);
-          }
-        }
         return;
       }
       if (backfillSourceSystems) {

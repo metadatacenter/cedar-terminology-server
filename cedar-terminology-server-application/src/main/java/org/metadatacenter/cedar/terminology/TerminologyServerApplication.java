@@ -4,7 +4,6 @@ import io.dropwizard.core.setup.Bootstrap;
 import io.dropwizard.core.setup.Environment;
 import org.metadatacenter.cedar.cache.Cache;
 import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerResource;
-import org.metadatacenter.cedar.terminology.resources.CodeSystemResource;
 import org.metadatacenter.cedar.terminology.resources.VersionAwareSearchResource;
 import org.metadatacenter.cedar.terminology.resources.ResourceDescriptionResource;
 import org.metadatacenter.cedar.terminology.resources.ValueConstraintEvaluationResource;
@@ -162,7 +161,6 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     CodeSystemRegistry.LiveTermVerifier liveVerifier = (bpApiKey == null || bpApiKey.isBlank())
         ? null
         : new org.metadatacenter.terms.codesystem.BioPortalLiveTermVerifier(bioPortalService, bpApiKey);
-    CodeSystemResource.injectRegistry(CodeSystemRegistry.withLiveVerifier(liveVerifier));
     ValueConstraintEvaluationResource.injectService(null);
     TermVerificationResource.injectEvaluationService(null);
     Set<String> localOntologies = parseAllowlist(firstNonBlank(System.getProperty(PROP_LOCAL_ONTOLOGIES),
@@ -218,7 +216,6 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       VersionAwareSearchResource.injectTelemetryWriter(pickerTelemetryWriter);
       ResourceDescriptionResource.injectService(new org.metadatacenter.terms.search.ResourceDescriptionService(provider));
       CodeSystemRegistry registry = CodeSystemRegistry.withProviderAndLiveVerifier(provider, liveVerifier);
-      CodeSystemResource.injectRegistry(registry);
       // Expansion, diff and code verification read the served snapshots alone, so they share the provider's
       // allowlist and the registry that maps a code system to the vocabulary that holds it.
       ValueConstraintEvaluationService evaluation = new ValueConstraintEvaluationService(provider, registry);
@@ -425,7 +422,6 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     environment.jersey().register(new VersionAwareSearchResource(cedarConfig, environment.metrics()));
     environment.jersey().register(new VersionedPropertyResource());
     environment.jersey().register(new ResourceDescriptionResource());
-    environment.jersey().register(new CodeSystemResource());
     environment.jersey().register(new org.metadatacenter.cedar.terminology.resources.ResourceIconResource());
     environment.jersey().register(new IntegratedSearchResource(cedarConfig));
     environment.jersey().register(new TermVerificationResource(cedarConfig));

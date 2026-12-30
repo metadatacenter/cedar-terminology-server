@@ -14,7 +14,6 @@ import org.metadatacenter.terms.TermVerification;
 import org.metadatacenter.terms.codesystem.CodeSystemEntry;
 import org.metadatacenter.terms.codesystem.CodeSystemRegistry;
 import org.metadatacenter.terms.codesystem.CodeSystemVersionResolver;
-import org.metadatacenter.terms.codesystem.FhirCanonical;
 import org.metadatacenter.terms.research.ConstraintEvaluator;
 import org.metadatacenter.terms.research.ConstraintEvaluator.Evidence;
 import org.metadatacenter.terms.research.ConstraintEvaluator.Expansion;
@@ -442,17 +441,17 @@ public final class ValueConstraintEvaluationService {
         }
       }
     }
-    FhirCanonical.ParseResult parsed = FhirCanonical.parse(requested, pinned);
-    if (parsed instanceof FhirCanonical.Invalid invalid) {
+    CodeSystemRegistry.SystemUriParseResult parsed = CodeSystemRegistry.parseSystemUri(requested, pinned);
+    if (parsed instanceof CodeSystemRegistry.InvalidSystemUri invalid) {
       if ("relativeSystemUri".equals(invalid.reason()) && base.indexOf('/') < 0) {
         return new CodeResolution(CodeResolution.Outcome.UNAVAILABLE, null, "No locally served vocabulary has the "
             + "acronym " + base + ", and it is not a canonical code system URI.");
       }
       return new CodeResolution(CodeResolution.Outcome.INVALID, null, invalid.detail());
     }
-    CodeSystemRegistry.FhirToCedarResult result;
+    CodeSystemRegistry.SystemCodeResolution result;
     try {
-      result = registry.fhirToCedar(new CodeSystemRegistry.FhirToCedarRequest(requested, pinned, wanted), codeMapping);
+      result = registry.resolveSystemCode(requested, pinned, wanted, codeMapping);
     } catch (IllegalArgumentException e) {
       return new CodeResolution(CodeResolution.Outcome.INVALID, null, String.valueOf(e.getMessage()));
     }

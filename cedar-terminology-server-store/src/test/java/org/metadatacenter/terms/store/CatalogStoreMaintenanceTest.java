@@ -265,23 +265,23 @@ class CatalogStoreMaintenanceTest {
 
   @Test
   void latestPathsByAcronymPreferBioPortalAndInventoriesKeyOtherAuthoritiesInFull() throws Exception {
-    for (String system : List.of("agroportal", "bioportal", "fhir")) {
+    for (String system : List.of("agroportal", "bioportal", "ols")) {
       catalog.upsertOntology(new OntologyInfo(system, "CAO", system + " CAO", null, "OWL"));
       catalog.addSnapshot(snapshot(system, "CAO", "c1"));
       catalog.setTag(system, "CAO", CatalogStore.TAG_LATEST, "c1");
     }
-    catalog.upsertOntology(new OntologyInfo("fhir", "ONLY", "Only in FHIR", null, "FHIR"));
-    catalog.addSnapshot(snapshot("fhir", "ONLY", "o1"));
-    catalog.setTag("fhir", "ONLY", CatalogStore.TAG_LATEST, "o1");
+    catalog.upsertOntology(new OntologyInfo("ols", "ONLY", "Only in OLS", null, "OWL"));
+    catalog.addSnapshot(snapshot("ols", "ONLY", "o1"));
+    catalog.setTag("ols", "ONLY", CatalogStore.TAG_LATEST, "o1");
 
     var paths = catalog.latestSnapshotPaths();
     assertEquals("bioportal/CAO/c1.sqlite", paths.get("CAO"));
-    assertEquals("fhir/ONLY/o1.sqlite", paths.get("ONLY"));
+    assertEquals("ols/ONLY/o1.sqlite", paths.get("ONLY"));
     assertEquals(5, catalog.latestSnapshotPathsByKey().size());
 
     var inventory = catalog.snapshotInventory();
-    assertEquals(Set.of("DOID", "CAO", "agroportal:CAO", "fhir:CAO", "fhir:ONLY"), inventory.keySet());
-    assertTrue(requireNonNull(inventory.get("fhir:ONLY")).get(0).current());
+    assertEquals(Set.of("DOID", "CAO", "agroportal:CAO", "ols:CAO", "ols:ONLY"), inventory.keySet());
+    assertTrue(requireNonNull(inventory.get("ols:ONLY")).get(0).current());
   }
 
   @Test

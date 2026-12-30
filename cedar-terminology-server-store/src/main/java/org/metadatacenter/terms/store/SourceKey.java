@@ -45,7 +45,7 @@ public record SourceKey(String sourceSystem, String acronym) implements Comparab
 
   /**
    * Parses an allowlist / CLI token: either {@code "sourceSystem:acronym"} (for example
-   * {@code "agroportal:AGROVOC"} or {@code "fhir:tho-v2-0006"}) or a bare {@code "acronym"}
+   * {@code "agroportal:AGROVOC"} or {@code "epa:EPA-PFAS"}) or a bare {@code "acronym"}
    * (which defaults to {@value #DEFAULT_SYSTEM}).
    */
   public static SourceKey parse(String token) {

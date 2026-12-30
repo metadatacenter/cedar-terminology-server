@@ -15,7 +15,7 @@ class SourceKeyTest {
     assertEquals("bioportal", SourceKey.normalizeSystem(""));
     assertEquals("bioportal", SourceKey.normalizeSystem("   "));
     assertEquals("agroportal", SourceKey.normalizeSystem("  AgroPortal "));
-    assertEquals("fhir", SourceKey.normalizeSystem("FHIR"));
+    assertEquals("epa", SourceKey.normalizeSystem("EPA"));
 
     SourceKey key = SourceKey.of("  OLS ", "  HP  ");
     assertEquals("ols", key.sourceSystem());
@@ -52,8 +52,8 @@ class SourceKeyTest {
     SourceKey qualified = SourceKey.parse("AgroPortal:AGROVOC");
     assertEquals(SourceKey.of("agroportal", "AGROVOC"), qualified);
 
-    SourceKey fhir = SourceKey.parse("fhir:tho-v2-0006");
-    assertEquals(SourceKey.of("fhir", "tho-v2-0006"), fhir);
+    SourceKey epa = SourceKey.parse("epa:EPA-PFAS");
+    assertEquals(SourceKey.of("epa", "EPA-PFAS"), epa);
 
     // Leading or trailing colon is not a valid prefix:acronym separator; falls back to bare bioPortal token
     SourceKey leadingColon = SourceKey.parse(":WEIRD");
@@ -68,7 +68,7 @@ class SourceKeyTest {
     SourceKey a = SourceKey.of("agroportal", "B");
     SourceKey b = SourceKey.of("agroportal", "C");
     SourceKey c = SourceKey.of("bioportal", "A");
-    SourceKey d = SourceKey.of("fhir", "tho-v2-0006");
+    SourceKey d = SourceKey.of("epa", "EPA-PFAS");
 
     List<SourceKey> sorted = Stream.of(d, c, b, a).sorted().toList();
     assertEquals(List.of(a, b, c, d), sorted);

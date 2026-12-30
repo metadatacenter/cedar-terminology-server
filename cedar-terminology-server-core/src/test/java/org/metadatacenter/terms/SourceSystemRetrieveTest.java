@@ -338,7 +338,7 @@ class SourceSystemRetrieveTest {
       s.setMeta(SourcePresentation.META_KEY, new ObjectMapper().writeValueAsString(
           new SourcePresentation("epa", "EPA", java.util.Map.of(), java.util.Map.of())));
     }
-    try (var older = new CatalogSnapshotProvider(catalog, Set.of("EX", "LISTS", "epa:EX", "epa:LISTS", "fhir:LISTS"))) {
+    try (var older = new CatalogSnapshotProvider(catalog, Set.of("EX", "LISTS", "epa:EX", "epa:LISTS", "ols:LISTS"))) {
       var local = new SqliteTerminologyService(older);
       var routed = new RoutingTerminologyService(remote, local, new RoutingTerminologyService.LocalAvailability() {
         @Override public boolean isLocal(String ontology) { return isLocal("bioportal", ontology); }
@@ -358,7 +358,7 @@ class SourceSystemRetrieveTest {
           local.resolveCurrentVersion("epa", "LISTS")).id());
       assertEquals(1, local.getVersions("epa", "LISTS").size());
       // The snapshot must record the system asked for, and its own rows are the only ones a pin can name.
-      for (var refused : List.of(only("branches", "epa", "EX", EX, ""), only("branches", "fhir", "LISTS", lists, ""),
+      for (var refused : List.of(only("branches", "epa", "EX", EX, ""), only("branches", "ols", "LISTS", lists, ""),
           only("branches", "epa", "LISTS", lists, ",\"version\":\"hash-bioportal-EX\""))) {
         assertThrows(RuntimeException.class, () -> routed.integratedRetrieve(refused, 1, 50, "unused"));
       }

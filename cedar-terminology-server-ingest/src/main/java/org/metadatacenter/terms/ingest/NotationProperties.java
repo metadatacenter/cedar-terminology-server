@@ -29,7 +29,7 @@ import java.util.Map;
  * The properties under which a source declares a concept's local code / notation.
  *
  * Capturing these verbatim avoids guessing codes by slicing IRIs and preserves the exact local
- * code that ontologies and FHIR CodeSystems publish (for example ICD-10-CM {@code E11.9},
+ * code that ontologies publish (for example ICD-10-CM {@code E11.9},
  * LOINC {@code 29463-7}, or OBO {@code DOID:530}).
  */
 enum NotationProperties {

@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>Checks term existence and preferred label live via BioPortal's regular class endpoint without
  * storing any local terminology snapshots. Caches definitive found/not-found answers in a bounded
- * in-memory map to avoid redundant BioPortal round-trips across repeated FHIR ValueSet imports;
+ * in-memory map to avoid redundant BioPortal round-trips across repeated term verification requests;
  * transient network or upstream errors are never cached.
  */
 public final class BioPortalLiveTermVerifier implements CodeSystemRegistry.LiveTermVerifier {

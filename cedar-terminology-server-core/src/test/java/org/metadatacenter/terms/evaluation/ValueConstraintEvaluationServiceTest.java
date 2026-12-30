@@ -242,7 +242,7 @@ class ValueConstraintEvaluationServiceTest {
 
   @Test
   void anEntryNamedLocalThatStatesAnIdentityReleaseOrOtherSystemIsNotTheListsOwn() throws Exception {
-    for (String stated : List.of("'iri':'https://example.org/vocabulary'", "'version':'1'", "'sourceSystem':'fhir'")) {
+    for (String stated : List.of("'iri':'https://example.org/vocabulary'", "'version':'1'", "'sourceSystem':'agroportal'")) {
       var result = expand("{'classes':[" + groupedAnswer("Alive", "ALIVE").replace("}", "," + stated + "}") + "]}");
       assertEquals("unavailable", result.status(), stated);
     }

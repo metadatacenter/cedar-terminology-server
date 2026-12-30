@@ -11,11 +11,9 @@ offline in a few seconds.
 | `iaml-mop.ttl.gz` | IAML Medium of Performance (IAML-MOP) | SKOS, Turtle | CC BY 4.0 |
 | `doremus-keys.rdf.gz` | DOREMUS Keys (DOREMUS-KEYS) | SKOS, RDF/XML | CC BY 4.0 |
 | `lc-media.nt.gz` | Library of Congress Media Types (LC-MEDIA) | MADS, N-Triples | Public domain |
-| `fhir-r4-v3-RoleClass.json.gz` | HL7 FHIR R4 4.0.1, `CodeSystem-v3-RoleClass.json` | FHIR JSON | CC0 1.0 |
 
-The ontologies were downloaded from BioPortal and the CodeSystem from the `hl7.fhir.r4.core` 4.0.1
-package. A replaced file extracts to a different version id, and the test fails until the expected
-id is updated with it.
+The ontologies were downloaded from BioPortal. A replaced file extracts to a different version id,
+and the test fails until the expected id is updated with it.
 
 The additional derived fixture `fb-dv-v4.sqlite.gz` is the archived CEDAR projection
 of the bundled FlyBase Development release (CC BY 4.0). It was made with OWLAPI

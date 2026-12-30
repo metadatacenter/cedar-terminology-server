@@ -929,13 +929,13 @@ public class CatalogStoreTest {
       assertEquals(2, catalog.listSnapshots("bioportal", "OBI").size());
       assertEquals("obofoundry", catalog.snapshotProvenance("v-2", "bioportal", "OBI").orElseThrow().backend());
 
-      // Shared canonical IRI across authorities (e.g. DICOM in bioportal and fhir)
+      // Shared canonical IRI across authorities (e.g. DICOM in bioportal and ols)
       catalog.upsertOntology(new OntologyInfo("bioportal", "DCM", "DICOM BioPortal", null, "OWL"));
-      catalog.upsertOntology(new OntologyInfo("fhir", "dicom-dcim", "DICOM FHIR", null, "FHIR"));
+      catalog.upsertOntology(new OntologyInfo("ols", "dicom-dcim", "DICOM OLS", null, "OWL"));
       catalog.setOntologyIri("bioportal", "DCM", "http://dicom.nema.org/resources/ontology/DCM", null);
-      catalog.setOntologyIri("fhir", "dicom-dcim", "http://dicom.nema.org/resources/ontology/DCM", null);
+      catalog.setOntologyIri("ols", "dicom-dcim", "http://dicom.nema.org/resources/ontology/DCM", null);
       var byIri = catalog.listSourcesByIri("http://dicom.nema.org/resources/ontology/DCM");
-      assertEquals(List.of(SourceKey.bioPortal("DCM"), SourceKey.of("fhir", "dicom-dcim")),
+      assertEquals(List.of(SourceKey.bioPortal("DCM"), SourceKey.of("ols", "dicom-dcim")),
           byIri.stream().map(OntologyInfo::key).toList());
 
       // Reassigning source_system migrates every dependent row cleanly
@@ -1003,9 +1003,9 @@ public class CatalogStoreTest {
     try (CatalogStore store = CatalogStore.openInMemory()) {
       store.initSchema();
       store.inTransaction(() -> {
-        store.upsertOntology(new OntologyInfo("fhir", "kept", "Kept", "http://example.org/kept", "FHIR"));
+        store.upsertOntology(new OntologyInfo("ols", "kept", "Kept", "http://example.org/kept", "OWL"));
         assertThrows(IllegalStateException.class, () -> store.inTransaction(() -> {
-          store.upsertOntology(new OntologyInfo("fhir", "rolled-back", "Rolled Back", "http://example.org/rb", "FHIR"));
+          store.upsertOntology(new OntologyInfo("ols", "rolled-back", "Rolled Back", "http://example.org/rb", "OWL"));
           throw new IllegalStateException("boom");
         }));
       });
