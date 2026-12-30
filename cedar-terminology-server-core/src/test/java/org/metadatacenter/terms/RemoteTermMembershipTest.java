@@ -64,13 +64,6 @@ class RemoteTermMembershipTest {
     assertEquals("unavailable", check(ONTOLOGY).status());
   }
 
-  /** Only a local release answers for a value set, so BioPortal's classes neither admit nor refuse a term of one. */
-  @Test void aValueSetIsNotVerifiedAgainstBioPortal() throws Exception {
-    var verdict = check("{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + BASE + "root\",\"name\":\"Root\"}]}");
-    assertEquals("unavailable", verdict.status());
-    assertTrue(verdict.toString().contains("not served locally"), verdict.toString());
-  }
-
   @Test void twoAuthoritativeNotFoundAnswersRemainFailed() throws Exception {
     regularStatus = 404;
     assertEquals("failed", check(ONTOLOGY).status());

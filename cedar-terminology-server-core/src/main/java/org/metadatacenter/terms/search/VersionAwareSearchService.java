@@ -10,7 +10,6 @@ import org.metadatacenter.terms.search.SearchResponse.OntologyHit;
 import org.metadatacenter.terms.search.SearchResponse.SourceBlock;
 import org.metadatacenter.terms.search.SearchResponse.TermRef;
 import org.metadatacenter.terms.search.SearchResponse.TypeResults;
-import org.metadatacenter.terms.search.SearchResponse.ValueSetHit;
 import org.metadatacenter.terms.search.SearchResponse.VersionInfo;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.store.CatalogStore;
@@ -94,7 +93,6 @@ public class VersionAwareSearchService {
 
   /** How many descendants a branch row illustrates. */
   private static final int EXAMPLE_COUNT = 3;
-
 
   /** Default soft bonus added to {@code ontology_prior} when a matched concept has a textual definition. */
   public static final double DEFAULT_DEFINITION_BONUS = 0.12;
@@ -271,15 +269,6 @@ public class VersionAwareSearchService {
     if (!useIndex && searchable.isEmpty() && needsASource(types) && request.sourcesOrEmpty().isEmpty()) {
       throw new BadSearchRequestException(needsASourceMessage(types));
     }
-    // A value set is reached through the collection that holds it, which the index does not record.
-    // A corpus-wide request therefore searches every collection the catalog knows — a bounded set,
-    // and one the author should not have to name to be shown what is in it.
-    List<Resolved> collections = corpusWide && types.contains(SearchRequest.TYPE_VALUE_SET)
-        ? valueSetCollections()
-        : List.of();
-    for (Resolved collection : collections) {
-      blocks.putIfAbsent(collection.displayKey(), collection.block());
-    }
 
     boolean bothLabels = types.contains(SearchRequest.TYPE_CLASS) && types.contains(SearchRequest.TYPE_BRANCH);
     // Keep the two bounded SQL queries for browsing, where every concept matches.
@@ -325,7 +314,6 @@ public class VersionAwareSearchService {
             scope, systems, pages == null ? null : pages.vocabulary());
         case SearchRequest.TYPE_CLASS, SearchRequest.TYPE_BRANCH ->
             corpusHits(query, branch, scope, ranking, Objects.requireNonNull(page).hits(), systems);
-        case SearchRequest.TYPE_VALUE_SET -> valueSetHits(query, corpusWide ? collections : searchable);
         default -> List.of();
       };
       // Ontology hits need a block even when they only matched by catalog name. For indexed
@@ -385,8 +373,6 @@ public class VersionAwareSearchService {
           }
           case BranchHit h ->
               hits.add(h.withLinks(descriptions.linksFor(reference(source, "branch", h.termBaseIri()))));
-          case ValueSetHit h ->
-              hits.add(h.withLinks(descriptions.linksFor(reference(source, "valueSet", h.termBaseIri()))));
           case OntologyHit h -> hits.add(h.withLinks(source.links()));
           default -> hits.add(hit);
         }
@@ -398,7 +384,7 @@ public class VersionAwareSearchService {
   }
 
   private static ResourceDescription.Reference reference(SourceBlock source, String type, @Nullable String iri) {
-    boolean base = "branch".equals(type) || "valueSet".equals(type);
+    boolean base = "branch".equals(type);
     return new ResourceDescription.Reference(type, source.sourceSystem(), source.sourceAcronym(), source.sourceIri(),
         base || "ontology".equals(type) ? null : iri, base ? iri : null, source.version());
   }
@@ -807,51 +793,6 @@ public class VersionAwareSearchService {
         .withImported(imported).withNotation(notation);
   }
 
-  /**
-   * Value sets, from the collections among the named sources.
-   *
-   * A value-set collection is ingested exactly as an ontology and differs only in the catalog's kind
-   * discriminator, so inside a snapshot a value set is a concept with values beneath it and a value
-   * is a leaf. A match on a value therefore surfaces the value set that holds it, which is the thing
-   * a field can actually be constrained to.
-   */
-  private List<ValueSetHit> valueSetHits(String query, List<Resolved> sources) throws SQLException {
-    Map<String, ValueSetHit> byIri = new LinkedHashMap<>();
-    for (Resolved source : sources) {
-      if (!provider.catalog().isValueSetCollection(source.catalogSystem(), source.acronym())) {
-        continue;
-      }
-      SnapshotStore store = source.servedStore();
-      for (SnapshotStore.Concept concept : store.searchByLabel(query, false, COUNT_CAP)) {
-        if (concept.hasChildren()) {
-          byIri.putIfAbsent(concept.iri(), new ValueSetHit(SearchRequest.TYPE_VALUE_SET,
-              source.block().sourceSystem(), source.acronym(), concept.iri(), concept.prefLabel(),
-              store.children(concept.iri()).size(), SearchResponse.MATCH_TERM_BASE_LABEL, null));
-          continue;
-        }
-        // A matched value, credited to each value set that holds it.
-        for (String parent : store.parents(concept.iri())) {
-          ValueSetHit existing = byIri.get(parent);
-          List<TermRef> matched = new ArrayList<>(
-              existing == null || existing.matchedTerms() == null ? List.of() : existing.matchedTerms());
-          matched.add(new TermRef(concept.iri(), concept.prefLabel()));
-          if (existing != null && SearchResponse.MATCH_TERM_BASE_LABEL.equals(existing.matchType())) {
-            byIri.put(parent, new ValueSetHit(existing.type(), existing.sourceSystem(), existing.sourceAcronym(),
-                existing.termBaseIri(), existing.termBaseLabel(), existing.termCount(),
-                existing.matchType(), matched));
-            continue;
-          }
-          byIri.put(parent, new ValueSetHit(SearchRequest.TYPE_VALUE_SET, source.block().sourceSystem(),
-              source.acronym(), parent, store.prefLabel(parent).orElse(null),
-              store.children(parent).size(), SearchResponse.MATCH_MEMBER, matched));
-        }
-      }
-    }
-    List<ValueSetHit> hits = new ArrayList<>(byIri.values());
-    hits.sort(hitOrder(query, ValueSetHit::termBaseLabel, h -> false, ValueSetHit::termBaseIri));
-    return hits;
-  }
-
   private @Nullable Comparator<SearchIndexStore.IndexHit> foldOrder(String query, boolean branchesOnly,
                                                                      RankingSnapshot ranking) {
     if (!rankingEnabled) return null;
@@ -955,23 +896,6 @@ public class VersionAwareSearchService {
     return versions;
   }
 
-  /** Every value-set collection the catalog knows, resolved as if the request had named them. */
-  private List<Resolved> valueSetCollections() throws SQLException {
-    List<Resolved> out = new ArrayList<>();
-    for (SourceKey key : provider.catalog().listValueSetCollectionKeys()) {
-      if (!provider.servesForCorpusSearch(key)) {
-        continue;
-      }
-      // Pass null for BioPortal-stored collections so pre-backfill SourcePresentation (e.g. epa) still wins.
-      Resolved resolved = resolveSource(
-          new SourceSelector(key.isBioPortal() ? null : key.sourceSystem(), key.acronym(), null));
-      if (resolved.isLocal()) {
-        out.add(resolved);
-      }
-    }
-    return out;
-  }
-
   private static TypeResults facetedPage(List<? extends Hit> hits, int offset, int limit, SearchIndexStore.LabelPage page) {
     int labels = page.labels();
     int total = page.terms();
@@ -1007,25 +931,12 @@ public class VersionAwareSearchService {
   /** The hierarchy, with at most {@code limit} children from {@code offset} on. */
   public HierarchyLookup hierarchy(String acronym, String termIri, @Nullable String versionId,
                                    int offset, int limit) throws SQLException {
-    return hierarchy(acronym, termIri, versionId, offset, limit, false);
-  }
-
-  /**
-   * The hierarchy, or with {@code valueSet} the value set and its values.
-   *
-   * A value set is a concept with values beneath it, in a source the catalog records as a value-set
-   * collection, which is how the search finds one. Read as a tree, any concept of the release is
-   * found, so a value, or a class of an ontology, passed for a value set. A value-set constraint
-   * pinned to such a release resolves to no values for everyone who reads it later.
-   */
-  public HierarchyLookup hierarchy(String acronym, String termIri, @Nullable String versionId,
-                                   int offset, int limit, boolean valueSet) throws SQLException {
-    return hierarchy(null, acronym, termIri, versionId, offset, limit, valueSet);
+    return hierarchy(null, acronym, termIri, versionId, offset, limit);
   }
 
   /** Source-explicit counterpart of {@link #hierarchy(String, String, String, int, int, boolean)}. */
   public HierarchyLookup hierarchy(@Nullable String sourceSystem, String acronym, String termIri,
-                                   @Nullable String versionId, int offset, int limit, boolean valueSet)
+                                   @Nullable String versionId, int offset, int limit)
       throws SQLException {
     if (acronym == null || acronym.isBlank() || termIri == null || termIri.isBlank()) {
       return new HierarchyLookup.TermNotHeld(acronym, termIri);
@@ -1034,12 +945,6 @@ public class VersionAwareSearchService {
     Resolved resolved = pin != null ? resolveSource(
         new SourceSelector(sourceSystem, acronym, new SearchRequest.VersionSelector(pin)))
         : currentRelease(sourceSystem, acronym);
-    if (valueSet) {
-      String checkSystem = resolved.isLocal() ? resolved.catalogSystem() : SourceKey.normalizeSystem(sourceSystem);
-      if (!provider.catalog().isValueSetCollection(checkSystem, acronym)) {
-        return new HierarchyLookup.NotValueSetCollection(acronym, termIri);
-      }
-    }
     if (!resolved.isLocal()) {
       // Either no release answers to this identifier or the source is proxied. Nothing was read,
       // so nothing is known here about whether the term exists.
@@ -1048,11 +953,9 @@ public class VersionAwareSearchService {
     }
     SnapshotStore store = resolved.servedStore();
     Optional<String> label = store.prefLabel(termIri);
-    if (label.isEmpty() && !store.contains(termIri) || valueSet && store.childCount(termIri) == 0) {
+    if (label.isEmpty() && !store.contains(termIri)) {
       // The release was read and does not contain the term. A newer one may: ICO's 2020 release
       // predates its import of MONDO, so `MONDO_0000001` is absent there and present in the three
-      // releases after it. A concept with no values beneath it is a value, so a release holding only
-      // that holds no value set of that IRI.
       return pin != null ? new HierarchyLookup.TermNotInRelease(acronym, termIri, pin)
           : new HierarchyLookup.TermNotHeld(acronym, termIri);
     }
@@ -1077,7 +980,7 @@ public class VersionAwareSearchService {
         SnapshotStore.servedDefinition(store.definitions(termIri)), null, (long) store.childCount(termIri), (long) from, null)
         .withNotation(SnapshotStore.servedNotation(store.notations(termIri)))
         .withLinks(descriptions.describe(reference(resolved.block(),
-            valueSet ? SearchRequest.TYPE_VALUE_SET : "branch", termIri)).links()).paged(limit, null));
+            "branch", termIri)).links()).paged(limit, null));
   }
 
   /**
@@ -1252,7 +1155,6 @@ public class VersionAwareSearchService {
     return byValue.isEmpty() ? null : List.copyOf(byValue.values());
   }
 
-
   /**
    * What matched, when it was not the label on screen. A search reaches a concept through any
    * captured name, so a row labelled "melanoma" can be a French or synonym hit; without this the
@@ -1329,37 +1231,6 @@ public class VersionAwareSearchService {
   /* ----------------------------------------------------------------------------------------------
    * Ordering and paging
    * ------------------------------------------------------------------------------------------- */
-
-  /**
-   * The order of value sets. An exact label first, then a label that starts with the query, then the
-   * shortest, with obsolete terms demoted and the IRI breaking every remaining tie so the same query
-   * never returns two different orders. Classes and branches are ordered by {@link #snapshotPage}.
-   */
-  private static <H> Comparator<H> hitOrder(String query, java.util.function.Function<H, String> label,
-                                            java.util.function.Predicate<H> obsolete,
-                                            java.util.function.Function<H, String> iri) {
-    String needle = query.toLowerCase(Locale.ROOT);
-    return Comparator
-        .comparing((H h) -> obsolete.test(h))
-        .thenComparingInt(h -> labelRank(label.apply(h), needle))
-        .thenComparingInt(h -> label.apply(h) == null ? Integer.MAX_VALUE : label.apply(h).length())
-        .thenComparing(h -> label.apply(h) == null ? "" : label.apply(h))
-        .thenComparing(h -> iri.apply(h) == null ? "" : iri.apply(h));
-  }
-
-  private static int labelRank(String label, String needle) {
-    if (label == null || needle.isEmpty()) {
-      return 3;
-    }
-    String lower = label.toLowerCase(Locale.ROOT);
-    if (lower.equals(needle)) {
-      return 0;
-    }
-    if (lower.startsWith(needle)) {
-      return 1;
-    }
-    return 2;
-  }
 
   private static TypeResults paged(List<? extends Hit> all, int offset, int limit, boolean capped) {
     int total = all.size();

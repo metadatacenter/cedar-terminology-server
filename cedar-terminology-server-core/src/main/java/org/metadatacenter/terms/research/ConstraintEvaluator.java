@@ -56,8 +56,8 @@ public final class ConstraintEvaluator {
       return this == DESCENDANTS ? BranchOperator.DESCENDANT_OF : BranchOperator.IS_A;
     }
   }
-  /** One operand. {@code operator} is the reading a branch applies; a value set reads its direct
-   * children, and every other kind has none. {@code sourceSystem} is the system the vocabulary comes from, null for
+  /** One operand. {@code operator} is the reading a branch applies;
+   * every other kind has none. {@code sourceSystem} is the system the vocabulary comes from, null for
    * BioPortal. */
   public record Source(String kind, int ordinal, String acronym, @Nullable String declared, @Nullable String resolved,
                        String target, int maxDepth, @Nullable BranchOperator operator, @Nullable String sourceSystem) {
@@ -169,7 +169,7 @@ public final class ConstraintEvaluator {
   }
 
   private static final ObjectMapper JSON = new ObjectMapper();
-  private static final List<String> KINDS = List.of("branches", "classes", "valueSets", "ontologies");
+  private static final List<String> KINDS = List.of("branches", "classes", "ontologies");
   private final SnapshotProvider provider;
   private final TermMembershipVerifier verifier;
   private final int limit;
@@ -275,7 +275,6 @@ public final class ConstraintEvaluator {
           if (!(entries.get(i) instanceof ObjectNode entry)) throw new IllegalArgumentException();
           String name = required(entry, switch (kind) {
             case "classes" -> "source";
-            case "valueSets" -> "vsCollection";
             default -> "acronym";
           });
           name = name.substring(name.lastIndexOf('/') + 1);
@@ -307,13 +306,12 @@ public final class ConstraintEvaluator {
             case "branches" -> entry.has("operator")
                 ? BranchOperator.fromText(entry.path("operator").textValue()).orElseThrow(IllegalArgumentException::new)
                 : policy.unstated();
-            case "valueSets" -> BranchOperator.DESCENDANT_OF;
             default -> null;
           };
           Source source = new Source(kind, i, name, declared, resolved, target,
-              kind.equals("valueSets") ? 1 : depth.asInt(0), operator, entry.path("sourceSystem").textValue());
+              depth.asInt(0), operator, entry.path("sourceSystem").textValue());
           state.sources.add(source);
-          // An ontology or value set can name terms it leaves out, as the membership check reads them.
+          // An ontology can name terms it leaves out, as the membership check reads them.
           JsonNode exclusions = entry.path("exclusions");
           if (exclusions.isArray() && !exclusions.isEmpty()) {
             Set<String> excluded = new HashSet<>();
@@ -507,7 +505,7 @@ public final class ConstraintEvaluator {
     final Map<String,String> actions = new HashMap<>();
     final Set<SnapshotStore> stores = new LinkedHashSet<>();
     final Set<String> roots = new HashSet<>();
-    // The terms an ontology or value set entry names as left out of it.
+    // The terms an ontology entry names as left out of it.
     final Map<Source,Set<String>> excluded = new HashMap<>();
     // The classes the rule itself defines, each with the label it states.
     final Map<Source,@Nullable String> listed = new HashMap<>();

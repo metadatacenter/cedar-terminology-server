@@ -12,7 +12,6 @@ import org.metadatacenter.terms.search.SearchResponse.ClassHit;
 import org.metadatacenter.terms.search.SearchResponse.OntologyHit;
 import org.metadatacenter.terms.search.SearchResponse.SourceBlock;
 import org.metadatacenter.terms.search.SearchResponse.TypeResults;
-import org.metadatacenter.terms.search.SearchResponse.ValueSetHit;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.SearchIndexStore;
 import org.metadatacenter.terms.store.SnapshotStore;
@@ -138,17 +137,14 @@ public class VersionAwareSearchServiceTest {
       store.setMeta(org.metadatacenter.terms.store.SourcePresentation.META_KEY,
           "{\"sourceSystem\":\"epa\",\"authorityLabel\":\"EPA\",\"links\":{},\"resourceLinks\":{}}");
     }
-    var response = withIndex().search(request("analyte", List.of("valueSet"), List.of()));
-    List<ValueSetHit> sets = hits(response, "valueSet");
-    assertEquals("epa", sets.get(0).sourceSystem());
-    var scoped = service.search(request("protein", List.of("valueSet"),
+    var scoped = service.search(request("protein", List.of("branch"),
         List.of(new SourceSelector("epa", "VSC", new VersionSelector("hash-epa")))));
     assertEquals("epa", scoped.sources().get(0).sourceSystem());
     assertEquals("epa", scoped.sources().get(0).authority());
     assertEquals("hash-epa", requireNonNull(scoped.sources().get(0).version()).id());
     var tree = assertInstanceOf(HierarchyLookup.Found.class, service.hierarchy("VSC", VS + "analyte-class", "hash-epa", 0));
     assertEquals("epa", tree.hierarchy().sourceSystem());
-    var wrong = withIndex().search(request("analyte", List.of("valueSet"), List.of(new SourceSelector("bioportal", "VSC", null))));
+    var wrong = withIndex().search(request("analyte", List.of("branch"), List.of(new SourceSelector("bioportal", "VSC", null))));
     assertEquals(SourceBlock.SERVED_UNAVAILABLE, wrong.sources().get(0).served());
   }
 
@@ -231,7 +227,6 @@ public class VersionAwareSearchServiceTest {
     catalog.addSnapshot(new CatalogStore.SnapshotInfo("hash-vs1", "VSC", "1.0", "2025-03-01",
         "2025-03-02T00:00:00Z", "OWL", "subsumption", 4, 3, vs.toString(), "f3", "open"));
     catalog.setTag("VSC", CatalogStore.TAG_LATEST, "hash-vs1");
-    catalog.setOntologyKind("VSC", CatalogStore.KIND_VALUE_SET_COLLECTION);
 
     // NOTSERVED is in the catalog but not the allowlist; UNKNOWN is in neither.
     catalog.upsertOntology(new CatalogStore.OntologyInfo("NOTSERVED", "Absent Ontology", null, "OWL"));
@@ -540,23 +535,6 @@ public class VersionAwareSearchServiceTest {
     assertNotNull(service.search(request("mammal", List.of("ontology"), List.of())));
     assertThrows(VersionAwareSearchService.BadSearchRequestException.class,
         () -> service.search(request("cat", List.of("class"), List.of())));
-  }
-
-  @Test
-  public void aValueSetIsFoundByItsOwnNameOrByOneOfItsValues() throws Exception {
-    SourceSelector vsc = new SourceSelector(null, "VSC", null);
-
-    List<ValueSetHit> byName = hits(service.search(request("analyte", List.of("valueSet"), List.of(vsc))), "valueSet");
-    assertEquals(1, byName.size());
-    assertEquals("Analyte class", byName.get(0).termBaseLabel());
-    assertEquals(3, byName.get(0).termCount());
-    assertEquals(SearchResponse.MATCH_TERM_BASE_LABEL, byName.get(0).matchType());
-
-    List<ValueSetHit> byValue = hits(service.search(request("protein", List.of("valueSet"), List.of(vsc))), "valueSet");
-    assertEquals(1, byValue.size(), "a matched value surfaces the value set that holds it");
-    assertEquals(VS + "analyte-class", byValue.get(0).termBaseIri());
-    assertEquals(SearchResponse.MATCH_MEMBER, byValue.get(0).matchType());
-    assertEquals(VS + "protein", requireNonNull(byValue.get(0).matchedTerms()).get(0).termIri());
   }
 
   @Test
@@ -932,17 +910,6 @@ public class VersionAwareSearchServiceTest {
   }
 
   @Test
-  public void valueSetsAreSearchedAcrossEveryCollectionTheCatalogKnows() throws Exception {
-    // The index does not record which value set holds a value, so a corpus-wide request searches the
-    // collections instead — a bounded set the author should not have to name.
-    SearchResponse response = withIndex().search(request("analyte", List.of("valueSet"), List.of()));
-    List<ValueSetHit> hits = hits(response, "valueSet");
-    assertEquals(1, hits.size());
-    assertEquals("Analyte class", hits.get(0).termBaseLabel());
-    assertEquals("VSC", hits.get(0).sourceAcronym());
-  }
-
-  @Test
   public void narrowingToASourceKeepsTheIndexRatherThanChangingTheSearch() throws Exception {
     // Narrowing is the same search over less. It keeps the index's matching and paging, so an author
     // who names an ontology does not get subtly different results from the ones they just saw.
@@ -1253,50 +1220,6 @@ public class VersionAwareSearchServiceTest {
    */
 
   @Test
-  public void aValueSetTheReleaseHoldsComesWithItsValues() throws Exception {
-    HierarchyResponse set = treeOf(service.hierarchy("VSC", VS + "analyte-class", "hash-vs1", 0, 50, true));
-    assertEquals("Analyte class", set.termLabel());
-    assertEquals(List.of("Lipid", "Nucleic acid", "Protein"),
-        requireNonNull(set.children()).stream().map(HierarchyResponse.Child::termLabel).toList());
-    assertEquals(3L, set.totalCount());
-  }
-
-  @Test
-  public void aValueSetIsReadAtTheCurrentReleaseWhenNoneIsNamed() throws Exception {
-    HierarchyResponse set = treeOf(service.hierarchy("VSC", VS + "analyte-class", null, 0, 50, true));
-    assertEquals("Analyte class", set.termLabel());
-    assertEquals(3L, set.totalCount());
-    assertEquals("hash-vs1", requireNonNull(set.source().version()).id(), "the current release");
-  }
-
-  @Test
-  public void aValueIsNotAValueSetOfItsRelease() throws Exception {
-    assertInstanceOf(HierarchyLookup.Found.class, service.hierarchy("VSC", VS + "protein", "hash-vs1", 0),
-        "read as a tree, the value is a term the release holds");
-    HierarchyLookup.TermNotInRelease absent = assertInstanceOf(HierarchyLookup.TermNotInRelease.class,
-        service.hierarchy("VSC", VS + "protein", "hash-vs1", 0, 50, true),
-        "a value was accepted as a value set of the release");
-    assertEquals("hash-vs1", absent.versionId());
-    assertInstanceOf(HierarchyLookup.TermNotHeld.class,
-        service.hierarchy("VSC", VS + "protein", null, 0, 50, true));
-  }
-
-  @Test
-  public void aValueSetTheReleaseLacksIsNotInTheRelease() throws Exception {
-    assertInstanceOf(HierarchyLookup.TermNotInRelease.class,
-        service.hierarchy("VSC", VS + "no-such-set", "hash-vs1", 0, 50, true));
-    assertInstanceOf(HierarchyLookup.ReleaseNotHeld.class,
-        service.hierarchy("VSC", VS + "analyte-class", "hash-nonesuch", 0, 50, true));
-  }
-
-  @Test
-  public void anOntologyHoldsNoValueSet() throws Exception {
-    assertInstanceOf(HierarchyLookup.NotValueSetCollection.class,
-        service.hierarchy("EX", BASE + "mammal", "hash-v1", 0, 50, true),
-        "a class with subclasses was accepted as a value set");
-  }
-
-  @Test
   public void corpusAndScopedTermsSearchRankFoldedHitsByPriorAndDefiningOntology() throws Exception {
     // Give OTHER a much higher prior than EX; EX comes first alphabetically, OTHER should win the fold.
     catalog.replaceBasePrefixes("raw_namespace", List.of(
@@ -1489,7 +1412,7 @@ public class VersionAwareSearchServiceTest {
     assertEquals(SearchResponse.MATCH_IDENTIFIER, pinnedClasses.get(0).matchType());
     assertEquals("EX:CAT-42", pinnedClasses.get(0).notation());
 
-    var lookup = service.hierarchy("EX", BASE + "mammal", "hash-v2", 0, 10, false);
+    var lookup = service.hierarchy("EX", BASE + "mammal", "hash-v2", 0, 10);
     HierarchyResponse hier = ((HierarchyLookup.Found) lookup).hierarchy();
     assertEquals("MAM-1", hier.notation());
     assertEquals("EX:CAT-42", requireNonNull(hier.children()).stream()

@@ -123,10 +123,10 @@ public class ResourceDescriptionResource {
               schema = @Schema(implementation = BatchResourceDescription.Request.class),
               examples = @ExampleObject(
                   name = "mixedBatch",
-                  summary = "Pinned class and latest value set in one request",
+                  summary = "Pinned class and latest branch in one request",
                   value = "{\"items\":[{\"key\":\"k1\",\"reference\":{\"type\":\"class\",\"sourceSystem\":\"bioportal\","
                       + "\"sourceAcronym\":\"DOID\",\"termIri\":\"http://purl.obolibrary.org/obo/DOID_9351\","
-                      + "\"version\":{\"id\":\"e1dc041e\"}}},{\"key\":\"k2\",\"reference\":{\"type\":\"valueSet\","
+                      + "\"version\":{\"id\":\"e1dc041e\"}}},{\"key\":\"k2\",\"reference\":{\"type\":\"branch\","
                       + "\"sourceSystem\":\"epa\",\"sourceAcronym\":\"EPA-PFAS\","
                       + "\"termBaseIri\":\"https://cdxapps.epa.gov/oms-substance-registry-services/substance-list-details/477\","
                       + "\"version\":\"latest\"}}]}")),

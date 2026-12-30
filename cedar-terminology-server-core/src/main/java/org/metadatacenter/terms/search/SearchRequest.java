@@ -122,10 +122,9 @@ public record SearchRequest(
   public static final String TYPE_ONTOLOGY = "ontology";
   public static final String TYPE_BRANCH = "branch";
   public static final String TYPE_CLASS = "class";
-  public static final String TYPE_VALUE_SET = "valueSet";
 
-  /** The four constraint types, in the order a response reports them. */
-  public static final List<String> ALL_TYPES = List.of(TYPE_ONTOLOGY, TYPE_BRANCH, TYPE_CLASS, TYPE_VALUE_SET);
+  /** The three constraint types, in the order a response reports them. */
+  public static final List<String> ALL_TYPES = List.of(TYPE_ONTOLOGY, TYPE_BRANCH, TYPE_CLASS);
 
   public String queryOrEmpty() {
     return query == null ? "" : query.trim();

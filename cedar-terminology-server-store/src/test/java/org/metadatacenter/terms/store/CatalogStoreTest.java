@@ -558,21 +558,21 @@ public class CatalogStoreTest {
       s.executeUpdate("CREATE TABLE ontology (acronym TEXT PRIMARY KEY, name TEXT NOT NULL, "
           + "source_iri TEXT, default_format TEXT, iri TEXT, raw_namespace TEXT, "
           + "kind TEXT NOT NULL DEFAULT 'ontology')");
-      // Two source-acronyms of one ontology (same iri), one distinct value-set collection, one with no iri.
+      // Two source-acronyms of one ontology (same iri), one distinct non-ontology collection, one with no iri.
       s.executeUpdate("INSERT INTO ontology VALUES ('DOID','Disease Ontology',null,'OWL',"
           + "'http://purl.obolibrary.org/obo/doid','http://purl.obolibrary.org/obo/DOID_','ontology')");
       s.executeUpdate("INSERT INTO ontology VALUES ('HUMANDO','Human DO',null,'OWL',"
           + "'http://purl.obolibrary.org/obo/doid','http://purl.obolibrary.org/obo/DOID_','ontology')");
       s.executeUpdate("INSERT INTO ontology VALUES ('CEDARVS','Value Sets',null,'SKOS',"
-          + "'http://x/cedarvs','http://x/cedarvs/','value_set_collection')");
+          + "'http://x/cedarvs','http://x/cedarvs/','other')");
       s.executeUpdate("INSERT INTO ontology VALUES ('LC-CARRIERS','Empty',null,'OWL',null,null,'ontology')");
     }
     try (CatalogStore migrated = CatalogStore.openFile(dbFile.toString())) {
       migrated.initSchema();
       // Every acronym read is preserved through the split.
       assertEquals("http://purl.obolibrary.org/obo/doid", migrated.ontologyIri("DOID").orElseThrow());
-      assertTrue(migrated.isValueSetCollection("CEDARVS"));
-      assertFalse(migrated.isValueSetCollection("DOID"));
+      assertTrue(migrated.isNonOntologySource("CEDARVS"));
+      assertFalse(migrated.isNonOntologySource("DOID"));
       assertTrue(migrated.ontologyIri("LC-CARRIERS").isEmpty()); // a null iri stays null, no identity row
       // The two acronyms of one ontology join by iri.
       assertEquals(List.of("DOID", "HUMANDO"),
@@ -615,32 +615,32 @@ public class CatalogStoreTest {
   }
 
   @Test
-  public void ontologyKindDefaultsToOntology_andIsNotAValueSetCollection() throws Exception {
-    // Every ordinary ontology row reads kind='ontology' via the column DEFAULT, so a value-set
+  public void ontologyKindDefaultsToOntology_andIsEligibleForIndexing() throws Exception {
+    // Every ordinary ontology row reads kind='ontology' via the column DEFAULT, so a non-ontology
     // collection lookup never mistakes it for one.
-    assertFalse(catalog.isValueSetCollection("DOID"));
-    assertFalse(catalog.isValueSetCollection("NOPE")); // unknown acronym
-    assertFalse(catalog.isValueSetCollection(null));
+    assertFalse(catalog.isNonOntologySource("DOID"));
+    assertFalse(catalog.isNonOntologySource("NOPE")); // unknown acronym
+    assertFalse(catalog.isNonOntologySource(null));
   }
 
   @Test
-  public void setOntologyKind_marksAValueSetCollection() throws Exception {
+  public void setOntologyKind_marksANonOntologySource() throws Exception {
     catalog.upsertOntology(new OntologyInfo("CEDARVS", "CEDAR Value Sets", null, "SKOS"));
-    assertFalse(catalog.isValueSetCollection("CEDARVS")); // defaults to ontology until marked
-    catalog.setOntologyKind("CEDARVS", CatalogStore.KIND_VALUE_SET_COLLECTION);
-    assertTrue(catalog.isValueSetCollection("CEDARVS"));
+    assertFalse(catalog.isNonOntologySource("CEDARVS")); // defaults to ontology until marked
+    catalog.setOntologyKind("CEDARVS", "other");
+    assertTrue(catalog.isNonOntologySource("CEDARVS"));
     // Idempotent, and reversible back to an ontology.
-    catalog.setOntologyKind("CEDARVS", CatalogStore.KIND_VALUE_SET_COLLECTION);
-    assertTrue(catalog.isValueSetCollection("CEDARVS"));
+    catalog.setOntologyKind("CEDARVS", "other");
+    assertTrue(catalog.isNonOntologySource("CEDARVS"));
     catalog.setOntologyKind("CEDARVS", CatalogStore.KIND_ONTOLOGY);
-    assertFalse(catalog.isValueSetCollection("CEDARVS"));
+    assertFalse(catalog.isNonOntologySource("CEDARVS"));
   }
 
   @Test
   public void ensureColumnBackfillsKindOnAPreExistingCatalog(@TempDir Path dir) throws Exception {
     // A catalog created before the kind column existed: build the old ontology table (no kind) via raw
     // JDBC, insert a row, then open a CatalogStore and run initSchema (which ensureColumn-migrates).
-    // The migrated row must read the default and be markable as a value-set collection.
+    // The migrated row must read the default and be markable as a non-ontology collection.
     Path dbFile = dir.resolve("legacy.sqlite");
     try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + dbFile);
          var s = conn.createStatement()) {
@@ -650,9 +650,9 @@ public class CatalogStoreTest {
     }
     try (CatalogStore legacy = CatalogStore.openFile(dbFile.toString())) {
       legacy.initSchema(); // adds iri/raw_namespace/provenance/kind columns idempotently
-      assertFalse(legacy.isValueSetCollection("OLDVS")); // reads the DEFAULT after migration
-      legacy.setOntologyKind("OLDVS", CatalogStore.KIND_VALUE_SET_COLLECTION);
-      assertTrue(legacy.isValueSetCollection("OLDVS"));
+      assertFalse(legacy.isNonOntologySource("OLDVS")); // reads the DEFAULT after migration
+      legacy.setOntologyKind("OLDVS", "other");
+      assertTrue(legacy.isNonOntologySource("OLDVS"));
     }
   }
 

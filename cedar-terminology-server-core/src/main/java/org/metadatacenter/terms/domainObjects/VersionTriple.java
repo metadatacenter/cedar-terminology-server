@@ -20,8 +20,8 @@ import org.jspecify.annotations.Nullable;
  *
  * {@code latest} is a tag, not a date: it names whatever release an ingest or an operator last promoted, and adding
  * a release with a newer date does not move it. A published template stores this triple to freeze a value constraint
- * against ontology drift; a draft template stores no triple and floats to {@code latest}. A branch, class, or
- * value-set entry inherits its ontology's triple — the snapshot is pinned per ontology, not per sub-entry.
+ * against ontology drift; a draft template stores no triple and floats to {@code latest}. A branch or class
+ * entry inherits its ontology's triple — the snapshot is pinned per ontology, not per sub-entry.
  */
 public record VersionTriple(
     @Schema(requiredMode = Schema.RequiredMode.REQUIRED) String id,

@@ -115,8 +115,6 @@ class HierarchySemanticsAgreementTest {
     }
     for (boolean inactive : List.of(false, true)) {
       out.add(Arguments.of(field(inactive, "ontologies", JSON.createObjectNode().put("acronym", "EX"))));
-      out.add(Arguments.of(field(inactive, "valueSets",
-          JSON.createObjectNode().put("vsCollection", "EX").put("uri", BASE + "a"))));
       ObjectNode classes = field(inactive, "classes", classEntry("a1"));
       classes.withArray("classes").add(classEntry("b"));
       out.add(Arguments.of(classes));
@@ -140,7 +138,7 @@ class HierarchySemanticsAgreementTest {
 
   private static ObjectNode field(boolean inactive, String kind, ObjectNode entry) {
     ObjectNode field = JSON.createObjectNode();
-    for (String name : List.of("ontologies", "branches", "valueSets", "classes")) {
+    for (String name : List.of("ontologies", "branches", "classes")) {
       field.putArray(name);
     }
     field.withArray(kind).add(entry);

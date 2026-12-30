@@ -46,8 +46,8 @@ class ResourceDescriptionServiceTest {
         assertEquals("https://future.example/releases/hash-v1/record?iri=urn%3Aterm%3Aa", requireNonNull(term.links()).landingPage());
         assertEquals("hash-v1", term.constraint().version().id());
         assertValid("ResourceDescription", term);
-        var first = service.describe(ref("valueSet", "urn:set:one", null));
-        var second = service.describe(ref("valueSet", "urn:set:two", null));
+        var first = service.describe(ref("branch", "urn:set:one", null));
+        var second = service.describe(ref("branch", "urn:set:two", null));
         assertEquals("https://future.example/lists/1", requireNonNull(first.links()).landingPage());
         assertEquals("https://future.example/lists/2", requireNonNull(second.links()).landingPage());
         assertValid("ResourceDescription", first); assertValid("ResourceDescription", second);
@@ -213,10 +213,10 @@ class ResourceDescriptionServiceTest {
   }
 
   @Test void identityUsesOnlyCedarConstraintNamesAndItsVersionObject() throws Exception {
-    for (String type : List.of("class", "branch", "ontology", "valueSet", "property")) {
+    for (String type : List.of("class", "branch", "ontology", "property")) {
       ObjectNode reference = JSON.createObjectNode().put("type", type).put("sourceAcronym", "EX");
       if (Set.of("class", "property").contains(type)) reference.put("termIri", "urn:term:a");
-      if (Set.of("branch", "valueSet").contains(type)) reference.put("termBaseIri", "urn:set:a");
+      if (Set.of("branch").contains(type)) reference.put("termBaseIri", "urn:set:a");
       reference.putObject("version").put("id", "hash-v1");
       assertEquals("hash-v1", requireNonNull(TerminologyLinksContract.readReference(reference).version()).id());
       reference.put("version", "latest");
@@ -253,7 +253,7 @@ class ResourceDescriptionServiceTest {
   }
 
   private static ResourceDescription.Reference ref(String type, String iri, @Nullable String version) {
-    boolean set = Set.of("branch", "valueSet").contains(type);
+    boolean set = Set.of("branch").contains(type);
     return new ResourceDescription.Reference(type, "future-registry", "FUTURE", null,
         set ? null : iri, set ? iri : null, version == null ? null : new SearchResponse.VersionInfo(version, null, null));
   }

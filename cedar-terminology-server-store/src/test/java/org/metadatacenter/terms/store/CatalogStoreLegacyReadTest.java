@@ -132,11 +132,9 @@ class CatalogStoreLegacyReadTest {
       assertTrue(catalog.ontologyIri("NOPE").isEmpty());
       assertTrue(catalog.ontologyIri("agroportal", "DOID").isEmpty());
 
-      assertTrue(catalog.isValueSetCollection("VS"));
-      assertFalse(catalog.isValueSetCollection("DOID"));
-      assertFalse(catalog.isValueSetCollection("agroportal", "VS"));
-      assertEquals(List.of(SourceKey.bioPortal("VS")), catalog.listValueSetCollectionKeys());
-      assertEquals(List.of("VS"), catalog.listValueSetCollections());
+      assertTrue(catalog.isNonOntologySource("VS"));
+      assertFalse(catalog.isNonOntologySource("DOID"));
+      assertFalse(catalog.isNonOntologySource("agroportal", "VS"));
 
       assertEquals(SourceKey.bioPortal("DOID"), catalog.sourceKeyForNamespace(DOID_NAMESPACE).orElseThrow());
       assertEquals("DOID", catalog.acronymForNamespace(DOID_NAMESPACE).orElseThrow());
@@ -261,10 +259,10 @@ class CatalogStoreLegacyReadTest {
       assertEquals(new CatalogStore.OntologyRankingMetadata("DOID", DOID_IRI, DOID_NAMESPACE, "ontology",
           "obofoundry", 12, "2025-06-01"), metadata.get(0));
       assertEquals(SourceKey.bioPortal("DOID"), metadata.get(0).sourceKey());
-      var valueSets = metadata.get(2);
-      assertEquals(CatalogStore.KIND_VALUE_SET_COLLECTION, valueSets.kind());
-      assertNull(valueSets.backend());
-      assertNull(valueSets.classCount());
+      var other = metadata.get(2);
+      assertEquals("other", other.kind());
+      assertNull(other.backend());
+      assertNull(other.classCount());
     }
   }
 

@@ -662,7 +662,7 @@ class SnapshotLabelIndexMaintenanceTest {
     // 5. Missing file & corrupt file
     Path corruptFile = dir.resolve("snapshots/CASE/corrupt.sqlite");
     Files.writeString(corruptFile, "broken-sqlite-header");
-    // 6. Value-set collection
+    // 6. Non-ontology source
     FixtureRelease vs = createRichSnapshot(dir, "VSCOL", "vs.sqlite", false, false);
     // 7. Superseded historical pin
     FixtureRelease supersededOld = createRichSnapshot(dir, "SUP", "old.sqlite", false, false);
@@ -682,7 +682,7 @@ class SnapshotLabelIndexMaintenanceTest {
       c.addSnapshot(new CatalogStore.SnapshotInfo("corrupt-v", "CASE", "cr", "2024-01-06", "2024-01-06T00:00:00Z",
           "OWL", "subsumption", 120_000, 1, "snapshots/CASE/corrupt.sqlite", "rcr", "public"));
       registerRelease(c, vs, 120_000, "1", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z", "rvs", "bioportal", false);
-      c.setOntologyKind("VSCOL", CatalogStore.KIND_VALUE_SET_COLLECTION);
+      c.setOntologyKind("VSCOL", "other");
       // Same raw file_hash "rsup" -> supersededOld is superseded by supersededNew.
       registerRelease(c, supersededOld, 120_000, "1", "2024-01-01T00:00:00Z", "2024-01-01T00:00:00Z", "rsup", "bioportal", false);
       registerRelease(c, supersededNew, 120_000, "1", "2024-01-01T00:00:00Z", "2024-01-05T00:00:00Z", "rsup", "bioportal", true);
@@ -742,7 +742,7 @@ class SnapshotLabelIndexMaintenanceTest {
         SnapshotLabelIndexMaintenance.inspectRelease(catalogPath, "CASE", "corrupt-v", ExpectedIdentity.NONE)
             .releases().get(0).status());
 
-    // Value-set collection refused even with allowIneligible=true.
+    // Non-ontology source refused even with allowIneligible=true.
     assertEquals("refused", SnapshotLabelIndexMaintenance.repairRelease(
         catalogPath, "VSCOL", vs.versionId(),
         new ExpectedIdentity(SnapshotLabelIndex.hash(vs.file()), null, null, null), true, true).outcome());

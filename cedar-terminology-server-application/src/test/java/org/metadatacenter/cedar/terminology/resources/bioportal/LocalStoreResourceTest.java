@@ -74,10 +74,7 @@ public class LocalStoreResourceTest {
   }
 
   private static final String ONT = "LOCALTEST";
-  // A non-standard collection name (not one of the historical CEDARVS/NLMVS/CADSR-VS): integrated-search
-  // now imposes no collection allow-list, so a value-set constraint on any collection resolves. Serving
-  // this proves the cap is gone.
-  private static final String VS = "LOCALVS";
+  private static final String SECOND_SOURCE = "SECONDTEST";
   private static final String BASE = "http://localtest/";
 
   static {
@@ -132,28 +129,18 @@ public class LocalStoreResourceTest {
         // so that is LOCALTEST's raw namespace; the iri value itself is only provenance here.
         c.setOntologyIri(ONT, BASE, BASE);
 
-        // A value-set collection, versioned by the same content-hash mechanism. Value-set-collection
-        // version resolution gates on the catalog's kind marker, not the ontology serving allowlist.
-        // It reuses the ONT snapshot file (the version-current endpoint reads only catalog columns
-        // for the triple).
-        c.upsertOntology(new CatalogStore.OntologyInfo(VS, "Local Value Sets", null, "SKOS"));
-        c.addSnapshot(new CatalogStore.SnapshotInfo("vs1", VS, "2024-05-01", "2024-05-01",
-            "2024-05-02T00:00:00Z", "SKOS", "subsumption", 3, 2, snapshot.toString(), "vs1", "open"));
-        // A second, newer version of the collection (reusing the v2 snapshot, which adds "infection"
-        // under "disease"), left un-tagged so `latest` stays vs1 — it gives a value-set constraint a
-        // pinned version distinct from current, so a frozen value-set read can be exercised.
-        c.addSnapshot(new CatalogStore.SnapshotInfo("vs2", VS, "2024-11-01", "2024-11-01",
-            "2024-11-02T00:00:00Z", "SKOS", "subsumption", 4, 3, snapshot2.toString(), "vs2", "open"));
-        c.setTag(VS, CatalogStore.TAG_LATEST, "vs1");
-        c.setOntologyKind(VS, CatalogStore.KIND_VALUE_SET_COLLECTION);
+        c.upsertOntology(new CatalogStore.OntologyInfo(SECOND_SOURCE, "Second Test Ontology", null, "SKOS"));
+        c.addSnapshot(new CatalogStore.SnapshotInfo("second1", SECOND_SOURCE, "2024-05-01", "2024-05-01",
+            "2024-05-02T00:00:00Z", "SKOS", "subsumption", 3, 2, snapshot.toString(), "second1", "open"));
+        c.addSnapshot(new CatalogStore.SnapshotInfo("second2", SECOND_SOURCE, "2024-11-01", "2024-11-01",
+            "2024-11-02T00:00:00Z", "SKOS", "subsumption", 4, 3, snapshot2.toString(), "second2", "open"));
+        c.setTag(SECOND_SOURCE, CatalogStore.TAG_LATEST, "second1");
       }
 
       // Override the (empty) cedar-main.yml localStore config for this test. Uses the non-"cedar."
       // property names the app recognizes, set before the app starts so the local store is enabled.
       System.setProperty("terminologyStore.catalogPath", catalog.toString());
-      // Serve LOCALTEST and the LOCALVS collection: a value-set collection is in the serving allowlist
-      // (as CEDARVS is in production) so its members can be enumerated at populate time.
-      System.setProperty("terminologyStore.localOntologies", ONT + "," + VS + ",bioportal-current:GAZ");
+      System.setProperty("terminologyStore.localOntologies", ONT + "," + SECOND_SOURCE + ",bioportal-current:GAZ");
     } catch (Exception e) {
       throw new ExceptionInInitializerError(e);
     }
@@ -214,7 +201,7 @@ public class LocalStoreResourceTest {
             Assertions.assertEquals(2, source.path("releases").asInt());
             Assertions.assertTrue(source.path("bytes").asLong() > 0);
             Assertions.assertTrue(source.path("browse").asBoolean());
-            Assertions.assertEquals("value_set_collection", tree.path("sources").get(1).path("kind").asText());
+            Assertions.assertEquals("ontology", tree.path("sources").get(1).path("kind").asText());
           } else {
             Assertions.assertEquals("v2", tree.path("snapshots").get(0).path("versionId").asText());
             Assertions.assertEquals(2, tree.path("snapshots").size());
@@ -323,10 +310,10 @@ public class LocalStoreResourceTest {
   @Test
   public void currentVersionRequiresExactlyOneSelectorAndAllowsAnonymous() {
     String base = "http://localhost:" + RULE.getLocalPort();
-    for (String query : List.of("", "?source_acronym=", "?source_acronym=" + ONT + "&collection=" + VS,
+    for (String query : List.of("", "?source_acronym=", "?source_acronym=" + ONT + "&collection=" + SECOND_SOURCE,
         "?term_iri=%20", "?sourceAcronym=" + ONT, "?source_acronym=" + ONT + "&term_iri=",
-        "?source_acronym=%20&term_iri=" + BASE + "cancer", "?term_iri=" + BASE + "cancer&collection=" + VS,
-        "?source_acronym=" + ONT + "&term_iri=" + BASE + "cancer&collection=" + VS)) {
+        "?source_acronym=%20&term_iri=" + BASE + "cancer", "?term_iri=" + BASE + "cancer&collection=" + SECOND_SOURCE,
+        "?source_acronym=" + ONT + "&term_iri=" + BASE + "cancer&collection=" + SECOND_SOURCE)) {
       try (Response response = clientBuilder.build().target(base + "/versions/current" + query).request()
           .header(HTTP_HEADER_AUTHORIZATION, authHeader).get()) {
         Assertions.assertEquals(400, response.getStatus(), query);
@@ -339,7 +326,7 @@ public class LocalStoreResourceTest {
       Assertions.assertEquals("v2", triple.id());
     }
     for (String path : List.of("/bioportal/ontologies/" + ONT + "/versions/current",
-        "/bioportal/classes/version-current?term_iri=x", "/bioportal/vs-collections/version-current?collection=" + VS)) {
+        "/bioportal/classes/version-current?term_iri=x", "/bioportal/vs-collections/version-current?collection=" + SECOND_SOURCE)) {
       try (Response response = clientBuilder.build().target(base + path).request()
           .header(HTTP_HEADER_AUTHORIZATION, authHeader).get()) {
         Assertions.assertEquals(404, response.getStatus(), path);
@@ -361,36 +348,6 @@ public class LocalStoreResourceTest {
     Assertions.assertEquals("v2", triple.id());
     Assertions.assertEquals("2025-06-01", triple.effectiveDate());
     Assertions.assertEquals("2.0", triple.declaredVersion());
-  }
-
-  @Test
-  public void valueSetCollectionCurrentVersionServedFromLocalStore() {
-    String url = "http://localhost:" + RULE.getLocalPort() + "/versions/current?collection=" + VS;
-    Response response = clientBuilder.build().target(url).request()
-        .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
-
-    Assertions.assertEquals(Status.OK.getStatusCode(), response.getStatus());
-    VersionTriple triple = response.readEntity(VersionTriple.class);
-    response.close();
-
-    // The collection's current snapshot triple, resolved via its value-set-collection kind marker
-    // in the catalog.
-    Assertions.assertEquals("vs1", triple.id());
-    Assertions.assertEquals("2024-05-01", triple.effectiveDate());
-  }
-
-  @Test
-  public void valueSetCollectionCurrentVersionIs404ForAnOntologyOrUnknown() {
-    // An ordinary ontology acronym is not a value-set collection (the kind guard), and an unknown one
-    // is not served — both 404, so a value-set constraint pointing at neither is left unpinned.
-    for (String collection : new String[]{ONT, "NOPE"}) {
-      String url = "http://localhost:" + RULE.getLocalPort() + "/versions/current?collection=" + collection;
-      Response response = clientBuilder.build().target(url).request()
-          .header(HTTP_HEADER_AUTHORIZATION, authHeader).get();
-      response.close();
-      Assertions.assertEquals(Status.NOT_FOUND.getStatusCode(), response.getStatus(),
-          "collection=" + collection + " must not resolve");
-    }
   }
 
   @Test
@@ -426,20 +383,20 @@ public class LocalStoreResourceTest {
 
   @Test
   public void aNamedSourceResolvesATermOnlyWhenItsCurrentVersionHoldsIt() {
-    // LOCALTEST owns the namespace of every term here. LOCALVS's current version holds "melanoma" too, and
+    // LOCALTEST owns the namespace of every term here. SECONDTEST's current version holds "melanoma" too, and
     // its unpromoted version alone holds "infection".
     String base = "http://localhost:" + RULE.getLocalPort() + "/versions/current?source_acronym=";
     Map<String, String> versions = Map.of(
         ONT + "&term_iri=" + BASE + "melanoma", "v2",
         ONT + "&source_system=BioPortal&term_iri=" + BASE + "infection", "v2",
-        VS + "&term_iri=" + BASE + "melanoma", "vs1");
+        SECOND_SOURCE + "&term_iri=" + BASE + "melanoma", "second1");
     versions.forEach((query, version) -> {
       try (var client = clientBuilder.build(); Response response = client.target(base + query).request().get()) {
         Assertions.assertEquals(200, response.getStatus(), query);
         Assertions.assertEquals(version, response.readEntity(VersionTriple.class).id(), query);
       }
     });
-    for (String query : List.of(VS + "&term_iri=" + BASE + "infection", "NOPE&term_iri=" + BASE + "melanoma",
+    for (String query : List.of(SECOND_SOURCE + "&term_iri=" + BASE + "infection", "NOPE&term_iri=" + BASE + "melanoma",
         ONT + "&source_system=agroportal&term_iri=" + BASE + "melanoma")) {
       try (var client = clientBuilder.build(); Response response = client.target(base + query).request().get()) {
         Assertions.assertEquals(404, response.getStatus(), query);
@@ -551,18 +508,6 @@ public class LocalStoreResourceTest {
   }
 
   @Test
-  public void integratedSearchHonoursPinnedVersionForAValueSet() {
-    // A value set's members are the children of its root class in the collection snapshot. Under
-    // "disease": 1 child (cancer) in vs1, 2 (cancer, infection) in vs2. Pinning each serves that version.
-    Assertions.assertEquals(1, integratedSearchCount("{\"ontologies\":[],\"branches\":[],\"valueSets\":[{"
-        + "\"vsCollection\":\"" + VS + "\",\"uri\":\"" + BASE
-        + "disease\",\"version\":{\"id\":\"vs1\"}}],\"classes\":[]}"));
-    Assertions.assertEquals(2, integratedSearchCount("{\"ontologies\":[],\"branches\":[],\"valueSets\":[{"
-        + "\"vsCollection\":\"" + VS + "\",\"uri\":\"" + BASE
-        + "disease\",\"version\":{\"id\":\"vs2\"}}],\"classes\":[]}"));
-  }
-
-  @Test
   public void integratedSearchToleratesTheFrozenSpecFieldsOnAClassConstraint() {
     // A frozen template carries iri / sourceSystem / version on a class entry too. An enumerated class
     // is self-describing (uri + prefLabel used as-is), so those fields are not consumed — but the
@@ -603,12 +548,12 @@ public class LocalStoreResourceTest {
         BASE + "melanoma");
     Assertions.assertEquals("v1", retrieved.at("/version/id").asText());
 
-    // The collection records no canonical IRI, so the hit carries none.
-    JsonNode member = integratedHit("integrated-search", "{\"ontologies\":[],\"branches\":[],\"valueSets\":[{"
-        + "\"vsCollection\":\"" + VS + "\",\"uri\":\"" + BASE + "disease\",\"version\":{\"id\":\"vs2\"}}],"
+    // The second ontology records no canonical IRI, so the hit carries none.
+    JsonNode member = integratedHit("integrated-search", "{\"ontologies\":[],\"branches\":[{"
+        + "\"maxDepth\":1,\"operator\":\"descendant-of\",\"acronym\":\"" + SECOND_SOURCE + "\",\"uri\":\"" + BASE + "disease\",\"version\":{\"id\":\"second2\"}}],"
         + "\"classes\":[]}", BASE + "infection");
     Assertions.assertFalse(member.has("sourceIri"), member.toString());
-    Assertions.assertEquals(tree("{\"id\":\"vs2\",\"effectiveDate\":\"2024-11-01\","
+    Assertions.assertEquals(tree("{\"id\":\"second2\",\"effectiveDate\":\"2024-11-01\","
         + "\"declaredVersion\":\"2024-11-01\"}"), member.get("version"));
   }
 
@@ -968,60 +913,6 @@ public class LocalStoreResourceTest {
         "A term the release does not contain should be named: " + absentTerm);
   }
 
-  /** A term of the LOCALVS collection at the named release, asked about as a value set. */
-  private static String valueSetAt(String term, String versionId) {
-    return "source_acronym=" + VS + "&term_iri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
-        + "&version_id=" + versionId + "&kind=valueSet";
-  }
-
-  @Test
-  public void aValueSetIsReadWithItsValuesAtTheReleaseAsked() {
-    JsonNode json = getHierarchy(valueSetAt("disease", "vs2"), Status.OK);
-    Assertions.assertEquals(BASE + "disease", json.get("termIri").asText());
-    Assertions.assertEquals(Set.of(BASE + "cancer", BASE + "infection"), childIris(json));
-    Assertions.assertEquals("vs2", json.get("source").get("version").get("id").asText());
-  }
-
-  @Test
-  public void aReleaseHoldingTheIriAsAValueHoldsNoValueSetOfIt() {
-    // Melanoma has nothing beneath it, so it is a value. As a tree it is found; as a value set the
-    // release says it does not contain it, in the sentence it uses for any term it lacks.
-    getHierarchy(termAt("melanoma", "v2"), Status.OK);
-    JsonNode value = getHierarchy(valueSetAt("melanoma", "vs2"), Status.NOT_FOUND);
-    Assertions.assertTrue(value.get("message").asText().contains("Release vs2 of " + VS + " does not contain"),
-        value.toString());
-    JsonNode absent = getHierarchy(valueSetAt("infection", "vs1"), Status.NOT_FOUND);
-    Assertions.assertTrue(absent.get("message").asText().contains("does not contain " + BASE + "infection"),
-        absent.toString());
-  }
-
-  /** A term of the LOCALVS collection, asked about as a value set with no release named. */
-  private static String currentValueSet(String term) {
-    return "source_acronym=" + VS + "&term_iri=" + URLEncoder.encode(BASE + term, StandardCharsets.UTF_8)
-        + "&kind=valueSet";
-  }
-
-  @Test
-  public void aValueSetIsReadAtTheCurrentReleaseWhenNoneIsNamed() {
-    // LOCALVS's latest is vs1, where disease has one value; vs2 adds infection beside cancer.
-    JsonNode json = getHierarchy(currentValueSet("disease"), Status.OK);
-    Assertions.assertEquals(Set.of(BASE + "cancer"), childIris(json));
-    Assertions.assertEquals("vs1", json.get("source").get("version").get("id").asText());
-  }
-
-  @Test
-  public void theCurrentReleaseHoldsNoValueSetOfAValue() {
-    JsonNode value = getHierarchy(currentValueSet("melanoma"), Status.NOT_FOUND);
-    Assertions.assertEquals("The store holds no term " + BASE + "melanoma in " + VS + ".",
-        value.get("message").asText(), value.toString());
-  }
-
-  @Test
-  public void aValueSetAskedOfAnOntologyIsRefused() {
-    JsonNode json = getHierarchy(termAt("cancer", "v2") + "&kind=valueSet", Status.NOT_FOUND);
-    Assertions.assertTrue(json.get("message").asText().contains("not a value-set collection"), json.toString());
-  }
-
   @Test
   public void aHierarchyOfATypeItDoesNotKnowIsRefused() {
     getHierarchy(termAt("cancer", "v2") + "&kind=class", Status.OK);
@@ -1046,7 +937,7 @@ public class LocalStoreResourceTest {
     Assertions.assertTrue(results.has("ontology"));
     Assertions.assertTrue(results.has("branch"));
     Assertions.assertTrue(results.has("class"));
-    Assertions.assertTrue(results.has("valueSet"));
+    Assertions.assertFalse(results.has("valueSet"));
     // "Disease" has something beneath it, so it is a branch as well as a class. Three descendants,
     // not two: this searches latest, which is v2, and v2 adds "infection" under "disease".
     JsonNode branch = results.get("branch").get("collection").get(0);
@@ -1080,17 +971,14 @@ public class LocalStoreResourceTest {
   @Test
   public void integratedRetrieveHonorsPinsBeforePagingAndRejectsMissingReleases() throws Exception {
     var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-    for (String kind : List.of("ontologies", "branches", "valueSets")) {
+    for (String kind : List.of("ontologies", "branches")) {
       var constraints = mapper.createObjectNode();
-      for (String key : List.of("ontologies", "branches", "valueSets", "classes")) constraints.putArray(key);
+      for (String key : List.of("ontologies", "branches", "classes")) constraints.putArray(key);
       var source = ((com.fasterxml.jackson.databind.node.ArrayNode) constraints.path(kind)).addObject();
       if (kind.equals("ontologies")) source.put("uri", "http://data.bioontology.org/ontologies/" + ONT)
           .put("acronym", ONT).put("name", "Local").put("version", "v1");
       if (kind.equals("branches")) source.put("uri", BASE + "disease").put("acronym", ONT).put("maxDepth", 1).put("version", "v1");
-      if (kind.equals("valueSets")) source.put("uri", BASE + "disease").put("vsCollection", VS).put("name", "Values").put("version", "vs1");
-      // The branch is is-a, so it holds its root; a value set holds only the values below its node.
-      List<String> expected = kind.equals("valueSets") ? List.of(BASE + "cancer")
-          : List.of(BASE + "cancer", BASE + "disease", BASE + "melanoma").subList(0, kind.equals("ontologies") ? 3 : 2);
+      List<String> expected = List.of(BASE + "cancer", BASE + "disease", BASE + "melanoma").subList(0, kind.equals("ontologies") ? 3 : 2);
       for (int offset = 0; offset <= expected.size(); offset++) {
         var body = mapper.createObjectNode().put("limit", 1).put("offset", offset);
         body.set("valueConstraints", constraints);

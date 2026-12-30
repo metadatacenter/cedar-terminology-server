@@ -5,7 +5,6 @@ import org.metadatacenter.cedar.terminology.validation.integratedsearch.AtomicCo
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.OntologyValueConstraint;
-import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueSetValueConstraint;
 import org.metadatacenter.terms.store.ReleaseSelector;
 
 /**
@@ -25,10 +24,6 @@ public final class ConstraintReleases {
   }
 
   public static ReleaseSelector of(BranchValueConstraint c) {
-    return of(c.getVersion(), c.versionIsSelectorText());
-  }
-
-  public static ReleaseSelector of(ValueSetValueConstraint c) {
     return of(c.getVersion(), c.versionIsSelectorText());
   }
 

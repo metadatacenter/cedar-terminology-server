@@ -75,9 +75,6 @@ public final class TermMembershipVerifier {
     for (BranchValueConstraint c : list(constraints.getBranches())) {
       checks.add(check(c, iri, inactive, apiKey, budget));
     }
-    for (ValueSetValueConstraint c : list(constraints.getValueSets())) {
-      checks.add(check(c, iri, inactive, apiKey, budget));
-    }
     for (ClassValueConstraint c : list(constraints.getClasses())) {
       checks.add(check(c, iri, inactive, apiKey, budget));
     }
@@ -122,10 +119,6 @@ public final class TermMembershipVerifier {
     return new Scope(c.getAcronym(), ConstraintReleases.of(c), c.getIri(), c.getSourceSystem());
   }
 
-  private static Scope scope(ValueSetValueConstraint c) {
-    return new Scope(acronym(c.getVsCollection()), ConstraintReleases.of(c), c.getIri(), c.getSourceSystem());
-  }
-
   private static Scope scope(ClassValueConstraint c) {
     return new Scope(acronym(c.getSource()), ConstraintReleases.of(c), c.getIri(), c.getSourceSystem());
   }
@@ -139,21 +132,6 @@ public final class TermMembershipVerifier {
     Scope scope = scope(c);
     BranchOperator operator = ConstraintSemantics.operator(c);
     return () -> inBranch(scope, c.getUri(), iri, ConstraintSemantics.maxDepth(c), operator, inactive, apiKey, budget);
-  }
-
-  private Check check(ValueSetValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
-    Scope scope = scope(c);
-    // Value-set values are the direct children, not every descendant of the value-set node.
-    return () -> !c.getExclusions().contains(iri) && !c.getUri().equals(iri) && servedLocally(scope)
-        && inBranch(scope, c.getUri(), iri, 1, BranchOperator.DESCENDANT_OF, inactive, apiKey, budget);
-  }
-
-  /** Whether a value set's collection is served locally. Only a local release answers for a value set. */
-  private boolean servedLocally(Scope scope) throws SQLException {
-    if (snapshot(scope).isEmpty()) {
-      throw new UnsupportedOperationException("The value-set collection is not served locally: " + scope.acronym());
-    }
-    return true;
   }
 
   private Check check(ClassValueConstraint c, String iri, boolean inactive, String apiKey, LookupBudget budget) {
@@ -488,7 +466,7 @@ public final class TermMembershipVerifier {
     Optional<SnapshotStore> local = snapshot(scope);
     if (local.isPresent()) {
       SnapshotStore store = local.get();
-      if (!store.contains(root)) throw new UnsupportedOperationException("The constrained branch or value set is absent from its vocabulary release.");
+      if (!store.contains(root)) throw new UnsupportedOperationException("The constrained branch is absent from its vocabulary release.");
       boolean partial = partial(scope);
       if (partial && operator == BranchOperator.DESCENDANT_LEAF)
         throw new UnsupportedOperationException("Incomplete HHEARVS coverage cannot establish leaf status.");

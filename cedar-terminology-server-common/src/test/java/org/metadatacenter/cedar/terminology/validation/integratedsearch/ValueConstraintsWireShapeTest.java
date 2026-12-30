@@ -32,9 +32,6 @@ class ValueConstraintsWireShapeTest {
             org.metadatacenter.artifacts.model.core.fields.constraints.BranchValueConstraint.class),
         localFields(BranchValueConstraint.class));
     assertEquals(recordComponents(
-            org.metadatacenter.artifacts.model.core.fields.constraints.ValueSetValueConstraint.class),
-        localFields(ValueSetValueConstraint.class));
-    assertEquals(recordComponents(
             org.metadatacenter.artifacts.model.core.fields.constraints.ClassValueConstraint.class),
         localFields(ClassValueConstraint.class));
     assertEquals(recordComponents(
@@ -51,10 +48,9 @@ class ValueConstraintsWireShapeTest {
         "{\"acronym\":\"DOID\",\"uri\":\"http://purl.obolibrary.org/obo/DOID_4\",\"maxDepth\":1}",
         BranchValueConstraint.class);
     ValueConstraints part = ValueConstraints.part(java.util.List.of(), java.util.List.of(branch),
-        java.util.List.of(), java.util.List.of());
+        java.util.List.of());
     assertEquals(java.util.List.of(branch), part.getBranches());
     assertEquals(java.util.List.of(), part.getOntologies());
-    assertEquals(java.util.List.of(), part.getValueSets());
     assertEquals(java.util.List.of(), part.getClasses());
     assertNull(part.getActions(), "actions apply to the combined answer, not to a part");
   }
@@ -76,7 +72,7 @@ class ValueConstraintsWireShapeTest {
   void aVersionKeepsTheFormItWasWrittenIn() throws Exception {
     String hash = "a".repeat(64);
     for (Class<? extends RejectUnknownFields> type : java.util.List.of(OntologyValueConstraint.class,
-        BranchValueConstraint.class, ValueSetValueConstraint.class, ClassValueConstraint.class)) {
+        BranchValueConstraint.class, ClassValueConstraint.class)) {
       var mapping = mapper.readValue("{\"version\":{\"id\":\"" + hash + "\"}}", type);
       var text = mapper.readValue("{\"version\":\"" + hash + "\"}", type);
       var absent = mapper.readValue("{}", type);
@@ -101,14 +97,12 @@ class ValueConstraintsWireShapeTest {
   private static boolean selectorText(Object entry) {
     if (entry instanceof OntologyValueConstraint c) return c.versionIsSelectorText();
     if (entry instanceof BranchValueConstraint c) return c.versionIsSelectorText();
-    if (entry instanceof ValueSetValueConstraint c) return c.versionIsSelectorText();
     return ((ClassValueConstraint) entry).versionIsSelectorText();
   }
 
   private static @org.jspecify.annotations.Nullable String version(Object entry) {
     if (entry instanceof OntologyValueConstraint c) return c.getVersion();
     if (entry instanceof BranchValueConstraint c) return c.getVersion();
-    if (entry instanceof ValueSetValueConstraint c) return c.getVersion();
     return ((ClassValueConstraint) entry).getVersion();
   }
 
@@ -127,25 +121,26 @@ class ValueConstraintsWireShapeTest {
   @Test void linksAreReadThroughTheCoreModelEvenWithPermissiveHttpMapping() throws Exception {
     ObjectMapper http = org.metadatacenter.model.policy.JsonSourcePolicy.apply(new ObjectMapper())
         .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
-    var good = http.readValue("{\"links\":{\"landingPage\":\"https://example.org/set\",\"icon\":\"https://example.org/icon.svg\"}}", ValueSetValueConstraint.class);
+    assertThrows(JsonMappingException.class, () -> http.readValue("{\"valueSets\":[{\"uri\":\"urn:test\"}]}", ValueConstraints.class));
+    var good = http.readValue("{\"links\":{\"landingPage\":\"https://example.org/set\",\"icon\":\"https://example.org/icon.svg\"}}", OntologyValueConstraint.class);
     assertEquals("https://example.org/set", requireNonNull(good.getLinks()).landingPage());
     // The real HTTP mapper rejects trailing JSON. Nested readers must stay in the active
     // deserialization context, rather than treating the containing object's remainder as trailing data.
-    var nested = http.readValue("{\"valueSets\":[{\"links\":{\"landingPage\":\"https://example.org/one\"}," +
-        "\"uri\":\"urn:set:one\",\"vsCollection\":\"X\"}," +
-        "{\"uri\":\"urn:set:two\",\"vsCollection\":\"X\",\"links\":{\"icon\":\"https://example.org/icon.svg\"}}]}",
+    var nested = http.readValue("{\"ontologies\":[{\"links\":{\"landingPage\":\"https://example.org/one\"}," +
+        "\"uri\":\"urn:set:one\",\"acronym\":\"X\"}," +
+        "{\"uri\":\"urn:set:two\",\"acronym\":\"X\",\"links\":{\"icon\":\"https://example.org/icon.svg\"}}]}",
         ValueConstraints.class);
-    assertEquals(2, nested.getValueSets().size());
-    assertEquals("https://example.org/one", requireNonNull(nested.getValueSets().get(0).getLinks()).landingPage());
-    assertEquals("https://example.org/icon.svg", requireNonNull(nested.getValueSets().get(1).getLinks()).icon());
+    assertEquals(2, nested.getOntologies().size());
+    assertEquals("https://example.org/one", requireNonNull(nested.getOntologies().get(0).getLinks()).landingPage());
+    assertEquals("https://example.org/icon.svg", requireNonNull(nested.getOntologies().get(1).getLinks()).icon());
     for (String links : java.util.List.of("null", "{}", "{\"landingPage\":\"javascript:alert(1)\"}",
         "{\"landingPage\":\"https://example.org\",\"versionScope\":\"current\"}"))
-      assertThrows(JsonMappingException.class, () -> http.readValue("{\"links\":" + links + "}", ValueSetValueConstraint.class));
+      assertThrows(JsonMappingException.class, () -> http.readValue("{\"links\":" + links + "}", OntologyValueConstraint.class));
   }
 
   @Test
   void unknownConstraintFieldsFailLoudly() {
-    String json = "{\"ontologies\":[],\"branches\":[],\"valueSets\":[],\"classes\":[]," +
+    String json = "{\"ontologies\":[],\"branches\":[],\"ontologies\":[],\"classes\":[]," +
         "\"futureRoutingField\":\"do-not-drop-me\"}";
     ObjectMapper dropwizardStyleMapper = new ObjectMapper()
         .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
@@ -191,11 +186,10 @@ class ValueConstraintsWireShapeTest {
     var source = mapper.readValue(body, OntologyValueConstraint.class);
     assertEquals(java.util.List.of("urn:term:b", "urn:term:a"), java.util.List.copyOf(source.getExclusions()));
     assertEquals(mapper.readTree(body).get("exclusions"), mapper.valueToTree(source).get("exclusions"));
-    assertNull(mapper.valueToTree(new ValueSetValueConstraint()).get("exclusions"));
+    assertNull(mapper.valueToTree(new OntologyValueConstraint()).get("exclusions"));
     for (String invalid : java.util.List.of("null", "{}", "\"urn:term:b\"", "[null]", "[2]",
         "[\"relative\"]", "[\"urn:term:b\",\"urn:term:b\"]")) {
       String json = "{\"exclusions\":" + invalid + "}";
-      assertThrows(JsonMappingException.class, () -> mapper.readValue(json, ValueSetValueConstraint.class));
       assertThrows(JsonMappingException.class, () -> mapper.readValue(json, OntologyValueConstraint.class));
     }
   }

@@ -27,7 +27,7 @@ import static org.metadatacenter.constant.HttpConstants.BAD_REQUEST;
 import static org.metadatacenter.model.ModelNodeNames.*;
 
 /**
- * The integrated search, which finds a field's terms from its value constraints: an ontology, a branch, a value set,
+ * The integrated search, which finds a field's terms from its value constraints: an ontology, a branch,
  * a list of enumerated classes, or several of these at once. Enumerated classes describe themselves, so a search of
  * them alone makes no BioPortal call, and neither does a request the server refuses.
  */
@@ -179,20 +179,16 @@ public class IntegratedSearchResourceTest extends AbstractTerminologyServerResou
     assertPaging(results, 0, 1, 0);
   }
 
-  /**
-   * Value Sets
-   */
-
-  /** A value set is answered from the local store alone, so one BioPortal holds is refused and never asked for. */
+  /** Neither endpoint can ignore an unsupported constraint or forward it to BioPortal. */
   @Test
-  public void aValueSetHeldByBioPortalIsRefused() {
+  public void populatedReservedArrayIsRefusedBeforeSearch() {
     for (ArrayNode ontologies : List.of(none(), ontology(ONTOLOGY))) {
       ObjectNode body = generateRequestBody("coronavirus", ontologies, none(),
           valueSet(NLMVS, CORONAVIRUS_VACCINES), none(), Optional.empty(), Optional.empty());
       int before = bioPortal.requests().size();
-      Assertions.assertEquals(STATUS_CODE_UNPROCESSABLE_ENTITY, statusOfPost(baseUrlBpIntegratedSearch, body));
+      Assertions.assertEquals(400, statusOfPost(baseUrlBpIntegratedSearch, body));
       body.remove("inputText");
-      Assertions.assertEquals(STATUS_CODE_UNPROCESSABLE_ENTITY, statusOfPost(baseUrlBpIntegratedRetrieve, body));
+      Assertions.assertEquals(400, statusOfPost(baseUrlBpIntegratedRetrieve, body));
       Assertions.assertTrue(bioPortal.requests().subList(before, bioPortal.requests().size()).stream()
           .noneMatch(r -> r.target().contains(NLMVS)), "BioPortal was asked for the value set");
     }

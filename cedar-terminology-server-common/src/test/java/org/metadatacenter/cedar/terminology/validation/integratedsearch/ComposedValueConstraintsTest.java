@@ -58,7 +58,6 @@ class ComposedValueConstraintsTest {
     assertTrue(VALIDATOR.validate(constraints).isEmpty(), "a composed rule needs no grouped list");
     assertEquals(List.of(), constraints.getOntologies());
     assertEquals(List.of(), constraints.getBranches());
-    assertEquals(List.of(), constraints.getValueSets());
     assertEquals(List.of(), constraints.getClasses());
     IntersectionOperand intersection = (IntersectionOperand) constraints.getValues().get(0);
     assertEquals(CodedOperand.INTERSECTION, intersection.getType());
@@ -209,7 +208,6 @@ class ComposedValueConstraintsTest {
       "{'ontologies':[{'acronym':'CL'}],'values':[" + CLASS + "]}",
       "{'branches':[{'acronym':'CL','uri':'urn:root'}],'exclude':[" + CLASS + "],'values':[" + CLASS + "]}",
       "{'values':[" + CLASS + "],'classes':[{'uri':'urn:a','prefLabel':'a','type':'OntologyClass','source':'CL'}]}",
-      "{'values':[" + CLASS + "],'valueSets':[{'uri':'urn:vs','vsCollection':'VS'}]}",
       "{'values':[" + CLASS + "],'actions':[{'action':'delete','termUri':'urn:a','type':'OntologyClass','source':'CL'}]}",
       "{'exclude':[" + CLASS + "]}",
       "{'ontologies':[],'branches':[],'valueSets':[],'classes':[],'exclude':[" + CLASS + "]}",

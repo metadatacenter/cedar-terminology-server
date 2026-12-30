@@ -87,7 +87,6 @@ class TermHitProvenanceTest {
         "2024-05-02T00:00:00Z", "SKOS", "subsumption", 2, 1, values.toString(), "fv", "open"));
     catalog.setTag("VS", CatalogStore.TAG_LATEST, "hash-vs");
     catalog.setOntologyIri("VS", VS_IRI, "http://ex.org/values/");
-    catalog.setOntologyKind("VS", CatalogStore.KIND_VALUE_SET_COLLECTION);
 
     // Known to the catalog but not served, as a proxied ontology may be.
     catalog.upsertOntology(new CatalogStore.OntologyInfo("REMOTE", "Remote", null, "OWL"));
@@ -221,14 +220,14 @@ class TermHitProvenanceTest {
   }
 
   @Test
-  void branchValueSetAndCombinedHitsEachCarryTheirOwnRelease() throws Exception {
+  void perBranchAndCombinedHitsEachCarryTheirOwnRelease() throws Exception {
     PagedResults<SearchResult> branch = router.integratedSearch(Optional.of("mel"),
         constraints("{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + BASE + "1\",\"version\":\"hash-v1\"}]}"),
         1, 10, "unused", null);
     assertEquals("hash-v1", requireVersion(only(branch, BASE + "2")).id());
 
     PagedResults<SearchResult> values = router.integratedSearch(Optional.empty(),
-        constraints("{\"valueSets\":[{\"vsCollection\":\"VS\",\"uri\":\"http://ex.org/values/colours\"}]}"),
+        constraints("{\"branches\":[{\"maxDepth\":1,\"operator\":\"descendant-of\",\"acronym\":\"VS\",\"uri\":\"http://ex.org/values/colours\"}]}"),
         1, 10, "unused", null);
     SearchResult red = only(values, "http://ex.org/values/red");
     assertEquals(VS_IRI, red.getSourceIri());
@@ -237,7 +236,7 @@ class TermHitProvenanceTest {
 
     PagedResults<SearchResult> combined = router.integratedSearch(Optional.empty(), constraints(
         "{\"ontologies\":[{\"acronym\":\"EX\"}],"
-            + "\"valueSets\":[{\"vsCollection\":\"VS\",\"uri\":\"http://ex.org/values/colours\"}]}"),
+            + "\"branches\":[{\"maxDepth\":1,\"operator\":\"descendant-of\",\"acronym\":\"VS\",\"uri\":\"http://ex.org/values/colours\"}]}"),
         1, 50, "unused", null);
     assertEquals("hash-vs", requireVersion(only(combined, "http://ex.org/values/red")).id());
     assertEquals("hash-v2", requireVersion(only(combined, BASE + "4")).id());

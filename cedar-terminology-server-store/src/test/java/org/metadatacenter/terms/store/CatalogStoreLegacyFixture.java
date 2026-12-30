@@ -72,14 +72,14 @@ final class CatalogStoreLegacyFixture {
   /**
    * Rows for the core tables. DOID holds three snapshots: {@code v1}, {@code v2}, and {@code v3},
    * a later extraction of v2's bytes that {@code latest} points at. HUMANDO shares DOID's iri, and
-   * VS is a value-set collection.
+   * VS is a non-ontology collection.
    */
   static final List<String> CORE_ROWS = List.of(
       "INSERT INTO ontology VALUES ('" + DOID_IRI + "', 'Disease Ontology')",
       "INSERT INTO ontology_source VALUES ('DOID', '" + DOID_IRI + "', 'Disease Ontology', 'http://doid.owl', 'OWL', '"
           + DOID_NAMESPACE + "', 'ontology')",
       "INSERT INTO ontology_source VALUES ('HUMANDO', '" + DOID_IRI + "', 'Human DO', null, 'OWL', null, 'ontology')",
-      "INSERT INTO ontology_source VALUES ('VS', null, 'Value Sets', null, 'SKOS', null, 'value_set_collection')",
+      "INSERT INTO ontology_source VALUES ('VS', null, 'Value Sets', null, 'SKOS', null, 'other')",
       "INSERT INTO snapshot VALUES ('v1', 'DOID', '2025', '2025-01-01', '2025-01-02T00:00:00Z', 'OWL', "
           + "'subsumption', 10, 9, 'DOID/v1.sqlite', 'h1', 'open', 'bioportal', 1, '2025-01-01')",
       "INSERT INTO snapshot VALUES ('v2', 'DOID', '2025-06', '2025-06-01', '2025-06-02T00:00:00Z', 'OWL', "

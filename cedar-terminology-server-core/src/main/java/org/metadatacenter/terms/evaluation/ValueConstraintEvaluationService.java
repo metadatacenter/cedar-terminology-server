@@ -70,7 +70,7 @@ public final class ValueConstraintEvaluationService {
   private static final String READ_FAILURE = "A local terminology snapshot could not be read.";
 
   private static final ObjectMapper JSON = new ObjectMapper();
-  private static final List<String> GROUPED = List.of("ontologies", "branches", "valueSets", "classes");
+  private static final List<String> GROUPED = List.of("ontologies", "branches", "classes");
 
   /** Checks one resolved term against a field's constraints. */
   @FunctionalInterface
@@ -602,7 +602,7 @@ public final class ValueConstraintEvaluationService {
   private Evaluated evaluate(JsonNode constraints, Lens lens) throws SQLException {
     ValueConstraints read = read(constraints);
     if (!read.isComposed() && read.getOntologies().isEmpty() && read.getBranches().isEmpty()
-        && read.getValueSets().isEmpty() && read.getClasses().isEmpty()) {
+        && read.getClasses().isEmpty()) {
       return Evaluated.unavailable(List.of("The value constraints name no terminology source, so they have no members "
           + "to expand."));
     }
@@ -643,7 +643,6 @@ public final class ValueConstraintEvaluationService {
         if (!(entry instanceof ObjectNode object)) continue;
         String named = object.path(switch (kind) {
           case "classes" -> "source";
-          case "valueSets" -> "vsCollection";
           default -> "acronym";
         }).asText("");
         JsonNode pin = object.path("version");

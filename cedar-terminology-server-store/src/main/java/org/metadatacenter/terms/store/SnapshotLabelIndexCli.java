@@ -498,7 +498,7 @@ public final class SnapshotLabelIndexCli {
       j.field("eligible", e.eligible());
       j.field("isLatest", e.isLatest());
       j.field("superseded", e.superseded());
-      j.field("valueSetCollection", e.valueSetCollection());
+      j.field("nonOntologySource", e.nonOntologySource());
       j.fieldNullableInt("catalogClassCount", e.catalogClassCount());
       j.field("minClasses", e.minClasses());
       j.stringListField("reasons", e.reasons());

@@ -248,10 +248,6 @@ public class BioPortalService implements IBioPortalService {
   }
 
   /**
-   * Value Sets
-   */
-
-  /**
    * Properties
    */
 

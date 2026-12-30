@@ -91,11 +91,11 @@ class HierarchySemanticsWireTest {
     BranchValueConstraint branch = SERVED.readValue(BRANCH + ",\"operator\":\"descendant-leaf\"}",
         BranchValueConstraint.class);
     for (boolean flag : List.of(true, false)) {
-      ValueConstraints part = ValueConstraints.part(List.of(), List.of(branch), List.of(), List.of(), flag);
+      ValueConstraints part = ValueConstraints.part(List.of(), List.of(branch), List.of(), flag);
       assertEquals(flag, part.isIncludeInactive());
       assertEquals("descendant-leaf", part.getBranches().get(0).effectiveOperator());
     }
-    assertFalse(ValueConstraints.part(List.of(), List.of(branch), List.of(), List.of()).isIncludeInactive(),
+    assertFalse(ValueConstraints.part(List.of(), List.of(branch), List.of()).isIncludeInactive(),
         "a part built without the flag admits no inactive term");
   }
 }

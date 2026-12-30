@@ -4,7 +4,6 @@ import org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchVa
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.OntologyValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
-import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueSetValueConstraint;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.*;
 import org.metadatacenter.terms.store.SourceKey;
@@ -346,7 +345,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     }
   }
 
-  /** Whether any ontology / branch / value-set constraint names a source system other than BioPortal (a
+  /** Whether any ontology or branch constraint names a source system other than BioPortal (a
    *  non-null, non-blank {@code sourceSystem} that is not {@code "bioportal"}). Such a constraint must be
    *  served locally or reported unavailable — never proxied to BioPortal. */
   private static boolean hasNonBioPortalSource(ValueConstraints vc) {
@@ -372,13 +371,6 @@ public class RoutingTerminologyService implements ITerminologyService {
         }
       }
     }
-    if (vc.getValueSets() != null) {
-      for (ValueSetValueConstraint v : vc.getValueSets()) {
-        if (isNonBioPortalSource(v.getSourceSystem())) {
-          return true;
-        }
-      }
-    }
     return false;
   }
 
@@ -390,7 +382,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     return new PagedResults<>(0, false, java.util.List.of());
   }
 
-  /** Whether any ontology / branch / value-set constraint carries an explicit version pin. */
+  /** Whether any ontology or branch constraint carries an explicit version pin. */
   private static boolean hasExplicitVersionPin(ValueConstraints vc) {
     if (vc == null) {
       return false;
@@ -410,13 +402,6 @@ public class RoutingTerminologyService implements ITerminologyService {
     if (vc.getBranches() != null) {
       for (BranchValueConstraint b : vc.getBranches()) {
         if (!(ConstraintReleases.of(b) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
-          return true;
-        }
-      }
-    }
-    if (vc.getValueSets() != null) {
-      for (ValueSetValueConstraint v : vc.getValueSets()) {
-        if (!(ConstraintReleases.of(v) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest)) {
           return true;
         }
       }
@@ -451,8 +436,8 @@ public class RoutingTerminologyService implements ITerminologyService {
 
   /**
    * Whether an integrated search can be served locally: it names at least one source and every
-   * source it names — the ontology of each ontology/branch constraint, the collection of each
-   * value-set constraint, and the source ontology of each enumerated class — is locally served.
+   * source it names — the ontology of each ontology/branch constraint,
+   * and the source ontology of each enumerated class — is locally served.
    * This is conservative on purpose: a search touching any non-local source goes wholly to BioPortal.
    */
   private boolean integratedSearchServedLocally(ValueConstraints vc) {
@@ -477,13 +462,6 @@ public class RoutingTerminologyService implements ITerminologyService {
             c.getSource() == null ? null : Util.getShortIdentifier(c.getSource())));
       }
     }
-    // A value-set constraint is served locally when its collection is served locally: the collection
-    // is a snapshot and the values are the value-set class's children.
-    if (vc.getValueSets() != null) {
-      for (ValueSetValueConstraint v : vc.getValueSets()) {
-        pairs.add(new SourcePair(v.getSourceSystem(), vsCollectionAcronym(v.getVsCollection())));
-      }
-    }
     if (pairs.isEmpty()) {
       return false;
     }
@@ -493,16 +471,6 @@ public class RoutingTerminologyService implements ITerminologyService {
       }
     }
     return true;
-  }
-
-  /** The snapshot acronym for a value-set collection: the bare acronym, or the last path segment
-   *  when it is given as the full registry URL (e.g. .../ontologies/CEDARVS -> CEDARVS). */
-  private static @Nullable String vsCollectionAcronym(String vsCollection) {
-    if (vsCollection == null) {
-      return null;
-    }
-    int slash = vsCollection.lastIndexOf('/');
-    return slash >= 0 ? vsCollection.substring(slash + 1) : vsCollection;
   }
 
   @Override
@@ -531,7 +499,7 @@ public class RoutingTerminologyService implements ITerminologyService {
         if (local == null) throw new PinnedVersionUnavailableException("Pinned retrieval requires a local snapshot.");
         // Listed classes share a part, so a pinned one can stand beside an unpinned one from another system.
         for (ClassValueConstraint c : part.getClasses()) {
-          ValueConstraints listed = ValueConstraints.part(List.of(), List.of(), List.of(), List.of(c));
+          ValueConstraints listed = ValueConstraints.part(List.of(), List.of(), List.of(c));
           if (!RetrievalSources.pinned(listed) && RetrievalSources.namesAnotherSystem(listed)) servedLocally(listed);
         }
         sources.add((p, size) -> {
@@ -559,14 +527,13 @@ public class RoutingTerminologyService implements ITerminologyService {
    * The local store, when it serves every source these entries name under the system each names.
    *
    * <p>BioPortal holds only its own sources, and its copy of an acronym is not another system's. An entry naming
-   * another system is therefore answered from that system's snapshot or refused. So is a value set, whichever
-   * system it names.
+   * another system is therefore answered from that system's snapshot or refused.
    */
   private ITerminologyService servedLocally(ValueConstraints entries) {
     ITerminologyService local = this.local;
     if (local == null || !integratedSearchServedLocally(entries)) {
-      throw new UnsupportedConstraintException("A value constraint names a value set, or a source outside "
-          + "BioPortal, that is not served locally, so it cannot be retrieved.");
+      throw new UnsupportedConstraintException("A value constraint names a source outside "
+          + "BioPortal that is not served locally, so it cannot be retrieved.");
     }
     return local;
   }
@@ -700,22 +667,6 @@ public class RoutingTerminologyService implements ITerminologyService {
     ITerminologyService local = this.local;
     return local != null && availability.isLocal(SourceKey.normalizeSystem(sourceSystem), ontology)
         ? local.resolveCurrentVersionForClass(sourceSystem, ontology, classIri) : null;
-  }
-
-  @Override
-  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) throws IOException {
-    // Only the local store has content-hash snapshots of value-set collections; BioPortal has none.
-    // The collection is not one of the routed ontologies, so this bypasses dispatch(ontology).
-    return local != null ? local.resolveCurrentVersionForValueSetCollection(vsCollection) : null;
-  }
-
-  @Override
-  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(@Nullable String sourceSystem,
-                                                                            String vsCollection) throws IOException {
-    if (!isNonBioPortalSource(sourceSystem)) {
-      return resolveCurrentVersionForValueSetCollection(vsCollection);
-    }
-    return local != null ? local.resolveCurrentVersionForValueSetCollection(sourceSystem, vsCollection) : null;
   }
 
   @Override

@@ -34,7 +34,7 @@ public final class ClassOperand extends AbstractCodedOperand implements AtomicCo
   @Schema(description = "IRI of the term.", format = "uri", requiredMode = Schema.RequiredMode.REQUIRED)
   private String termIri;
   @NotEmpty
-  @Schema(description = "Whether the term is an ontology class or a value-set value.",
+  @Schema(description = "Whether the term is an ontology class or a local value.",
       allowableValues = {"class", "value"}, requiredMode = Schema.RequiredMode.REQUIRED)
   private String termType;
   @NotEmpty

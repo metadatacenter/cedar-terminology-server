@@ -407,7 +407,7 @@ class ResourceRevisionsTest {
   }
 
   private static ResourceDescription.Reference setRef(String acronym, String system, String iri) {
-    return new ResourceDescription.Reference("valueSet", system, acronym, null, null, iri, null);
+    return new ResourceDescription.Reference("branch", system, acronym, null, null, iri, null);
   }
 
   private static SourcePresentation bioportal(String classPattern) {

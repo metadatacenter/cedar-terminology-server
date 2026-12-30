@@ -129,11 +129,11 @@ class ConstraintEvaluatorTest {
     assertEquals(Map.of("excluded",1,"included",2,"missing",1), requireNonNull(strict.coverage()).occurrences());
   }
 
-  @Test void depthValueSetsAndComparison() throws Exception {
+  @Test void depthDescendantsAndComparison() throws Exception {
     var direct = run(BRANCH.replace("\"uri\"", "\"maxDepth\":1,\"uri\""), "old");
     assertEquals(Set.of("root","a","b"), direct.members().keySet());
     assertEquals("failed", requireNonNull(direct.checks().get("c")).verification().status());
-    var values = run(BRANCH.replace("branches","valueSets").replace("acronym","vsCollection"), "old");
+    var values = run(BRANCH.replace("\"uri\"", "\"maxDepth\":1,\"operator\":\"descendant-of\",\"uri\""), "old");
     assertEquals(Set.of("a","b"), values.members().keySet());
     var diff = ConstraintEvaluator.compare(run(BRANCH, "old"), run(BRANCH, "next"));
     assertEquals(Set.of("other"), diff.added());

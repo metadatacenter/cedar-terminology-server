@@ -26,7 +26,6 @@ import java.io.IOException;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_ACRONYM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_SOURCE_SYSTEM;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_TERM_IRI;
-import static org.metadatacenter.constant.CedarQueryParameters.QP_COLLECTION;
 import org.jspecify.annotations.Nullable;
 
 /** One current-version lookup for every kind of constraint frozen on publication. */
@@ -45,8 +44,8 @@ public class CurrentVersionResource extends AbstractTerminologyServerResource {
   @GET
   @Timed
   @Operation(summary = "Resolve a current terminology version",
-      description = "Supply one of source_acronym (ontology), term_iri (its owning ontology), "
-          + "or collection (value-set collection). Returns the latest local version triple or, for a reviewed "
+      description = "Supply source_acronym, term_iri or both. "
+          + "Returns the latest local version triple or, for a reviewed "
           + "unversioned source acronym, a distribution key and warning without a version ID. "
           + "Supply source_acronym with term_iri to resolve the named source's latest local version only when that "
           + "version holds exactly that term. A term it lacks, or an unversioned source, returns 404. "
@@ -65,12 +64,12 @@ public class CurrentVersionResource extends AbstractTerminologyServerResource {
       @Parameter(description = "Source authority (defaults to bioportal)") @QueryParam(QP_SOURCE_SYSTEM) @Nullable String sourceSystem,
       @Parameter(description = "Ontology acronym") @QueryParam(QP_SOURCE_ACRONYM) @Nullable String source,
       @Parameter(description = "IRI of a term whose ontology should be resolved, or that source_acronym must hold") @QueryParam(QP_TERM_IRI) @Nullable String term,
-      @Parameter(description = "Value-set collection acronym") @QueryParam(QP_COLLECTION) @Nullable String collection)
+      @Parameter(hidden = true) @QueryParam("collection") @Nullable String unsupportedCollection)
       throws CedarException {
-    var selectors = java.util.stream.Stream.of(source, term, collection).filter(java.util.Objects::nonNull).toList();
-    boolean termInSource = source != null && term != null && collection == null;
-    if (selectors.size() != 1 && !termInSource || selectors.stream().anyMatch(String::isBlank)) {
-      return CedarResponse.badRequest().message("Supply exactly one nonblank source_acronym, term_iri or collection, "
+    var selectors = java.util.stream.Stream.of(source, term).filter(java.util.Objects::nonNull).toList();
+    boolean termInSource = source != null && term != null;
+    if (unsupportedCollection != null || selectors.size() != 1 && !termInSource || selectors.stream().anyMatch(String::isBlank)) {
+      return CedarResponse.badRequest().message("Supply exactly one nonblank source_acronym or term_iri, "
           + "or source_acronym together with term_iri").build();
     }
     try {
@@ -84,8 +83,7 @@ public class CurrentVersionResource extends AbstractTerminologyServerResource {
             source, UnversionedSource.warning(source))).build();
       }
       VersionTriple triple = source != null ? terminologyService().resolveCurrentVersion(sourceSystem, source)
-          : term != null ? terminologyService().resolveCurrentVersionForClass(term)
-          : collection != null ? terminologyService().resolveCurrentVersionForValueSetCollection(sourceSystem, collection) : null;
+          : terminologyService().resolveCurrentVersionForClass(term);
       return triple == null ? CedarResponse.notFound().build()
           : Response.ok(JsonMapper.STRICT_MAPPER.valueToTree(triple)).build();
     } catch (IOException error) {

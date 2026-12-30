@@ -99,7 +99,7 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
   @Operation(operationId = "versionAwareSearch",
       summary = "Version-aware search",
       description = "Search the local terminology store at a named version or the current one, across the "
-          + "constraint types a controlled-term field can carry: ontology, branch, class and valueSet. "
+          + "constraint types a controlled-term field can carry: ontology, branch and class. "
           + "Returns per-type counts and each type's first page, and describes every source it searched — "
           + "the version that answered, and whether a constraint on it can be pinned. Each type's block is paged by "
           + "limit (1 to " + PageLimits.MAX_LIMIT + ", default " + PageLimits.DEFAULT_LIMIT + "; a larger limit is "
@@ -235,14 +235,12 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
           + "and a term's parent can move between two of them. With version_id, the release is that one. "
           + "Without it, the release is the one an unpinned search of the source reads. "
           + "Children are alphabetical and paged by limit and offset; the answer carries totalCount, request, "
-          + "currentOffset and paging, which holds links to the first, previous, next and last pages of children. "
-          + "With kind=valueSet, the term is a value set and the children are its values. The source must be "
-          + "a value-set collection, and a release holds the value set only where values hang below it.",
+          + "currentOffset and paging, which holds links to the first, previous, next and last pages of children.",
       tags = {"Search"})
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "The term's ancestors and children", content = @Content(schema = @Schema(implementation = HierarchyResponse.class))),
-      @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A request naming no term, or a kind other than class, branch or valueSet"),
-      @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No such release, a release without that term, a term the current release does not hold, or a value set asked of a source that is not a value-set collection"),
+      @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A request naming no term, or a kind other than class or branch"),
+      @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No such release or term"),
       @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No local terminology store is configured")
   })
   public Response hierarchy(@Parameter(description = "Source authority (defaults to bioportal).")
@@ -258,9 +256,8 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
                                 + VersionAwareSearchService.CHILD_LIMIT + ". A larger limit is refused with 400.",
                                 schema = @Schema(minimum = "1", maximum = "500", defaultValue = "100"))
                             @QueryParam(QP_LIMIT) Integer limit,
-                            @Parameter(description = "The constraint kind the term is asked about: class, branch or "
-                                + "valueSet. Defaults to a class or branch, which read the same tree.",
-                                schema = @Schema(allowableValues = {"class", "branch", "valueSet"}))
+                            @Parameter(description = "The constraint kind the term is asked about: class or branch.",
+                                schema = @Schema(allowableValues = {"class", "branch"}))
                             @QueryParam(QP_KIND) String kind) throws CedarException {
     if (searchService == null) {
       return CedarResponse.status(CedarResponseStatus.SERVICE_UNAVAILABLE)
@@ -283,17 +280,16 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
                 + ", and offset must not be negative.")
             .build();
       }
-      boolean valueSet = SearchRequest.TYPE_VALUE_SET.equals(kind);
-      if (kind != null && !kind.isBlank() && !valueSet
+      if (kind != null && !kind.isBlank()
           && !SearchRequest.TYPE_CLASS.equals(kind) && !SearchRequest.TYPE_BRANCH.equals(kind)) {
         return CedarResponse.badRequest()
             .errorKey(CedarErrorKey.INVALID_INPUT)
-            .message("kind must be class, branch or valueSet.")
+            .message("kind must be class or branch.")
             .parameter(QP_KIND, kind)
             .build();
       }
       HierarchyLookup lookup = searchService.hierarchy(sourceSystem, sourceAcronym, termIri, versionId, offset,
-          childLimit, valueSet);
+          childLimit);
       return switch (lookup) {
         case HierarchyLookup.Found found ->
             Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(
@@ -317,12 +313,6 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
                 .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
                 .message("The store holds no term " + absent.termIri() + " in "
                     + absent.acronym() + ".")
-                .build();
-        case HierarchyLookup.NotValueSetCollection notCollection ->
-            CedarResponse.notFound()
-                .errorKey(CedarErrorKey.RESOURCE_NOT_FOUND)
-                .message(notCollection.acronym() + " is not a value-set collection, so no release of it holds "
-                    + "the value set " + notCollection.termIri() + ".")
                 .build();
       };
     } catch (SQLException e) {

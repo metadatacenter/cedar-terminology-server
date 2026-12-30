@@ -264,17 +264,6 @@ class CatalogStoreMaintenanceTest {
   }
 
   @Test
-  void valueSetCollectionsByAcronymAreBioPortalsAlone() throws Exception {
-    catalog.upsertOntology(new OntologyInfo("VS", "Value Sets", null, "SKOS"));
-    catalog.upsertOntology(new OntologyInfo("agroportal", "AVS", "AgroPortal Value Sets", null, "SKOS"));
-    catalog.setOntologyKind("VS", CatalogStore.KIND_VALUE_SET_COLLECTION);
-    catalog.setOntologyKind("agroportal", "AVS", CatalogStore.KIND_VALUE_SET_COLLECTION);
-    assertEquals(List.of(SourceKey.of("agroportal", "AVS"), SourceKey.bioPortal("VS")),
-        catalog.listValueSetCollectionKeys());
-    assertEquals(List.of("VS"), catalog.listValueSetCollections());
-  }
-
-  @Test
   void latestPathsByAcronymPreferBioPortalAndInventoriesKeyOtherAuthoritiesInFull() throws Exception {
     for (String system : List.of("agroportal", "bioportal", "fhir")) {
       catalog.upsertOntology(new OntologyInfo(system, "CAO", system + " CAO", null, "OWL"));

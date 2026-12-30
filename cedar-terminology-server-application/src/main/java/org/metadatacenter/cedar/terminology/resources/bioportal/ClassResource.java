@@ -208,7 +208,6 @@ public class ClassResource extends AbstractTerminologyServerResource {
     }
   }
 
-
   @GET
   @Timed
   @Path("ontologies/{acronym}/classes/{id}/descendants")
@@ -288,7 +287,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @Timed
   @Path("classes/provisional")
   @SecurityRequirement(name = "api_key")
-  @Operation(summary = "Get provisional classes", description = "Get provisional classes (including provisional value sets and provisional values).")
+  @Operation(summary = "Get provisional classes", description = "Get provisional classes.")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of provisional classes" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),
@@ -320,8 +319,7 @@ public class ClassResource extends AbstractTerminologyServerResource {
   @Timed
   @Path("ontologies/{acronym}/classes/provisional")
   @SecurityRequirement(name = "api_key")
-  @Operation(summary = "Get all provisional classes in a particular ontology", description = "Get all provisional classes in a particular ontology (including provisional value sets and " +
-          "provisional values)")
+  @Operation(summary = "Get all provisional classes in a particular ontology", description = "Get all provisional classes in a particular ontology")
   @ApiResponses({
       @ApiResponse(responseCode = "200", description = "One page of the ontology's provisional classes" + PAGED_GET_ENVELOPE, content = @Content(schema = @Schema(implementation = PagedOntologyClasses.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Bad request"),

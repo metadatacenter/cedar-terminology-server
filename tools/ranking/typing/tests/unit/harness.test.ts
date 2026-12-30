@@ -53,7 +53,7 @@ function assertValidCetpSearchEnvelope(payload: unknown): void {
 
   const results = env['results'] as Record<string, Record<string, unknown>>;
   for (const [kind, block] of Object.entries(results)) {
-    assert.ok(['class', 'branch', 'ontology', 'valueSet', 'property'].includes(kind));
+    assert.ok(['class', 'branch', 'ontology', 'property'].includes(kind));
     assert.ok(Number.isSafeInteger(block['totalCount']) && (block['totalCount'] as number) >= 0);
     assert.equal(typeof block['countCapped'], 'boolean');
     assert.ok(Array.isArray(block['collection']));
@@ -95,7 +95,7 @@ describe('exact identifier rules (TermIdentifiers.java parity)', () => {
   it('places exact identifier matches first, deduplicated, and rejects partial CL:00000 as identifier', () => {
     const exactRes = executeSyntheticSearch({
       query: 'CL:0000066',
-      types: ['class', 'branch', 'ontology', 'valueSet'],
+      types: ['class', 'branch', 'ontology'],
       sources: [{ sourceSystem: 'bioportal', sourceAcronym: 'CL' }],
       limit: 25,
     });
@@ -129,7 +129,7 @@ describe('schema-faithful synthetic corpus', () => {
     for (const q of ['cell', 'cellu', 'cellular', 'epithelial cell', 'CL:0000066', 'epitheliocyte']) {
       const res = executeSyntheticSearch({
         query: q,
-        types: ['class', 'branch', 'ontology', 'valueSet'],
+        types: ['class', 'branch', 'ontology'],
         limit: 25,
         offset: 0,
       });
@@ -336,7 +336,6 @@ describe('seeded PRNG, delay model, and statistics denominator invariants', () =
     assert.equal(shortCorpus.networkMs, 18);
   });
 });
-
 
 it('reports tests at file level and inside arbitrarily nested suites', () => {
   const spec = (title: string) => ({ title, tests: [{ projectName: 'webkit', results: [{ status: 'passed' }] }] });

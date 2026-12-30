@@ -148,7 +148,7 @@ public final class SnapshotLabelIndexMaintenance {
       boolean eligible,
       boolean isLatest,
       boolean superseded,
-      boolean valueSetCollection,
+      boolean nonOntologySource,
       @Nullable Integer catalogClassCount,
       int minClasses,
       List<String> reasons) {}
@@ -881,11 +881,11 @@ public final class SnapshotLabelIndexMaintenance {
     String rawNamespace = identityOpt.map(CatalogStore.SnapshotIdentity::rawNamespace).orElse(null);
     String backend = provOpt.map(CatalogStore.SnapshotProvenance::backend).orElse(null);
 
-    boolean isValueSet = catalog.isValueSetCollection(acronym);
+    boolean nonOntology = catalog.isNonOntologySource(acronym);
     Optional<CatalogStore.SnapshotInfo> latestOpt = catalog.resolveLatest(acronym);
     boolean isLatest = latestOpt.map(s -> versionId.equals(s.versionId())).orElse(false);
     boolean superseded = catalog.isSuperseded(versionId, acronym);
-    EligibilityInfo eligibility = computeEligibility(info, isLatest, superseded, isValueSet);
+    EligibilityInfo eligibility = computeEligibility(info, isLatest, superseded, nonOntology);
 
     if (!hasSource) {
       return earlyReleaseRecord(
@@ -1312,8 +1312,8 @@ public final class SnapshotLabelIndexMaintenance {
       return "Refusing repair because snapshot already has a verified embedded label_trigram index.";
     }
     EligibilityInfo elig = before.eligibility();
-    if (elig != null && elig.valueSetCollection()) {
-      return "Refusing repair because value-set collections are not supported for historical label-index companions.";
+    if (elig != null && elig.nonOntologySource()) {
+      return "Refusing repair because non-ontology sources are not supported for historical label-index companions.";
     }
     if (elig != null && !elig.eligible() && !allowIneligible) {
       return "Refusing repair because release is outside historical eligibility ("
@@ -2177,10 +2177,10 @@ public final class SnapshotLabelIndexMaintenance {
         });
         Optional<CatalogStore.SnapshotInfo> snapOpt = catalog.resolveVersion(binding.acronym(), binding.versionId());
         if (snapOpt.isPresent()) {
-          boolean isVs = catalog.isValueSetCollection(binding.acronym());
+          boolean nonOntology = catalog.isNonOntologySource(binding.acronym());
           boolean isLatest = !latest.isEmpty() && latest.equals(binding.versionId());
           boolean sup = catalog.isSuperseded(binding.versionId(), binding.acronym());
-          EligibilityInfo elig = computeEligibility(snapOpt.get(), isLatest, sup, isVs);
+          EligibilityInfo elig = computeEligibility(snapOpt.get(), isLatest, sup, nonOntology);
           eligibilityByCompanion.put(keyIdx, elig);
           eligibilityByCompanion.put(keySum, elig);
         }
@@ -2230,9 +2230,9 @@ public final class SnapshotLabelIndexMaintenance {
    * ------------------------------------------------------------------------------------------ */
 
   private static EligibilityInfo computeEligibility(
-      CatalogStore.SnapshotInfo info, boolean isLatest, boolean superseded, boolean isValueSet) {
+      CatalogStore.SnapshotInfo info, boolean isLatest, boolean superseded, boolean nonOntology) {
     List<String> reasons = new ArrayList<>();
-    if (isValueSet) reasons.add("value_set_collection");
+    if (nonOntology) reasons.add("non_ontology_source");
     if (isLatest) reasons.add("is_latest");
     if (superseded) reasons.add("superseded");
     Integer count = info.classCount();
@@ -2242,7 +2242,7 @@ public final class SnapshotLabelIndexMaintenance {
       reasons.add("below_min_classes");
     }
     return new EligibilityInfo(
-        reasons.isEmpty(), isLatest, superseded, isValueSet, count, SnapshotLabelIndex.MIN_CLASSES, List.copyOf(reasons));
+        reasons.isEmpty(), isLatest, superseded, nonOntology, count, SnapshotLabelIndex.MIN_CLASSES, List.copyOf(reasons));
   }
 
   private static List<String> buildFallbackReasons(
@@ -2304,7 +2304,7 @@ public final class SnapshotLabelIndexMaintenance {
 
   private static List<ReleaseKey> selectInventoryReleases(
       CatalogStore catalog, String acronym, boolean includeIneligible) throws SQLException {
-    boolean isValueSet = catalog.isValueSetCollection(acronym);
+    boolean nonOntology = catalog.isNonOntologySource(acronym);
     Optional<CatalogStore.SnapshotInfo> latestOpt = catalog.resolveLatest(acronym);
     String latestVersion = latestOpt.map(CatalogStore.SnapshotInfo::versionId).orElse(null);
     List<CatalogStore.SnapshotInfo> candidates = includeIneligible
@@ -2313,7 +2313,7 @@ public final class SnapshotLabelIndexMaintenance {
     List<ReleaseKey> selected = new ArrayList<>();
     for (CatalogStore.SnapshotInfo snap : candidates) {
       Integer count = snap.classCount();
-      boolean eligible = includeIneligible || (!isValueSet
+      boolean eligible = includeIneligible || (!nonOntology
           && (latestVersion == null || !latestVersion.equals(snap.versionId()))
           && count != null && count >= SnapshotLabelIndex.MIN_CLASSES);
       if (eligible) {

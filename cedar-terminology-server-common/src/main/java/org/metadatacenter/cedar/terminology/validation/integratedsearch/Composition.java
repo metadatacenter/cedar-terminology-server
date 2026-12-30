@@ -32,7 +32,7 @@ final class Composition {
     }
     if (grouped) {
       throw CodedCompositionException.malformedSnapshot("A composed coded constraint states values and exclude in "
-          + "place of grouped ontologies, branches, valueSets, classes and actions; it cannot state both");
+          + "place of grouped ontologies, branches, classes and actions; it cannot state both");
     }
     if (values == null) {
       throw CodedCompositionException.malformedSnapshot("Excluded operands need values to exclude from");

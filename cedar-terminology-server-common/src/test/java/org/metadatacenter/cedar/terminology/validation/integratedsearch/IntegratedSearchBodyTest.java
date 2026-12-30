@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An integrated search or retrieve posts a controlled-term field's whole value constraints: the ontologies, branches,
- * value sets and classes its terms come from, the arrangement of those terms, and the field's other settings. The
+ * and classes its terms come from, the arrangement of those terms, and the field's other settings. The
  * server reads every part with the mapper it serves requests with, and validation names each required part a body
  * lacks.
  */
@@ -42,8 +42,6 @@ class IntegratedSearchBodyTest {
                       "name": "disease", "maxDepth": 3, "iri": "http://purl.obolibrary.org/obo/DOID_4",
                       "version": {"id": "sha256:abc", "effectiveDate": "2026-07-01", "declaredVersion": "2026-07"},
                       "sourceSystem": "BioPortal"}],
-        "valueSets": [{"uri": "https://cadsr.example.org/VD100", "vsCollection": "CADSR-VS", "name": "Colors",
-                       "numTerms": 2, "iri": "https://cadsr.example.org/VD100", "version": "latest"}],
         "classes": [{"uri": "http://purl.obolibrary.org/obo/DOID_162", "prefLabel": "cancer", "type": "OntologyClass",
                      "label": "Cancer", "source": "DOID", "iri": "http://purl.obolibrary.org/obo/DOID_162"}],
         "actions": [{"to": 0, "action": "move", "termUri": "http://purl.obolibrary.org/obo/DOID_162",
@@ -97,20 +95,19 @@ class IntegratedSearchBodyTest {
   void validationNamesEachRequiredPartABodyLacks() throws Exception {
     assertEquals(Set.of("valueConstraints"), violations(MAPPER.readValue("{}", IntegratedSearchBody.class)));
     assertEquals(Set.of("valueConstraints"), violations(MAPPER.readValue("{}", IntegratedRetrieveBody.class)));
-    assertEquals(Set.of("valueConstraints.ontologies", "valueConstraints.branches", "valueConstraints.valueSets",
+    assertEquals(Set.of("valueConstraints.ontologies", "valueConstraints.branches",
             "valueConstraints.classes"),
         violations(MAPPER.readValue("{\"valueConstraints\": {}}", IntegratedRetrieveBody.class)));
 
     ObjectNode constraints = (ObjectNode) MAPPER.readTree(CONSTRAINTS);
     ((ObjectNode) constraints.get("ontologies").get(0)).remove("acronym");
     ((ObjectNode) constraints.get("branches").get(0)).remove("uri");
-    ((ObjectNode) constraints.get("valueSets").get(0)).put("vsCollection", "");
     ((ObjectNode) constraints.get("classes").get(0)).remove(List.of("prefLabel", "type", "source"));
     ((ObjectNode) constraints.get("actions").get(0)).put("action", "rename");
     ObjectNode body = MAPPER.createObjectNode().set("valueConstraints", constraints);
 
     assertEquals(Set.of("valueConstraints.ontologies[0].acronym", "valueConstraints.branches[0].uri",
-            "valueConstraints.valueSets[0].vsCollection", "valueConstraints.classes[0].prefLabel",
+            "valueConstraints.classes[0].prefLabel",
             "valueConstraints.classes[0].type", "valueConstraints.classes[0].source",
             "valueConstraints.actions[0].action"),
         violations(MAPPER.treeToValue(body, IntegratedRetrieveBody.class)));
@@ -151,13 +148,13 @@ class IntegratedSearchBodyTest {
 
   @Test
   void aStructuredPinWithoutItsOptionalPartsNamesOnlyTheRelease() throws Exception {
-    ValueSetValueConstraint valueSet = MAPPER.readValue(
-        "{\"uri\": \"u\", \"vsCollection\": \"CEDARVS\", \"version\": {\"id\": \"v1\", \"effectiveDate\": null}}",
-        ValueSetValueConstraint.class);
+    OntologyValueConstraint source = MAPPER.readValue(
+        "{\"uri\": \"u\", \"acronym\": \"DOID\", \"version\": {\"id\": \"v1\", \"effectiveDate\": null}}",
+        OntologyValueConstraint.class);
 
-    assertEquals("v1", valueSet.getVersion());
-    assertFalse(requireNonNull(valueSet.versionSpec()).effectiveDate().isPresent());
-    assertFalse(valueSet.versionSpec().declaredVersion().isPresent());
+    assertEquals("v1", source.getVersion());
+    assertFalse(requireNonNull(source.versionSpec()).effectiveDate().isPresent());
+    assertFalse(source.versionSpec().declaredVersion().isPresent());
   }
 
   private static void assertConstraintsRead(ValueConstraints constraints) {
@@ -180,15 +177,6 @@ class IntegratedSearchBodyTest {
     assertEquals("sha256:abc", branch.getVersion());
     assertEquals("2026-07-01", requireNonNull(branch.versionSpec()).effectiveDate().orElseThrow());
     assertEquals("BioPortal", branch.getSourceSystem());
-
-    ValueSetValueConstraint valueSet = constraints.getValueSets().get(0);
-    assertEquals("https://cadsr.example.org/VD100", valueSet.getUri());
-    assertEquals("CADSR-VS", valueSet.getVsCollection());
-    assertEquals("Colors", valueSet.getName());
-    assertEquals(2, valueSet.getNumTerms());
-    assertEquals("https://cadsr.example.org/VD100", valueSet.getIri());
-    assertEquals("latest", valueSet.getVersion());
-    assertNull(valueSet.getSourceSystem(), "an absent source system means BioPortal");
 
     ClassValueConstraint term = constraints.getClasses().get(0);
     assertEquals("http://purl.obolibrary.org/obo/DOID_162", term.getUri());

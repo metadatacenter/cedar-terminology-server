@@ -57,7 +57,6 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
       return new SourceBlock(sourceSystem, sourceAcronym, sourceName, sourceIri, served, authority, pinnable, version, versionCount, versions, reason, requestedVersion, links, authorityLabel);
     }
 
-
     public SourceBlock withAuthorityLabel(String label) {
       return new SourceBlock(sourceSystem, sourceAcronym, sourceName, sourceIri, served, authority, pinnable, version, versionCount, versions, reason, requestedVersion, links, label);
     }
@@ -139,8 +138,7 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
        * the schema names all four rather than the interface they share: {@link Hit} declares only
        * the three fields every hit carries, and a client model built from it would drop the rest.
        */
-      @ArraySchema(schema = @Schema(oneOf = {OntologyHit.class, BranchHit.class, ClassHit.class,
-          ValueSetHit.class}))
+      @ArraySchema(schema = @Schema(oneOf = {OntologyHit.class, BranchHit.class, ClassHit.class}))
       List<? extends Hit> collection,
       /** The page asked for, as CEDAR's paging states it: the limit and the offset. */
       PagedListResponse.PageRequest request,
@@ -187,10 +185,6 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
   public static final String MATCH_SOURCE_ACRONYM = "sourceAcronym";
   /** An ontology matched on its name. */
   public static final String MATCH_SOURCE_NAME = "sourceName";
-  /** A value set matched on its own name. */
-  public static final String MATCH_TERM_BASE_LABEL = "termBaseLabel";
-  /** A value set matched because one of its values did; {@code matchedTerms} says which. */
-  public static final String MATCH_MEMBER = "member";
   /** An ontology surfaced because the query matched terms in it, not because of its name. */
   public static final String MATCH_TERMS = "terms";
 
@@ -330,26 +324,6 @@ public record SearchResponse(String query, List<SourceBlock> sources, Map<String
 
     public OntologyHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
       return new OntologyHit(type, sourceSystem, sourceAcronym, termCount, matchType, matchCount, links);
-    }
-}
-
-  /** A curated list. */
-  @JsonInclude(JsonInclude.Include.NON_NULL)
-  public record ValueSetHit(
-      String type,
-      String sourceSystem,
-      String sourceAcronym,
-      String termBaseIri,
-      @Nullable String termBaseLabel,
-      Integer termCount,
-      String matchType,
-      @Nullable List<TermRef> matchedTerms, org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) implements Hit {
-    public ValueSetHit(String type, String sourceSystem, String sourceAcronym, String termBaseIri, @Nullable String termBaseLabel, Integer termCount, String matchType, @Nullable List<TermRef> matchedTerms) {
-      this(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, termCount, matchType, matchedTerms, null);
-    }
-
-    public ValueSetHit withLinks(org.metadatacenter.artifacts.model.core.fields.constraints.@Nullable ConstraintLinks links) {
-      return new ValueSetHit(type, sourceSystem, sourceAcronym, termBaseIri, termBaseLabel, termCount, matchType, matchedTerms, links);
     }
 }
 }

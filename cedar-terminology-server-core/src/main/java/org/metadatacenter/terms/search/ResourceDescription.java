@@ -12,7 +12,7 @@ public record ResourceDescription(Reference constraint, @Nullable ConstraintLink
   @JsonInclude(JsonInclude.Include.NON_NULL)
   @Schema(name = "ConstraintReference", additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
   public record Reference(
-      @Schema(allowableValues = {"class", "branch", "ontology", "valueSet", "property"}) String type,
+      @Schema(allowableValues = {"class", "branch", "ontology", "property"}) String type,
       String sourceSystem, String sourceAcronym, @Nullable String sourceIri,
       @Nullable String termIri, @Nullable String termBaseIri, SearchResponse.@Nullable VersionInfo version) {}
 

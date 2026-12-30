@@ -22,7 +22,7 @@ class PinnedIntegratedRetrieveTest {
   void retrievesEachPinnedPopulationAndPagesItsIntersectionWithDepth() throws Exception {
     try (var old = snapshot(false); var latest = snapshot(true)) {
       var calls = new AtomicInteger(); var router = router(old, latest, calls);
-      for (String kind : List.of("ontologies", "branches", "valueSets", "classes")) {
+      for (String kind : List.of("ontologies", "branches", "classes")) {
         var vc = constraints(kind, "old");
         var expected = switch (kind) {
           case "ontologies" -> List.of(BASE + "child", BASE + "grand", BASE + "root");
@@ -42,7 +42,7 @@ class PinnedIntegratedRetrieveTest {
         }
       }
       assertEquals(0, calls.get(), "a pinned source never reaches latest-only remote retrieval");
-      for (String kind : List.of("ontologies", "branches", "valueSets", "classes")) {
+      for (String kind : List.of("ontologies", "branches", "classes")) {
         assertThrows(PinnedVersionUnavailableException.class,
             () -> router.integratedRetrieve(constraints(kind, "missing"), 1, 2, "fixture"), kind);
       }
@@ -113,12 +113,11 @@ class PinnedIntegratedRetrieveTest {
 
   private static ValueConstraints constraints(String kind, String version) throws Exception {
     var root = MAPPER.createObjectNode();
-    for (String name : List.of("classes", "ontologies", "branches", "valueSets", "actions")) root.putArray(name);
+    for (String name : List.of("classes", "ontologies", "branches", "actions")) root.putArray(name);
     var item = ((com.fasterxml.jackson.databind.node.ArrayNode) root.path(kind)).addObject().put("version", version);
     switch (kind) {
       case "ontologies" -> item.put("uri", "http://data.bioontology.org/ontologies/PIN").put("acronym", "PIN").put("name", "Pin");
       case "branches" -> item.put("uri", BASE + "root").put("acronym", "PIN").put("maxDepth", 1);
-      case "valueSets" -> item.put("uri", BASE + "root").put("vsCollection", "PIN").put("name", "Values");
       case "classes" -> item.put("uri", BASE + "child").put("source", "PIN").put("prefLabel", "stale label").put("type", "OntologyClass");
     }
     if (kind.equals("classes")) ((com.fasterxml.jackson.databind.node.ArrayNode) root.path(kind)).addObject()

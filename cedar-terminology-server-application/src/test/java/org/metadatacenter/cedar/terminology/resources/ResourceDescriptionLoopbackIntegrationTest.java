@@ -168,8 +168,8 @@ public class ResourceDescriptionLoopbackIntegrationTest {
             { "key": "k-doid-v1-reordered", "reference": { "version": { "id": "doid-pin-v1" }, "termIri": "http://purl.obolibrary.org/obo/DOID_9351", "sourceAcronym": "DOID", "sourceSystem": "bioportal", "type": "class" } },
             { "key": "k-doid-v2", "reference": { "type": "class", "sourceSystem": "bioportal", "sourceAcronym": "DOID", "termIri": "http://purl.obolibrary.org/obo/DOID_9351", "version": { "id": "doid-pin-v2" } } },
             { "key": "k-doid-branch", "reference": { "type": "branch", "sourceSystem": "bioportal", "sourceAcronym": "DOID", "termBaseIri": "http://purl.obolibrary.org/obo/DOID_9351", "version": { "id": "doid-pin-v2" } } },
-            { "key": "k-epa-set-533", "reference": { "type": "valueSet", "sourceSystem": "epa", "sourceAcronym": "EPA-PFAS", "termBaseIri": "https://cdxapps.epa.gov/oms-substance-registry-services/substance-list-details/477", "version": "latest" } },
-            { "key": "k-epa-set-537", "reference": { "type": "valueSet", "sourceSystem": "epa", "sourceAcronym": "EPA-PFAS", "termBaseIri": "https://cdxapps.epa.gov/oms-substance-registry-services/substance-list-details/475" } },
+            { "key": "k-epa-set-533", "reference": { "type": "branch", "sourceSystem": "epa", "sourceAcronym": "EPA-PFAS", "termBaseIri": "https://cdxapps.epa.gov/oms-substance-registry-services/substance-list-details/477", "version": "latest" } },
+            { "key": "k-epa-set-537", "reference": { "type": "branch", "sourceSystem": "epa", "sourceAcronym": "EPA-PFAS", "termBaseIri": "https://cdxapps.epa.gov/oms-substance-registry-services/substance-list-details/475" } },
             { "key": "k-epa-chem", "reference": { "type": "class", "sourceSystem": "epa", "sourceAcronym": "EPA-PFAS", "termIri": "https://comptox.epa.gov/dashboard/chemical/details/DTXSID8031865", "version": { "id": "epa-pin-v1" } } },
             { "key": "k-missing-pin", "reference": { "type": "class", "sourceSystem": "bioportal", "sourceAcronym": "DOID", "termIri": "http://purl.obolibrary.org/obo/DOID_9351", "version": { "id": "does-not-exist" } } },
             { "key": "k-unknown-term", "reference": { "type": "class", "sourceSystem": "bioportal", "sourceAcronym": "DOID", "termIri": "http://purl.obolibrary.org/obo/DOID_000000", "version": { "id": "doid-pin-v1" } } },
@@ -208,7 +208,7 @@ public class ResourceDescriptionLoopbackIntegrationTest {
     assertTrue(results.get(3).at("/description/links/landingPage").asText().contains("branch="));
     assertEquals("branch", results.get(3).at("/description/constraint/type").asText());
 
-    // Separate EPA value sets and CompTox chemical link
+    // Separate EPA method lists and CompTox chemical link
     assertEquals("https://cdxapps.epa.gov/oms-substance-registry-services/substance-list-details/477",
         results.get(4).at("/description/links/landingPage").asText());
     assertEquals("https://cdxapps.epa.gov/oms-substance-registry-services/substance-list-details/475",

@@ -81,10 +81,6 @@ public class IntegratedSearchRequestBody {
         + "grouped rule. A composed rule, which states values instead, leaves it out or states it empty."))
     private @Nullable List<ConstraintBranch> branches;
 
-    @ArraySchema(arraySchema = @Schema(description = "List of value sets used to constrain the values. Required in a "
-        + "grouped rule. A composed rule, which states values instead, leaves it out or states it empty."))
-    private @Nullable List<ConstraintValueSet> valueSets;
-
     @ArraySchema(arraySchema = @Schema(description = "List of actions applied to the value constraints. A composed "
         + "rule states none."))
     private @Nullable List<ConstraintAction> actions;
@@ -125,14 +121,6 @@ public class IntegratedSearchRequestBody {
 
     public void setBranches(List<ConstraintBranch> branches) {
       this.branches = branches;
-    }
-
-    public @Nullable List<ConstraintValueSet> getValueSets() {
-      return valueSets;
-    }
-
-    public void setValueSets(List<ConstraintValueSet> valueSets) {
-      this.valueSets = valueSets;
     }
 
     public @Nullable List<ConstraintAction> getActions() {
@@ -280,32 +268,6 @@ public class IntegratedSearchRequestBody {
 
     public void setMaxDepth(Integer maxDepth) {
       this.maxDepth = maxDepth;
-    }
-  }
-
-  @Schema(name = "IntegratedSearchConstraintValueSet")
-  public static class ConstraintValueSet {
-
-    @Schema(description = "Value set URI.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private @Nullable String uri;
-
-    @Schema(description = "Value set collection.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private @Nullable String vsCollection;
-
-    public @Nullable String getUri() {
-      return uri;
-    }
-
-    public void setUri(String uri) {
-      this.uri = uri;
-    }
-
-    public @Nullable String getVsCollection() {
-      return vsCollection;
-    }
-
-    public void setVsCollection(String vsCollection) {
-      this.vsCollection = vsCollection;
     }
   }
 

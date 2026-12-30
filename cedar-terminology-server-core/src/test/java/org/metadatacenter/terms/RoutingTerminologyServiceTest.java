@@ -168,24 +168,6 @@ public class RoutingTerminologyServiceTest {
         false, UNUSED_API_KEY));
   }
 
-  /** A value set is answered by the local store or refused. BioPortal is asked for neither its values nor the rest. */
-  @Test
-  public void aValueSetIsAnsweredLocallyOrRefused() throws Exception {
-    String valueSet = "{\"ontologies\":[],\"branches\":[],\"classes\":[],\"valueSets\":[{\"vsCollection\":\"%s\","
-        + "\"uri\":\"" + iri("mammal") + "\",\"name\":\"Mammal\"}]}";
-    ValueConstraints served = new ObjectMapper().readValue(valueSet.formatted(EX), ValueConstraints.class);
-    assertEquals(List.of(iri("cat"), iri("dog")), ldIds(router.integratedRetrieve(served, 1, 50, UNUSED_API_KEY)));
-    assertEquals(List.of(iri("cat")), ldIds(router.integratedSearch(Optional.of("cat"), served, 1, 50, UNUSED_API_KEY)));
-
-    ValueConstraints elsewhere = new ObjectMapper().readValue(valueSet.formatted("CEDARVS"), ValueConstraints.class);
-    assertThrows(UnsupportedConstraintException.class, () -> router.integratedRetrieve(elsewhere, 1, 50, UNUSED_API_KEY));
-    RoutingTerminologyService live = new RoutingTerminologyService(
-        new TerminologyService("http://127.0.0.1:1/", 100, 100), null, ontology -> false);
-    assertThrows(UnsupportedConstraintException.class,
-        () -> live.integratedSearch(Optional.of("cat"), elsewhere, 1, 50, UNUSED_API_KEY));
-    assertThrows(UnsupportedConstraintException.class, () -> live.integratedRetrieve(elsewhere, 1, 50, UNUSED_API_KEY));
-  }
-
   /* integratedSearch routing — the CEE surface */
 
   private static final ObjectMapper VC = new ObjectMapper()
@@ -201,22 +183,6 @@ public class RoutingTerminologyServiceTest {
     PagedResults<SearchResult> r = router.integratedSearch(Optional.empty(),
         vc("{\"ontologies\":[{\"acronym\":\"" + EX + "\"}]}"), 1, 50, UNUSED_API_KEY);
     assertEquals(Integer.valueOf(3), r.getTotalCount());
-  }
-
-  @Test
-  public void integratedSearchWithLocalValueSet_servedByLocal() throws Exception {
-    // A value set whose collection (EX) is served locally: its values are the value-set class's
-    // children (mammal -> cat, dog), from the snapshot, not the REMOTE sentinel.
-    PagedResults<SearchResult> r = router.integratedSearch(Optional.empty(),
-        vc("{\"valueSets\":[{\"vsCollection\":\"" + EX + "\",\"uri\":\"" + iri("mammal") + "\"}]}"), 1, 50, UNUSED_API_KEY);
-    assertEquals(List.of(iri("cat"), iri("dog")), ldIds(r));
-  }
-
-  @Test
-  public void integratedSearchWithNonLocalValueSet_servedByRemote() throws Exception {
-    // A value set whose collection is not local falls through to BioPortal.
-    PagedResults<SearchResult> r = router.integratedSearch(Optional.of("x"), vc("{\"valueSets\":[{}]}"), 1, 50, UNUSED_API_KEY);
-    assertEquals(REMOTE, r.getCollection().get(0).getPrefLabel());
   }
 
   @Test

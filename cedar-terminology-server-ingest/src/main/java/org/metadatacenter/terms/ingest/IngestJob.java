@@ -135,34 +135,6 @@ public class IngestJob {
   }
 
   /**
-   * Ingests the latest release of a value-set collection and points {@code latest} at it. A
-   * collection is fetched, hashed, and snapshotted through the exact same content-hash mechanism as
-   * an ontology ({@link #ingestSubmission}); the only difference is that the catalog row is marked
-   * {@link CatalogStore#KIND_VALUE_SET_COLLECTION} so its version resolves separately. This is what
-   * lets a value-set-valued constraint be frozen on publish.
-   */
-  public IngestResult ingestValueSetCollectionLatest(CatalogStore catalog, String acronym, Path snapshotDir)
-      throws IOException, InterruptedException, SQLException {
-    IngestResult r = ingestLatest(catalog, acronym, snapshotDir);
-    catalog.setOntologyKind(effectiveSourceSystem(), acronym, CatalogStore.KIND_VALUE_SET_COLLECTION);
-    return r;
-  }
-
-  /**
-   * Ingests every submission (version) of a value-set collection and marks the collection's row as
-   * {@link CatalogStore#KIND_VALUE_SET_COLLECTION}. The value-set-collection analogue of
-   * {@link #ingestAll}, giving the collection real version history to resolve and diff.
-   */
-  public List<IngestResult> ingestAllValueSetCollection(CatalogStore catalog, String acronym, Path snapshotDir)
-      throws IOException, InterruptedException, SQLException {
-    List<IngestResult> results = ingestAll(catalog, acronym, snapshotDir);
-    if (!results.isEmpty()) {
-      catalog.setOntologyKind(effectiveSourceSystem(), acronym, CatalogStore.KIND_VALUE_SET_COLLECTION);
-    }
-    return results;
-  }
-
-  /**
    * Ingests every submission (version) of an ontology as its own snapshot, then points
    * {@code latest} at the newest (highest submission id). Older versions remain resolvable by their
    * content-hash version id. Submissions that fail to download or extract are logged and skipped so
@@ -1796,7 +1768,7 @@ public class IngestJob {
   }
 
   // Only the default latest route changes. Explicit providers, historical submissions,
-  // value sets and other authorities retain their own distribution and provenance.
+  // other authorities retain their own distribution and provenance.
   static final String MONDO_PUBLISHER = "https://purl.obolibrary.org/obo/mondo.owl";
 
   static final String MARC_SCHEME = "http://id.loc.gov/vocabulary/languages";
@@ -1907,7 +1879,7 @@ public class IngestJob {
 
   /**
    * An argument the options did not consume is an acronym, unless it looks like an option. Before
-   * this check a mistyped option, such as --valueset, was taken for an acronym: the run tried to
+   * this check a mistyped option, such as --unknown, was taken for an acronym: the run tried to
    * ingest an ontology by that name, and the operation the operator meant never ran.
    */
   static String acronymOrRefuse(String argument) {
@@ -2058,8 +2030,6 @@ public class IngestJob {
         || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans || fhirPackageMode
         || fhirCodeSystemMode || freezeIdentities || contentFormatCutover || publisherOnly)
         ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
-    // The EPA lists are the one collection of value sets this job builds, so the source decides the kind.
-    boolean valuesets = source instanceof EpaPfasSource;
     IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem).withLegacyLiveImports(legacyLiveImports);
     if (verify) {
       if (apply || freezeIdentities || contentFormatCutover || pruneOrphans || backfillSourceSystems
@@ -2319,15 +2289,10 @@ public class IngestJob {
             System.out.printf("%s submission %d (%s): version %s, %d classes, %d edges%n",
                 acronym, id, sub.format(), r.versionId(), r.classCount(), r.edgeCount());
           }
-          if (valuesets) {
-            catalog.setOntologyKind(job.effectiveSourceSystem(), acronym, CatalogStore.KIND_VALUE_SET_COLLECTION);
-          }
         } else if (all) {
-          List<IngestResult> rs = valuesets
-              ? job.ingestAllValueSetCollection(catalog, acronym, snapshotDir)
-              : job.ingestAll(catalog, acronym, snapshotDir);
-          System.out.printf("%s%s: ingested %d versions (latest -> %s)%n",
-              valuesets ? "[value-set collection] " : "", acronym, rs.size(),
+          List<IngestResult> rs = job.ingestAll(catalog, acronym, snapshotDir);
+          System.out.printf("%s: ingested %d versions (latest -> %s)%n",
+              acronym, rs.size(),
               rs.stream().max(Comparator.comparingInt(IngestResult::submissionId))
                   .map(IngestResult::versionId).orElse("none"));
         } else {
@@ -2337,11 +2302,9 @@ public class IngestJob {
             selected = new IngestJob(publisher.source()).withSourceSystem(sourceSystem);
             selected.presentationOverride = job.presentationOverride;
           }
-          IngestResult r = valuesets
-              ? selected.ingestValueSetCollectionLatest(catalog, acronym, snapshotDir)
-              : selected.ingestLatest(catalog, acronym, snapshotDir);
-          System.out.printf("%s%s: version %s, %d classes, %d edges -> %s%n",
-              valuesets ? "[value-set collection] " : "", acronym, r.versionId(), r.classCount(),
+          IngestResult r = selected.ingestLatest(catalog, acronym, snapshotDir);
+          System.out.printf("%s: version %s, %d classes, %d edges -> %s%n",
+              acronym, r.versionId(), r.classCount(),
               r.edgeCount(), r.snapshotFile());
         }
       }

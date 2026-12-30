@@ -92,11 +92,11 @@ public record ComposedRule(List<CodedOperand> values, List<CodedOperand> exclude
   public static ValueConstraints part(AtomicCodedOperand atom, boolean includeInactive) {
     return switch (atom) {
       case ClassOperand c ->
-          ValueConstraints.part(List.of(), List.of(), List.of(), List.of(c.asConstraint()), includeInactive);
+          ValueConstraints.part(List.of(), List.of(), List.of(c.asConstraint()), includeInactive);
       case BranchOperand b ->
-          ValueConstraints.part(List.of(), List.of(b.asConstraint()), List.of(), List.of(), includeInactive);
+          ValueConstraints.part(List.of(), List.of(b.asConstraint()), List.of(), includeInactive);
       case OntologyOperand o ->
-          ValueConstraints.part(List.of(o.asConstraint()), List.of(), List.of(), List.of(), includeInactive);
+          ValueConstraints.part(List.of(o.asConstraint()), List.of(), List.of(), includeInactive);
       case ReferenceOperand ignored ->
           throw new IllegalArgumentException("A reference has no grouped form; evaluate its resolved rules instead");
     };

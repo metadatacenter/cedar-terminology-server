@@ -339,28 +339,6 @@ public class IngestJobTest {
   }
 
   @Test
-  public void ingestValueSetCollection_usesTheSameMechanismAndMarksKind() throws Exception {
-    // A value-set collection is ingested through the exact same content-hash path as an ontology (same
-    // snapshot, same version id), then its catalog row is marked kind=value_set_collection so its
-    // version resolves separately. This is what backs freeze-on-publish for a value-set constraint.
-    IngestJob job = new IngestJob(fakeSource());
-    Path snapshotDir = tempDir.resolve("snapshots");
-
-    IngestJob.IngestResult r = job.ingestValueSetCollectionLatest(catalog, "MYVS", snapshotDir);
-
-    // Same snapshot machinery as an ontology: file written, catalog registered, latest tag set.
-    assertEquals(5, r.classCount());
-    assertTrue(Files.exists(r.snapshotFile()));
-    CatalogStore.SnapshotInfo latest = catalog.resolveLatest("MYVS").orElseThrow();
-    assertEquals(r.versionId(), latest.versionId());
-    assertEquals(64, r.versionId().length()); // normalized content hash
-
-    // But the row is now a value-set collection, not an ontology.
-    assertTrue(catalog.isValueSetCollection("MYVS"));
-    assertFalse(catalog.isValueSetCollection("EX")); // an ordinary ingest stays an ontology
-  }
-
-  @Test
   public void fileCatalogRecordsSnapshotPathRelativeToTheCatalogDirectory() throws Exception {
     // A file-based catalog records each snapshot path relative to its own directory, so the whole
     // store (catalog + snapshots) can be copied to a server without rewriting any paths. The

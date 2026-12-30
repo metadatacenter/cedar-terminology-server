@@ -180,7 +180,7 @@ public class ResourceRevisionLoopbackIntegrationTest {
     assertEquals("doid-v1", client.get("doidPinV1").outcome().at("/description/constraint/version/id").asText());
 
     // A public link is corrected in place, with no new release. Only the corrected link changes.
-    r.enter("linkCorrected", "The EPA-PFAS value-set link is corrected in epa-v1 without a new release", c::correctEpaLink);
+    r.enter("linkCorrected", "The EPA-PFAS branch link is corrected in epa-v1 without a new release", c::correctEpaLink);
     changed = r.poll("poll", client);
     assertEquals(Set.of("EPA-PFAS"), changed);
     List<String> epa = client.from(changed);
@@ -678,7 +678,7 @@ public class ResourceRevisionLoopbackIntegrationTest {
     out.put("doidPinV1", reference("class", "bioportal", "DOID", "termIri", DOID_9351, "doid-v1"));
     out.put("doidPinV2", reference("class", "bioportal", "DOID", "termIri", DOID_4, "doid-v2"));
     out.put("doidOntology", reference("ontology", "bioportal", "DOID", null, null, null));
-    out.put("epaSetLatest", reference("valueSet", "epa", "EPA-PFAS", "termBaseIri", EPA_477, "latest"));
+    out.put("epaSetLatest", reference("branch", "epa", "EPA-PFAS", "termBaseIri", EPA_477, "latest"));
     out.put("epaChemicalPin", reference("class", "epa", "EPA-PFAS", "termIri", EPA_CHEMICAL, "epa-v1"));
     out.put("doidMissingPin", reference("class", "bioportal", "DOID", "termIri", DOID_9351, "doid-v0"));
     out.put("doidWrongAuthority", reference("class", "ols", "DOID", "termIri", DOID_9351, null));

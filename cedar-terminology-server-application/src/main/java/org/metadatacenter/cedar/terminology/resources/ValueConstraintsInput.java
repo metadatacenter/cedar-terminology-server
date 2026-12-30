@@ -48,7 +48,7 @@ public final class ValueConstraintsInput {
       .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
       .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
   private static final Validator VALIDATOR = Validation.buildDefaultValidatorFactory().getValidator();
-  private static final Set<String> ARRAYS = Set.of("ontologies", "branches", "classes", "valueSets");
+  private static final Set<String> ARRAYS = Set.of("ontologies", "branches", "classes");
   // What a field states about values that are not terms: the literals it lists, and its rules for text, numbers and
   // dates. None of them changes which terms the field admits.
   private static final Set<String> NOT_TERM_RULES = Set.of(ModelNodeNames.VALUE_CONSTRAINTS_LITERALS,
@@ -120,6 +120,9 @@ public final class ValueConstraintsInput {
       throw refused("The value constraints must be an object.");
     }
     ObjectNode input = termRules(node).deepCopy();
+    JsonNode reserved = input.remove("valueSets");
+    if (reserved != null && (!reserved.isArray() || !reserved.isEmpty()))
+      throw refused("Expected valueSets to be an empty array.");
     for (String array : ARRAYS) {
       if (!input.has(array)) input.putArray(array);
       if (!input.path(array).isArray() || input.path(array).size() > 1000) {

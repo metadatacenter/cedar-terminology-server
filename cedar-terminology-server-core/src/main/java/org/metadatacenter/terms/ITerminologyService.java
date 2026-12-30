@@ -104,7 +104,7 @@ public interface ITerminologyService {
    * current ("latest") snapshot, or {@code null} when it is not served locally (BioPortal has no
    * content-hash triple). This is the terminology server's one publish-time capability: the publish
    * pipeline calls it per value-constraint entry to freeze the entry against its ontology's current
-   * state. A branch, class, or value-set entry passes its ontology's acronym — the triple pins the
+   * state. A branch or class entry passes its ontology's acronym — the triple pins the
    * ontology snapshot the sub-entry lives in.
    */
   @Nullable VersionTriple resolveCurrentVersion(String ontology) throws IOException;
@@ -135,24 +135,6 @@ public interface ITerminologyService {
   default @Nullable VersionTriple resolveCurrentVersionForClass(@Nullable String sourceSystem, String ontology,
                                                                 String classIri) throws IOException {
     return null;
-  }
-
-  /**
-   * The version triple of a value-set collection's current ("latest") snapshot — the freeze capability
-   * for a value-set-valued constraint, whose value space is a value-set collection rather
-   * than an ontology. {@code null} when the collection is not ingested and served locally. Value-set
-   * collections are versioned by the same content-hash mechanism as ontologies, so this mirrors
-   * {@link #resolveCurrentVersion}, keyed by the collection acronym.
-   */
-  @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) throws IOException;
-
-  /** Source-explicit counterpart of {@link #resolveCurrentVersionForValueSetCollection(String)}. */
-  default @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(@Nullable String sourceSystem,
-                                                                             String vsCollection) throws IOException {
-    if (sourceSystem != null && !sourceSystem.isBlank() && !"bioportal".equalsIgnoreCase(sourceSystem.trim())) {
-      return null;
-    }
-    return resolveCurrentVersionForValueSetCollection(vsCollection);
   }
 
   /**

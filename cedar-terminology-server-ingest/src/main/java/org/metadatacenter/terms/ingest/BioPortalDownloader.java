@@ -123,7 +123,7 @@ public class BioPortalDownloader implements SubmissionSource {
     var overview = new LinkPattern(base, null);
     var concept = new LinkPattern(base + "?p=classes&conceptid={termIri}", null);
     return new SourcePresentation(system, label,
-        Map.of("ontology", overview, "valueSet", overview, "class", concept, "branch", concept), Map.of());
+        Map.of("ontology", overview, "class", concept, "branch", concept), Map.of());
   }
 
   /** Shared by new ingestion and the explicit offline backfill of BioPortal snapshots. */
@@ -133,7 +133,7 @@ public class BioPortalDownloader implements SubmissionSource {
     var overview = new LinkPattern(base, icon);
     var concept = new LinkPattern(base + "?p=classes&conceptid={termIri}", icon);
     return new SourcePresentation("bioportal", "BioPortal",
-        Map.of("ontology", overview, "valueSet", overview, "class", concept, "branch", concept), Map.of());
+        Map.of("ontology", overview, "class", concept, "branch", concept), Map.of());
   }
 
   private HttpRequest.Builder request(String url) {

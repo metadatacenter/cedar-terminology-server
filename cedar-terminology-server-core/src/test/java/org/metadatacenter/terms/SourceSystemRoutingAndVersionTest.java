@@ -143,12 +143,12 @@ class SourceSystemRoutingAndVersionTest {
         // Hierarchy routes by sourceSystem
         VersionAwareSearchService search = new VersionAwareSearchService(provider, index);
         var bpTree = assertInstanceOf(HierarchyLookup.Found.class,
-            search.hierarchy("bioportal", "EX", "http://bp.ex/root", null, 0, 10, false));
+            search.hierarchy("bioportal", "EX", "http://bp.ex/root", null, 0, 10));
         assertEquals("bioportal", bpTree.hierarchy().sourceSystem());
         assertEquals("BioRoot", bpTree.hierarchy().termLabel());
 
         var agroTree = assertInstanceOf(HierarchyLookup.Found.class,
-            search.hierarchy("agroportal", "EX", "http://agro.ex/root", null, 0, 10, false));
+            search.hierarchy("agroportal", "EX", "http://agro.ex/root", null, 0, 10));
         assertEquals("agroportal", agroTree.hierarchy().sourceSystem());
         assertEquals("AgroRoot", agroTree.hierarchy().termLabel());
         assertEquals(2L, agroTree.hierarchy().totalCount());

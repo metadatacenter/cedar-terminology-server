@@ -464,32 +464,6 @@ public class CatalogSnapshotProvider implements SqliteTerminologyService.Snapsho
     }
   }
 
-  @Override
-  public Optional<VersionTriple> currentVersionForValueSetCollection(@Nullable String vsCollection) {
-    return currentVersionForValueSetCollection(SourceKey.DEFAULT_SYSTEM, vsCollection);
-  }
-
-  @Override
-  public Optional<VersionTriple> currentVersionForValueSetCollection(@Nullable String sourceSystem,
-                                                                     @Nullable String vsCollection) {
-    if (vsCollection == null || vsCollection.isBlank()) {
-      return Optional.empty();
-    }
-    String sys = SourceKey.normalizeSystem(sourceSystem);
-    try {
-      if (UnversionedSource.current(sys)) return Optional.empty();
-      String filed = filedUnder(sys, vsCollection);
-      if (!catalog.isValueSetCollection(filed, vsCollection)) {
-        return Optional.empty();
-      }
-      return catalog.resolveLatest(filed, vsCollection).map(CatalogSnapshotProvider::toTriple);
-    } catch (SQLException e) {
-      log.warn("Catalog current-version lookup failed for value-set collection {}",
-          SourceKey.of(sys, vsCollection), e);
-      return Optional.empty();
-    }
-  }
-
   /**
    * Builds the {@link VersionTriple} for a snapshot: content-hash id, effective date (the source's
    * release date, or the ingest date when the source records none), and the declared-version label

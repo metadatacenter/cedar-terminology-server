@@ -82,7 +82,6 @@ public class TerminologyService implements ITerminologyService {
   public PagedResults<SearchResult> integratedSearch(Optional<String> q, ValueConstraints valueConstraints,
                                                      int page, int pageSize, String apiKey, @Nullable String lang) throws IOException {
     refuseComposed(valueConstraints);
-    refuseValueSets(valueConstraints);
     requireAnswerableBranches(valueConstraints);
     boolean includeInactive = valueConstraints.isIncludeInactive();
     boolean multipleSources = IntegratedSearchUtil.hasMultipleSources(valueConstraints);
@@ -127,17 +126,6 @@ public class TerminologyService implements ITerminologyService {
       throw new UnsupportedConstraintException("BioPortal cannot evaluate a composed value constraint: it has no "
           + "query for an intersection, an exclusion or a reference. A composed constraint is answered only from "
           + "locally served snapshots.");
-    }
-  }
-
-  /**
-   * Refuses a value set. CEDAR answers a value set from its own store alone, so one that reaches this adapter is
-   * served by nothing, and answering the rest of the field would leave its values out without saying so.
-   */
-  private static void refuseValueSets(ValueConstraints valueConstraints) {
-    if (!valueConstraints.getValueSets().isEmpty()) {
-      throw new UnsupportedConstraintException("A value constraint names a value set that is not served locally. "
-          + "Value sets are answered only from locally served collections.");
     }
   }
 
@@ -190,7 +178,6 @@ public class TerminologyService implements ITerminologyService {
     int page, int pageSize, String apiKey) throws IOException
   {
     refuseComposed(valueConstraints);
-    refuseValueSets(valueConstraints);
     // Retrieval applies no action. A stored 'move' changes nothing and is accepted; a 'delete' would.
     if (ResultActions.present(valueConstraints))
       throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
@@ -641,11 +628,6 @@ public class TerminologyService implements ITerminologyService {
   @Override
   public @Nullable VersionTriple resolveCurrentVersionForClass(String classIri) {
     return null; // requires the local catalog's namespace map; BioPortal cannot resolve a triple
-  }
-
-  @Override
-  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) {
-    return null; // requires a local content-hash snapshot of the collection; BioPortal has none
   }
 
   @Override

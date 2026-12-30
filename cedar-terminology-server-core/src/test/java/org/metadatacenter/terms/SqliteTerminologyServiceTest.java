@@ -253,16 +253,15 @@ public class SqliteTerminologyServiceTest {
     return service.integratedSearch(q, VC_MAPPER.readValue(vcJson, ValueConstraints.class), 1, 50, UNUSED_API_KEY);
   }
 
-
   @Test
-  public void retiredTextMatchesStayLastWhenValueSetsAndCombinedSourcesReorderResults() throws Exception {
+  public void retiredTextMatchesStayLastWhenBranchesAndCombinedSourcesReorderResults() throws Exception {
     String old = iri("retired");
     String live = iri("current");
     store.addConcept(old, "Melanoma", true, null);
     store.addConcept(live, "Z melanoma " + old);
     for (String id : List.of(old, live)) store.addEdge(id, iri("mammal"), "rdfs:subClassOf");
     store.materialize();
-    String set = "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\"}]";
+    String set = "\"branches\":[{\"maxDepth\":1,\"operator\":\"descendant-of\",\"acronym\":\"EX\",\"uri\":\"http://ex/mammal\"}]";
     String ontology = "\"ontologies\":[{\"acronym\":\"EX\"}]";
     for (String part : List.of(set, ontology, set + "," + ontology)) {
       // A field admitting inactive terms ranks a retired one after every live one.
@@ -292,7 +291,7 @@ public class SqliteTerminologyServiceTest {
       for (String constraints : List.of(
           "{\"ontologies\":[{\"acronym\":\"EX\"}]}",
           "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/mammal\",\"maxDepth\":1}]}",
-          "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\"}]}")) {
+          "{\"branches\":[{\"maxDepth\":1,\"operator\":\"descendant-of\",\"acronym\":\"EX\",\"uri\":\"http://ex/mammal\"}]}")) {
         var result = integrated(Optional.of(query), constraints).getCollection();
         assertEquals(List.of(iri("quoted")), ldIds(result), constraints);
         assertEquals(label, result.get(0).getPrefLabel());
@@ -532,32 +531,6 @@ public class SqliteTerminologyServiceTest {
   }
 
   @Test
-  public void integratedSearch_valueSetEnumeratesChildrenOfTheValueSetClass() throws Exception {
-    // A value set's values are the children of the value-set class in its collection snapshot (EX
-    // stands in as the collection here). mammal's children are cat and dog, sorted by preferred label.
-    PagedResults<SearchResult> r = integrated(Optional.empty(),
-        "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + iri("mammal") + "\"}]}");
-    assertEquals(List.of(iri("cat"), iri("dog")), ldIds(r.getCollection()));
-    // With a query, values are filtered by preferred-label substring.
-    PagedResults<SearchResult> filtered = integrated(Optional.of("Cat"),
-        "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + iri("mammal") + "\"}]}");
-    assertEquals(List.of(iri("cat")), ldIds(filtered.getCollection()));
-  }
-
-  @Test
-  public void valueSetSearchFindsAliasesButNeverOtherSetsOrNestedMembers() throws Exception {
-    store.addLabels(List.of(
-        new SnapshotStore.LabelRow(iri("cat"), "skos:altLabel", "", "335-67-1"),
-        new SnapshotStore.LabelRow(iri("animal"), "skos:altLabel", "", "335-67-1"),
-        new SnapshotStore.LabelRow(iri("dog"), "skos:altLabel", "", "PFOA")));
-    String constraint = "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + iri("mammal") + "\"}]}";
-    assertEquals(List.of(iri("cat")), ldIds(integrated(Optional.of("335-67-1"), constraint).getCollection()));
-    assertEquals(List.of(iri("dog")), ldIds(integrated(Optional.of("PFOA"), constraint).getCollection()));
-    String parentSet = "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + iri("thing") + "\"}]}";
-    assertTrue(integrated(Optional.of("PFOA"), parentSet).getCollection().isEmpty());
-  }
-
-  @Test
   public void everySnapshotConstraintRetainsAliasEvidenceWithoutChangingThePreferredLabel() throws Exception {
     store.addLabels(List.of(
         new SnapshotStore.LabelRow(iri("cat"), "skos:altLabel", "en", "Feline"),
@@ -567,9 +540,9 @@ public class SqliteTerminologyServiceTest {
     for (String constraint : List.of(
         "{\"ontologies\":[{\"acronym\":\"EX\"}]}",
         "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"http://ex/mammal\"}]}",
-        "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\",\"version\":\"v1\"}]}",
-        "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\"},"
-            + "{\"vsCollection\":\"EX\",\"uri\":\"http://ex/pet\"}]}")) {
+        "{\"branches\":[{\"maxDepth\":1,\"operator\":\"descendant-of\",\"acronym\":\"EX\",\"uri\":\"http://ex/mammal\",\"version\":\"v1\"}]}",
+        "{\"branches\":[{\"maxDepth\":1,\"operator\":\"descendant-of\",\"acronym\":\"EX\",\"uri\":\"http://ex/mammal\"},"
+            + "{\"maxDepth\":1,\"operator\":\"descendant-of\",\"acronym\":\"EX\",\"uri\":\"http://ex/pet\"}]}")) {
       for (String alias : List.of("Feline", "335-67-1", "DTXSID8031865")) {
         List<SearchResult> results = integrated(Optional.of(alias.toLowerCase(java.util.Locale.ROOT)),
             constraint).getCollection();
@@ -616,13 +589,6 @@ public class SqliteTerminologyServiceTest {
   }
 
   @Test
-  public void integratedSearch_valueSetFromUnavailableCollectionThrows() {
-    // A collection not served locally throws, so the router falls back to BioPortal.
-    assertThrows(UnsupportedOperationException.class,
-        () -> integrated(Optional.empty(), "{\"valueSets\":[{\"vsCollection\":\"MISSING\",\"uri\":\"x\"}]}"));
-  }
-
-  @Test
   public void integratedSearch_singleBranchReachesNoDeeperThanItsDepth() throws Exception {
     // thing's direct subtypes are animal and pet; mammal, cat and dog lie deeper. is-a adds thing itself.
     PagedResults<SearchResult> shallow = integrated(Optional.empty(),
@@ -636,10 +602,10 @@ public class SqliteTerminologyServiceTest {
 
   @Test
   public void integratedSearch_mixedConstraintsAreTheUnionOfTheirParts() throws Exception {
-    // A depth-1 is-a branch at mammal (mammal, cat, dog), a value set under pet (dog) and an enumerated
+    // A depth-1 is-a branch at mammal (mammal, cat, dog), a second branch under pet (dog) and an enumerated
     // class (Zebra). Dog is reached twice and offered once; the whole is ordered by label for a browse.
-    String json = "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + iri("mammal") + "\",\"maxDepth\":1}],"
-        + "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + iri("pet") + "\"}],"
+    String json = "{\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + iri("mammal") + "\",\"maxDepth\":1},"
+        + "{\"maxDepth\":1,\"operator\":\"descendant-of\",\"acronym\":\"EX\",\"uri\":\"" + iri("pet") + "\"}],"
         + "\"classes\":[{\"uri\":\"" + iri("zebra") + "\",\"prefLabel\":\"Zebra\",\"type\":\"OntologyClass\","
         + "\"source\":\"EX\"}]}";
     PagedResults<SearchResult> browse = integrated(Optional.empty(), json);
@@ -732,24 +698,6 @@ public class SqliteTerminologyServiceTest {
   }
 
   @Test
-  public void valueSetValuesAreOrderedByLabelIgnoringCase() throws Exception {
-    store.addConcept(iri("zz-aardvark"), "aardvark");
-    store.addEdge(iri("zz-aardvark"), iri("mammal"), "rdfs:subClassOf");
-    store.materialize();
-    PagedResults<SearchResult> values = integrated(Optional.empty(),
-        "{\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"" + iri("mammal") + "\"}]}");
-    assertEquals(List.of(iri("zz-aardvark"), iri("cat"), iri("dog")), ldIds(values.getCollection()));
-  }
-
-  @Test
-  public void aValueSetCollectionNamedByItsRegistryUrlIsReadFromTheSnapshotOfItsAcronym() throws Exception {
-    PagedResults<SearchResult> values = integrated(Optional.empty(),
-        "{\"valueSets\":[{\"vsCollection\":\"http://data.bioontology.org/ontologies/EX\",\"uri\":\""
-            + iri("mammal") + "\"}]}");
-    assertEquals(List.of(iri("cat"), iri("dog")), ldIds(values.getCollection()));
-  }
-
-  @Test
   public void anUnservedOntologyAtLatestOrBlankFallsBackRatherThanFailingAsAPin() {
     for (String version : List.of("\"latest\"", "\"LATEST\"")) {
       String json = "{\"ontologies\":[{\"acronym\":\"NOPE\",\"version\":" + version + "}]}";
@@ -817,8 +765,7 @@ public class SqliteTerminologyServiceTest {
 
   @Test
   void entryExclusionsAreAppliedBeforePaginationAndBeforeMergingSources() throws Exception {
-    String set = "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"http://ex/mammal\","
-        + "\"exclusions\":[\"http://ex/cat\"]}]";
+    String set = "\"ontologies\":[{\"acronym\":\"EX\",\"exclusions\":[\"http://ex/cat\",\"http://ex/mammal\",\"http://ex/pet\",\"http://ex/thing\",\"http://ex/animal\"]}]";
     String ontology = "\"ontologies\":[{\"acronym\":\"EX\",\"exclusions\":[\"http://ex/dog\"]}]";
     var query = VC_MAPPER.readValue("{" + set + "}", ValueConstraints.class);
     var first = service.integratedRetrieve(query, 1, 1, UNUSED_API_KEY);
@@ -829,7 +776,7 @@ public class SqliteTerminologyServiceTest {
     assertEquals(0, integrated(Optional.of("dog"), "{" + ontology + "}").requireTotalCount());
     assertEquals(5, service.integratedRetrieve(VC_MAPPER.readValue("{" + ontology + "}", ValueConstraints.class),
         1, 1, UNUSED_API_KEY).requireTotalCount());
-    var both = integrated(Optional.empty(), "{" + set + "," + ontology + "}");
+    var both = integrated(Optional.empty(), "{" + set.substring(0, set.length() - 1) + "," + ontology.substring(ontology.indexOf('[') + 1) + "}");
     assertEquals(6, both.requireTotalCount());
     assertTrue(ldIds(both.getCollection()).containsAll(List.of(iri("cat"), iri("dog"))));
   }

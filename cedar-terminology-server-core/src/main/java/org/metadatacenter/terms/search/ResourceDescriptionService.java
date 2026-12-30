@@ -30,7 +30,6 @@ public final class ResourceDescriptionService {
   public static void configurePublicBase(String base) { publicBase = base == null ? null : base.replaceAll("/+$", ""); }
   static @Nullable String publicBase() { return publicBase; }
 
-
   private record Release(String sourceSystem, String acronym, String version) {}
   private record Metadata(Optional<SourcePresentation> profile, @Nullable String iri, CatalogStore.SnapshotInfo info) {}
   private record CanonicalLookupKey(
@@ -142,13 +141,13 @@ public final class ResourceDescriptionService {
 
   private Resolved resolve(ResourceDescription.Reference requested) throws SQLException {
     String type = requested.type();
-    if (type == null || !Set.of("class", "branch", "ontology", "valueSet", "property").contains(type))
+    if (type == null || !Set.of("class", "branch", "ontology", "property").contains(type))
       throw new IllegalArgumentException("Unknown constraint type");
     String acronym = requested.sourceAcronym();
     if (acronym == null || acronym.isBlank()) throw new IllegalArgumentException("sourceAcronym is required");
     String iri = switch (type) {
       case "ontology" -> requested.sourceIri();
-      case "branch", "valueSet" -> requested.termBaseIri();
+      case "branch" -> requested.termBaseIri();
       default -> requested.termIri();
     };
     if (!type.equals("ontology") && (iri == null || iri.isBlank()))

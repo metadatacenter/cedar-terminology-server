@@ -7,8 +7,8 @@ the version-aware search and hierarchy API backed by the local terminology store
 
 `POST /bioportal/validate-term` accepts `{ "termIri": "...", "valueConstraints": { ... } }` with the
 field's complete `_valueConstraints`. It verifies exact identifiers against ontology, branch,
-class and value-set constraints, including release pins and exclusion/move actions. Branch depth
-zero means all descendants; a value set admits its direct members. Label search is never used as
+and class constraints, including release pins and exclusion/move actions. Branch depth
+zero means unlimited depth. Label search is never used as
 membership evidence. An unavailable source, release or incomplete lookup produces `unavailable`;
 an unconstrained field produces `notChecked`. The other statuses are `passed` and `failed`.
 Responses also carry `code`, `message` and the unchanged `iri`; malformed requests return 400.

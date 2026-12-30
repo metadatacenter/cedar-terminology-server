@@ -45,7 +45,7 @@ class SourceSystemRetrieveTest {
   private static final String EPA = "http://epa.test/";
   private static final String EX = "http://ex.test/";
   private static final String BP = "https://data.bioontology.org/";
-  private static final List<String> KINDS = List.of("classes", "ontologies", "branches", "valueSets");
+  private static final List<String> KINDS = List.of("classes", "ontologies", "branches");
 
   @TempDir
   Path dir;
@@ -112,7 +112,6 @@ class SourceSystemRetrieveTest {
           constraints.getClasses().forEach(c -> hits.add(ObjectConverter.toSearchResult(c, BP)));
           constraints.getOntologies().forEach(o -> hits.addAll(remoteTerms(o.getAcronym())));
           constraints.getBranches().forEach(b -> hits.addAll(remoteTerms(b.getAcronym())));
-          assertTrue(constraints.getValueSets().isEmpty(), "BioPortal is asked for no value set");
           return Util.generatePaginatedResults(hits, (int) args[1], (int) args[2], Optional.empty());
         });
   }
@@ -138,7 +137,7 @@ class SourceSystemRetrieveTest {
           + "ontologies/" + acronym + "\"" + source;
       case "ontologies" -> "{\"acronym\":\"" + acronym + "\"" + source;
       case "branches" -> "{\"acronym\":\"" + acronym + "\",\"uri\":\"" + base + "a\"" + source;
-      default -> "{\"vsCollection\":\"" + acronym + "\",\"uri\":\"" + base + "a\"" + source;
+      default -> throw new IllegalArgumentException(kind);
     };
   }
 
@@ -185,7 +184,6 @@ class SourceSystemRetrieveTest {
         String label = source + " " + kind;
         List<String> expected = switch (kind) {
           case "classes" -> List.of(source.base + "b");
-          case "valueSets" -> List.of(source.base + "b", source.base + "c");
           default -> List.of(source.base + "a", source.base + "b", source.base + "c");
         };
         var constraints = only(kind, source.system, source.acronym, source.base, "");
@@ -234,8 +232,8 @@ class SourceSystemRetrieveTest {
         + "\"ontologies\":[" + entry("ontologies", null, "R1", "", "") + "," + entry("ontologies", CURRENT, "GAZ", GAZ, "")
         + "," + entry("ontologies", "bioportal", "R2", "", "") + "],"
         + "\"branches\":[" + entry("branches", CURRENT, "HHEARVS", HHEARVS, "") + ","
-        + entry("branches", null, "R3", "http://r3.test/", "") + "],"
-        + "\"valueSets\":[" + entry("valueSets", "epa", "EPA-PFAS", EPA, "") + "]}");
+        + entry("branches", null, "R3", "http://r3.test/", "") + ","
+        + entry("branches", "epa", "EPA-PFAS", EPA, ",\"operator\":\"descendant-of\",\"maxDepth\":1") + "]}");
     List<String> expected = new ArrayList<>(List.of("http://r0.test/b"));
     expected.addAll(remoteIris("R1"));
     expected.addAll(List.of(GAZ + "a", GAZ + "b", GAZ + "c"));
@@ -249,7 +247,6 @@ class SourceSystemRetrieveTest {
     for (ValueConstraints asked : proxied) {
       asked.getOntologies().forEach(o -> assertTrue(Set.of("R1", "R2").contains(o.getAcronym()), o.getAcronym()));
       asked.getBranches().forEach(b -> assertEquals("R3", b.getAcronym()));
-      assertTrue(asked.getValueSets().isEmpty());
     }
   }
 
@@ -350,7 +347,7 @@ class SourceSystemRetrieveTest {
         }
       });
       for (String version : List.of("", ",\"version\":\"hash-bioportal-LISTS\"")) {
-        var saved = only("valueSets", "epa", "LISTS", lists, version);
+        var saved = only("branches", "epa", "LISTS", lists, version + ",\"operator\":\"descendant-of\",\"maxDepth\":1");
         var retrieved = routed.integratedRetrieve(saved, 1, 50, "unused").getCollection();
         assertEquals(List.of(lists + "b", lists + "c"), iris(retrieved));
         retrieved.forEach(hit -> assertEquals("epa", hit.getSourceSystem()));
@@ -361,8 +358,8 @@ class SourceSystemRetrieveTest {
           local.resolveCurrentVersion("epa", "LISTS")).id());
       assertEquals(1, local.getVersions("epa", "LISTS").size());
       // The snapshot must record the system asked for, and its own rows are the only ones a pin can name.
-      for (var refused : List.of(only("valueSets", "epa", "EX", EX, ""), only("valueSets", "fhir", "LISTS", lists, ""),
-          only("valueSets", "epa", "LISTS", lists, ",\"version\":\"hash-bioportal-EX\""))) {
+      for (var refused : List.of(only("branches", "epa", "EX", EX, ""), only("branches", "fhir", "LISTS", lists, ""),
+          only("branches", "epa", "LISTS", lists, ",\"version\":\"hash-bioportal-EX\""))) {
         assertThrows(RuntimeException.class, () -> routed.integratedRetrieve(refused, 1, 50, "unused"));
       }
       assertEquals(0, proxied.size());
@@ -370,20 +367,10 @@ class SourceSystemRetrieveTest {
   }
 
   @Test
-  void aValueSetFiledUnderBioPortalIsAnsweredLocallyOrRefused() throws Exception {
-    for (String system : java.util.Arrays.asList(null, "", "bioportal", "BioPortal", " bioportal ")) {
-      assertEquals(List.of(EX + "b", EX + "c"), iris(retrieve(only("valueSets", system, "EX", EX, ""))));
-      assertThrows(UnsupportedConstraintException.class, () -> retrieve(only("valueSets", system, "R1", EX, "")));
-    }
-    assertEquals(0, proxied.size());
-  }
-
-  @Test
   void aBioPortalSourceIsStillProxiedWholeEvenWhenHeldLocally() throws Exception {
     for (String system : java.util.Arrays.asList(null, "", "bioportal", "BioPortal", " bioportal ")) {
       for (String acronym : List.of("EX", "GAZ", "R1")) {
         for (String kind : KINDS) {
-          if (kind.equals("valueSets")) continue;
           proxied.clear();
           var constraints = only(kind, system, acronym, EX, "");
           for (SearchResult hit : retrieve(constraints)) {

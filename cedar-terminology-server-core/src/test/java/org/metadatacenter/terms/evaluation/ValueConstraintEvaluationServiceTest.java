@@ -179,8 +179,8 @@ class ValueConstraintEvaluationServiceTest {
     assertEquals(set(R, A, B, C, D, E), iris(expand("{'ontologies':[{'acronym':'HP','version':'hp-1'}]}")));
     assertEquals(set(A), iris(expand("{'classes':[{'source':'HP','uri':'" + A + "','prefLabel':'a',"
         + "'type':'OntologyClass','version':'hp-1'}]}")));
-    assertEquals(set(D, E), iris(expand("{'valueSets':[{'vsCollection':'HP','uri':'" + B + "','version':'hp-1'}]}")),
-        "a value set admits its direct members");
+    assertEquals(set(D, E), iris(expand("{'branches':[{'operator':'descendant-of','maxDepth':1,'acronym':'HP','uri':'" + B + "','version':'hp-1'}]}")),
+        "a depth-one descendant branch admits direct children");
     assertEquals(set(R, A, B), iris(expand("{'branches':[{'acronym':'HP','uri':'" + R + "','maxDepth':1,"
         + "'version':'hp-1'}]}")));
     assertEquals(set(A, B, C, D, E), iris(expand("{'branches':[{'acronym':'HP','uri':'" + R + "',"

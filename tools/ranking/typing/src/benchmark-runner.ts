@@ -275,7 +275,7 @@ function expectedReferenceForScenario(scenario: BenchmarkScenario): {
 
   const ref = executeSyntheticSearch({
     query: scenario.query,
-    types: ['ontology', 'branch', 'class', 'valueSet'],
+    types: ['ontology', 'branch', 'class'],
     sources,
     limit: 25,
     offset: 0,

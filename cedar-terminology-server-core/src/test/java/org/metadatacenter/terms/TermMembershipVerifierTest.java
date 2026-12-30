@@ -97,12 +97,6 @@ class TermMembershipVerifierTest {
     assertEquals("failed", check("outside", branch).status());
     assertEquals("passed", check("grandchild", branch.replace(":1", ":0")).status());
   }
-  @Test void valueSetsContainDirectMembersOnly() throws Exception {
-    String vs = "{\"valueSets\":[{\"uri\":\"" + BASE + "root\",\"vsCollection\":\"EX\"}]}";
-    assertEquals("passed", check("child", vs).status());
-    assertEquals("failed", check("root", vs).status());
-    assertEquals("failed", check("grandchild", vs).status());
-  }
   @Test void aDeleteExcludesItsTermAndAStoredMoveAdmitsNothing() throws Exception {
     String constraint = "{\"branches\":[{\"uri\":\"" + BASE + "root\",\"acronym\":\"EX\"}],\"actions\":[{\"action\":\"delete\",\"termUri\":\"" + BASE + "child\",\"source\":\"EX\",\"type\":\"OntologyClass\"}]}";
     assertEquals("failed", check("child", constraint).status());
@@ -269,13 +263,13 @@ class TermMembershipVerifierTest {
 
   @Test void eachSourceCanExcludeAnIriIndependently() throws Exception {
     String ontology = "\"ontologies\":[{\"acronym\":\"EX\",\"exclusions\":[\"https://example.org/child\"]}]";
-    String set = "\"valueSets\":[{\"vsCollection\":\"EX\",\"uri\":\"https://example.org/root\","
-        + "\"exclusions\":[\"https://example.org/child\"]}]";
-    assertEquals("failed", check("child", "{" + ontology + "," + set + "}").status());
+    String other = "{\"acronym\":\"EX\",\"exclusions\":[\"https://example.org/child\"]}";
+    String both = ontology.substring(0, ontology.length() - 1) + "," + other + "]";
+    assertEquals("failed", check("child", "{" + both + "}").status());
     String move = "\"actions\":[{\"action\":\"move\",\"to\":0,\"type\":\"OntologyClass\","
         + "\"source\":\"EX\",\"termUri\":\"https://example.org/child\"}]";
     assertEquals("failed", check("child", "{" + ontology + "," + move + "}").status());
-    assertEquals("passed", check("child", "{" + ontology + "," + set.replace("child", "grandchild") + "}").status());
+    assertEquals("passed", check("child", "{" + both.replaceFirst("child", "grandchild") + "}").status());
     assertEquals("passed", check("root", "{" + ontology + "}").status());
   }
 }

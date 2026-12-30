@@ -22,7 +22,6 @@ export const UBERON_LATEST_VERSION = 'd11111111111111111111111111111111111111111
 export const BTO_LATEST_VERSION = 'e111111111111111111111111111111111111111111111111111111111111111';
 export const DOID_LATEST_VERSION = 'f111111111111111111111111111111111111111111111111111111111111111';
 export const AGROVOC_LATEST_VERSION = '9111111111111111111111111111111111111111111111111111111111111111';
-export const CEDARVS_LATEST_VERSION = '8111111111111111111111111111111111111111111111111111111111111111';
 
 export const OBO_BASE = 'http://purl.obolibrary.org/obo/';
 
@@ -206,16 +205,6 @@ export const SYNTHETIC_SOURCES: readonly SyntheticSource[] = [
     authorityLabel: 'AgroPortal',
     termCount: 41200,
     versions: [{ id: AGROVOC_LATEST_VERSION, effectiveDate: '2026-04-01', declaredVersion: '2026-04' }],
-  },
-  {
-    sourceSystem: 'bioportal',
-    sourceAcronym: 'CEDARVS',
-    sourceName: 'CEDAR Synthetic Value Sets',
-    sourceIri: 'https://metadatacenter.org/terminology/value-sets/cedarvs',
-    authority: 'bioportal',
-    authorityLabel: 'BioPortal',
-    termCount: 120,
-    versions: [{ id: CEDARVS_LATEST_VERSION, effectiveDate: '2026-06-01', declaredVersion: '2026-06-01' }],
   },
 ];
 
@@ -873,7 +862,7 @@ function applyVersionOverrides(concept: SyntheticConcept, versionId: string): Sy
  */
 export function executeSyntheticSearch(body: SearchRequestBody): { readonly status: number; readonly json: unknown } {
   const query = (body.query ?? '').trim();
-  const requestedTypes = body.types && body.types.length > 0 ? [...body.types] : ['ontology', 'branch', 'class', 'valueSet'];
+  const requestedTypes = body.types && body.types.length > 0 ? [...body.types] : ['ontology', 'branch', 'class'];
   const limit = Math.max(1, Math.min(500, body.limit ?? 25));
   const offset = Math.max(0, body.offset ?? 0);
   const includeVersions = body.includeVersions === true;
@@ -1144,34 +1133,6 @@ export function executeSyntheticSearch(body: SearchRequestBody): { readonly stat
       totalCount: ontHits.length,
       countCapped: false,
       collection,
-      request: { limit, offset },
-      currentOffset: offset,
-    };
-  }
-
-  if (requestedTypes.includes('valueSet')) {
-    const vsActive = activeSources.has('bioportal\u0000CEDARVS');
-    const vsMatches =
-      vsActive && (foldedQuery.includes('cell') || foldedQuery.includes('epith') || idTargets.has(`${OBO_BASE}CL_0000066`))
-        ? [
-            {
-              type: 'valueSet',
-              sourceSystem: 'bioportal',
-              sourceAcronym: 'CEDARVS',
-              termBaseIri: 'https://metadatacenter.org/terminology/value-sets/cedarvs/cell-types',
-              termBaseLabel: 'Synthetic Cell Type Panel',
-              termCount: 12,
-              matchType: 'member',
-              matchedTerms: [{ termIri: `${OBO_BASE}CL_0000066`, termLabel: 'epithelial cell' }],
-            },
-          ]
-        : [];
-    if (vsMatches.length > 0) includeSourceForHit('bioportal', 'CEDARVS');
-    const sliced = vsMatches.slice(offset, offset + limit);
-    results['valueSet'] = {
-      totalCount: vsMatches.length,
-      countCapped: false,
-      collection: sliced,
       request: { limit, offset },
       currentOffset: offset,
     };

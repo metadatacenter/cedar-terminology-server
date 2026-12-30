@@ -182,13 +182,6 @@ public class CatalogStore implements AutoCloseable {
 
   /** {@code ontology.kind} for a regular ontology — the default for every existing row. */
   public static final String KIND_ONTOLOGY = "ontology";
-  /**
-   * {@code ontology.kind} for a value-set collection, whose members are value sets rather than ontology classes.
-   * It is ingested and versioned through the same content-hash mechanism as an ontology, so it lives in the same
-   * tables with this discriminator. The discriminator keeps a value-set-collection version lookup from answering
-   * for an ontology of the same acronym, and vice versa.
-   */
-  public static final String KIND_VALUE_SET_COLLECTION = "value_set_collection";
 
   private final Connection connection;
 
@@ -1748,11 +1741,7 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
-  /**
-   * Records an ontology row's artifact {@code kind} (see {@link #KIND_ONTOLOGY} /
-   * {@link #KIND_VALUE_SET_COLLECTION}). Set by the value-set-collection ingest after the shared
-   * content-hash ingest has registered the row; a no-op when the acronym is unknown. Idempotent.
-   */
+  /** Records the source kind for catalog maintenance. */
   public void setOntologyKind(String acronym, String kind) throws SQLException {
     setOntologyKind(SourceKey.DEFAULT_SYSTEM, acronym, kind);
   }
@@ -1769,51 +1758,12 @@ public class CatalogStore implements AutoCloseable {
     }
   }
 
-  /**
-   * Every BioPortal acronym the catalog marks as a value-set collection.
-   *
-   * A value set is reached through the collection that holds it, so a search that names no source
-   * still has a bounded set to look in.
-   */
-  public List<String> listValueSetCollections() throws SQLException {
-    List<String> out = new ArrayList<>();
-    for (SourceKey key : listValueSetCollectionKeys()) {
-      if (key.isBioPortal()) {
-        out.add(key.acronym());
-      }
-    }
-    return out;
+  /** Historical label indexes can only be built for ordinary ontology rows. */
+  public boolean isNonOntologySource(@Nullable String acronym) throws SQLException {
+    return isNonOntologySource(SourceKey.DEFAULT_SYSTEM, acronym);
   }
 
-  /** Every {@code (sourceSystem, acronym)} registered as a value-set collection, sorted. */
-  public List<SourceKey> listValueSetCollectionKeys() throws SQLException {
-    List<SourceKey> out = new ArrayList<>();
-    boolean scoped = hasSourceSystemSchema();
-    String sql = scoped
-        ? "SELECT source_system, acronym FROM ontology_source WHERE kind = ? ORDER BY source_system, acronym"
-        : "SELECT 'bioportal', acronym FROM ontology_source WHERE kind = ? ORDER BY acronym";
-    try (PreparedStatement ps = connection().prepareStatement(sql)) {
-      ps.setString(1, KIND_VALUE_SET_COLLECTION);
-      try (ResultSet rs = ps.executeQuery()) {
-        while (rs.next()) {
-          out.add(SourceKey.of(rs.getString(1), rs.getString(2)));
-        }
-      }
-    }
-    return out;
-  }
-
-  /**
-   * Whether an acronym in BioPortal is registered as a value-set collection (as opposed to an
-   * ordinary ontology, or unknown). Gates value-set-collection version resolution so it never
-   * answers for an ontology of the same acronym.
-   */
-  public boolean isValueSetCollection(@Nullable String acronym) throws SQLException {
-    return isValueSetCollection(SourceKey.DEFAULT_SYSTEM, acronym);
-  }
-
-  /** Source-explicit counterpart of {@link #isValueSetCollection(String)}. */
-  public boolean isValueSetCollection(@Nullable String sourceSystem, @Nullable String acronym) throws SQLException {
+  public boolean isNonOntologySource(@Nullable String sourceSystem, @Nullable String acronym) throws SQLException {
     if (acronym == null) {
       return false;
     }
@@ -1821,19 +1771,19 @@ public class CatalogStore implements AutoCloseable {
     if (!hasSourceSystemSchema()) {
       if (!SourceKey.DEFAULT_SYSTEM.equals(sys)) return false;
       try (PreparedStatement ps = connection().prepareStatement(
-          "SELECT 1 FROM ontology_source WHERE acronym = ? AND kind = ?")) {
+          "SELECT 1 FROM ontology_source WHERE acronym = ? AND kind <> ?")) {
         ps.setString(1, acronym);
-        ps.setString(2, KIND_VALUE_SET_COLLECTION);
+        ps.setString(2, KIND_ONTOLOGY);
         try (ResultSet rs = ps.executeQuery()) {
           return rs.next();
         }
       }
     }
     try (PreparedStatement ps = connection().prepareStatement(
-        "SELECT 1 FROM ontology_source WHERE source_system = ? AND acronym = ? AND kind = ?")) {
+        "SELECT 1 FROM ontology_source WHERE source_system = ? AND acronym = ? AND kind <> ?")) {
       ps.setString(1, sys);
       ps.setString(2, acronym);
-      ps.setString(3, KIND_VALUE_SET_COLLECTION);
+      ps.setString(3, KIND_ONTOLOGY);
       try (ResultSet rs = ps.executeQuery()) {
         return rs.next();
       }

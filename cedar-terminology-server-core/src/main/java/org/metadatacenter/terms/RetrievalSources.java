@@ -20,13 +20,11 @@ final class RetrievalSources {
     boolean inactive = constraints.isIncludeInactive();
     List<ValueConstraints> parts = new ArrayList<>();
     if (!list(constraints.getClasses()).isEmpty())
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(), constraints.getClasses(), inactive));
+      parts.add(ValueConstraints.part(List.of(), List.of(), constraints.getClasses(), inactive));
     for (var source : list(constraints.getOntologies()))
-      parts.add(ValueConstraints.part(List.of(source), List.of(), List.of(), List.of(), inactive));
+      parts.add(ValueConstraints.part(List.of(source), List.of(), List.of(), inactive));
     for (var source : list(constraints.getBranches()))
-      parts.add(ValueConstraints.part(List.of(), List.of(source), List.of(), List.of(), inactive));
-    for (var source : list(constraints.getValueSets()))
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(source), List.of(), inactive));
+      parts.add(ValueConstraints.part(List.of(), List.of(source), List.of(), inactive));
     return parts;
   }
 
@@ -37,13 +35,11 @@ final class RetrievalSources {
   static boolean namesAnotherSystem(ValueConstraints constraints) {
     return list(constraints.getClasses()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()))
         || list(constraints.getOntologies()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()))
-        || list(constraints.getBranches()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()))
-        || list(constraints.getValueSets()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()));
+        || list(constraints.getBranches()).stream().anyMatch(c -> anotherSystem(c.getSourceSystem()));
   }
 
-  /** Whether only the local store can answer these entries: they name another system, or a value set. */
   static boolean localOnly(ValueConstraints constraints) {
-    return !list(constraints.getValueSets()).isEmpty() || namesAnotherSystem(constraints);
+    return namesAnotherSystem(constraints);
   }
 
   private static boolean anotherSystem(@Nullable String system) {
@@ -62,7 +58,7 @@ final class RetrievalSources {
     for (int i = 1; i <= classes.size(); i++) {
       if (i == classes.size() || anotherSystem(classes.get(i).getSourceSystem())
           != anotherSystem(classes.get(from).getSourceSystem())) {
-        pieces.add(ValueConstraints.part(List.of(), List.of(), List.of(), classes.subList(from, i),
+        pieces.add(ValueConstraints.part(List.of(), List.of(), classes.subList(from, i),
             part.isIncludeInactive()));
         from = i;
       }
@@ -71,15 +67,13 @@ final class RetrievalSources {
   }
 
   static boolean restricted(ValueConstraints constraints) {
-    return list(constraints.getOntologies()).stream().anyMatch(c -> !c.getExclusions().isEmpty())
-        || list(constraints.getValueSets()).stream().anyMatch(c -> !c.getExclusions().isEmpty());
+    return list(constraints.getOntologies()).stream().anyMatch(c -> !c.getExclusions().isEmpty());
   }
 
   static boolean pinned(ValueConstraints constraints) {
     return list(constraints.getClasses()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest))
         || list(constraints.getOntologies()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest))
-        || list(constraints.getBranches()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest))
-        || list(constraints.getValueSets()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest));
+        || list(constraints.getBranches()).stream().anyMatch(c -> !(ConstraintReleases.of(c) instanceof org.metadatacenter.terms.store.ReleaseSelector.Latest));
   }
 
   static boolean pinned(@Nullable String version) {

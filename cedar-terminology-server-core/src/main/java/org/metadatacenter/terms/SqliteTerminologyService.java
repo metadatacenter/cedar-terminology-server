@@ -8,7 +8,6 @@ import org.metadatacenter.cedar.terminology.validation.integratedsearch.BranchVa
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ClassValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.OntologyValueConstraint;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueConstraints;
-import org.metadatacenter.cedar.terminology.validation.integratedsearch.ValueSetValueConstraint;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.domainObjects.*;
@@ -153,23 +152,6 @@ public class SqliteTerminologyService implements ITerminologyService {
     /** Source-explicit counterpart of {@link #ontologyForConceptIri(String)}. */
     default Optional<SourceKey> sourceKeyForConceptIri(String conceptIri) {
       return ontologyForConceptIri(conceptIri).map(SourceKey::bioPortal);
-    }
-
-    /**
-     * The version triple of a value-set collection's current ("latest") snapshot, or empty when the
-     * provider does not serve it as a value-set collection. Empty by default. The value-set analogue
-     * of {@link #currentVersion}: it lets a value-set-valued constraint be frozen on publish.
-     */
-    default Optional<VersionTriple> currentVersionForValueSetCollection(String vsCollection) {
-      return Optional.empty();
-    }
-
-    /** Source-explicit counterpart of {@link #currentVersionForValueSetCollection(String)}. */
-    default Optional<VersionTriple> currentVersionForValueSetCollection(@Nullable String sourceSystem,
-                                                                        String vsCollection) {
-      String sys = SourceKey.normalizeSystem(sourceSystem);
-      return SourceKey.DEFAULT_SYSTEM.equals(sys)
-          ? currentVersionForValueSetCollection(vsCollection) : Optional.empty();
     }
 
     /**
@@ -547,19 +529,6 @@ public class SqliteTerminologyService implements ITerminologyService {
     return Util.decodeIriIfEncoded(id);
   }
 
-  /**
-   * The snapshot acronym for a value-set collection. A vsCollection is usually the bare acronym
-   * ({@code NLMVS}, {@code CADSR-VS}) but is sometimes the full registry URL
-   * ({@code http://data.bioontology.org/ontologies/CEDARVS}); take the last path segment in that case.
-   */
-  private static @Nullable String vsCollectionAcronym(String vsCollection) {
-    if (vsCollection == null) {
-      return null;
-    }
-    int slash = vsCollection.lastIndexOf('/');
-    return slash >= 0 ? vsCollection.substring(slash + 1) : vsCollection;
-  }
-
   /* --------------------------------------------------------------------------------------------
    * Bucket A — implemented from the snapshot store.
    * ------------------------------------------------------------------------------------------ */
@@ -614,17 +583,6 @@ public class SqliteTerminologyService implements ITerminologyService {
     } catch (SQLException e) {
       throw new IOException(e);
     }
-  }
-
-  @Override
-  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(String vsCollection) {
-    return resolveCurrentVersionForValueSetCollection(SourceKey.DEFAULT_SYSTEM, vsCollection);
-  }
-
-  @Override
-  public @Nullable VersionTriple resolveCurrentVersionForValueSetCollection(@Nullable String sourceSystem,
-                                                                            String vsCollection) {
-    return provider.currentVersionForValueSetCollection(sourceSystem, vsCollection).orElse(null);
   }
 
   @Override
@@ -860,8 +818,6 @@ public class SqliteTerminologyService implements ITerminologyService {
    * controlled-term field's {@code valueConstraints} and any typed text. Served locally for the
    * single-source shapes the snapshot can answer:
    * <ul>
-   *   <li>a single value set — enumerate or search the direct children of the value-set class in
-   *       its collection snapshot;</li>
    *   <li>a single ontology — enumerate on empty text, else label search;</li>
    *   <li>a single branch (class + descendants to the branch's depth) — label search within it;</li>
    *   <li>an explicit set of enumerated classes — filtered and sorted by preferred label
@@ -882,49 +838,19 @@ public class SqliteTerminologyService implements ITerminologyService {
     }
     List<OntologyValueConstraint> ontologies = valueConstraints.getOntologies();
     List<BranchValueConstraint> branches = valueConstraints.getBranches();
-    List<ValueSetValueConstraint> valueSets = valueConstraints.getValueSets();
     List<ClassValueConstraint> classes = valueConstraints.getClasses();
     boolean hasOntologies = ontologies != null && !ontologies.isEmpty();
     boolean hasBranches = branches != null && !branches.isEmpty();
-    boolean hasValueSets = valueSets != null && !valueSets.isEmpty();
     boolean hasClasses = classes != null && !classes.isEmpty();
 
-    // A single value set: its values are the children of the value-set class in its vsCollection
-    // snapshot — BioPortal serves the same via GET /ontologies/{vsCollection}/classes/{vsId}/children.
-    // Enumerate (empty text) or match the snapshot's names, including synonyms and identifiers.
-    // The direct-member restriction is shared with exact membership verification.
-    if (hasValueSets && valueSets.size() == 1 && !hasOntologies && !hasBranches && !hasClasses) {
-      ValueSetValueConstraint vs = valueSets.get(0);
-      String acronym = vsCollectionAcronym(vs.getVsCollection());
-      String sys = SourceKey.normalizeSystem(vs.getSourceSystem());
-      try {
-        ServedSnapshot served = served(sys, acronym, ConstraintReleases.of(vs));
-        SnapshotStore st = served.store();
-        requireRoot(st, acronym, decodeIri(vs.getUri()));
-        String query = normalizeSearchText(q.orElse(""));
-        List<SnapshotStore.Concept> values = new ArrayList<>(query.isEmpty()
-            ? st.childrenDetailed(decodeIri(vs.getUri()))
-            : st.searchByLabelUnderRoot(decodeIri(vs.getUri()), query, false, 0, 1));
-        values.removeIf(c -> vs.getExclusions().contains(c.iri())
-            || (!valueConstraints.isIncludeInactive() && c.obsolete()));
-        var iris = TermIdentifiers.exactIris(query);
-        values.sort(Comparator.comparing((SnapshotStore.Concept c) -> !iris.contains(c.iri()))
-            .thenComparing(SnapshotStore.Concept::obsolete)
-            .thenComparing(c -> c.prefLabel() == null ? "" : c.prefLabel(), String.CASE_INSENSITIVE_ORDER));
-        return attributed(pagedSearchResults(values, sys, acronym, page, pageSize, st, lang, query), served);
-      } catch (SQLException e) {
-        throw new IOException(e);
-      }
-    }
-    // Enumerated classes on their own — self-contained, no snapshot needed.
-    if (hasClasses && !hasOntologies && !hasBranches && !hasValueSets) {
+    if (hasClasses && !hasOntologies && !hasBranches) {
       return integratedSearchEnumeratedClasses(q, admittedClasses(classes, valueConstraints.isIncludeInactive()),
           page, pageSize);
     }
     // A single ontology — enumerate on empty text, else label-search — served at the constraint's
     // pinned version (null = latest). Resolved here rather than via the public search() so the version
     // can be honored; the picker's live search() stays latest.
-    if (hasOntologies && ontologies.size() == 1 && !hasBranches && !hasClasses && !hasValueSets) {
+    if (hasOntologies && ontologies.size() == 1 && !hasBranches && !hasClasses) {
       OntologyValueConstraint ont = ontologies.get(0);
       String sys = SourceKey.normalizeSystem(ont.getSourceSystem());
       String query = normalizeSearchText(q.orElse(""));
@@ -955,7 +881,7 @@ public class SqliteTerminologyService implements ITerminologyService {
     // descendants (is-a), its descendants (descendant-of), or its leaf descendants (descendant-leaf), to the
     // branch's depth. The branch root IRI is decoded first: some ontologies (e.g. GDMT) store it
     // percent-encoded and BioPortal decodes before matching; a normal IRI has nothing to decode.
-    if (hasBranches && branches.size() == 1 && !hasOntologies && !hasClasses && !hasValueSets) {
+    if (hasBranches && branches.size() == 1 && !hasOntologies && !hasClasses) {
       BranchValueConstraint branch = branches.get(0);
       String sys = SourceKey.normalizeSystem(branch.getSourceSystem());
       String query = normalizeSearchText(q.orElse(""));
@@ -993,16 +919,13 @@ public class SqliteTerminologyService implements ITerminologyService {
     boolean includeInactive = vc.isIncludeInactive();
     List<ValueConstraints> parts = new ArrayList<>();
     for (OntologyValueConstraint ontology : listOf(vc.getOntologies())) {
-      parts.add(ValueConstraints.part(List.of(ontology), List.of(), List.of(), List.of(), includeInactive));
+      parts.add(ValueConstraints.part(List.of(ontology), List.of(), List.of(), includeInactive));
     }
     for (BranchValueConstraint branch : listOf(vc.getBranches())) {
-      parts.add(ValueConstraints.part(List.of(), List.of(branch), List.of(), List.of(), includeInactive));
-    }
-    for (ValueSetValueConstraint valueSet : listOf(vc.getValueSets())) {
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(valueSet), List.of(), includeInactive));
+      parts.add(ValueConstraints.part(List.of(), List.of(branch), List.of(), includeInactive));
     }
     if (!listOf(vc.getClasses()).isEmpty()) {
-      parts.add(ValueConstraints.part(List.of(), List.of(), List.of(), vc.getClasses(), includeInactive));
+      parts.add(ValueConstraints.part(List.of(), List.of(), vc.getClasses(), includeInactive));
     }
     if (parts.size() < 2) {
       throw unsupported("integratedSearch (a constraint shape the local store does not serve)");
@@ -1441,7 +1364,7 @@ public class SqliteTerminologyService implements ITerminologyService {
         served = retrievalServed(sys, acronym, ConstraintReleases.of(c));
         st = served.store();
         rows = included(st.allConceptsDetailed(includeInactive), c.getExclusions());
-      } else if (!listOf(part.getBranches()).isEmpty()) {
+      } else {
         var c = part.getBranches().get(0); acronym = c.getAcronym();
         sys = SourceKey.normalizeSystem(c.getSourceSystem());
         served = retrievalServed(sys, acronym, ConstraintReleases.of(c));
@@ -1450,16 +1373,6 @@ public class SqliteTerminologyService implements ITerminologyService {
         requireRoot(st, acronym, root);
         requireSupportedBranch(served, c);
         rows = st.branchMembers(root, ConstraintSemantics.maxDepth(c), ConstraintSemantics.operator(c), includeInactive);
-      } else {
-        var c = part.getValueSets().get(0); acronym = vsCollectionAcronym(c.getVsCollection());
-        sys = SourceKey.normalizeSystem(c.getSourceSystem());
-        served = retrievalServed(sys, acronym, ConstraintReleases.of(c));
-        st = served.store();
-        requireRoot(st, acronym, decodeIri(c.getUri()));
-        rows = included(st.childrenDetailed(decodeIri(c.getUri())), c.getExclusions());
-        if (!includeInactive) {
-          rows = rows.stream().filter(term -> !term.obsolete()).toList();
-        }
       }
       return attributed(pagedSearchResults(rows, sys, acronym, page, pageSize, st, null, ""), served);
     } catch (SQLException e) { throw new IOException(e); }

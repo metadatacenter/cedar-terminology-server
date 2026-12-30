@@ -952,7 +952,7 @@ class ExtractionDeterminismTest {
     }
     assertAllEqual(byOrder);
     Fingerprint fingerprint = byOrder.values().iterator().next();
-    assertEquals("value-set:member",
+    assertEquals("epa:member",
         fingerprint.edgePredicate(EpaPfasSource.CHEMICAL_IRI + "DTXSID8031865", EpaPfasSource.COMBINED_IRI));
     assertEquals(fingerprint.labelled(), fingerprint.allNames(), "the collection hashes all of its names");
   }

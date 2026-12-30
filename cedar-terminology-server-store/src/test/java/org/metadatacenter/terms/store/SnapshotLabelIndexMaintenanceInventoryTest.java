@@ -30,13 +30,13 @@ class SnapshotLabelIndexMaintenanceInventoryTest {
     Release historical = rich(dir, "HIST", "v1.sqlite", false, "1");
     Release latest = rich(dir, "HIST", "v2.sqlite", false, "2");
     Release untagged = rich(dir, "NOTAG", "v1.sqlite", false, "3");
-    Release valueSet = rich(dir, "VSET", "v1.sqlite", false, "4");
+    Release nonOntology = rich(dir, "VSET", "v1.sqlite", false, "4");
     register(catalog, historical, 120_000, "raw-h1", false);
     register(catalog, latest, 120_000, "raw-h2", true);
     register(catalog, untagged, 120_000, "raw-n", false);
-    register(catalog, valueSet, 120_000, "raw-v", false);
+    register(catalog, nonOntology, 120_000, "raw-v", false);
     try (CatalogStore c = CatalogStore.openFile(catalog.toString())) {
-      c.setOntologyKind("VSET", CatalogStore.KIND_VALUE_SET_COLLECTION);
+      c.setOntologyKind("VSET", "other");
     }
 
     InspectionReport selected = SnapshotLabelIndexMaintenance.inspectInventory(

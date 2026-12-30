@@ -38,18 +38,18 @@ final class EpaPfasExtractor {
     int edges = 0;
     for (JsonNode set : archive.path("sets")) {
       String iri = EpaPfasSource.text(set, "iri"), label = EpaPfasSource.text(set, "label");
-      if (!iri.startsWith("https://") || !sets.add(iri) || label.isEmpty()) throw new IOException("Invalid EPA value set");
+      if (!iri.startsWith("https://") || !sets.add(iri) || label.isEmpty()) throw new IOException("Invalid EPA method list");
       store.addConcept(iri, label);
-      EpaPfasSource.requireArray(set.path("members"), "EPA value set members");
+      EpaPfasSource.requireArray(set.path("members"), "EPA method list members");
       Set<String> members = new HashSet<>();
       for (JsonNode member : set.path("members")) {
         String id = member.asText();
-        if (!chemicals.contains(id) || !members.add(id)) throw new IOException("Unknown or duplicate EPA value set member");
-        store.addEdge(EpaPfasSource.CHEMICAL_IRI + id, iri, "value-set:member");
+        if (!chemicals.contains(id) || !members.add(id)) throw new IOException("Unknown or duplicate EPA method list member");
+        store.addEdge(EpaPfasSource.CHEMICAL_IRI + id, iri, "epa:member");
         used.add(id);
         edges++;
       }
-      if (members.isEmpty()) throw new IOException("Empty EPA value set");
+      if (members.isEmpty()) throw new IOException("Empty EPA method list");
     }
     if (sets.size() != 3 || chemicals.isEmpty() || !used.equals(chemicals)) throw new IOException("Incomplete EPA collection");
     store.addLabels(labels);

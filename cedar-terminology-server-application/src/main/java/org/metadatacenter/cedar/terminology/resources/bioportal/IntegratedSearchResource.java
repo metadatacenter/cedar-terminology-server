@@ -54,13 +54,13 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
   }
 
   /**
-   * Search for classes, value sets and values
+   * Search for terms
    */
   @POST
   @Timed
   @Path("/integrated-search")
   @Consumes(MediaType.APPLICATION_JSON)
-  @Operation(summary = "Search for classes and values based on CEDAR value constraints", description = "Search for ontology classes, value sets, and values based on CEDAR value constraints. This endpoint " +
+  @Operation(summary = "Search for classes and values based on CEDAR value constraints", description = "Search for terms based on CEDAR value constraints. This endpoint " +
           "JSON term IRIs preserve literal plus signs and percent escapes; fully transport-encoded IRIs remain accepted. " +
           "This endpoint takes a controlled term field specification and any user-supplied initial characters and returns " +
           "conforming values. A branch's operator states which terms of its subtree it admits: is-a (the default) " +
@@ -87,7 +87,7 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
           "only when known. A result proxied from BioPortal carries no version, since BioPortal identifies no " +
           "release. notation is null when the term has none. " +
           "<br /> <br />A composed rule states values and, optionally, exclude in place of the grouped ontologies, " +
-          "branches, classes and valueSets, and admits the union of its values minus the union of its exclusions. An " +
+          "branches and classes, and admits the union of its values minus the union of its exclusions. An " +
           "intersection admits what each of its operands admits. A reference is evaluated from the resolved rules it " +
           "carries, under its own includeInactive. A composed rule is answered only from locally served snapshots. An " +
           "operand naming an unserved vocabulary or release returns 422, and a reference without resolved rules " +
@@ -162,7 +162,6 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
   /**
    * Utility Methods
    **/
-
 
   public @Nullable String extractInputText(IntegratedSearchBody body) {
     String inputText = body.getInputText();
