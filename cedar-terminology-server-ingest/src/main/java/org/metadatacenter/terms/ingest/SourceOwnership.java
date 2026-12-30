@@ -67,9 +67,6 @@ public final class SourceOwnership {
           throw new IOException("Invalid or duplicate source binding " + key);
         }
       }
-      SourceKey epa = SourceKey.of("epa", EpaPfasSource.ACRONYM);
-      CANONICAL.put(epa, EpaPfasSource.COLLECTION_IRI);
-      reserve(epa, EpaPfasSource.COLLECTION_IRI);
     } catch (IOException e) {
       throw new ExceptionInInitializerError(e);
     }

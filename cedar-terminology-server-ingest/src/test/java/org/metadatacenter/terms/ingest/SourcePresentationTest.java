@@ -19,18 +19,6 @@ class SourcePresentationTest {
         .presentation("EX").links().isEmpty());
   }
 
-  @Test void epaDeclaresTwoIndependentListsAndNoInventedUnionPage() {
-    var profile = EpaPfasSource.presentation();
-    assertEquals("epa", profile.sourceSystem());
-    for (String id : java.util.List.of("477", "475")) {
-      String iri = "https://cdxapps.epa.gov/oms-substance-registry-services/substance-list-details/" + id;
-      assertEquals(iri, requireNonNull(profile.resourceLinks().get(iri)).landingPage());
-    }
-    assertNull(requireNonNull(profile.resourceLinks().get(EpaPfasSource.COMBINED_IRI)).landingPage());
-    assertEquals("{termIriRaw}", requireNonNull(profile.links().get("class")).landingPage());
-    assertNull(profile.links().get("class").icon());
-  }
-
   @Test void ontoPortalDownloaderDerivesAuthorityFromBaseUrlOrExplicitBackend() {
     assertEquals("bioportal", new BioPortalDownloader("k").backendId());
     assertEquals("bioportal", new BioPortalDownloader("k").sourceSystem());

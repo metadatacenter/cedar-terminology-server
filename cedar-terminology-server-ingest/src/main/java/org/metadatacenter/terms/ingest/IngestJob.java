@@ -213,6 +213,7 @@ public class IngestJob {
     Path tempFile = Files.createTempFile(ontoDir, rawHash + "-", ".sqlite.tmp");
     HierarchyExtractor.Result extracted;
     String versionId;
+    String hierarchyStatus;
     Submission observed;
     List<SnapshotStore.NotationRow> observedNotations = List.of();
     boolean observedCaptured = false;
@@ -248,6 +249,7 @@ public class IngestJob {
       }
       extracted = ex.result();
       versionId = ex.versionId();
+      hierarchyStatus = ex.hierarchyStatus();
       // Index only large new releases. Published files, including an existing pin seen
       // again during a re-ingest, retain their original bytes.
       if (extracted.classCount() >= SnapshotLabelIndex.MIN_CLASSES
@@ -353,7 +355,7 @@ public class IngestJob {
         }
         catalog.addSnapshot(new CatalogStore.SnapshotInfo(
             versionId, acronym, observed.version(), observed.released(), Instant.now().toString(),
-            sub.format(), "subsumption", extracted.classCount(), extracted.edgeCount(),
+            sub.format(), hierarchyStatus, extracted.classCount(), extracted.edgeCount(),
             catalogRelativePath(catalog, publishedFile[0]), rawHash,
             access.viewingRestriction() == null ? "public" : access.viewingRestriction(),
             sourceSystem),
@@ -462,7 +464,11 @@ public class IngestJob {
     }
   }
 
-  private record Extraction(HierarchyExtractor.Result result, String versionId) {}
+  private record Extraction(HierarchyExtractor.Result result, String versionId, String hierarchyStatus) {
+    Extraction(HierarchyExtractor.Result result, String versionId) {
+      this(result, versionId, "subsumption");
+    }
+  }
 
   /**
    * Applies the licensing guard, downloads the submission, and expands/normalizes it to a parse-ready
@@ -507,9 +513,10 @@ public class IngestJob {
     // The canonical form is named before anything is hashed: the current form for a new snapshot, the stored form
     // for a replay of an existing one.
     store.selectContentFormat(context.contentFormat());
-    if (EpaPfasSource.FORMAT.equals(sub.format())) {
-      HierarchyExtractor.Result extracted = EpaPfasExtractor.extract(loadable, store);
-      return new Extraction(extracted, store.normalizedContentHash(true));
+    if (NeutralVocabularyFormat.FORMAT.equals(sub.format())) {
+      NeutralVocabularyExtractor.ExtractionResult extracted =
+          NeutralVocabularyExtractor.extract(loadable, store, context.base());
+      return new Extraction(extracted.counts(), store.normalizedContentHash(true), extracted.relationType());
     }
     if (sub.masterFileName() != null && !sub.masterFileName().isBlank()) {
       store.setMeta("archive_master_file", sub.masterFileName());
@@ -536,7 +543,9 @@ public class IngestJob {
    */
   private static void recordCurrentEnrichment(SnapshotStore store, String rawHash, NotationProperties properties)
       throws SQLException {
-    store.recordNotationCapture("extract:" + properties.revision(), null);
+    if (store.getMeta(SnapshotStore.META_NOTATION_CAPTURE).isEmpty()) {
+      store.recordNotationCapture("extract:" + properties.revision(), store.codeCaseSensitive());
+    }
     store.setMeta(BACKFILLED_MARKER, LABEL_REVISION + ":" + rawHash);
     store.setMeta(DEFINED_MARKER, DEFINITION_REVISION + ":" + rawHash);
     store.setMeta(NOTATED_MARKER, properties.revision() + ":" + rawHash);
@@ -1156,8 +1165,8 @@ public class IngestJob {
               && expanded.getParent().getFileName() != null
               && expanded.getParent().getFileName().toString().endsWith(".unpacked");
           List<SnapshotStore.NotationRow> notations;
-          if (EpaPfasSource.FORMAT.equals(snap.format())) {
-            notations = List.of();
+          if (NeutralVocabularyFormat.FORMAT.equals(snap.format())) {
+            notations = NeutralVocabularyExtractor.extractNotations(loadable);
           } else if (archiveRoot == null && !unpackedArchive
               && ImportSession.recordedManifest(existing) == null
               && !context.notationProperties().mayContainNotationOrImports(loadable)) {
@@ -1807,15 +1816,12 @@ public class IngestJob {
 
   /**
    * The ingest source named by {@code --source}: {@code bioportal} (default; needs
-   * {@code BIOPORTAL_API_KEY}), {@code obofoundry} (public; {@code release} targets a dated PURL,
-   * or null for the current release), or {@code epa-pfas} (needs {@code CEDAR_COMP_TOX_API_KEY}).
+   * {@code BIOPORTAL_API_KEY}) or {@code obofoundry} (public; {@code release} targets a dated PURL,
+   * or null for the current release).
    * Exits the process on an unknown name or a missing BioPortal key. Package-visible for testing
    * the selection without the network.
    */
   static SubmissionSource selectSource(String sourceName, @Nullable String release) {
-    if ("epa-pfas".equals(sourceName)) {
-      return new EpaPfasSource(System.getenv("CEDAR_COMP_TOX_API_KEY"));
-    }
     if ("obofoundry".equals(sourceName)) {
       return new OboFoundrySubmissionSource(release);
     }
@@ -1827,20 +1833,42 @@ public class IngestJob {
       }
       return new BioPortalDownloader(apiKey);
     }
-    System.err.println("Unknown --source '" + sourceName + "' (expected bioportal, obofoundry, url, or epa-pfas)");
+    System.err.println("Unknown --source '" + sourceName + "' (expected bioportal, obofoundry, url, or neutral-file)");
     System.exit(2);
     throw new IllegalStateException("unreachable"); // System.exit does not return
   }
 
   /**
-   * Overload adding two source options: {@code --source url} downloads from {@code --url <URL>} with an
-   * optional {@code --format} ({@code OWL} default, or {@code SKOS}) and {@code --backend} label; and a
-   * {@code --base-url} pointing {@code --source bioportal} at any OntoPortal instance (AgroPortal,
-   * EcoPortal, …) instead of BioPortal — same REST API, its own {@code BIOPORTAL_API_KEY}. Any other
-   * combination delegates to {@link #selectSource(String, String)}.
+   * Overload adding direct-URL and OntoPortal options: {@code --source url} downloads from
+   * {@code --url <URL>} with an optional {@code --format} ({@code OWL} default, or {@code SKOS}) and
+   * {@code --backend} label; and a {@code --base-url} pointing {@code --source bioportal} at any
+   * OntoPortal instance (AgroPortal, EcoPortal, …) instead of BioPortal — same REST API, its own
+   * {@code BIOPORTAL_API_KEY}. Any other combination delegates to {@link #selectSource(String, String)}.
    */
   static SubmissionSource selectSource(String sourceName, @Nullable String release, @Nullable String url, @Nullable String format,
                                        @Nullable String backend, @Nullable String baseUrl) {
+    return selectSource(sourceName, release, url, format, backend, baseUrl, null, null);
+  }
+
+  /**
+   * Full source selector supporting {@code --source neutral-file <path>} in addition to
+   * {@code bioportal}, {@code obofoundry}, and {@code url}.
+   */
+  static SubmissionSource selectSource(String sourceName, @Nullable String release, @Nullable String url, @Nullable String format,
+                                       @Nullable String backend, @Nullable String baseUrl,
+                                       @Nullable String neutralFile, @Nullable String sourceSystem) {
+    if ("neutral-file".equals(sourceName)) {
+      if (neutralFile == null || neutralFile.isBlank()) {
+        System.err.println("--source neutral-file requires <path>");
+        System.exit(2);
+        throw new AssertionError("System.exit returned");
+      }
+      try {
+        return new NeutralVocabularySource(Path.of(neutralFile), sourceSystem, backend);
+      } catch (IOException e) {
+        throw new IllegalArgumentException("Failed to load neutral vocabulary file " + neutralFile + ": " + e.getMessage(), e);
+      }
+    }
     if ("url".equals(sourceName)) {
       if (url == null || url.isBlank()) {
         System.err.println("--source url requires --url <URL>");
@@ -1863,8 +1891,8 @@ public class IngestJob {
 
   /** Every option {@link #main} reads, so a refused one can be checked against the whole list. */
   static final String USAGE = String.join("\n",
-      "Usage: IngestJob <catalogPath> <snapshotDir> [options] <acronym> [acronym...]",
-      "  Ingest:      [--source bioportal|obofoundry|url|epa-pfas] [--source-system <name>] [--url <URL>]",
+      "Usage: IngestJob <catalogPath> <snapshotDir> [options] [acronym...]",
+      "  Ingest:      [--source bioportal|obofoundry|url|neutral-file <path>] [--source-system <name>] [--url <URL>]",
       "               [--format OWL|SKOS] [--backend <name>] [--base-url <ontoportal-api>] [--release <date>]",
       "               [--all] [--submission <id>] [--presentation <public-resource-profile.json>]",
       "  Default latest uses full MONDO, Library of Congress MARC-LANGUAGES and reviewed VIVO Core 1.8.0.",
@@ -1918,6 +1946,7 @@ public class IngestJob {
     String cutoverMapping = null;
     boolean apply = false;
     String sourceName = "bioportal";
+    String neutralFile = null;
     boolean explicitSource = false;
     String sourceSystem = null;
     String oboRelease = null;
@@ -1973,6 +2002,12 @@ public class IngestJob {
         } else if ("--source".equals(args[i]) && i + 1 < args.length) {
           explicitSource = true;
           sourceName = args[++i];
+          if ("neutral-file".equals(sourceName)) {
+            if (i + 1 >= args.length || args[i + 1].startsWith("-")) {
+              throw new IllegalArgumentException("--source neutral-file requires <path>");
+            }
+            neutralFile = args[++i];
+          }
         } else if ("--source-system".equals(args[i]) && i + 1 < args.length) {
           sourceSystem = args[++i];
         } else if ("--release".equals(args[i]) && i + 1 < args.length) {
@@ -2015,7 +2050,10 @@ public class IngestJob {
     SubmissionSource source = (backfillLabelsFromRaw || backfillDefinitionsFromRaw || backfillNotationsFromRaw
         || backfillSourceSystems || backfillHeaderIri || verify || pruneOrphans
         || freezeIdentities || contentFormatCutover || publisherOnly)
-        ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl);
+        ? null : selectSource(sourceName, oboRelease, url, format, backend, baseUrl, neutralFile, sourceSystem);
+    if (acronyms.isEmpty() && source instanceof NeutralVocabularySource neutralSource) {
+      acronyms.add(neutralSource.acronym());
+    }
     IngestJob job = new IngestJob(source).withSourceSystem(sourceSystem).withLegacyLiveImports(legacyLiveImports);
     if (verify) {
       if (apply || freezeIdentities || contentFormatCutover || pruneOrphans || backfillSourceSystems

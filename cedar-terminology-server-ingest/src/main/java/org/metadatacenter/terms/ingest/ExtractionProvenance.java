@@ -1,7 +1,9 @@
 package org.metadatacenter.terms.ingest;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.jspecify.annotations.Nullable;
 import org.metadatacenter.terms.store.SnapshotStore;
 import org.semanticweb.owlapi.model.OWLOntology;
 
@@ -79,6 +81,29 @@ final class ExtractionProvenance {
     record.put("documentIri", base.documentIri());
     record.put("basePolicy", base.policy());
     record.put("fileSchemeConcepts", store.countConceptsWithIriPrefix("file:"));
+    store.setMeta(META_KEY, write(record));
+  }
+
+  /**
+   * Records provenance for a vocabulary ingested from the neutral {@code CEDAR-VOCAB-JSON} format.
+   */
+  static void recordNeutral(SnapshotStore store,
+                            @Nullable JsonNode adapterProvenance,
+                            String relationType,
+                            DocumentBase base) throws SQLException {
+    Map<String, Object> record = new LinkedHashMap<>();
+    record.put("format", FORMAT);
+    Map<String, Object> extractor = new LinkedHashMap<>();
+    extractor.put("name", NeutralVocabularyExtractor.class.getSimpleName());
+    extractor.put("vocabularyFormat", NeutralVocabularyFormat.FORMAT);
+    extractor.put("schemaVersion", NeutralVocabularyFormat.SCHEMA_VERSION);
+    extractor.put("relationType", relationType);
+    record.put("extractor", extractor);
+    record.put("documentIri", base.documentIri());
+    record.put("basePolicy", base.policy());
+    if (adapterProvenance != null && adapterProvenance.isObject()) {
+      record.put("sourceProvenance", JSON.convertValue(adapterProvenance, Map.class));
+    }
     store.setMeta(META_KEY, write(record));
   }
 

@@ -108,7 +108,7 @@ record SourceDeclaration(@Nullable String iri, @Nullable String issue) {
   }
 
   static SourceDeclaration read(Path file, @Nullable String format, String acronym) throws IOException {
-    if (EpaPfasSource.FORMAT.equals(format)) return new SourceDeclaration(EpaPfasSource.COLLECTION_IRI, null);
+    if (NeutralVocabularyFormat.FORMAT.equals(format)) return NeutralVocabularyExtractor.readDeclaration(file);
     String start;
     try (var stream = Files.newInputStream(file)) {
       start = new String(stream.readNBytes(4096), StandardCharsets.UTF_8).replaceFirst("^\ufeff", "").stripLeading();

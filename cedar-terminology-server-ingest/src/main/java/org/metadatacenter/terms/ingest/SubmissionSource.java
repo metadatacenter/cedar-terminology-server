@@ -6,7 +6,7 @@ import java.util.List;
 
 /**
  * A source of ontology submissions and their raw files. Implemented by {@link BioPortalDownloader},
- * {@link OboFoundrySubmissionSource}, {@link DirectUrlSubmissionSource}, and {@link EpaPfasSource},
+ * {@link OboFoundrySubmissionSource}, {@link DirectUrlSubmissionSource}, and {@link NeutralVocabularySource},
  * as well as stubs in tests.
  */
 public interface SubmissionSource {
@@ -24,7 +24,7 @@ public interface SubmissionSource {
    * secondary mirrors (OBO Foundry PURLs, direct URLs refreshing BioPortal ontologies) stay
    * targeting the ontology's addressing namespace unless overridden via {@code --source-system} or
    * by an authority-specific adapter such as {@link BioPortalDownloader} (for AgroPortal/EcoPortal)
-   * or {@link EpaPfasSource}.
+   * or {@link NeutralVocabularySource}.
    */
   default String sourceSystem() {
     return org.metadatacenter.terms.store.SourceKey.DEFAULT_SYSTEM;

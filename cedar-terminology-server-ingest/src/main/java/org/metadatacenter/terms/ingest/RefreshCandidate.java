@@ -30,7 +30,6 @@ public final class RefreshCandidate {
     }
     SubmissionSource source = switch (provider) {
       case "bioportal" -> new BioPortalDownloader(requireNonNull(System.getenv("CEDAR_BIOPORTAL_API_KEY")), args[7]);
-      case "epa" -> new EpaPfasSource(requireNonNull(System.getenv("CEDAR_COMP_TOX_API_KEY")));
       default -> new DirectUrlSubmissionSource(args[7], args[8], provider);
     };
     Submission sub = provider.equals("bioportal")
@@ -81,7 +80,7 @@ public final class RefreshCandidate {
       if (!base.equals(original.versionId()) ||
           !source.backendId().equals(old.snapshotProvenance(base, sys, a).orElseThrow().backend()))
         throw new IOException("Source changed");
-      if (!Set.of("bioportal", "epa").contains(source.backendId()) && !target.equals(next.fileHash()))
+      if (!"bioportal".equals(source.backendId()) && !target.equals(next.fileHash()))
         throw new IOException("Release changed during download");
       index.initSchema();
       var outcome = new SearchIndexJob(stage, index).indexOntology(key, true, 0);
@@ -99,8 +98,6 @@ public final class RefreshCandidate {
       if (!original.licenseTier().equals(next.licenseTier())) hold = "License changed";
       if (!base.equals(version) && old.resolveVersion(sys, a, version).isPresent()) hold = "Already in history";
     }
-    if (hold.isEmpty() && source.backendId().equals("epa") && version.equals(base))
-      return new Outcome(version, "Current", "Unchanged", "");
     String id = fingerprint(work, key, base);
     Files.move(work, root.resolve(id), StandardCopyOption.ATOMIC_MOVE);
     return new Outcome(version, hold.isEmpty() ? "Ready" : "Review", hold, hold.isEmpty() ? id : "");

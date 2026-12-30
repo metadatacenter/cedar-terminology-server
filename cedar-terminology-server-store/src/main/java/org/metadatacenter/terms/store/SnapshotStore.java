@@ -1707,6 +1707,26 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Replaces the computed {@code root} table with an explicit set of concept IRIs (for vocabularies
+   * that declare entry-point roots directly). Every IRI must already exist in {@code concept}.
+   */
+  public void replaceRoots(java.util.Collection<String> rootIris) throws SQLException {
+    inTransaction(() -> {
+      try (Statement s = connection().createStatement()) {
+        s.executeUpdate("DELETE FROM root");
+      }
+      try (PreparedStatement ps = connection().prepareStatement(
+          "INSERT OR IGNORE INTO root (concept_id) SELECT id FROM concept WHERE iri = ?")) {
+        for (String iri : rootIris) {
+          ps.setString(1, iri);
+          ps.addBatch();
+        }
+        ps.executeBatch();
+      }
+    });
+  }
+
   /** Replaces the closure with the one the asserted edges imply. */
   private static void materializeClosure(Statement s) throws SQLException {
     s.executeUpdate("DELETE FROM closure");

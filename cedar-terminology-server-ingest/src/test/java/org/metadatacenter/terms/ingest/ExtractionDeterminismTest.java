@@ -838,54 +838,70 @@ class ExtractionDeterminismTest {
   }
 
   /* ------------------------------------------------------------------------------------------
-   * EPA PFAS
+   * Neutral vocabulary (CEDAR-VOCAB-JSON v1)
    * ---------------------------------------------------------------------------------------- */
 
-  private static ObjectNode epaArchive() {
-    ObjectNode archive = JSON.createObjectNode().put("format", EpaPfasSource.FORMAT).put("schemaVersion", 1)
-        .put("collectionIri", EpaPfasSource.COLLECTION_IRI);
-    ArrayNode chemicals = archive.putArray("chemicals");
-    String[][] rows = {
-        {"DTXSID3031864", "335-67-1", "PFOA", "Perfluorooctanoic acid"},
-        {"DTXSID8031865", "1763-23-1", "PFOS", "Perfluorooctanesulfonic acid"},
-        {"DTXSID7040150", "375-22-4", "PFBA", "Perfluorobutanoic acid"}};
-    for (String[] row : rows) {
-      ObjectNode chemical = chemicals.addObject().put("dtxsid", row[0]).put("casrn", row[1]).put("label", row[2]);
-      ArrayNode names = chemical.putArray("names");
-      names.add(row[1]).add(row[2]).add(row[3]).add(row[0]);
-    }
-    ArrayNode sets = archive.putArray("sets");
-    ArrayNode first = sets.addObject().put("iri", EpaPfasSource.COLLECTION_IRI + "/533").put("label", "Method 533")
-        .putArray("members");
-    first.add(rows[0][0]).add(rows[1][0]);
-    ArrayNode second = sets.addObject().put("iri", EpaPfasSource.COLLECTION_IRI + "/537-1")
-        .put("label", "Method 537.1").putArray("members");
-    second.add(rows[1][0]).add(rows[2][0]);
-    ArrayNode combined = sets.addObject().put("iri", EpaPfasSource.COMBINED_IRI).put("label", "Combined")
-        .putArray("members");
-    for (String[] row : rows) {
-      combined.add(row[0]);
-    }
-    return archive;
+  private static ObjectNode neutralVocabulary(String relationType, boolean hashAllNames) {
+    String base = "https://example.org/neutral/" + relationType;
+    ObjectNode doc = JSON.createObjectNode()
+        .put("format", NeutralVocabularyFormat.FORMAT)
+        .put("schemaVersion", NeutralVocabularyFormat.SCHEMA_VERSION)
+        .put("sourceSystem", "external")
+        .put("backend", "neutral-adapter")
+        .put("acronym", "EX-" + relationType.toUpperCase())
+        .put("ontologyIri", base)
+        .put("title", "Example " + relationType)
+        .put("version", "1.0.0")
+        .put("relationType", relationType)
+        .put("hashAllNames", hashAllNames)
+        .put("codeCaseSensitive", true);
+    ArrayNode classes = doc.putArray("classes");
+    ObjectNode rootA = classes.addObject().put("iri", base + "#RootA").put("prefLabel", "Root A");
+    rootA.putArray("notations").addObject().put("value", "RA");
+    ObjectNode rootB = classes.addObject().put("iri", base + "#RootB").put("prefLabel", "Root B");
+    rootB.putArray("definitions").addObject().put("value", "Second top entry").put("lang", "en");
+    ObjectNode leaf1 = classes.addObject().put("iri", base + "#Leaf1").put("prefLabel", "Leaf One");
+    leaf1.putArray("labels").addObject().put("value", "Feuille Un").put("lang", "fr");
+    leaf1.putArray("synonyms").addObject().put("value", "L1").put("lang", "en");
+    leaf1.putArray("synonyms").addObject().put("value", "First Leaf").put("lang", "en");
+    leaf1.putArray("notations").addObject().put("value", "L-001");
+    ObjectNode leaf2 = classes.addObject().put("iri", base + "#Leaf2").put("prefLabel", "Leaf Two").put("obsolete", true)
+        .put("replacedBy", base + "#Leaf1");
+    leaf2.putArray("synonyms").addObject().put("value", "L2");
+
+    ArrayNode edges = doc.putArray("edges");
+    edges.addObject().put("child", base + "#Leaf1").put("parent", base + "#RootA");
+    edges.addObject().put("child", base + "#Leaf1").put("parent", base + "#RootB");
+    edges.addObject().put("child", base + "#Leaf2").put("parent", base + "#RootB");
+
+    ArrayNode roots = doc.putArray("roots");
+    roots.add(base + "#RootA").add(base + "#RootB");
+    return doc;
   }
 
   @Test
-  void epaExtractionDoesNotDependOnTheOrderOfTheArchive() throws Exception {
-    Map<String, Fingerprint> byOrder = new LinkedHashMap<>();
-    for (long seed : ORDERS) {
-      Path file = dir.resolve("epa-" + orderName(seed).replace(' ', '-') + ".json");
-      Files.write(file, JSON.writeValueAsBytes(reorderArrays(epaArchive(), seed, new Random(seed))));
-      try (SnapshotStore store = SnapshotStore.openInMemory()) {
-        store.initSchema();
-        EpaPfasExtractor.extract(file, store);
-        byOrder.put("epa " + orderName(seed), Fingerprint.of(store));
+  void neutralExtractionDoesNotDependOnTheOrderOfTheDocument() throws Exception {
+    for (String relationType : List.of(NeutralVocabularyFormat.RELATION_SUBSUMPTION, NeutralVocabularyFormat.RELATION_MEMBERSHIP)) {
+      boolean hashAllNames = NeutralVocabularyFormat.RELATION_MEMBERSHIP.equals(relationType);
+      Map<String, Fingerprint> byOrder = new LinkedHashMap<>();
+      for (long seed : ORDERS) {
+        Path file = dir.resolve("neutral-" + relationType + "-" + orderName(seed).replace(' ', '-') + ".json");
+        Files.write(file, JSON.writeValueAsBytes(reorderArrays(neutralVocabulary(relationType, hashAllNames), seed, new Random(seed))));
+        try (SnapshotStore store = SnapshotStore.openInMemory()) {
+          store.initSchema();
+          NeutralVocabularyExtractor.extract(file, store);
+          byOrder.put("neutral " + relationType + " " + orderName(seed), Fingerprint.of(store));
+        }
+      }
+      assertAllEqual(byOrder);
+      Fingerprint fingerprint = byOrder.values().iterator().next();
+      String base = "https://example.org/neutral/" + relationType;
+      String expectedPred = NeutralVocabularyFormat.defaultPredicateFor(relationType);
+      assertEquals(expectedPred, fingerprint.edgePredicate(base + "#Leaf1", base + "#RootA"));
+      if (hashAllNames) {
+        assertEquals(fingerprint.labelled(), fingerprint.allNames(), "hashAllNames collection hashes all names");
       }
     }
-    assertAllEqual(byOrder);
-    Fingerprint fingerprint = byOrder.values().iterator().next();
-    assertEquals("epa:member",
-        fingerprint.edgePredicate(EpaPfasSource.CHEMICAL_IRI + "DTXSID8031865", EpaPfasSource.COMBINED_IRI));
-    assertEquals(fingerprint.labelled(), fingerprint.allNames(), "the collection hashes all of its names");
   }
 
   /* ------------------------------------------------------------------------------------------
