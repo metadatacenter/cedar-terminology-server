@@ -6,6 +6,7 @@ import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.SearchResult;
 import org.metadatacenter.terms.store.SourceKey;
 import org.metadatacenter.terms.util.OffsetPaging;
+import org.metadatacenter.terms.util.SearchBudget;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -86,6 +87,8 @@ final class RetrievalSources {
     int total = 0;
     List<SearchResult> result = new ArrayList<>();
     for (var source : sources) {
+      // A source served locally makes no BioPortal call, which is where the budget is otherwise spent.
+      SearchBudget.check();
       var first = source.page(1, size);
       int count = first.requireTotalCount();
       long localOffset = Math.max(0, start - total);

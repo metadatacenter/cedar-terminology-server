@@ -205,6 +205,16 @@
               }
             },
             "description" : "Internal server error"
+          },
+          "503" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/CedarError"
+                }
+              }
+            },
+            "description" : "BioPortal did not answer, or the retrieval did not finish within the server's time limit, which is 25 seconds by default"
           }
         },
         "security" : [ {

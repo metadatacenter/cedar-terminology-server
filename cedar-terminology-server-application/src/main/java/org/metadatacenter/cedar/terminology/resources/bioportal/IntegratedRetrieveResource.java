@@ -4,6 +4,8 @@ import org.metadatacenter.util.http.CedarResponse;
 
 import org.metadatacenter.cedar.util.dw.AnonymousAccess;
 import org.metadatacenter.terms.util.HTTPException;
+import org.metadatacenter.terms.util.SearchBudget;
+import org.metadatacenter.terms.util.SearchBudgetExceededException;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.util.OffsetPaging;
 import com.codahale.metrics.annotation.Timed;
@@ -20,6 +22,7 @@ import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerR
 import org.metadatacenter.cedar.terminology.resources.bioportal.swaggermodel.IntegratedRetrieveResults;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.IntegratedRetrieveBody;
 import org.metadatacenter.config.CedarConfig;
+import org.metadatacenter.exception.CedarDependencyUnavailableException;
 import org.metadatacenter.exception.CedarException;
 import org.metadatacenter.exception.CedarProcessingException;
 import org.metadatacenter.terms.customObjects.PagedResults;
@@ -35,6 +38,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.io.IOException;
+import java.time.Duration;
 
 @Path("/bioportal")
 @Produces(MediaType.APPLICATION_JSON)
@@ -42,8 +46,11 @@ import java.io.IOException;
 @SecurityRequirement(name = "api_key")
 public class IntegratedRetrieveResource extends AbstractTerminologyServerResource {
 
+  private final Duration retrievalLimit;
+
   public IntegratedRetrieveResource(CedarConfig cedarConfig) {
     super(cedarConfig);
+    retrievalLimit = Duration.ofMillis(cedarConfig.getTerminologyConfig().getBioPortal().getSearchTimeout());
   }
 
   /**
@@ -95,7 +102,8 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
       @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "The request Content-Type is not application/json"),
       @ApiResponse(responseCode = "422", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A pinned release or an explicitly named non-BioPortal source cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference"),
       @ApiResponse(responseCode = "429", content = @Content(schema = @Schema(implementation = CedarError.class)), description = BIOPORTAL_RATE_LIMITED),
-      @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
+      @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error"),
+      @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "BioPortal did not answer, or the retrieval did not finish within the server's time limit, which is 25 seconds by default")
   })
   @AnonymousAccess
   @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
@@ -107,9 +115,12 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
     try {
       OffsetPaging.Request paging = OffsetPaging.resolve(body.getLimit(), body.getOffset());
 
-      PagedResults<?> results = OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService().integratedRetrieve(body.getValueConstraints(), p, s, apiKey))
-          .envelope(paging.limit(), paging.offset(), null);
+      // An offset inside an upstream page takes two retrievals, and they share the one limit.
+      PagedResults<?> results = SearchBudget.within("retrieval", retrievalLimit, () ->
+          OffsetPaging.fetch(paging, (p, s) -> {
+            SearchBudget.check();
+            return terminologyService().integratedRetrieve(body.getValueConstraints(), p, s, apiKey);
+          })).envelope(paging.limit(), paging.offset(), null);
 
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(results)).build();
 
@@ -130,6 +141,8 @@ public class IntegratedRetrieveResource extends AbstractTerminologyServerResourc
       return CedarResponse.notFound().message(e.getMessage()).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
+    } catch (SearchBudgetExceededException e) {
+      throw new CedarDependencyUnavailableException(e);
     } catch (IOException e) {
       throw bioPortalUnusable(e);
     }

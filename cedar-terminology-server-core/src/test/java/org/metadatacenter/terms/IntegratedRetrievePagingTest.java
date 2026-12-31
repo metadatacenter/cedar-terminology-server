@@ -7,9 +7,13 @@ import org.metadatacenter.terms.bioportal.IBioPortalService;
 import org.metadatacenter.terms.bioportal.customObjects.BpPagedResults;
 import org.metadatacenter.terms.bioportal.domainObjects.BpClass;
 import org.metadatacenter.terms.bioportal.domainObjects.BpLinks;
+import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.SearchResult;
 import org.metadatacenter.terms.util.OffsetPaging;
+import org.metadatacenter.terms.util.SearchBudget;
+import org.metadatacenter.terms.util.SearchBudgetExceededException;
 import java.lang.reflect.Proxy;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +54,29 @@ class IntegratedRetrievePagingTest {
       walked.addAll(result.getCollection().stream().map(SearchResult::getPrefLabel).toList());
     }
     assertEquals(List.of("A0", "A1", "A2", "A0", "A1", "A2"), walked);
+  }
+
+  @Test
+  void aRetrievalOutOfTimeReadsNoFurtherSource() {
+    List<String> read = new ArrayList<>();
+    OffsetPaging.PageSource<SearchResult> slow = (page, size) -> {
+      long until = System.nanoTime() + Duration.ofMillis(60).toNanos();
+      while (System.nanoTime() < until) {
+        Thread.onSpinWait();
+      }
+      read.add("slow");
+      return new PagedResults<>(0, false, List.of());
+    };
+    OffsetPaging.PageSource<SearchResult> next = (page, size) -> {
+      read.add("next");
+      return new PagedResults<>(0, false, List.of());
+    };
+
+    var refused = assertThrows(SearchBudgetExceededException.class, () -> SearchBudget.within("retrieval",
+        Duration.ofMillis(50), () -> RetrievalSources.page(List.of(slow, next), 1, 10)));
+
+    assertEquals("The retrieval did not finish within 0.05 seconds", refused.getMessage());
+    assertEquals(List.of("slow"), read);
   }
 
   private static TerminologyService service(Map<String, List<BpClass>> sources) {

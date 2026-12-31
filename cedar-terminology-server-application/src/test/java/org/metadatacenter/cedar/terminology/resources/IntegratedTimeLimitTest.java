@@ -40,11 +40,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * An integrated search against a BioPortal whose every answer comes in time, and whose answers together do not. The
- * limit is three seconds here, and each call may take thirty.
+ * An integrated search and an integrated retrieval against a BioPortal whose every answer comes in time, and whose
+ * answers together do not. The limit is three seconds here, and each call may take thirty.
  */
 @Tag("integration")
-public class IntegratedSearchTimeLimitTest {
+public class IntegratedTimeLimitTest {
 
   private static final int LIMIT_MILLIS = 3_000;
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -129,9 +129,39 @@ public class IntegratedSearchTimeLimitTest {
     assertEquals(2, ASKED.size(), ASKED.toString());
   }
 
+  @Test
+  public void aRetrievalWithinTheLimitIsAnswered() throws Exception {
+    Answer answer = retrieve("\"limit\":50", "ONE", "TWO");
+
+    assertEquals(200, answer.status(), answer.body().toString());
+    assertEquals(2, answer.body().get("collection").size(), answer.body().toString());
+  }
+
+  @Test
+  public void aBioPortalThatStallsEndsTheRetrievalAtTheLimit() throws Exception {
+    answerMillis = 20_000;
+
+    isRefused("retrieval", retrieve("\"limit\":50", "ONE"));
+
+    assertEquals(1, ASKED.size(), ASKED.toString());
+  }
+
+  @Test
+  public void theSourcesOfOneRetrievalShareTheLimit() throws Exception {
+    answerMillis = LIMIT_MILLIS / 3;
+
+    isRefused("retrieval", retrieve("\"limit\":50", "ONE", "TWO", "THREE", "FOUR"));
+
+    assertTrue(ASKED.size() < 5, "sources were still read after the limit: " + ASKED);
+  }
+
   private static void isRefused(Answer answer) {
+    isRefused("search", answer);
+  }
+
+  private static void isRefused(String request, Answer answer) {
     assertEquals(503, answer.status(), answer.body().toString());
-    assertEquals("The search did not finish within 3 seconds", answer.body().path("message").asText(),
+    assertEquals("The " + request + " did not finish within 3 seconds", answer.body().path("message").asText(),
         answer.body().toString());
     assertEquals(503, answer.body().path("statusCode").asInt(), answer.body().toString());
     assertFalse(answer.body().has("collection"), "no partial results: " + answer.body());
@@ -139,11 +169,19 @@ public class IntegratedSearchTimeLimitTest {
   }
 
   private static Answer search(String options, String... acronyms) throws Exception {
+    return ask("integrated-search", options, acronyms);
+  }
+
+  private static Answer retrieve(String options, String... acronyms) throws Exception {
+    return ask("integrated-retrieve", options, acronyms);
+  }
+
+  private static Answer ask(String route, String options, String... acronyms) throws Exception {
     String ontologies = Stream.of(acronyms).map(acronym -> "{\"acronym\":\"" + acronym + "\",\"name\":\"" + acronym
         + "\",\"uri\":\"https://data.bioontology.org/ontologies/" + acronym + "\"}").collect(Collectors.joining(","));
     long started = System.nanoTime();
     HttpResponse<String> response = CLIENT.send(HttpRequest.newBuilder(
-            URI.create("http://localhost:" + SERVER.getLocalPort() + "/bioportal/integrated-search"))
+            URI.create("http://localhost:" + SERVER.getLocalPort() + "/bioportal/" + route))
         .header("Authorization", authHeader).header("Content-Type", "application/json")
         .POST(HttpRequest.BodyPublishers.ofString("{\"valueConstraints\":{\"ontologies\":[" + ontologies
             + "],\"branches\":[],\"valueSets\":[],\"classes\":[]}," + options + "}")).build(),
@@ -154,7 +192,7 @@ public class IntegratedSearchTimeLimitTest {
   private static HttpServer startBioPortal() {
     try {
       HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-      server.createContext("/", IntegratedSearchTimeLimitTest::answer);
+      server.createContext("/", IntegratedTimeLimitTest::answer);
       server.setExecutor(Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "slow-bioportal");
         thread.setDaemon(true);

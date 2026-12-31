@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * The time one search may take, shared by every BioPortal call it makes.
+ * The time one search or retrieval may take, shared by every BioPortal call it makes.
  *
  * <p>A BioPortal call has timeouts of its own, and a search makes its calls in series, so without a
  * budget a search can wait for those timeouts once per call. A call made within a budget may take only
@@ -27,7 +27,7 @@ import java.util.concurrent.TimeoutException;
  */
 public final class SearchBudget {
 
-  /** A search, which fails as a BioPortal call does. */
+  /** A search or retrieval, which fails as a BioPortal call does. */
   @FunctionalInterface
   public interface Search<T> {
     T run() throws IOException;
@@ -61,20 +61,27 @@ public final class SearchBudget {
 
   private static final ThreadLocal<@Nullable SearchBudget> CURRENT = new ThreadLocal<>();
 
+  private final String request;
   private final Duration limit;
   private final long deadline;
 
-  private SearchBudget(Duration limit) {
+  private SearchBudget(String request, Duration limit) {
+    this.request = request;
     this.limit = limit;
     this.deadline = System.nanoTime() + limit.toNanos();
   }
 
   /** Runs a search whose BioPortal calls, made on this thread, share the given time. */
   public static <T> T within(Duration limit, Search<T> search) throws IOException {
+    return within("search", limit, search);
+  }
+
+  /** The same for a request of another name, which the message of an exceeded budget gives. */
+  public static <T> T within(String request, Duration limit, Search<T> search) throws IOException {
     if (CURRENT.get() != null) {
       throw new IllegalStateException("A search budget is already in force on this thread");
     }
-    CURRENT.set(new SearchBudget(limit));
+    CURRENT.set(new SearchBudget(request, limit));
     try {
       return search.run();
     } finally {
@@ -86,7 +93,7 @@ public final class SearchBudget {
   public static void check() throws SearchBudgetExceededException {
     SearchBudget budget = CURRENT.get();
     if (budget != null && budget.left() <= 0) {
-      throw new SearchBudgetExceededException(budget.limit);
+      throw new SearchBudgetExceededException(budget.request, budget.limit);
     }
   }
 
@@ -105,7 +112,7 @@ public final class SearchBudget {
       return task.get(left(), TimeUnit.NANOSECONDS);
     } catch (TimeoutException e) {
       cancel(canceller);
-      throw new SearchBudgetExceededException(limit);
+      throw new SearchBudgetExceededException(request, limit);
     } catch (InterruptedException e) {
       cancel(canceller);
       Thread.currentThread().interrupt();
