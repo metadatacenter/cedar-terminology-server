@@ -327,6 +327,9 @@ class CodeResolutionPolicyTest {
       assertEquals(saved, forward.codeMapping());
       assertEquals("notationIgnoringCase", forward.matchedBy());
       try (var db = SnapshotStore.openForRead(file.toString())) {
+        assertEquals(saved, CodeResolver.selectMapping(db, HELD, entry, requested));
+        assertNull(CodeResolver.selectMapping(db, "other-release", entry, requested));
+        assertNotEquals(saved, CodeResolver.selectMapping(db, HELD, entry, null));
         assertEquals("LEGACY", CodeResolver.codeFor(db, saved, entry, A));
       }
     }

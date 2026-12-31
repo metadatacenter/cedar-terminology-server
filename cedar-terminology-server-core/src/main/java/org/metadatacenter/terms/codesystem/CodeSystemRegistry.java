@@ -77,6 +77,7 @@ public final class CodeSystemRegistry {
 
   private record RegistryData(
       String registryVersion,
+      @Nullable String preferredSystem,
       List<CodeSystemEntry> entries,
       Map<String, CodeSystemEntry> bySystemUri,
       Map<SourceKey, CodeSystemEntry> bySourceKey,
@@ -265,6 +266,16 @@ public final class CodeSystemRegistry {
     return withCatalogAndLiveVerifier(catalog, null);
   }
 
+  /**
+   * An offline reader with the caller's own curated identities and aliases. A held curated source has
+   * precedence. Otherwise prefer the supplied authority among held candidates, if present. Multiple
+   * candidates within the selected authority still yield an ambiguity.
+   */
+  public static CodeSystemRegistry withCatalog(CatalogStore catalog, String version, List<CodeSystemEntry> entries,
+                                               @Nullable String preferredSystem) {
+    return new CodeSystemRegistry(index(version, entries, preferredSystem), null, catalog, null);
+  }
+
   /** Registry backed by the curated table, a {@link CatalogStore}, and an optional live verifier. */
   public static CodeSystemRegistry withCatalogAndLiveVerifier(
       @Nullable CatalogStore catalog, @Nullable LiveTermVerifier liveVerifier) {
@@ -364,12 +375,14 @@ public final class CodeSystemRegistry {
     CodeSystemEntry chosen = fallbackEntry;
     CodeSystemVersionResolver.VersionResolution chosenRes = fallbackRes;
     if (!resolvedMatches.isEmpty()) {
-      List<CandidateMatch> curatedHits = resolvedMatches.stream()
-          .filter(m -> CodeSystemEntry.TIER_CURATED.equals(m.entry().tier())).toList();
-      List<CandidateMatch> selectedPool = !curatedHits.isEmpty()
-          ? resolvedMatches.stream().filter(m -> m.entry().sourceSystem()
-              .equals(curatedHits.get(0).entry().sourceSystem())).toList()
-          : resolvedMatches;
+      String authority = resolvedMatches.stream()
+          .filter(m -> CodeSystemEntry.TIER_CURATED.equals(m.entry().tier()))
+          .map(m -> m.entry().sourceSystem()).findFirst().orElse(data.preferredSystem());
+      List<CandidateMatch> selectedPool = resolvedMatches;
+      if (authority != null) {
+        var preferred = resolvedMatches.stream().filter(m -> authority.equals(m.entry().sourceSystem())).toList();
+        if (!preferred.isEmpty()) selectedPool = preferred;
+      }
       if (selectedPool.size() > 1) {
         String competing = selectedPool.stream().map(m -> m.entry().sourceKey().format()).sorted()
             .collect(java.util.stream.Collectors.joining(", "));
@@ -570,13 +583,14 @@ public final class CodeSystemRegistry {
    */
   public Optional<CodeSystemEntry> entryFor(@Nullable String sourceSystem, @Nullable String acronym,
                                             @Nullable String sourceIri) throws SQLException {
-    String named = blankToNull(acronym);
-    String identity = blankToNull(sourceIri);
-    if (named == null && identity == null) {
-      return Optional.empty();
-    }
-    return Optional.ofNullable(lookupByCedar(SourceKey.normalizeSystem(sourceSystem),
-        blankToNull(sourceSystem) != null, named, identity, null));
+    return Optional.ofNullable(lookupSource(sourceSystem, acronym, sourceIri, null).entry());
+  }
+
+  /** Resolve a source identity, retaining ambiguous candidates and honoring a release's frozen identity. */
+  public CedarLookup lookupSource(@Nullable String sourceSystem, @Nullable String acronym, @Nullable String sourceIri,
+                                  @Nullable String versionId) throws SQLException {
+    return lookupByCedarChecked(SourceKey.normalizeSystem(sourceSystem), blankToNull(sourceSystem) != null,
+        blankToNull(acronym), blankToNull(sourceIri), versionId);
   }
 
   /** Apply the release's historical derivation rule to a source-qualified code lookup too. */
@@ -661,15 +675,9 @@ public final class CodeSystemRegistry {
     return out;
   }
 
-  private record CedarLookup(@Nullable CodeSystemEntry entry, @Nullable List<String> ambiguousSources) {
+  public record CedarLookup(@Nullable CodeSystemEntry entry, @Nullable List<String> ambiguousSources) {
     static CedarLookup single(@Nullable CodeSystemEntry entry) { return new CedarLookup(entry, null); }
     static CedarLookup ambiguous(List<String> sources) { return new CedarLookup(null, sources); }
-  }
-
-  private @Nullable CodeSystemEntry lookupByCedar(
-      String sourceSystem, boolean explicitSystem, @Nullable String acronym, @Nullable String sourceIri,
-      @Nullable String versionId) throws SQLException {
-    return lookupByCedarChecked(sourceSystem, explicitSystem, acronym, sourceIri, versionId).entry();
   }
 
   private CedarLookup lookupByCedarChecked(
@@ -877,34 +885,28 @@ public final class CodeSystemRegistry {
         throw new IllegalStateException("Missing CodeSystem registry resource: " + RESOURCE_PATH);
       }
       RegistryFile file = JSON.readValue(in, RegistryFile.class);
-      List<CodeSystemEntry> entries = new ArrayList<>();
-      Map<String, CodeSystemEntry> bySystemUri = new LinkedHashMap<>();
-      Map<SourceKey, CodeSystemEntry> bySourceKey = new LinkedHashMap<>();
-      Map<String, CodeSystemEntry> bySourceIri = new LinkedHashMap<>();
-      for (RawEntry raw : file.entries()) {
-        CodeSystemEntry entry = new CodeSystemEntry(
-            raw.canonicalSystem(), raw.aliases() == null ? List.of() : raw.aliases(),
-            raw.name(), raw.authority(), raw.sourceSystem(), raw.sourceAcronym(),
-            raw.sourceIri(), raw.iriPrefix(), raw.codeStyle(), raw.versionStyle(),
-            CodeSystemEntry.TIER_CURATED);
-        entries.add(entry);
-        bySystemUri.put(entry.canonicalSystem(), entry);
-        for (String alias : entry.aliases()) {
-          bySystemUri.putIfAbsent(alias, entry);
-        }
-        bySourceKey.putIfAbsent(entry.sourceKey(), entry);
-        if (entry.sourceIri() != null && !entry.sourceIri().isBlank()) {
-          bySourceIri.putIfAbsent(entry.sourceIri(), entry);
-        }
-      }
-      return new RegistryData(
-          file.registryVersion(),
-          List.copyOf(entries),
-          Collections.unmodifiableMap(bySystemUri),
-          Collections.unmodifiableMap(bySourceKey),
-          Collections.unmodifiableMap(bySourceIri));
+      List<CodeSystemEntry> entries = file.entries().stream().map(raw -> new CodeSystemEntry(
+          raw.canonicalSystem(), raw.aliases(), raw.name(), raw.authority(), raw.sourceSystem(), raw.sourceAcronym(),
+          raw.sourceIri(), raw.iriPrefix(), raw.codeStyle(), raw.versionStyle(), CodeSystemEntry.TIER_CURATED)).toList();
+      return index(file.registryVersion(), entries, null);
     } catch (IOException e) {
       throw new IllegalStateException("Failed to load CodeSystem registry from " + RESOURCE_PATH, e);
     }
+  }
+
+  private static RegistryData index(String version, List<CodeSystemEntry> entries, @Nullable String preferredSystem) {
+    Map<String, CodeSystemEntry> bySystemUri = new LinkedHashMap<>();
+    Map<SourceKey, CodeSystemEntry> bySourceKey = new LinkedHashMap<>();
+    Map<String, CodeSystemEntry> bySourceIri = new LinkedHashMap<>();
+    for (CodeSystemEntry entry : entries) {
+      bySystemUri.put(entry.canonicalSystem(), entry);
+      for (String alias : entry.aliases()) bySystemUri.putIfAbsent(alias, entry);
+      bySourceKey.putIfAbsent(entry.sourceKey(), entry);
+      if (entry.sourceIri() != null && !entry.sourceIri().isBlank()) {
+        bySourceIri.putIfAbsent(entry.sourceIri(), entry);
+      }
+    }
+    return new RegistryData(version, preferredSystem, List.copyOf(entries), Collections.unmodifiableMap(bySystemUri),
+        Collections.unmodifiableMap(bySourceKey), Collections.unmodifiableMap(bySourceIri));
   }
 }

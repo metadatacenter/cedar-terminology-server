@@ -25,6 +25,35 @@ class CodeSystemRegistryTest {
   private static final ObjectMapper JSON = new ObjectMapper();
 
   @Test
+  void aCallerCanSupplyItsOwnAliasesAndPreferAnAuthorityAmongHeldSources() throws Exception {
+    String uri = "https://example.org/shared";
+    String alias = "urn:example:alternate";
+    var entry = new CodeSystemEntry(uri, List.of(alias), "Example", "Owner", "alpha", "EX", uri, uri + "#",
+        CodeSystemEntry.CODE_STYLE_HASH_FRAGMENT, CodeSystemEntry.VERSION_STYLE_EXACT, CodeSystemEntry.TIER_CURATED);
+    try (CatalogStore catalog = CatalogStore.openInMemory()) {
+      catalog.initSchema();
+      for (String system : List.of("alpha", "beta")) {
+        catalog.upsertOntology(new CatalogStore.OntologyInfo(system, "EX", "Example", uri, "OWL"));
+        catalog.setOntologyIri(system, "EX", uri, null);
+        catalog.addSnapshot(new CatalogStore.SnapshotInfo("held", "EX", "1", "2026-01-01",
+            "2026-01-01T00:00:00Z", "OWL", "flat", 1, 0, "unused", "hash", "open", system));
+        catalog.setTag(system, "EX", CatalogStore.TAG_LATEST, "held");
+      }
+      var defaults = CodeSystemRegistry.withCatalog(catalog);
+      assertEquals("ambiguous", defaults.resolveSystemCode(uri, null, null).status());
+      assertEquals(2, defaults.lookupSource(null, null, uri, "held").ambiguousSources().size());
+      var preferred = CodeSystemRegistry.withCatalog(catalog, "custom", List.of(), "beta");
+      assertEquals("beta", preferred.resolveSystemCode(uri, null, null).sourceSystem());
+      var custom = CodeSystemRegistry.withCatalog(catalog, "custom", List.of(entry), "beta");
+      assertEquals("custom", custom.registryVersion());
+      assertEquals("alpha", custom.resolveSystemCode(uri, null, null).sourceSystem());
+      assertEquals(uri, custom.resolveSystemCode(alias, null, null).canonicalSystem());
+      assertEquals(entry, custom.lookupSource(null, null, alias, "held").entry());
+      assertEquals("unmapped", defaults.resolveSystemCode(alias, null, null).status());
+    }
+  }
+
+  @Test
   void systemUriParserSplitsInlineVersionsAndRefusesRelativeOrConflictingUris() {
     var split = assertInstanceOf(CodeSystemRegistry.ParsedSystemUri.class,
         CodeSystemRegistry.parseSystemUri("http://example.org/vocab/religion|2.1", null));

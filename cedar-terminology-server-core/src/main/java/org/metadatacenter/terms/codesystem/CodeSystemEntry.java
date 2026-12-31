@@ -104,7 +104,7 @@ public record CodeSystemEntry(
   }
 
   /** An OBO CURIE cannot name another vocabulary. Bare local codes are allowed. */
-  boolean acceptsCode(String code) {
+  public boolean acceptsCode(String code) {
     if (!CODE_STYLE_OBO_CURIE.equals(codeStyle)) return true;
     String prefix = oboPrefixFromIriPrefix();
     if (prefix == null || code.isBlank()) return false;
@@ -118,7 +118,7 @@ public record CodeSystemEntry(
     return !local.isBlank() && !local.contains(":") && !local.contains("/") && !local.contains("#");
   }
 
-  boolean acceptsTerm(String iri) {
+  public boolean acceptsTerm(String iri) {
     if (!CODE_STYLE_OBO_CURIE.equals(codeStyle)) return true;
     String code = iriToCode(iri);
     return code != null && acceptsCode(code) && iri.equals(codeToIri(code));

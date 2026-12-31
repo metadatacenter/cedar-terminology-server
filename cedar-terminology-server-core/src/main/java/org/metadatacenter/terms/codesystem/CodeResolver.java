@@ -330,6 +330,18 @@ public final class CodeResolver {
     }
   }
 
+  /**
+   * Select a held mapping for reverse lookup. An explicit identifier must match this release and
+   * derivation, including when the caller supplies the complete mapping. Never substitute the current one.
+   */
+  public static @Nullable CodeMapping selectMapping(SnapshotStore store, String release, CodeSystemEntry entry,
+                                                    CodeMapping.@Nullable Requested requested) throws SQLException {
+    CodeMapping current = currentMapping(store, release, entry);
+    if (requested == null || requested.id().equals(current.id())) return current;
+    CodeMapping saved = archived(store, release, entry, requested.id());
+    return saved != null && held(store, saved) ? saved : null;
+  }
+
   private static boolean held(SnapshotStore store, CodeMapping mapping) throws SQLException {
     if (!mapping.notationsCaptured()
         && SnapshotStore.uncapturedNotationMap(mapping.caseSensitive()).equals(mapping.notations())) return true;
@@ -340,7 +352,7 @@ public final class CodeResolver {
         && (m.current() || entries));
   }
 
-  static List<SnapshotStore.NotationEntry> notations(SnapshotStore store, CodeMapping mapping, String iri)
+  public static List<SnapshotStore.NotationEntry> notations(SnapshotStore store, CodeMapping mapping, String iri)
       throws SQLException {
     return store.notationMapDigest().equals(mapping.notations()) ? store.notations(iri)
         : store.archivedNotations(mapping.notations(), iri);
