@@ -51,10 +51,9 @@ public final class TermMembershipVerifier {
     this.localAvailability = localAvailability;
   }
 
-  /** One source a constraint names: its acronym, release, canonical IRI and source system. */
-  /** The source of an answer that a list defines itself; the artifact library's version freezer reads the same one. */
-  private static final String LIST_SOURCE = "LOCAL";
-
+  /**
+   * The vocabulary and release to check when an operand requires a lookup.
+   */
   private record Scope(String acronym, ReleaseSelector release, @Nullable String iri, @Nullable String sourceSystem) {
     /** The release as request text, for messages and the remote service; null for latest. */
     @Nullable String version() {
@@ -139,26 +138,22 @@ public final class TermMembershipVerifier {
     // An explicit class list proves admission by equality, but the admitted term must resolve
     // in its declared source/release, and be active there unless the field admits inactive
     // terms. A stored label is not evidence of existence.
-    return () -> c.getUri().equals(iri) && (definedByTheList(scope) || contains(scope, iri, inactive, apiKey, budget));
+    return () -> c.getUri().equals(iri) && (definedByTheList(c) || contains(scope, iri, inactive, apiKey, budget));
   }
 
-  /**
-   * Whether an answer is defined by the list that states it. The caDSR importer writes this source for a permissible
-   * value, which belongs to no vocabulary, so there is no release to find it in and the list is the evidence.
-   */
-  private static boolean definedByTheList(Scope scope) {
-    return definedByTheList(scope.sourceSystem(), scope.acronym(), scope.release(), scope.iri());
+  /** Source text is provenance on a Value. An explicit vocabulary identity or pin still needs verification. */
+  public static boolean definedByTheList(@Nullable String sourceSystem, @Nullable String termType,
+                                         ReleaseSelector release, @Nullable String sourceIri) {
+    return "Value".equalsIgnoreCase(termType) && !pinned(release) && sourceIri == null && !nonBioPortal(sourceSystem);
   }
 
-  /** As {@link #definedByTheList(Scope)}, for the source, release and identity a class entry states. */
-  public static boolean definedByTheList(@Nullable String sourceSystem, String acronym, ReleaseSelector release,
-                                         @Nullable String sourceIri) {
-    return LIST_SOURCE.equals(acronym) && !pinned(release) && sourceIri == null && !nonBioPortal(sourceSystem);
+  static boolean definedByTheList(ClassValueConstraint term) {
+    return definedByTheList(term.getSourceSystem(), term.getType(), ConstraintReleases.of(term), term.getIri());
   }
 
   /** Whether a composed rule's operand is an answer that the rule itself defines. */
   static boolean definedByTheList(AtomicCodedOperand atom) {
-    return atom instanceof ClassOperand term && definedByTheList(term.getSourceSystem(), term.getSourceAcronym(),
+    return atom instanceof ClassOperand term && definedByTheList(term.getSourceSystem(), term.getTermType(),
         ConstraintReleases.of(term), term.getSourceIri());
   }
 
@@ -251,7 +246,7 @@ public final class TermMembershipVerifier {
         Scope scope = scope(named);
         yield () -> {
           boolean same = named.getUri().equals(iri);
-          boolean held = definedByTheList(scope)
+          boolean held = definedByTheList(c)
               || contains(scope, named.getUri(), inactive || !same, apiKey, budget);
           return same && held;
         };

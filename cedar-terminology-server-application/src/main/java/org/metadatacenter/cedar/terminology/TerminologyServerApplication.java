@@ -61,6 +61,7 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
   // not here is served locally for search/integrated-search but browses from BioPortal (its local
   // roots still diverge). Blank => same as localOntologies (browse everything local).
   static final String PROP_LOCAL_ROOTS_ONTOLOGIES = "terminologyStore.localRootsOntologies";
+  static final String PROP_LOCAL_IDENTIFIERS = "terminologyStore.localIdentifierOntologies";
   // Strict mode: locally-served ontologies never fall back to BioPortal (used by the equivalence
   // harness so a local gap fails loudly instead of being masked by a BioPortal answer).
   static final String PROP_LOCAL_ONLY = "terminologyStore.localOnly";
@@ -165,7 +166,9 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
     TermVerificationResource.injectEvaluationService(null);
     Set<String> localOntologies = parseAllowlist(firstNonBlank(System.getProperty(PROP_LOCAL_ONTOLOGIES),
         localStore == null ? null : localStore.getLocalOntologies()));
+    Set<String> localIdentifiers = parseAllowlist(System.getProperty(PROP_LOCAL_IDENTIFIERS));
     if (catalogPath == null || catalogPath.isBlank() || localOntologies.isEmpty()) {
+      if (!localIdentifiers.isEmpty()) throw new IllegalStateException("Local identifiers require a terminology store");
       log.info("Local terminology store disabled; serving all ontologies via BioPortal");
       return new RoutingTerminologyService(bioPortalService);
     }
@@ -198,7 +201,14 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       // One index, opened once and shared: version-aware search reads it, and integrated-search
       // reads it for the ontologies large enough that a snapshot answers them slowly.
       SearchIndexStore index = openSearchIndex(provider);
-      SqliteTerminologyService local = new SqliteTerminologyService(provider, index, bioPortalService.bioPortalBase());
+      SqliteTerminologyService local = new SqliteTerminologyService(provider, index, bioPortalService.bioPortalBase(),
+          localIdentifiers);
+      for (String acronym : localIdentifiers) {
+        if (!localOntologies.contains(acronym) || (!rootsOntologies.isEmpty() && !rootsOntologies.contains(acronym))
+            || !local.isAvailable(acronym)) {
+          throw new IllegalStateException(acronym + " must serve both local search and browsing");
+        }
+      }
       // Over the union of the search and browse sets, like the provider: version-aware search has no
       // reason to refuse an ontology whose tree is served but whose search allowlist entry is absent.
       boolean rankingEnabled = Boolean.parseBoolean(System.getProperty(PROP_RANKING_ENABLED, "true"));
@@ -241,6 +251,9 @@ public class TerminologyServerApplication extends CedarMicroserviceApplication<T
       }
       return new RoutingTerminologyService(bioPortalService, local, search, browse, localOnly);
     } catch (Exception e) {
+      if (!localIdentifiers.isEmpty()) {
+        throw new IllegalStateException("Cannot serve remote identifiers for " + localIdentifiers, e);
+      }
       log.error("Failed to enable local terminology store from {}; serving via BioPortal only",
           catalogPath, e);
       localStoreFailure = e;

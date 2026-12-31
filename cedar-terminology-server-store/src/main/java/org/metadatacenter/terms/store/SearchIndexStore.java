@@ -169,13 +169,14 @@ public class SearchIndexStore implements AutoCloseable {
     if (!scoped && !SourceKey.DEFAULT_SYSTEM.equals(sys)) {
       return List.of();
     }
-    // SQLite keeps the left side of a CROSS JOIN outermost. Look up the handful of ancestor
-    // IRIs rather than scanning every term in the ontology once for each hit on the page.
+    // Keep the recursive row outermost in BOTH joins. Otherwise SQLite can scan the entire
+    // source on each recursive step, even with an IRI index and an indexed final join.
+    // A single NCBITAXON result can require more than thirty such steps.
     String sql = scoped ? """
         WITH RECURSIVE up(iri, depth) AS (
           SELECT parent_iri, 1 FROM term WHERE source_system = ? AND acronym = ? AND iri = ? AND parent_iri IS NOT NULL
           UNION ALL
-          SELECT t.parent_iri, up.depth + 1 FROM term t JOIN up ON t.iri = up.iri
+          SELECT t.parent_iri, up.depth + 1 FROM up CROSS JOIN term t ON t.iri = up.iri
             WHERE t.source_system = ? AND t.acronym = ? AND t.parent_iri IS NOT NULL AND up.depth < ?
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,
@@ -187,7 +188,7 @@ public class SearchIndexStore implements AutoCloseable {
         WITH RECURSIVE up(iri, depth) AS (
           SELECT parent_iri, 1 FROM term WHERE acronym = ? AND iri = ? AND parent_iri IS NOT NULL
           UNION ALL
-          SELECT t.parent_iri, up.depth + 1 FROM term t JOIN up ON t.iri = up.iri
+          SELECT t.parent_iri, up.depth + 1 FROM up CROSS JOIN term t ON t.iri = up.iri
             WHERE t.acronym = ? AND t.parent_iri IS NOT NULL AND up.depth < ?
         )
         SELECT t.acronym, t.iri, t.pref_label, t.obsolete, t.replaced_by, t.has_children,

@@ -131,6 +131,37 @@ public class RoutingTerminologyServiceTest {
   }
 
   @Test
+  public void optedInIdentifiersStayLocalForTreesAndUnpinnedExpansion() throws Exception {
+    SqliteTerminologyService local = new SqliteTerminologyService(
+        ontology -> EX.equals(ontology) ? Optional.of(store) : Optional.empty(), null,
+        "https://example.org/", java.util.Set.of(EX));
+    var routed = new RoutingTerminologyService(sentinelRemote(), local, local::isAvailable);
+    var root = routed.getClassTree(iri("dog"), EX, false, UNUSED_API_KEY).getFirst();
+    assertEquals(iri("mammal"), root.getLdId());
+    assertTrue(root.getHasChildren());
+    var selected = requireNonNull(root.getChildren()).getFirst();
+    assertEquals(iri("dog"), selected.getLdId());
+    assertEquals("Dog", selected.getPrefLabel());
+    assertTrue(requireNonNull(selected.getChildren()).isEmpty());
+    assertTrue(routed.getClassTree(iri("absent"), EX, false, UNUSED_API_KEY).isEmpty());
+    assertTrue(!local.usesLocalIdentifiers("other", EX));
+    var offline = new RoutingTerminologyService(sentinelRemote(), local, ontology -> false);
+    assertThrows(UnsupportedConstraintException.class, () -> offline.getRootClasses(EX, false, UNUSED_API_KEY));
+    assertThrows(UnsupportedConstraintException.class, () -> offline.findClass(iri("dog"), EX, UNUSED_API_KEY));
+    assertThrows(UnsupportedConstraintException.class, () -> routed.search("dog", List.of(EX, "OTHER"), true,
+        null, null, 0, 1, 10, false, false, UNUSED_API_KEY));
+    for (String source : List.of("\"branches\":[{\"acronym\":\"EX\",\"uri\":\"" + iri("mammal") + "\"}]",
+        "\"ontologies\":[{\"acronym\":\"EX\"}]")) {
+      var vc = new ObjectMapper().readValue("{" + source + "}", ValueConstraints.class);
+      assertThrows(UnsupportedConstraintException.class,
+          () -> offline.integratedSearch(Optional.empty(), vc, 1, 50, UNUSED_API_KEY));
+      assertThrows(UnsupportedConstraintException.class, () -> offline.integratedRetrieve(vc, 1, 50, UNUSED_API_KEY));
+      assertEquals(java.util.Set.of(iri("cat"), iri("dog"), iri("mammal")),
+          java.util.Set.copyOf(ldIds(routed.integratedRetrieve(vc, 1, 50, UNUSED_API_KEY))));
+    }
+  }
+
+  @Test
   public void leafRetrievalStaysLocalBecauseBioPortalCannotListLeaves() throws Exception {
     String branch = "{\"ontologies\":[],\"valueSets\":[],\"classes\":[],\"branches\":[{\"acronym\":\"EX\","
         + "\"uri\":\"" + iri("mammal") + "\",\"operator\":\"%s\"}]}";

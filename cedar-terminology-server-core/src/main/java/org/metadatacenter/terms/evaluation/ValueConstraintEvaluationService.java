@@ -649,7 +649,7 @@ public final class ValueConstraintEvaluationService {
         ReleaseSelector selector = pin.isObject() ? ReleaseSelector.pin(pin.path("id").textValue())
             : ReleaseSelector.parse(pin.textValue());
         if (kind.equals("classes") && TermMembershipVerifier.definedByTheList(object.path("sourceSystem").textValue(),
-            named.substring(named.lastIndexOf('/') + 1), selector, object.path("iri").textValue())) {
+            object.path("type").textValue(), selector, object.path("iri").textValue())) {
           continue;
         }
         String exact = release(object.path("sourceSystem").textValue(), named.substring(named.lastIndexOf('/') + 1),
@@ -685,7 +685,7 @@ public final class ValueConstraintEvaluationService {
         ReleaseSelector selector = pin.isObject() ? ReleaseSelector.pin(pin.path("id").textValue())
             : ReleaseSelector.LATEST;
         if (type.equals(CodedOperand.CLASS) && TermMembershipVerifier.definedByTheList(
-            object.path("sourceSystem").textValue(), object.path("sourceAcronym").asText(""), selector,
+            object.path("sourceSystem").textValue(), object.path("termType").textValue(), selector,
             object.path("sourceIri").textValue())) {
           continue;
         }

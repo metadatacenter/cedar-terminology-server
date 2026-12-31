@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -208,7 +209,13 @@ public class SqliteTerminologyService implements ITerminologyService {
   }
 
   public SqliteTerminologyService(SnapshotProvider provider, @Nullable SearchIndexStore index, String bpApiBase) {
-    this(provider, index, INDEX_ROUTING_TERMS, bpApiBase);
+    this(provider, index, bpApiBase, Set.of());
+  }
+
+  /** Sources whose local release uses identifiers incompatible with the remote service. */
+  public SqliteTerminologyService(SnapshotProvider provider, @Nullable SearchIndexStore index, String bpApiBase,
+                                  Set<String> localIdentifiers) {
+    this(provider, index, INDEX_ROUTING_TERMS, bpApiBase, localIdentifiers);
   }
 
   public SqliteTerminologyService(SnapshotProvider provider) {
@@ -224,11 +231,12 @@ public class SqliteTerminologyService implements ITerminologyService {
    * assumed. A test cannot build an ontology of a quarter of a million terms to cross the real one.
    */
   SqliteTerminologyService(SnapshotProvider provider, @Nullable SearchIndexStore index, long routeAbove) {
-    this(provider, index, routeAbove, org.metadatacenter.cedar.terminology.util.Constants.DEFAULT_BP_API_BASE);
+    this(provider, index, routeAbove, org.metadatacenter.cedar.terminology.util.Constants.DEFAULT_BP_API_BASE, Set.of());
   }
 
   private SqliteTerminologyService(SnapshotProvider provider, @Nullable SearchIndexStore index, long routeAbove,
-                                   String bpApiBase) {
+                                   String bpApiBase, Set<String> localIdentifiers) {
+    this.localIdentifiers = Set.copyOf(localIdentifiers);
     this.bpApiBase = bpApiBase;
     this.provider = provider;
     this.index = index;
@@ -237,6 +245,12 @@ public class SqliteTerminologyService implements ITerminologyService {
 
   /** The size this instance routes above, which is {@link #INDEX_ROUTING_TERMS} unless given. */
   private final long routeAbove;
+  private final Set<String> localIdentifiers;
+
+  boolean usesLocalIdentifiers(@Nullable String system, @Nullable String acronym) {
+    return acronym != null && SourceKey.DEFAULT_SYSTEM.equals(SourceKey.normalizeSystem(system))
+        && localIdentifiers.contains(acronym);
+  }
 
   @Override
   public boolean servesUnversioned(@Nullable String system, String acronym) {
@@ -690,13 +704,31 @@ public class SqliteTerminologyService implements ITerminologyService {
     }
   }
 
-  /* --------------------------------------------------------------------------------------------
-   * Remaining operations — unsupported ones throw so the router falls back to the remote backend.
-   * ------------------------------------------------------------------------------------------ */
-
+  /** A path to the selected class. Fetch siblings lazily through the paged children endpoint.
+   * Only enable this for the opted-in single-parent hierarchies. A remote tree cannot resolve their IRIs. */
   @Override
-  public List<TreeNode> getClassTree(String id, String ontology, boolean isFlat, String apiKey) {
-    throw unsupported("getClassTree");
+  public List<TreeNode> getClassTree(String id, String ontology, boolean isFlat, String apiKey) throws IOException {
+    if (!usesLocalIdentifiers(null, ontology)) throw unsupported("getClassTree");
+    try {
+      SnapshotStore snapshot = store(ontology);
+      var selected = snapshot.get(decodeIri(id));
+      if (selected.isEmpty()) return List.of();
+      SnapshotStore.Concept current = selected.get();
+      Set<String> seen = new java.util.HashSet<>();
+      List<TreeNode> path = List.of();
+      while (seen.add(current.iri())) {
+        OntologyClass node = toClass(current, ontology);
+        path = List.of(new TreeNode(node.getId(), node.getLdId(), node.getLdType(), node.getType(),
+            node.getPrefLabel(), ontology, current.hasChildren(), path, current.obsolete()));
+        var parents = snapshot.parentsDetailed(current.iri());
+        if (parents.isEmpty()) return path;
+        if (parents.size() != 1) throw new IOException("Ambiguous parent in " + ontology + " class tree");
+        current = parents.getFirst();
+      }
+      throw new IOException("Cycle in " + ontology + " class tree");
+    } catch (SQLException e) {
+      throw new IOException(e);
+    }
   }
 
   @Override
@@ -1131,6 +1163,10 @@ public class SqliteTerminologyService implements ITerminologyService {
       throws IOException {
     List<ClassValueConstraint> admitted = new ArrayList<>();
     for (ClassValueConstraint c : classes) {
+      if (TermMembershipVerifier.definedByTheList(c)) {
+        admitted.add(c);
+        continue;
+      }
       String acronym = c.getSource() == null ? null : Util.getShortIdentifier(c.getSource());
       var release = ConstraintReleases.of(c);
       if (!(release instanceof ReleaseSelector.Latest)
@@ -1158,6 +1194,7 @@ public class SqliteTerminologyService implements ITerminologyService {
 
   /** Whether the snapshot an enumerated class names marks it obsolete; false when no snapshot is served. */
   private boolean knownObsolete(ClassValueConstraint c) throws IOException {
+    if (TermMembershipVerifier.definedByTheList(c)) return false;
     String acronym = c.getSource() == null ? null : Util.getShortIdentifier(c.getSource());
     if (acronym == null || c.getUri() == null) {
       return false;
@@ -1215,6 +1252,7 @@ public class SqliteTerminologyService implements ITerminologyService {
    * constraint alone does not say which release its copy was taken from.
    */
   private void attributeEnumerated(SearchResult hit, ClassValueConstraint c) throws IOException {
+    if (TermMembershipVerifier.definedByTheList(c)) return;
     String acronym = c.getSource() == null ? null : Util.getShortIdentifier(c.getSource());
     if (acronym == null || c.getUri() == null) {
       return;

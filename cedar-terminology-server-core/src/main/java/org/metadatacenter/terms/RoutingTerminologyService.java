@@ -148,7 +148,14 @@ public class RoutingTerminologyService implements ITerminologyService {
         // Fall through to remote: local coverage is partial by design.
       }
     }
+    requireRemoteCompatible(ontology);
     return call.apply(remote);
+  }
+
+  private void requireRemoteCompatible(@Nullable String ontology) {
+    if (local instanceof SqliteTerminologyService sqlite && sqlite.usesLocalIdentifiers(null, ontology)) {
+      throw new UnsupportedConstraintException("The local release of " + ontology + " is required for this lookup.");
+    }
   }
 
   /** Like {@link #dispatch}, but gated on {@link #browseAvailability} — for the tree-browse entry
@@ -169,6 +176,7 @@ public class RoutingTerminologyService implements ITerminologyService {
         // Fall through to remote: local coverage is partial by design.
       }
     }
+    requireRemoteCompatible(ontology);
     return call.apply(remote);
   }
 
@@ -194,6 +202,11 @@ public class RoutingTerminologyService implements ITerminologyService {
       } catch (UnsupportedOperationException notImplementedLocally) {
         // Fall through to remote.
       }
+    }
+    if (local instanceof SqliteTerminologyService sqlite
+        && (sqlite.usesLocalIdentifiers(null, source)
+            || sources != null && sources.stream().anyMatch(s -> sqlite.usesLocalIdentifiers(null, s)))) {
+      throw new UnsupportedConstraintException("Remote search cannot preserve this vocabulary's local identifiers.");
     }
     return remote.search(q, sources, suggest, source, subtreeRootId, maxDepth, page, pageSize, displayContext,
         displayLinks, apiKey);
@@ -258,6 +271,9 @@ public class RoutingTerminologyService implements ITerminologyService {
           "A constraint pins a version, but its source is not served locally; refusing to serve latest "
               + "from the remote adapter.");
     }
+    if (requiresLocalIdentifiers(valueConstraints)) {
+      throw new UnsupportedConstraintException("Remote search cannot preserve this vocabulary's local identifiers.");
+    }
     // A constraint that names a non-BioPortal source is served from the local store or not at all — it is
     // never proxied to BioPortal. Identity is source-independent, so a locally-served snapshot already
     // answered above; reaching here means it is not served locally. Return no results rather than
@@ -280,7 +296,7 @@ public class RoutingTerminologyService implements ITerminologyService {
     java.util.Map<String, String> classSystems = new java.util.HashMap<>();
     if (constraints != null && constraints.getClasses() != null) {
       for (ClassValueConstraint c : constraints.getClasses()) {
-        if (c.getUri() != null) {
+        if (c.getUri() != null && !TermMembershipVerifier.definedByTheList(c)) {
           classSystems.putIfAbsent(c.getUri(), SourceKey.normalizeSystem(c.getSourceSystem()));
         }
       }
@@ -296,7 +312,7 @@ public class RoutingTerminologyService implements ITerminologyService {
         hit.setSourceSystem(system);
       }
       String source = hit.getSource();
-      if (provider != null && hit.getSourceIri() == null && source != null && !source.isBlank()) {
+      if (!"Value".equalsIgnoreCase(hit.getType()) && provider != null && hit.getSourceIri() == null && source != null && !source.isBlank()) {
         SourceKey key = SourceKey.of(system, Util.getShortIdentifier(source));
         hit.setSourceIri(iris.computeIfAbsent(key, k -> provider.sourceIri(k.sourceSystem(), k.acronym()))
             .orElse(null));
@@ -473,6 +489,16 @@ public class RoutingTerminologyService implements ITerminologyService {
     return true;
   }
 
+  /** Expanding a branch or an ontology against a different identifier scheme would populate
+   * the field with unusable answers. Enumerated classes already supply their exact identifiers. */
+  private boolean requiresLocalIdentifiers(@Nullable ValueConstraints constraints) {
+    if (constraints == null || !(local instanceof SqliteTerminologyService sqlite)) return false;
+    return (constraints.getBranches() != null && constraints.getBranches().stream()
+        .anyMatch(b -> sqlite.usesLocalIdentifiers(b.getSourceSystem(), b.getAcronym())))
+        || (constraints.getOntologies() != null && constraints.getOntologies().stream()
+        .anyMatch(o -> sqlite.usesLocalIdentifiers(o.getSourceSystem(), o.getAcronym())));
+  }
+
   @Override
   public PagedResults<SearchResult> integratedRetrieve(ValueConstraints valueConstraints, int page, int pageSize,
                                                        String apiKey) throws IOException {
@@ -485,7 +511,8 @@ public class RoutingTerminologyService implements ITerminologyService {
     if (ResultActions.present(valueConstraints))
       throw Util.badRequest("Retrieval does not support result actions.");
     if (!RetrievalSources.pinned(valueConstraints) && !RetrievalSources.restricted(valueConstraints)
-        && !ConstraintSemantics.needsLeaves(valueConstraints) && !RetrievalSources.localOnly(valueConstraints)) {
+        && !ConstraintSemantics.needsLeaves(valueConstraints) && !RetrievalSources.localOnly(valueConstraints)
+        && !requiresLocalIdentifiers(valueConstraints)) {
       return proxied(remote.integratedRetrieve(valueConstraints, page, pageSize, apiKey), valueConstraints);
     }
     List<org.metadatacenter.terms.util.OffsetPaging.PageSource<SearchResult>> sources = new ArrayList<>();
@@ -511,7 +538,7 @@ public class RoutingTerminologyService implements ITerminologyService {
         });
       } else {
         for (ValueConstraints piece : RetrievalSources.bySystem(part)) {
-          if (RetrievalSources.localOnly(piece)) {
+          if (RetrievalSources.localOnly(piece) || requiresLocalIdentifiers(piece)) {
             ITerminologyService snapshot = servedLocally(piece);
             sources.add((p, size) -> composedCall(() -> snapshot.integratedRetrieve(piece, p, size, apiKey)));
           } else {

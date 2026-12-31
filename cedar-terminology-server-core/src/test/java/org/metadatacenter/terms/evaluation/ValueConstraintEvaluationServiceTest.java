@@ -197,12 +197,12 @@ class ValueConstraintEvaluationServiceTest {
 
   /** A caDSR permissible value as a CDE's own list states it: no source system, identity or release. */
   private static String answer(String code, String label) {
-    return "{'type':'class','sourceAcronym':'LOCAL','termIri':'" + CDE + code + "','termType':'value','termLabel':'"
+    return "{'type':'class','sourceAcronym':'caDSR','termIri':'" + CDE + code + "','termType':'value','termLabel':'"
         + label + "'}";
   }
 
   private static String groupedAnswer(String code, String label) {
-    return "{'uri':'" + CDE + code + "','source':'LOCAL','prefLabel':'" + label + "','type':'Value'}";
+    return "{'uri':'" + CDE + code + "','source':'caDSR','prefLabel':'" + label + "','type':'Value'}";
   }
 
   @Test
@@ -213,7 +213,7 @@ class ValueConstraintEvaluationServiceTest {
       assertEquals(set(CDE + "Alive", CDE + "Dead"), iris(result), rule);
       assertEquals(List.of("ALIVE", "DEAD"), result.members().stream().map(ExpandedMember::display).toList());
       var first = result.members().get(0);
-      assertEquals("LOCAL", first.sourceAcronym());
+      assertEquals("caDSR", first.sourceAcronym());
       assertFalse(first.inactive());
       assertNull(first.version());
       assertNull(first.system());

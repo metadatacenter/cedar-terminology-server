@@ -16,7 +16,7 @@ import java.util.List;
  * @param system        the canonical URI of the term's code system, else the vocabulary's acronym
  * @param version       the identifier of the release the term was read from
  * @param inactive      whether the release marks the term obsolete or retired
- * @param sourceAcronym the acronym of the vocabulary the term was read from, or LOCAL for an answer the value
+ * @param sourceAcronym the acronym of the vocabulary the term was read from, or the list provenance for an answer the value
  *                      constraint defines itself, which has no code, code system or release
  * @param synonyms      alternate labels and synonym terms the release declares for the term, populated only when
  *                      requested with {@code includeSynonyms}

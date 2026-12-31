@@ -477,6 +477,35 @@ public class SearchIndexStoreTest {
   }
 
   @Test
+  public void deepAncestorChainDoesNotRescanTheSourceAtEveryLevel() throws Exception {
+    try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+         var store = new SearchIndexStore(db)) {
+      store.initSchema();
+      var terms = new java.util.ArrayList<SearchIndexStore.IndexedTerm>();
+      terms.add(new SearchIndexStore.IndexedTerm("TAX", "t0", "Root", false, null, true, 4096));
+      for (int i = 1; i <= 4096; i++) {
+        String parent = "t" + (i <= 32 ? i - 1 : 0);
+        terms.add(new SearchIndexStore.IndexedTerm("TAX", "t" + i, "Taxon " + i, false, null,
+            i < 32, Math.max(0, 32 - i), parent, parent, null));
+      }
+      store.replaceOntology("TAX", "v1", "now", terms, Map.of());
+      // Count SQLite VM instructions instead of elapsed time. Indexed lookups along this path
+      // stay well below this ceiling. A scan of 4097 terms per ancestor would interrupt the query.
+      org.sqlite.ProgressHandler.setHandler(db, 100_000, new org.sqlite.ProgressHandler() {
+        @Override protected int progress() { return 1; }
+      });
+      try {
+        var ancestors = store.ancestors("TAX", "t32", 64);
+        assertEquals(32, ancestors.size());
+        assertEquals("t0", ancestors.getFirst().iri());
+        assertEquals("t31", ancestors.getLast().iri());
+      } finally {
+        org.sqlite.ProgressHandler.clearHandler(db);
+      }
+    }
+  }
+
+  @Test
   public void ancestorLookupFollowsOnlyTheRequestedOntologyAndHonoursDepth() throws Exception {
     for (String acronym : List.of("ONE", "TWO")) {
       index.replaceOntology(acronym, "v1", "now", List.of(

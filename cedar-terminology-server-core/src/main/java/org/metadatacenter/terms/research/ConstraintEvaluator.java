@@ -283,7 +283,7 @@ public final class ConstraintEvaluator {
           JsonNode pin = entry.path("version");
           String declared = pin.isObject() ? required(pin, "id") : pin.textValue();
           if (kind.equals("classes") && TermMembershipVerifier.definedByTheList(entry.path("sourceSystem").textValue(),
-              name, ReleaseSelector.parse(declared), entry.path("iri").textValue())) {
+              entry.path("type").textValue(), ReleaseSelector.parse(declared), entry.path("iri").textValue())) {
             Source source = new Source(kind, i, name, null, null, target, 0, null, entry.path("sourceSystem").textValue());
             state.sources.add(source);
             state.listed.put(source, stated(entry, "prefLabel", "label"));
@@ -727,7 +727,7 @@ public final class ConstraintEvaluator {
       String target = kind.equals("ontologies") ? "" : required(object, kind.equals("classes") ? "termIri" : "termBaseIri");
       JsonNode pin = object.path("version");
       String declared = pin.isObject() ? required(pin, "id") : null;
-      if (kind.equals("classes") && TermMembershipVerifier.definedByTheList(object.path("sourceSystem").textValue(), name,
+      if (kind.equals("classes") && TermMembershipVerifier.definedByTheList(object.path("sourceSystem").textValue(), object.path("termType").textValue(),
           ReleaseSelector.parse(declared), object.path("sourceIri").textValue())) {
         Source own = new Source(kind, sources.size(), name, null, null, target, 0, null,
             object.path("sourceSystem").textValue());

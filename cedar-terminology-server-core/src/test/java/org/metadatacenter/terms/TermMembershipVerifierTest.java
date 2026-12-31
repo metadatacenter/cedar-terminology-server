@@ -70,13 +70,24 @@ class TermMembershipVerifierTest {
     assertEquals("failed", check("child", classes).status());
   }
   @Test void anAnswerItsOwnListDefinesNeedsNoVocabulary() throws Exception {
+    var calls = new java.util.concurrent.atomic.AtomicInteger();
     ITerminologyService remote = (ITerminologyService) java.lang.reflect.Proxy.newProxyInstance(
         ITerminologyService.class.getClassLoader(), new Class[]{ITerminologyService.class},
-        (proxy, method, args) -> { throw new AssertionError(method.getName()); });
+        (proxy, method, args) -> {
+          calls.incrementAndGet();
+          throw new java.io.IOException("Unavailable");
+        });
     verifier = new TermMembershipVerifier(null, remote);
     String entry = "{\"uri\":\"" + BASE + "yes\",\"prefLabel\":\"Yes\",\"source\":\"LOCAL\",\"type\":\"Value\"%s}";
     String list = "{\"classes\":[" + entry + "]%s}";
-    assertEquals("passed", check("yes", list.formatted("", "")).status());
+    for (String source : List.of("LOCAL", "caDSR", "CEDAR", "Study protocol")) {
+      String named = list.formatted("", "").replace("LOCAL", source);
+      int before = calls.get();
+      assertEquals("passed", check("yes", named).status());
+      assertEquals(before, calls.get());
+      assertEquals("unavailable", check("yes", named.replace("Value", "OntologyClass")).status());
+      assertEquals(before + 1, calls.get());
+    }
     assertEquals("failed", check("no", list.formatted("", "")).status());
     assertEquals("failed", check("yes", list.formatted("", ",\"actions\":[{\"action\":\"delete\",\"termUri\":\"" + BASE
         + "yes\",\"sourceUri\":\"" + BASE + "yes\",\"source\":\"LOCAL\",\"type\":\"Value\"}]")).status());
