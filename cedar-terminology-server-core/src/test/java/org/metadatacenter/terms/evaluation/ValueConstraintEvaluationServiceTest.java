@@ -86,6 +86,17 @@ class ValueConstraintEvaluationServiceTest {
       s.addNotations(List.of(new SnapshotStore.NotationRow(D, "skos:notation", "X-MOI-9")));
       s.materialize();
     }
+    Path large = directory.resolve("large.sqlite");
+    try (SnapshotStore s = SnapshotStore.openFile(large.toString())) {
+      s.initSchema();
+      for (int i = 1000; i < 1600; i++) s.addConcept(HP + i, "Concept " + i);
+      s.addNotations(List.of(
+          new SnapshotStore.NotationRow(HP + 1597, "skos:notation", "TÉST_%"),
+          new SnapshotStore.NotationRow(HP + 1597, "oboInOwl:id", "hidden-alternative"),
+          new SnapshotStore.NotationRow(HP + 1598, "skos:notation", "shared"),
+          new SnapshotStore.NotationRow(HP + 1599, "skos:notation", "shared")));
+      s.materialize();
+    }
     Path big = directory.resolve("big.sqlite");
     try (SnapshotStore s = SnapshotStore.openFile(big.toString())) {
       s.initSchema();
@@ -104,6 +115,7 @@ class ValueConstraintEvaluationServiceTest {
       catalog.upsertOntology(new CatalogStore.OntologyInfo("HP", "Human Phenotype Ontology", null, "OWL"));
       catalog.addSnapshot(snapshot("hp-1", "HP", "2024-01-01", first, 7));
       catalog.addSnapshot(snapshot("hp-2", "HP", "2025-01-01", second, 7));
+      catalog.addSnapshot(snapshot("hp-large", "HP", "2023-01-01", large, 600));
       catalog.setTag("HP", CatalogStore.TAG_LATEST, "hp-2");
       catalog.upsertOntology(new CatalogStore.OntologyInfo("BIG", "Big", null, "OWL"));
       catalog.addSnapshot(snapshot("big-1", "BIG", "2025-01-01", big, 10));
@@ -288,6 +300,16 @@ class ValueConstraintEvaluationServiceTest {
   }
 
   /* --- Filtering, paging, order, activity and language. --- */
+
+  @Test
+  void filteringAcrossPagesChecksTheServedCodeIncludingDerivedCodes() throws Exception {
+    String ontology = "{'ontologies':[{'acronym':'HP','version':'hp-large'}]}";
+    assertEquals(set(HP + 1597), iris(expand(ontology, options("tést_%", 5, 0, false, null))));
+    assertEquals(set(), iris(expand(ontology, options("hidden-alternative", 5, 0, false, null))));
+    assertEquals(set(), iris(expand(ontology, options("shared", 5, 0, false, null))));
+    assertEquals(set(), iris(expand(ontology, options("HP:1597", 5, 0, false, null))));
+    assertEquals(set(HP + 1599), iris(expand(ontology, options("hp:1599", 5, 0, false, null))));
+  }
 
   @Test
   void aFilterMatchesDisplayLabelIriOrCodeIgnoringCase() throws Exception {

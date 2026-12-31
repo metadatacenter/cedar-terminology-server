@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,6 +61,19 @@ public class SnapshotStoreTest {
   @AfterEach
   public void tearDown() throws Exception {
     store.close();
+  }
+
+  @Test
+  public void notationCandidatesCountDistinctTermsAndNeverReturnAPartialSet() throws Exception {
+    store.addNotations(List.of(
+        new SnapshotStore.NotationRow("cat", "skos:notation", "FÉL_%"),
+        new SnapshotStore.NotationRow("cat", "oboInOwl:id", "FÉL_2"),
+        new SnapshotStore.NotationRow("dog", "skos:notation", "CAN_2")));
+    assertEquals(Set.of("cat"), store.notationCandidates("fél_", 1).orElseThrow());
+    assertEquals(Set.of("cat"), store.notationCandidates("_%", 1).orElseThrow());
+    assertEquals(Set.of(), store.notationCandidates("missing", 0).orElseThrow());
+    assertTrue(store.notationCandidates("_2", 1).isEmpty());
+    assertEquals(Set.of("cat", "dog"), store.notationCandidates("_2", 2).orElseThrow());
   }
 
   @Test

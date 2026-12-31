@@ -621,6 +621,27 @@ public class SnapshotStore implements AutoCloseable {
     }
   }
 
+  /**
+   * Candidate IRIs for a literal, case-insensitive code filter. A notation need not be the served code, so callers
+   * must still resolve each candidate. An absent result means the set exceeded the caller's budget and no IRI
+   * can safely be ruled out. Compare in Java to use the same Unicode case folding as the label and IRI filters.
+   */
+  public Optional<Set<String>> notationCandidates(String filter, int budget) throws SQLException {
+    if (!hasTable("notation")) return Optional.of(Set.of());
+    String needle = filter.toLowerCase(Locale.ROOT);
+    Set<String> matches = new HashSet<>();
+    try (Statement s = connection().createStatement();
+         ResultSet rs = s.executeQuery("SELECT n.value, c.iri FROM notation n JOIN concept c ON c.id = n.concept_id")) {
+      while (rs.next()) {
+        if (rs.getString(1).toLowerCase(Locale.ROOT).contains(needle)) {
+          matches.add(rs.getString(2));
+          if (matches.size() > budget) return Optional.empty();
+        }
+      }
+    }
+    return Optional.of(matches);
+  }
+
   /** Every captured notation in the snapshot, for a bulk pass such as building the index. */
   public List<NotationRow> allNotations() throws SQLException {
     if (!hasTable("notation")) {

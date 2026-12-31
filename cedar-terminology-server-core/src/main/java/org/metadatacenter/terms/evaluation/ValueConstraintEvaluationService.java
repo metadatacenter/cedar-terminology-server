@@ -184,7 +184,7 @@ public final class ValueConstraintEvaluationService {
           return false;
         }
         return needle == null || contains(iri, needle) || contains(label, needle)
-            || contains(context.code(store, source, iri), needle);
+            || context.codeContains(store, source, iri, needle);
       }
 
       @Override
@@ -752,6 +752,30 @@ public final class ValueConstraintEvaluationService {
   private final class Context {
     private final Map<Source, Optional<CodeSystemEntry>> entries = new HashMap<>();
     private final Map<Source, Optional<SnapshotStore>> stores = new HashMap<>();
+
+    // A small branch or list should not pay for a scan of the entire vocabulary. For larger expansions,
+    // share one bounded set of possible notation matches per release for the lifetime of this filter.
+    private static final int DIRECT_LOOKUPS = 64;
+    private final Map<Source, Integer> lookups = new HashMap<>();
+    private final Map<Source, Optional<Set<String>>> candidates = new HashMap<>();
+    private int remainingCandidates = MAX_EXPANDED_MEMBERS;
+
+    boolean codeContains(SnapshotStore store, Source source, String iri, String needle) throws SQLException {
+      if (source.resolved() == null) return false;
+      Optional<Set<String>> matches = candidates.get(source);
+      if (matches == null && lookups.merge(source, 1, Integer::sum) > DIRECT_LOOKUPS) {
+        matches = store.notationCandidates(needle, remainingCandidates);
+        candidates.put(source, matches);
+        remainingCandidates -= matches.orElse(Set.of()).size();
+      }
+      // CodeResolver can only serve a declared notation or the code derived from this IRI. Always check
+      // positives with the resolver: a matching notation can be ambiguous or outranked by a different one.
+      if (matches != null && matches.isPresent() && !matches.get().contains(iri)) {
+        CodeSystemEntry system = entry(source).orElse(null);
+        if (system == null || !contains(system.iriToCode(iri), needle)) return false;
+      }
+      return contains(code(store, source, iri), needle);
+    }
 
     Facts facts(Member member) throws SQLException {
       return facts(member, false);
