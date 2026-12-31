@@ -3,12 +3,16 @@ package org.metadatacenter.terms;
 import org.junit.jupiter.api.Test;
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.SearchResult;
+import org.metadatacenter.terms.util.SearchBudget;
+import org.metadatacenter.terms.util.SearchBudgetExceededException;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IntegratedSearchWindowTest {
@@ -27,6 +31,23 @@ class IntegratedSearchWindowTest {
 
   private static SearchResult result(String label) {
     return new SearchResult(label, label, null, null, label, null, null, null, "prefLabel", List.of());
+  }
+
+  @Test
+  void aSearchOutOfTimeReadsNoFurtherSource() {
+    List<String> calls = new ArrayList<>();
+    IntegratedSearchWindow.Source slow = (page, size) -> {
+      long until = System.nanoTime() + Duration.ofMillis(60).toNanos();
+      while (System.nanoTime() < until) {
+        Thread.onSpinWait();
+      }
+      return source("slow", 1, calls).page(page, size);
+    };
+
+    assertThrows(SearchBudgetExceededException.class, () -> SearchBudget.within(Duration.ofMillis(50),
+        () -> IntegratedSearchWindow.collect(List.of(slow, source("next", 1, calls)), 10, 10)));
+
+    assertFalse(calls.contains("next:1:10"), calls.toString());
   }
 
   @Test

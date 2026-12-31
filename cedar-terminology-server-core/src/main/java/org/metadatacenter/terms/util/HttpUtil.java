@@ -44,8 +44,13 @@ public class HttpUtil {
    * shared limiter over the outbound rate paired with a bounded retry that honors {@code
    * Retry-After}, not in a fixed sleep charged to every caller. The rate that mechanism was
    * written against, recorded alongside the deleted constant, was 15 calls a second per key.
+   *
+   * <p>A call made for a search that has a {@link SearchBudget} is also bounded by the time left in it.
    */
   public static ClassicHttpResponse makeHttpRequest(Request request) throws IOException {
-    return bioPortal.execute(request);
+    HttpTimeouts timeouts = bioPortal;
+    SearchBudget budget = SearchBudget.current();
+    return budget == null ? timeouts.execute(request)
+        : budget.spend(canceller -> timeouts.execute(request, canceller));
   }
 }

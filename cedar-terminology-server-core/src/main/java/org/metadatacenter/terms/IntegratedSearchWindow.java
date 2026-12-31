@@ -2,6 +2,7 @@ package org.metadatacenter.terms;
 
 import org.metadatacenter.terms.customObjects.PagedResults;
 import org.metadatacenter.terms.domainObjects.SearchResult;
+import org.metadatacenter.terms.util.SearchBudget;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -69,6 +70,8 @@ final class IntegratedSearchWindow {
       List<SearchResult> read = new ArrayList<>();
       boolean more = false;
       for (int page = 1; ; page++) {
+        // A source served locally makes no BioPortal call, which is where the budget is otherwise spent.
+        SearchBudget.check();
         PagedResults<SearchResult> answer = source.page(page, upstreamPageSize);
         List<SearchResult> collection = answer == null || answer.getCollection() == null
             ? List.of() : answer.getCollection();

@@ -2,6 +2,8 @@ package org.metadatacenter.cedar.terminology.resources.bioportal;
 
 import org.metadatacenter.cedar.util.dw.AnonymousAccess;
 import org.metadatacenter.terms.util.HTTPException;
+import org.metadatacenter.terms.util.SearchBudget;
+import org.metadatacenter.terms.util.SearchBudgetExceededException;
 import org.metadatacenter.terms.paging.PageLimits;
 import org.metadatacenter.terms.util.OffsetPaging;
 import com.codahale.metrics.annotation.Timed;
@@ -19,6 +21,7 @@ import org.metadatacenter.cedar.terminology.resources.AbstractTerminologyServerR
 import org.metadatacenter.cedar.terminology.resources.bioportal.swaggermodel.IntegratedSearchResults;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.IntegratedSearchBody;
 import org.metadatacenter.config.CedarConfig;
+import org.metadatacenter.exception.CedarDependencyUnavailableException;
 import org.metadatacenter.exception.CedarException;
 import org.metadatacenter.exception.CedarProcessingException;
 import org.metadatacenter.error.CedarErrorKey;
@@ -38,6 +41,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Optional;
 
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LANG;
@@ -49,8 +53,11 @@ import org.jspecify.annotations.Nullable;
 @SecurityRequirement(name = "api_key")
 public class IntegratedSearchResource extends AbstractTerminologyServerResource {
 
+  private final Duration searchLimit;
+
   public IntegratedSearchResource(CedarConfig cedarConfig) {
     super(cedarConfig);
+    searchLimit = Duration.ofMillis(cedarConfig.getTerminologyConfig().getBioPortal().getSearchTimeout());
   }
 
   /**
@@ -105,7 +112,8 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
       @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "The request Content-Type is not application/json"),
       @ApiResponse(responseCode = "422", description = "A constraint pins a vocabulary version that cannot be served, a descendant-leaf branch's ontology is not served locally, or a composed rule names an unserved source or an unresolved reference", content = @Content(schema = @Schema(implementation = CedarError.class))),
       @ApiResponse(responseCode = "429", content = @Content(schema = @Schema(implementation = CedarError.class)), description = BIOPORTAL_RATE_LIMITED),
-      @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error")
+      @ApiResponse(responseCode = "500", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "Internal server error"),
+      @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "BioPortal did not answer, or the search did not finish within the server's time limit, which is 25 seconds by default")
   })
   @AnonymousAccess
   @SecurityRequirement(combine = @SecurityRequirementEntry(name = ""))
@@ -124,9 +132,11 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
 
       // A POST has no URL to link to, so the envelope carries no links: the next page is asked for by
       // sending the offset.
-      PagedResults<?> results = OffsetPaging.fetch(paging, (p, s) ->
-          terminologyService().integratedSearch(q, body.getValueConstraints(),
-              p, s, apiKey, lang)).envelope(paging.limit(), paging.offset(), null);
+      // An offset inside an upstream page takes two searches, and they share the one limit.
+      PagedResults<?> results = SearchBudget.within(searchLimit, () -> OffsetPaging.fetch(paging, (p, s) -> {
+        SearchBudget.check();
+        return terminologyService().integratedSearch(q, body.getValueConstraints(), p, s, apiKey, lang);
+      })).envelope(paging.limit(), paging.offset(), null);
 
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(results)).build();
 
@@ -154,6 +164,8 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
       return CedarResponse.notFound().message(e.getMessage()).build();
     } catch (HTTPException e) {
       return relayedBioPortalFailure(e);
+    } catch (SearchBudgetExceededException e) {
+      throw new CedarDependencyUnavailableException(e);
     } catch (IOException e) {
       throw bioPortalUnusable(e);
     }
