@@ -886,8 +886,9 @@ public final class CodeSystemRegistry {
       }
       RegistryFile file = JSON.readValue(in, RegistryFile.class);
       List<CodeSystemEntry> entries = file.entries().stream().map(raw -> new CodeSystemEntry(
-          raw.canonicalSystem(), raw.aliases(), raw.name(), raw.authority(), raw.sourceSystem(), raw.sourceAcronym(),
-          raw.sourceIri(), raw.iriPrefix(), raw.codeStyle(), raw.versionStyle(), CodeSystemEntry.TIER_CURATED)).toList();
+          raw.canonicalSystem(), raw.aliases() == null ? List.of() : raw.aliases(), raw.name(), raw.authority(),
+          raw.sourceSystem(), raw.sourceAcronym(), raw.sourceIri(), raw.iriPrefix(), raw.codeStyle(), raw.versionStyle(),
+          CodeSystemEntry.TIER_CURATED)).toList();
       return index(file.registryVersion(), entries, null);
     } catch (IOException e) {
       throw new IllegalStateException("Failed to load CodeSystem registry from " + RESOURCE_PATH, e);
