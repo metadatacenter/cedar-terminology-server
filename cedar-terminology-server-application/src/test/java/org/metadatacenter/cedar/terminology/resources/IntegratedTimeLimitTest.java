@@ -101,6 +101,15 @@ public class IntegratedTimeLimitTest {
   }
 
   @Test
+  public void aTextLongerThanTheLimitIsRefusedBeforeAnySourceIsAsked() throws Exception {
+    Answer answer = search("\"inputText\":\"" + "a".repeat(8193) + "\",\"limit\":50", "ONE");
+
+    assertEquals(400, answer.status(), answer.body().toString());
+    assertEquals("A query can hold at most 8192 characters.", answer.body().get("message").asText());
+    assertEquals(0, ASKED.size(), ASKED.toString());
+  }
+
+  @Test
   public void aBioPortalThatStallsEndsTheSearchAtTheLimit() throws Exception {
     answerMillis = 20_000;
 

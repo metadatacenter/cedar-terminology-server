@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.swagger.v3.oas.annotations.media.Schema;
 import org.metadatacenter.terms.paging.PageLimits;
+import org.metadatacenter.terms.paging.QueryLimits;
 
 import java.util.List;
 import org.jspecify.annotations.Nullable;
@@ -21,7 +22,11 @@ import org.jspecify.annotations.Nullable;
 @Schema(additionalProperties = Schema.AdditionalPropertiesValue.FALSE)
 public record SearchRequest(
     @Schema(description = "Text to match. Empty or omitted browses explicitly named sources using the snapshot "
-        + "pagination contract, whether or not their current release is indexed. Empty corpus-wide searches are refused.")
+        + "pagination contract, whether or not their current release is indexed. Empty corpus-wide searches are refused. "
+        + "A query longer than " + QueryLimits.MAX_QUERY_LENGTH + " characters is refused with 400. When a release's "
+        + "snapshot answers, a query of more than " + QueryLimits.MAX_MATCHED_WORDS + " words matches only names that "
+        + "hold it as typed.",
+        maxLength = QueryLimits.MAX_QUERY_LENGTH)
     String query,
     @Nullable List<String> types,
     @Nullable List<SourceSelector> sources,

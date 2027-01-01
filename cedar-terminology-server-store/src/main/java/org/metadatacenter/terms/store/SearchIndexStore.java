@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.TreeSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -1861,7 +1862,7 @@ public class SearchIndexStore implements AutoCloseable {
     // their lowercase text. Keep the binary check because NOCASE stops at an embedded NUL.
     parameters.add(needle);
     parameters.add(needle);
-    for (String word : words) {
+    for (String word : new LinkedHashSet<>(words)) {
       String literal = "instr(' ' || lower(n.value) || ' ', ?) > 0";
       String pattern = "% " + escapeRankLike(word) + " %";
       if (word.matches("[a-z0-9]{3,}")) {
@@ -2323,8 +2324,9 @@ public class SearchIndexStore implements AutoCloseable {
       return new MatchPlan("", List.of());
     }
     if (isLettersAndSymbols(query, tokens)) {
-      return new MatchPlan(wordExpr(tokens), List.of());
+      return new MatchPlan(wordExpr(tokens.stream().distinct().toList()), List.of());
     }
+    tokens = withoutImplied(tokens);
     boolean canDrive = tokens.stream().anyMatch(t -> t.length() >= DRIVING_LENGTH);
     boolean canCarry = tokens.stream().anyMatch(t -> t.length() >= MIN_SELECTIVE_LENGTH);
     java.util.function.Predicate<String> isHeld = t -> t.length() < MIN_SELECTIVE_LENGTH
@@ -2334,6 +2336,19 @@ public class SearchIndexStore implements AutoCloseable {
       return new MatchPlan(prefixExpr(tokens), List.of());
     }
     return new MatchPlan(prefixExpr(tokens.stream().filter(isHeld.negate()).toList()), held);
+  }
+
+  /**
+   * The tokens, without a repeat and without one that begins another. A name with a word that begins
+   * with "carcinoma" has one that begins with "c", so the shorter token changes nothing that matches.
+   * It costs a read of every name holding such a word, once for each time it is repeated.
+   */
+  private static List<String> withoutImplied(List<String> tokens) {
+    var sorted = new TreeSet<>(tokens);
+    return tokens.stream().distinct().filter(token -> {
+      String next = sorted.higher(token);
+      return next == null || !next.startsWith(token);
+    }).toList();
   }
 
   /**

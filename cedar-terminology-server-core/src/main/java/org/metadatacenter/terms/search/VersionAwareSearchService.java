@@ -12,6 +12,7 @@ import org.metadatacenter.terms.search.SearchResponse.TermRef;
 import org.metadatacenter.terms.search.SearchResponse.TypeResults;
 import org.metadatacenter.terms.search.SearchResponse.VersionInfo;
 import org.metadatacenter.terms.paging.PageLimits;
+import org.metadatacenter.terms.paging.QueryLimits;
 import org.metadatacenter.terms.store.CatalogStore;
 import org.metadatacenter.terms.store.ReleaseSelector;
 import org.metadatacenter.terms.store.CatalogStore.RankingSnapshot;
@@ -214,6 +215,9 @@ public class VersionAwareSearchService {
 
   public SearchResponse search(SearchRequest request) throws SQLException {
     List<String> types = validatedTypes(request.typesOrAll());
+    if (request.query() != null && request.query().length() > QueryLimits.MAX_QUERY_LENGTH) {
+      throw new BadSearchRequestException(QueryLimits.QUERY_TOO_LONG);
+    }
     String query = request.queryOrEmpty();
     int[] range = pagingOf(request);
     int offset = range[0];

@@ -5641,7 +5641,8 @@
         "properties" : {
           "inputText" : {
             "type" : "string",
-            "description" : "The user-supplied initial characters used to filter the conforming values."
+            "description" : "The user-supplied initial characters used to filter the conforming values. More than 8192 characters are refused with 400.",
+            "maxLength" : 8192
           },
           "limit" : {
             "type" : "integer",
@@ -6461,7 +6462,8 @@
           },
           "query" : {
             "type" : "string",
-            "description" : "Text to match. Empty or omitted browses explicitly named sources using the snapshot pagination contract, whether or not their current release is indexed. Empty corpus-wide searches are refused."
+            "description" : "Text to match. Empty or omitted browses explicitly named sources using the snapshot pagination contract, whether or not their current release is indexed. Empty corpus-wide searches are refused. A query longer than 8192 characters is refused with 400. When a release's snapshot answers, a query of more than 300 words matches only names that hold it as typed.",
+            "maxLength" : 8192
           },
           "sources" : {
             "type" : "array",

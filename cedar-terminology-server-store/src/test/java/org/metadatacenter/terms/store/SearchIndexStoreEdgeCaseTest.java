@@ -2,6 +2,7 @@ package org.metadatacenter.terms.store;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.metadatacenter.terms.paging.QueryLimits;
 
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -15,6 +16,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -46,6 +49,50 @@ class SearchIndexStoreEdgeCaseTest {
       assertEquals(0, index.matchCount("   ", List.of("EX"), false, 100));
       assertEquals(1, index.indexedTermCount("EX"));
       assertEquals(0, index.indexedTermCount("MISSING"));
+    }
+  }
+
+  /** A query as long as the search accepts is still one SQLite can run, however many words it holds. */
+  @Test
+  void aQueryOfVeryManyWordsIsAnswered() throws Exception {
+    String many = IntStream.range(0, 1500).mapToObj(i -> "w" + i).collect(Collectors.joining(" "));
+    String longest = "ab ".repeat(QueryLimits.MAX_QUERY_LENGTH / 3);
+    try (SearchIndexStore index = SearchIndexStore.openInMemory()) {
+      index.initSchema();
+      index.replaceOntology("EX", "v1", "now", List.of(term("EX", "http://ex/a", "alpha"),
+          term("EX", "http://ex/many", many)), Map.of());
+
+      assertEquals(List.of("http://ex/many"), index.searchLabelPages(many, List.of("EX"), 0, 10, 100, null, null, false)
+          .classes().hits().stream().map(h -> h.term().iri()).toList());
+      assertEquals(List.of(), index.searchLabelPages(longest, List.of("EX"), 0, 10, 100, null, null, false)
+          .classes().hits());
+      assertEquals(List.of(), index.searchLabelPages("a ".repeat(QueryLimits.MAX_QUERY_LENGTH / 2), List.of("EX"), 0, 10,
+          100, null, null, false).classes().hits().stream().filter(h -> !h.term().iri().equals("http://ex/a")).toList());
+    }
+  }
+
+  /** Each token is a read of every name holding it, so one that changes nothing is not asked for. */
+  @Test
+  void aRepeatedOrImpliedTokenIsAskedForOnceAndMatchesTheSameNames() throws Exception {
+    assertEquals("\"a\"*", SearchIndexStore.toMatchPlan("a ".repeat(4096)).match());
+    assertEquals("\"cell\"* \"carcinoma\"*", SearchIndexStore.toMatchPlan("c cell carcinoma ce cell").match());
+    assertEquals("\"h\" \"e\"", SearchIndexStore.toMatchPlan("H&E&H").match());
+    assertEquals("\"10\"* \"1a\"*", SearchIndexStore.toMatchPlan("10 1 1a").match());
+    // "e" is held back from "e coli" and is not implied by it, where "c" is.
+    assertEquals(List.of("e"), SearchIndexStore.toMatchPlan("c e coli e", true).residual());
+
+    try (SearchIndexStore index = SearchIndexStore.openInMemory()) {
+      index.initSchema();
+      index.replaceOntology("EX", "v1", "now", List.of(term("EX", "http://ex/a", "Renal cell carcinoma"),
+          term("EX", "http://ex/b", "Cell"), term("EX", "http://ex/c", "Carcinoma of a cell"),
+          term("EX", "http://ex/d", "Carcinoma")), Map.of());
+      var plain = index.searchLabelPages("cell carcinoma", List.of("EX"), 0, 10, 100, null, null, false).classes().hits();
+      var repeated = index.searchLabelPages("cell c cell ca carcinoma cell", List.of("EX"), 0, 10, 100, null, null, false)
+          .classes().hits();
+      assertEquals(java.util.Set.of("http://ex/a", "http://ex/c"),
+          plain.stream().map(h -> h.term().iri()).collect(Collectors.toSet()));
+      assertEquals(plain.stream().map(h -> h.term().iri()).collect(Collectors.toSet()),
+          repeated.stream().map(h -> h.term().iri()).collect(Collectors.toSet()));
     }
   }
 

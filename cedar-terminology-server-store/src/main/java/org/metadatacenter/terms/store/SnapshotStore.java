@@ -1,5 +1,6 @@
 package org.metadatacenter.terms.store;
 
+import org.metadatacenter.terms.paging.QueryLimits;
 import org.sqlite.SQLiteOpenMode;
 
 import java.io.File;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -3096,7 +3098,11 @@ public class SnapshotStore implements AutoCloseable {
     return true;
   }
 
-  /** The words of a query, split as {@link #wordForm} splits a name. */
+  /**
+   * The words of a query, split as {@link #wordForm} splits a name. A query of more than
+   * {@link QueryLimits#MAX_MATCHED_WORDS} words has none, so it is matched as it was typed: a condition
+   * for each word would nest deeper than SQLite allows.
+   */
   static List<String> searchWords(String query) {
     List<String> out = new ArrayList<>();
     for (String w : query.toLowerCase(java.util.Locale.ROOT)
@@ -3105,7 +3111,7 @@ public class SnapshotStore implements AutoCloseable {
         out.add(w);
       }
     }
-    return out;
+    return out.size() > QueryLimits.MAX_MATCHED_WORDS ? List.of() : out;
   }
 
   /**
@@ -3134,7 +3140,7 @@ public class SnapshotStore implements AutoCloseable {
   private static String allLike(String column, List<String> words, String before, String after,
                                 List<Object> params) {
     StringBuilder out = new StringBuilder("(");
-    for (String w : words) {
+    for (String w : new LinkedHashSet<>(words)) {
       if (out.length() > 1) {
         out.append(" AND ");
       }

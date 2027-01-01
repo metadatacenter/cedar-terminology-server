@@ -5,6 +5,7 @@ import org.metadatacenter.terms.util.HTTPException;
 import org.metadatacenter.terms.util.SearchBudget;
 import org.metadatacenter.terms.util.SearchBudgetExceededException;
 import org.metadatacenter.terms.paging.PageLimits;
+import org.metadatacenter.terms.paging.QueryLimits;
 import org.metadatacenter.terms.util.OffsetPaging;
 import com.codahale.metrics.annotation.Timed;
 import io.swagger.v3.oas.annotations.Operation;
@@ -128,6 +129,12 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
     try {
       OffsetPaging.Request paging = OffsetPaging.resolve(body.getLimit(), body.getOffset());
       String inputText = extractInputText(body);
+      if (inputText != null && inputText.length() > QueryLimits.MAX_QUERY_LENGTH) {
+        return CedarResponse.badRequest()
+            .errorKey(CedarErrorKey.INVALID_INPUT)
+            .message(QueryLimits.QUERY_TOO_LONG)
+            .build();
+      }
       Optional<String> q = inputText != null? Optional.of(inputText) : Optional.empty();
 
       // A POST has no URL to link to, so the envelope carries no links: the next page is asked for by

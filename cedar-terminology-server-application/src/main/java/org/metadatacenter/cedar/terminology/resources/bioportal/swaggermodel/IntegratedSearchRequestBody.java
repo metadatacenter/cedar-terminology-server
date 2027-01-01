@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import org.metadatacenter.cedar.terminology.validation.integratedsearch.CodedOperand;
 import org.metadatacenter.terms.paging.PageLimits;
+import org.metadatacenter.terms.paging.QueryLimits;
 
 import java.util.List;
 import org.jspecify.annotations.Nullable;
@@ -21,7 +22,9 @@ public class IntegratedSearchRequestBody {
       "field.", requiredMode = Schema.RequiredMode.REQUIRED)
   private @Nullable ValueConstraints valueConstraints;
 
-  @Schema(description = "The user-supplied initial characters used to filter the conforming values.")
+  @Schema(description = "The user-supplied initial characters used to filter the conforming values. "
+      + "More than " + QueryLimits.MAX_QUERY_LENGTH + " characters are refused with 400.",
+      maxLength = QueryLimits.MAX_QUERY_LENGTH)
   private @Nullable String inputText;
 
   @Schema(description = "How many results to return, from 1 to " + PageLimits.MAX_LIMIT + ". Defaults to "

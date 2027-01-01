@@ -661,6 +661,15 @@ public class VersionAwareSearchRulesTest {
   }
 
   @Test
+  public void aQueryLongerThanTheLimitIsRejectedAsBadRequest() {
+    SearchRequest request = new SearchRequest("a".repeat(org.metadatacenter.terms.paging.QueryLimits.MAX_QUERY_LENGTH + 1),
+        List.of(), List.of(), null);
+    var refused = org.junit.jupiter.api.Assertions.assertThrows(
+        VersionAwareSearchService.BadSearchRequestException.class, () -> service().search(request));
+    org.junit.jupiter.api.Assertions.assertEquals("A query can hold at most 8192 characters.", refused.getMessage());
+  }
+
+  @Test
   public void aNullSearchTypeOrNullSourceIsRejectedAsBadRequest() {
     VersionAwareSearchService service = service();
     SearchRequest badType = new SearchRequest("cat", java.util.Arrays.asList((String) null), List.of(), null);

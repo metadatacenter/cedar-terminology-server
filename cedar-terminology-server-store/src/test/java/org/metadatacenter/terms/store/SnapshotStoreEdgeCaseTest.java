@@ -1,9 +1,12 @@
 package org.metadatacenter.terms.store;
 
 import org.junit.jupiter.api.Test;
+import org.metadatacenter.terms.paging.QueryLimits;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -74,6 +77,38 @@ class SnapshotStoreEdgeCaseTest {
     assertEquals("same rank, earlier text", SnapshotStore.servedDefinition(List.of(
         new SnapshotStore.DefinitionEntry("ex:note", "en", "same rank, later text"),
         new SnapshotStore.DefinitionEntry("rdfs:comment", "en", "same rank, earlier text"))));
+  }
+
+  /** A condition for each word of a pasted page would nest deeper than SQLite allows. */
+  @Test
+  void aQueryOfVeryManyWordsMatchesOnlyANameHoldingItAsTyped() throws Exception {
+    String most = words(QueryLimits.MAX_MATCHED_WORDS);
+    String more = words(QueryLimits.MAX_MATCHED_WORDS + 1);
+    String longest = "a ".repeat(QueryLimits.MAX_QUERY_LENGTH / 2);
+    try (SnapshotStore s = store()) {
+      s.addConcept("http://ex/long", "Panel: " + more + ".");
+      s.addConcept("http://ex/reordered", "end " + more.replaceFirst("w0 ", "") + " w0");
+      s.addConcept("http://ex/root", "Root");
+      s.addEdge("http://ex/long", "http://ex/root", "rdfs:subClassOf");
+      s.addLabels(List.of(new SnapshotStore.LabelRow("http://ex/root", "synonym", "en", more)));
+      s.materialize();
+
+      assertEquals(List.of("http://ex/long", "http://ex/reordered", "http://ex/root"),
+          iris(s.searchByLabel(most, false, 10)).stream().sorted().toList());
+      assertEquals(List.of("http://ex/root", "http://ex/long"), iris(s.searchByLabel(more, false, 10)));
+      assertEquals(List.of("http://ex/long"), iris(s.searchByLabelUnderRoot("http://ex/root", more, false, 10)));
+      assertEquals(more, s.matchingLabels("http://ex/root", more).get(0).value());
+      assertTrue(SnapshotStore.labelHolds("Panel: " + more, more));
+      assertFalse(SnapshotStore.labelHolds("end " + more.replaceFirst("w0 ", "") + " w0", more));
+      for (String query : List.of(longest, "%".repeat(QueryLimits.MAX_QUERY_LENGTH), "\u4e2d".repeat(QueryLimits.MAX_QUERY_LENGTH))) {
+        assertTrue(s.searchByLabel(query, false, 10).isEmpty());
+        assertTrue(s.searchByLabel(query, true, 10).isEmpty());
+      }
+    }
+  }
+
+  private static String words(int count) {
+    return IntStream.range(0, count).mapToObj(i -> "w" + i).collect(Collectors.joining(" "));
   }
 
   @Test
