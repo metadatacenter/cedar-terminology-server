@@ -207,8 +207,9 @@ public class SnapshotStore implements AutoCloseable {
     }
     String readOnly = path + "?open_mode=" + SQLiteOpenMode.READONLY.flag;
     Connection first = openConnection("jdbc:sqlite:" + readOnly);
+    QueryTimeLimit.watch(first);
     return new SnapshotStore(first,
-        ReadConnections.of(readOnly, first, SnapshotStore::registerShortRank, READ_CONNECTION_LIMIT), index);
+        ReadConnections.of(readOnly, first, SnapshotStore::prepareRead, READ_CONNECTION_LIMIT), index);
   }
 
   /** Opens an in-memory snapshot store, useful for tests and transient ingestion. */
@@ -3053,6 +3054,12 @@ public class SnapshotStore implements AutoCloseable {
       return "(' ' || lower(COALESCE(c.pref_label, '')) || ' ') GLOB ?";
     }
     return allLike(wordForm("c.pref_label"), words, "% ", whole ? " %" : "%", params);
+  }
+
+  /** Everything a freshly opened reading connection needs before it answers a query. */
+  private static void prepareRead(Connection fresh) throws SQLException {
+    registerShortRank(fresh);
+    QueryTimeLimit.watch(fresh);
   }
 
   // A one-character query can rank nearly the entire snapshot. Classify all

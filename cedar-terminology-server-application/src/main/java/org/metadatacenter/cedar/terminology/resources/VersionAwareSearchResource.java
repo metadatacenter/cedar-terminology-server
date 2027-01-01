@@ -34,11 +34,13 @@ import org.metadatacenter.terms.search.SelectionEventResponse;
 import org.metadatacenter.terms.search.VersionAwareSearchService;
 import org.metadatacenter.terms.store.AsyncPickerTelemetryWriter;
 import org.metadatacenter.terms.store.PickerTelemetryStore.SelectionEvent;
+import org.metadatacenter.terms.store.QueryTimeLimit;
 import org.metadatacenter.util.http.CedarError;
 import org.metadatacenter.util.http.CedarResponse;
 import org.metadatacenter.util.json.JsonMapper;
 
 import java.sql.SQLException;
+import java.time.Duration;
 
 import static org.metadatacenter.constant.CedarQueryParameters.QP_KIND;
 import static org.metadatacenter.constant.CedarQueryParameters.QP_LIMIT;
@@ -67,7 +69,14 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
   private static @Nullable VersionAwareSearchService searchService;
   private static @Nullable AsyncPickerTelemetryWriter telemetryWriter;
 
+  /** The system property that changes {@link #DEFAULT_SEARCH_LIMIT}. */
+  public static final String PROP_SEARCH_LIMIT_MILLIS = "terminologyStore.searchLimitMillis";
+
+  /** How long a search may read the local stores. The slowest known to finish takes under 8 seconds. */
+  static final Duration DEFAULT_SEARCH_LIMIT = Duration.ofSeconds(10);
+
   private final MetricRegistry metrics;
+  private final Duration searchLimit;
 
   public VersionAwareSearchResource(CedarConfig cedarConfig) {
     this(cedarConfig, new MetricRegistry());
@@ -76,6 +85,8 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
   public VersionAwareSearchResource(CedarConfig cedarConfig, MetricRegistry metrics) {
     super(cedarConfig);
     this.metrics = metrics;
+    this.searchLimit = Duration.ofMillis(
+        Long.getLong(PROP_SEARCH_LIMIT_MILLIS, DEFAULT_SEARCH_LIMIT.toMillis()));
   }
 
   /**
@@ -119,7 +130,7 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
       @ApiResponse(responseCode = "200", description = "Results, and the sources that produced them", content = @Content(schema = @Schema(implementation = SearchResponse.class))),
       @ApiResponse(responseCode = "400", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "A request the server will not answer"),
       @ApiResponse(responseCode = "415", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "The request Content-Type is not application/json"),
-      @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No local terminology store is configured")
+      @ApiResponse(responseCode = "503", content = @Content(schema = @Schema(implementation = CedarError.class)), description = "No local terminology store is configured, or the search did not finish within the server's time limit, which is 10 seconds by default")
   })
   public Response search(SearchRequest request) throws CedarException {
     if (searchService == null) {
@@ -134,13 +145,18 @@ public class VersionAwareSearchResource extends AbstractTerminologyServerResourc
           .build();
     }
     try {
-      SearchResponse response = searchService.search(request);
+      VersionAwareSearchService service = searchService;
+      SearchResponse response = QueryTimeLimit.within(searchLimit, () -> service.search(request));
       countPinnedLabelRequest(request);
       return Response.ok().entity(JsonMapper.STRICT_MAPPER.valueToTree(response)).build();
     } catch (VersionAwareSearchService.BadSearchRequestException e) {
       return CedarResponse.badRequest()
           .errorKey(CedarErrorKey.INVALID_INPUT)
           .message(e.getMessage())
+          .build();
+    } catch (QueryTimeLimit.ExceededException e) {
+      return CedarResponse.status(CedarResponseStatus.SERVICE_UNAVAILABLE)
+          .message("The search took too long and was stopped. Use longer or fewer words, or search one source.")
           .build();
     } catch (SQLException e) {
       throw new CedarProcessingException(e);

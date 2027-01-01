@@ -74,7 +74,10 @@ class SearchIndexStoreEdgeCaseTest {
   /** Each token is a read of every name holding it, so one that changes nothing is not asked for. */
   @Test
   void aRepeatedOrImpliedTokenIsAskedForOnceAndMatchesTheSameNames() throws Exception {
-    assertEquals("\"a\"*", SearchIndexStore.toMatchPlan("a ".repeat(4096)).match());
+    assertEquals("\"a\"", SearchIndexStore.toMatchPlan("a ".repeat(4096)).match());
+    assertEquals("\"a\"", SearchIndexStore.toMatchPlan("a a", true).match());
+    assertEquals("\"a\"*", SearchIndexStore.toMatchPlan("a").match());
+    assertEquals("\"ab\"*", SearchIndexStore.toMatchPlan("ab ab").match());
     assertEquals("\"cell\"* \"carcinoma\"*", SearchIndexStore.toMatchPlan("c cell carcinoma ce cell").match());
     assertEquals("\"h\" \"e\"", SearchIndexStore.toMatchPlan("H&E&H").match());
     assertEquals("\"10\"* \"1a\"*", SearchIndexStore.toMatchPlan("10 1 1a").match());

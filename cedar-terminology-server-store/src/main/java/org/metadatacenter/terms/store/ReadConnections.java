@@ -109,9 +109,11 @@ final class ReadConnections implements AutoCloseable {
    * This thread's connection, opening one the first time the thread asks.
    *
    * @throws IllegalStateException once the store is closed
+   * @throws QueryTimeLimit.ExceededException when the thread's request has used up its time
    */
   Connection get() throws SQLException {
     refuseIfClosed();
+    QueryTimeLimit.check();
     Connection mine = perThread.get();
     if (mine != null) {
       return mine;

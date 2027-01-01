@@ -356,6 +356,7 @@ public class SearchIndexStore implements AutoCloseable {
   /** Everything a freshly opened reading connection needs before it answers a query. */
   private static void prepareRead(Connection fresh) throws SQLException {
     registerResidualFunction(fresh);
+    QueryTimeLimit.watch(fresh);
     try (Statement st = fresh.createStatement()) {
       st.execute("PRAGMA main.mmap_size = " + READ_MAP_BYTES);
     }
@@ -2326,7 +2327,13 @@ public class SearchIndexStore implements AutoCloseable {
     if (isLettersAndSymbols(query, tokens)) {
       return new MatchPlan(wordExpr(tokens.stream().distinct().toList()), List.of());
     }
+    int typed = tokens.size();
     tokens = withoutImplied(tokens);
+    if (typed > 1 && tokens.size() == 1 && tokens.get(0).length() == 1) {
+      // "a a" holds no more than "a", which matches half the corpus as a prefix. A letter followed by
+      // another word is complete, as one followed by a symbol is.
+      return new MatchPlan(wordExpr(tokens), List.of());
+    }
     boolean canDrive = tokens.stream().anyMatch(t -> t.length() >= DRIVING_LENGTH);
     boolean canCarry = tokens.stream().anyMatch(t -> t.length() >= MIN_SELECTIVE_LENGTH);
     java.util.function.Predicate<String> isHeld = t -> t.length() < MIN_SELECTIVE_LENGTH

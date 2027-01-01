@@ -2663,7 +2663,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CedarError"
-          description: No local terminology store is configured
+          description: "No local terminology store is configured, or the search did\
+            \ not finish within the server's time limit, which is 10 seconds by default"
       summary: Version-aware search
       tags:
       - Search
