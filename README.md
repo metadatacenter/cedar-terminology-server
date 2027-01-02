@@ -46,21 +46,21 @@ The reactor has five modules:
 
 ## Development
 
-CEDAR backend development uses Java 17. From a configured CEDAR workspace:
+Requires Java 21. From a configured CEDAR workspace, build and run the stack with `cedarcli`
+(`cedarcli build java`, `cedarcli native start all`), or run this repository's tests directly with
+`./mvnw verify`.
 
-```bash
-export CEDAR_HOME="$HOME/CEDAR"
-CEDAR_PROFILE=develop source "$CEDAR_HOME/cedar-development/bin/templates/cedar-profile-native.sh"
-export JAVA_HOME=$(/usr/libexec/java_home -v 17)
-./mvnw test
-```
-
-Use `cedarcli native start all` to run the service with the rest of the native stack.
 The service configuration is
 `cedar-terminology-server-application/src/main/resources/config.yml`; the committed OpenAPI files are
 under that module's `src/main/resources/assets/swagger-api/` directory.
 
-The canonical setup, build, test, and runtime instructions are in the
+Setup, build, test, dependency, and runtime instructions are maintained in the
 [CEDAR backend runbook](https://github.com/metadatacenter/cedar-development/blob/develop/ops/BACKEND-RUNBOOK.md).
 Local terminology-store ingestion, ranking signal refresh, shadow telemetry, and version-aware serving are documented in the
 [terminology runbook](https://github.com/metadatacenter/cedar-development/blob/develop/ops/TERMINOLOGY-RUNBOOK.md).
+
+## Questions
+
+If you have questions about this repository, please subscribe to the [CEDAR Developer Support
+mailing list](https://mailman.stanford.edu/mailman/listinfo/cedar-developers).
+After subscribing, send messages to cedar-developers at lists.stanford.edu.

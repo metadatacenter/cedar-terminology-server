@@ -1,7 +1,7 @@
 # Offline term-picker ranking validation
 
 The [decision protocol](VALIDATION.md) separates reconstructed choices from independent
-judgments. Run from the terminology server repository in a CEDAR checkout. Use Java 17,
+judgments. Run from the terminology server repository in a CEDAR checkout. Use Java 21,
 Python 3.11+ with the snapshot reader's dependencies, zstd, Node and the sibling picker's
 installed dependencies. Keep the archive, manifests, all case files and outputs in a private
 directory outside Git. The Java bridge opens SQLite files read-only. It does not contact a
@@ -49,7 +49,7 @@ catalog assignments. Mirror aliases do not make versions interchangeable.
 
 ## Repair privately and replay
 
-Build `CP` as in the [terminology runbook](../../../cedar-development/ops/TERMINOLOGY-RUNBOOK.md).
+Build `CP` as in the [terminology runbook](https://github.com/metadatacenter/cedar-development/blob/develop/ops/TERMINOLOGY-RUNBOOK.md).
 Keep the compiled classes fixed until all maintenance jobs exit. To isolate data effects
 use the same extractor, scoring implementation, month and saved external signals. Run the
 backfill twice, force reindex even though IDs stay the same and inspect the logs. The second
@@ -525,7 +525,7 @@ source in a search group says nothing definitive about the ontology's coverage.
 
 ## First suggestions and exact identifier controls
 
-Use the local Java 17 bridge and the bundled picker folding script from the setup above.
+Use the local Java 21 bridge and the bundled picker folding script from the setup above.
 Set `STORE` to the directory containing a stable catalog, snapshots and search index. Run
 in a private directory for outputs. The public case file fixes 30 search tasks, including
 four historical CL requests. That exact release must be available. These are engineering
@@ -655,7 +655,7 @@ under ordinary traffic. Measure the actual workload separately before changing c
 
 On an idle native workstation with the same public requests and stable service, reuse the
 driver with the native terminology PID file. Verify the service is healthy and current with
-`cedarcli native status` first. Use Java 17 on the same host as the service.
+`cedarcli native status` first. Use Java 21 on the same host as the service.
 
 ```bash
 set -eo pipefail

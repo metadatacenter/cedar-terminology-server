@@ -13,7 +13,7 @@ This component inspects that condition read-only and rebuilds a fresh standard c
 All entry points are packaged in the shaded application JAR (`cedar-terminology-server-application/target/cedar-terminology-server-application-*.jar`):
 
 ```bash
-JAR="cedar-terminology-server-application/target/cedar-terminology-server-application-3.0.8-SNAPSHOT.jar"
+JAR=$(ls cedar-terminology-server-application/target/cedar-terminology-server-application-*.jar | head -n 1)
 
 # Dedicated maintenance CLI
 java -cp "$JAR" org.metadatacenter.terms.store.SnapshotLabelIndexCli --help
@@ -147,12 +147,12 @@ Pass `--allow-ineligible` only for an explicitly reviewed historical ontology re
 - **Restoring pure scan behavior:** Companion files are strictly derived. Removing `<snapshot-dir>/.label-index/<snapshot>.fts5` and `.sha256` leaves the immutable snapshot and catalog intact and restores pure scanning on the next open.
 - **Manual recovery after double fault:** If automatic rollback ever fails during publication (`recoveryStatus: "recovery_failed_prior_retained"`), the run preserves `retainedRecoveryPath` (`.label-index/.repair-run-<runId>/prior/`) containing `prior.fts5` and `prior.fts5.sha256`. Inspect that directory and move those files back into place (or remove the partial pair to fall back to scan), then re-run `inspect`.
 
-## Verification Commands (Java 17, Offline)
+## Verification Commands (Java 21, Offline)
 
-Run from the `cedar-terminology-server` root with Java 17:
+Run from the `cedar-terminology-server` root with Java 21:
 
 ```bash
-export JAVA_HOME=$(/usr/libexec/java_home -v 17)
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 
 # Focused maintenance and CLI regression tests (including Error Prone and NullAway)
 ./mvnw -o -B -ntp -pl cedar-terminology-server-store -Perror-prone -Pnullaway \
