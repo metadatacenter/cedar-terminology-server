@@ -101,7 +101,7 @@ public class ValueConstraintEvaluationResource {
   @Operation(
       operationId = "expandValueConstraints",
       summary = "List the terms a field's value constraints admit",
-      description = "Expands grouped value constraints (ontologies, branches, classes and actions) and "
+      description = "Expands grouped value constraints (ontologies, branches and classes) and "
           + "composed ones (values, exclude, intersection and resolved references) from local terminology snapshots "
           + "alone. Each source is read at the release it pins, or at the latest release held when it pins none. A "
           + "branch admits what its operator and maxDepth state, and a term its source marks obsolete is admitted "

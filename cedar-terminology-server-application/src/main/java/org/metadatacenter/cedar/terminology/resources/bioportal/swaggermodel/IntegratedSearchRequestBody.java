@@ -84,10 +84,6 @@ public class IntegratedSearchRequestBody {
         + "grouped rule. A composed rule, which states values instead, leaves it out or states it empty."))
     private @Nullable List<ConstraintBranch> branches;
 
-    @ArraySchema(arraySchema = @Schema(description = "List of actions applied to the value constraints. A composed "
-        + "rule states none."))
-    private @Nullable List<ConstraintAction> actions;
-
     @ArraySchema(arraySchema = @Schema(description = "The operands of a composed rule, which admits the union of "
         + "what they admit. Stated in place of the grouped lists, never beside a non-empty one. An operand of an "
         + "unknown type is refused with 400 and the reason unsupported-operator."),
@@ -124,14 +120,6 @@ public class IntegratedSearchRequestBody {
 
     public void setBranches(List<ConstraintBranch> branches) {
       this.branches = branches;
-    }
-
-    public @Nullable List<ConstraintAction> getActions() {
-      return actions;
-    }
-
-    public void setActions(List<ConstraintAction> actions) {
-      this.actions = actions;
     }
 
     public @Nullable List<CodedOperand> getValues() {
@@ -271,54 +259,6 @@ public class IntegratedSearchRequestBody {
 
     public void setMaxDepth(Integer maxDepth) {
       this.maxDepth = maxDepth;
-    }
-  }
-
-  @Schema(name = "IntegratedSearchConstraintAction")
-  public static class ConstraintAction {
-
-    @Schema(description = "Action to be applied.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private @Nullable String action;
-
-    @Schema(description = "Term URI the action applies to.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private @Nullable String termUri;
-
-    @Schema(description = "Type of the term.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private @Nullable String type;
-
-    @Schema(description = "Source of the term.", requiredMode = Schema.RequiredMode.REQUIRED)
-    private @Nullable String source;
-
-    public @Nullable String getAction() {
-      return action;
-    }
-
-    public void setAction(String action) {
-      this.action = action;
-    }
-
-    public @Nullable String getTermUri() {
-      return termUri;
-    }
-
-    public void setTermUri(String termUri) {
-      this.termUri = termUri;
-    }
-
-    public @Nullable String getType() {
-      return type;
-    }
-
-    public void setType(String type) {
-      this.type = type;
-    }
-
-    public @Nullable String getSource() {
-      return source;
-    }
-
-    public void setSource(String source) {
-      this.source = source;
     }
   }
 }

@@ -316,19 +316,6 @@ class SourceSystemRetrieveTest {
     assertEquals(0, proxied.size());
   }
 
-  @Test
-  void aDeleteActionIsStillRefusedAndAStoredMoveIsStillAccepted() throws Exception {
-    String field = "{\"ontologies\":[" + entry("ontologies", CURRENT, "GAZ", GAZ, "") + "],\"actions\":[{\"action\":"
-        + "\"%s\",\"to\":0,\"termUri\":\"" + GAZ + "b\",\"type\":\"OntologyClass\",\"source\":\"GAZ\"}]}";
-    var delete = constraints(field.formatted("delete"));
-    assertThrows(BadRequestException.class, () -> retrieve(delete));
-    String pinned = field.formatted("delete").replace(entry("ontologies", CURRENT, "GAZ", GAZ, ""),
-        entry("ontologies", "bioportal", "EX", EX, ",\"version\":\"hash-bioportal-EX\""));
-    assertThrows(BadRequestException.class, () -> retrieve(constraints(pinned)));
-    assertEquals(List.of(GAZ + "a", GAZ + "b", GAZ + "c"), iris(retrieve(constraints(field.formatted("move")))));
-    assertEquals(0, proxied.size());
-  }
-
   /** A catalog written before sources carried their authority files another authority's lists under BioPortal. */
   @Test
   void aSourceFiledUnderBioPortalAnswersUnderTheSystemItsSnapshotRecords() throws Exception {

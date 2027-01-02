@@ -12,8 +12,8 @@ import java.util.List;
  * The results an integrated search re-sorts or rearranges, gathered before any of them is paged.
  *
  * <p>BioPortal returns each source in its own order. Whenever integrated search changes that order,
- * by sorting several sources together, sorting one source alphabetically, or applying a field's
- * actions, a page can only be cut from the whole reordered list. Sorting one upstream page at a time
+ * by sorting several sources together or sorting one source alphabetically,
+ * a page can only be cut from the whole reordered list. Sorting one upstream page at a time
  * made every page a different ordering of a different subset, so the server answered page 1 whatever
  * was asked for, and callers that walked the pages never reached the end.
  *

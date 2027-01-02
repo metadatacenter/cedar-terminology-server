@@ -105,7 +105,7 @@ class IntegratedRetrievePagingTest {
   private static ValueConstraints constraints(String... sources) throws Exception {
     var mapper = new ObjectMapper();
     var root = mapper.createObjectNode();
-    for (String name : List.of("classes", "branches", "valueSets", "actions")) root.putArray(name);
+    for (String name : List.of("classes", "branches", "valueSets")) root.putArray(name);
     var ontologies = root.putArray("ontologies");
     for (String acronym : sources) ontologies.addObject().put("uri", "http://data.bioontology.org/ontologies/" + acronym)
         .put("acronym", acronym).put("name", acronym);

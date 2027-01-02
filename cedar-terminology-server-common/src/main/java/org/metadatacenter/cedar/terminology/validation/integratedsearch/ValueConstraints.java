@@ -19,10 +19,10 @@ import org.jspecify.annotations.Nullable;
  * A controlled-term field's value constraints, as a caller posts its {@code _valueConstraints}.
  *
  * <p>A field states its rule in one of two forms. The grouped form lists ontologies, branches and
- * classes, each admitting its terms, with optional result actions. A bound field's snapshot of a composed rule
+ * classes, each admitting its terms. A bound field's snapshot of a composed rule
  * states {@code values}, whose union it admits, less every term {@code exclude} admits; each operand is a class,
  * branch, ontology, reference or one-level intersection. The two forms never share one object: a composed rule
- * holds no grouped entry and no action, and reading either form alone would drop the other's terms.
+ * holds no grouped entry, and reading either form alone would drop the other's terms.
  */
 @JsonDeserialize(converter = ValueConstraints.Completion.class)
 public class ValueConstraints extends RejectUnknownFields {
@@ -42,13 +42,11 @@ public class ValueConstraints extends RejectUnknownFields {
   @ArraySchema(arraySchema = @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, description = "Required in a "
       + "grouped rule. A composed rule, which states values, leaves it out or states it empty."))
   private List<ClassValueConstraint> classes;
-  @Valid
-  private @Nullable List<Action> actions;
   /** The operands whose union a composed rule admits, or null for a grouped rule. */
   @Valid
   @ArraySchema(minItems = 1, schema = @Schema(implementation = CodedOperand.class),
       arraySchema = @Schema(description = "The operands whose union a composed rule admits. A composed rule "
-          + "states no grouped ontologies, branches, classes or actions. Stating both is refused with 400."))
+          + "states no grouped ontologies, branches or classes. Stating both is refused with 400."))
   private @Nullable List<CodedOperand> values;
   /** The operands whose terms a composed rule removes from the union of {@link #values}, or null. */
   @Valid
@@ -82,8 +80,7 @@ public class ValueConstraints extends RejectUnknownFields {
 
   /**
    * Part of a field's constraints, for a backend that answers each part on its own and combines the
-   * answers. Carries no actions, which apply to the combined answer rather than to a part, and admits
-   * no inactive term.
+   * answers. Admits no inactive term.
    */
   public static ValueConstraints part(List<OntologyValueConstraint> ontologies, List<BranchValueConstraint> branches,
                                       List<ClassValueConstraint> classes) {
@@ -130,8 +127,6 @@ public class ValueConstraints extends RejectUnknownFields {
   @JsonIgnore
   public boolean isComposed() { return values != null; }
 
-  public @Nullable List<Action> getActions() { return actions; }
-
   public @Nullable JsonNode getDefaultValue() { return defaultValue; }
 
   public boolean isRequiredValue() { return requiredValue; }
@@ -168,7 +163,6 @@ public class ValueConstraints extends RejectUnknownFields {
     exclude = Composition.operands(operands, "exclude");
   }
 
-  /** Whether the field states any grouped entry or action, which a composed rule may not. */
   @Schema(hidden = true)
   @JsonSetter("valueSets")
   private void checkReservedArray(JsonNode node) {
@@ -176,9 +170,10 @@ public class ValueConstraints extends RejectUnknownFields {
       throw new IllegalArgumentException("Expected valueSets to be an empty array");
   }
 
+  /** Whether the field states any grouped entry, which a composed rule may not. */
   private boolean grouped() {
     return !orEmpty(ontologies).isEmpty() || !orEmpty(branches).isEmpty()
-        || !orEmpty(classes).isEmpty() || !orEmpty(actions).isEmpty();
+        || !orEmpty(classes).isEmpty();
   }
 
   private static <T> List<T> orEmpty(@Nullable List<T> list) {

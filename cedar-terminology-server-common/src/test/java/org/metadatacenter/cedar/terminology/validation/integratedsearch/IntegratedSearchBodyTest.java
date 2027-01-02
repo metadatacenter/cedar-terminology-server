@@ -44,8 +44,6 @@ class IntegratedSearchBodyTest {
                       "sourceSystem": "BioPortal"}],
         "classes": [{"uri": "http://purl.obolibrary.org/obo/DOID_162", "prefLabel": "cancer", "type": "OntologyClass",
                      "label": "Cancer", "source": "DOID", "iri": "http://purl.obolibrary.org/obo/DOID_162"}],
-        "actions": [{"to": 0, "action": "move", "termUri": "http://purl.obolibrary.org/obo/DOID_162",
-                     "type": "OntologyClass", "source": "DOID", "sourceUri": "https://data.bioontology.org/ontologies/DOID"}],
         "defaultValue": {"termUri": "http://purl.obolibrary.org/obo/DOID_162", "rdfs:label": "cancer"},
         "requiredValue": true,
         "recommendedValue": false,
@@ -103,13 +101,11 @@ class IntegratedSearchBodyTest {
     ((ObjectNode) constraints.get("ontologies").get(0)).remove("acronym");
     ((ObjectNode) constraints.get("branches").get(0)).remove("uri");
     ((ObjectNode) constraints.get("classes").get(0)).remove(List.of("prefLabel", "type", "source"));
-    ((ObjectNode) constraints.get("actions").get(0)).put("action", "rename");
     ObjectNode body = MAPPER.createObjectNode().set("valueConstraints", constraints);
 
     assertEquals(Set.of("valueConstraints.ontologies[0].acronym", "valueConstraints.branches[0].uri",
             "valueConstraints.classes[0].prefLabel",
-            "valueConstraints.classes[0].type", "valueConstraints.classes[0].source",
-            "valueConstraints.actions[0].action"),
+            "valueConstraints.classes[0].type", "valueConstraints.classes[0].source"),
         violations(MAPPER.treeToValue(body, IntegratedRetrieveBody.class)));
   }
 
@@ -129,12 +125,10 @@ class IntegratedSearchBodyTest {
   }
 
   @Test
-  void aTermCanBeMovedOrDeletedAndNothingElse() throws Exception {
-    for (String action : List.of("move", "delete")) {
-      assertTrue(violations(action(action)).isEmpty(), action);
-    }
-    assertEquals(Set.of("action"), violations(action("rename")));
-    assertEquals(Set.of("action"), violations(action("moved")), "the whole action must match, not a prefix of it");
+  void actionsAreRefused() {
+    assertThrows(JsonMappingException.class, () -> MAPPER.readValue(
+        "{\"ontologies\":[],\"branches\":[],\"classes\":[],\"actions\":[]}",
+        ValueConstraints.class));
   }
 
   @Test
@@ -189,25 +183,11 @@ class IntegratedSearchBodyTest {
     assertNull(term.getVersion(), "a class with no pin is unpinned");
     assertNull(term.versionSpec());
 
-    Action action = requireNonNull(constraints.getActions()).get(0);
-    assertEquals(0, action.getTo());
-    assertEquals("move", action.getAction());
-    assertEquals("http://purl.obolibrary.org/obo/DOID_162", action.getTermUri());
-    assertEquals("OntologyClass", action.getType());
-    assertEquals("DOID", action.getSource());
-    assertEquals("https://data.bioontology.org/ontologies/DOID", action.getSourceUri());
-
     assertEquals("cancer", requireNonNull(constraints.getDefaultValue()).get("rdfs:label").asText(),
         "the default value is kept as posted");
     assertTrue(constraints.isRequiredValue());
     assertFalse(constraints.isRecommendedValue());
     assertTrue(constraints.isMultipleChoice());
-  }
-
-  private static Action action(String name) throws Exception {
-    return MAPPER.readValue("""
-        {"action": "%s", "termUri": "http://purl.obolibrary.org/obo/DOID_162", "type": "OntologyClass", "source": "DOID"}
-        """.formatted(name), Action.class);
   }
 
   /** The property path of each constraint the object violates. */

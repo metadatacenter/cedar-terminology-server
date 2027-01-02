@@ -20,7 +20,7 @@ final class Composition {
   }
 
   /**
-   * Refuses a composed constraint that also states grouped entries or actions, or that excludes from nothing, and
+   * Refuses a composed constraint that also states grouped entries, or that excludes from nothing, and
    * every resolved reference, at any depth, that states no values.
    *
    * <p>Grouped entries and composed operands are two forms of one rule. A constraint that states both has no single
@@ -32,7 +32,7 @@ final class Composition {
     }
     if (grouped) {
       throw CodedCompositionException.malformedSnapshot("A composed coded constraint states values and exclude in "
-          + "place of grouped ontologies, branches, classes and actions; it cannot state both");
+          + "place of grouped ontologies, branches and classes; it cannot state both");
     }
     if (values == null) {
       throw CodedCompositionException.malformedSnapshot("Excluded operands need values to exclude from");

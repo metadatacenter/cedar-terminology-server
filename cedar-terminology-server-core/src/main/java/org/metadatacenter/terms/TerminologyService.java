@@ -85,20 +85,18 @@ public class TerminologyService implements ITerminologyService {
     requireAnswerableBranches(valueConstraints);
     boolean includeInactive = valueConstraints.isIncludeInactive();
     boolean multipleSources = IntegratedSearchUtil.hasMultipleSources(valueConstraints);
-    // Only a 'delete' changes the results. A stored 'move' is accepted and ignored.
-    boolean hasActions = ResultActions.present(valueConstraints);
     boolean classesOnly = valueConstraints.getOntologies().isEmpty() && valueConstraints.getBranches().isEmpty();
 
     // A single source searched by name, or a list of enumerated classes, keeps the order its source
     // gives it, so the source's own paging is exact.
-    if (!multipleSources && !hasActions && !RetrievalSources.restricted(valueConstraints) && (q.isPresent() || classesOnly)) {
+    if (!multipleSources && !RetrievalSources.restricted(valueConstraints) && (q.isPresent() || classesOnly)) {
       return admittedPage(integratedSearchSingleSource(q, valueConstraints, page, pageSize, apiKey), includeInactive);
     }
 
-    // Everything else is reordered: several sources are sorted together, a source listed without a
-    // query is sorted alphabetically, and 'delete' actions remove terms. A page is cut from the
-    // whole reordered window, never from one upstream page. An inactive term the field does not admit
-    // leaves the window before it is paged, so every page is full.
+    // Everything else is reordered: several sources are sorted together, or a source is listed without a
+    // query and sorted alphabetically. A page is cut from the whole reordered window, never from one
+    // upstream page. An inactive term the field does not admit leaves the window before it is paged, so
+    // every page is full.
     IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(windowSources(q, valueConstraints, apiKey));
     List<SearchResult> ordered = new ArrayList<>(ConstraintSemantics.admitted(
         onceEach(window.results(), branchRoots(valueConstraints)), includeInactive));
@@ -106,9 +104,6 @@ public class TerminologyService implements ITerminologyService {
       ordered = Util.sortByPrefLabel(ordered);
     } else if (multipleSources) {
       ordered = Util.sortByClosestMatch(q.get(), ordered);
-    }
-    if (hasActions) {
-      ordered = ResultActions.apply(ordered, valueConstraints);
     }
     PagedResults<SearchResult> results = Util.generatePaginatedResults(ordered, page, pageSize, Optional.empty());
     if (window.truncated()) {
@@ -178,9 +173,6 @@ public class TerminologyService implements ITerminologyService {
     int page, int pageSize, String apiKey) throws IOException
   {
     refuseComposed(valueConstraints);
-    // Retrieval applies no action. A stored 'move' changes nothing and is accepted; a 'delete' would.
-    if (ResultActions.present(valueConstraints))
-      throw new HTTPException(CedarResponseStatus.BAD_REQUEST.getStatusCode());
     requireAnswerableBranches(valueConstraints);
     boolean includeInactive = valueConstraints.isIncludeInactive();
     if (!RetrievalSources.restricted(valueConstraints) && branchRoots(valueConstraints).isEmpty())

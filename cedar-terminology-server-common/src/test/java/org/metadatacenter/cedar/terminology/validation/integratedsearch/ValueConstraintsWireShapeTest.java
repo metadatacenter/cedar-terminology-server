@@ -35,15 +35,12 @@ class ValueConstraintsWireShapeTest {
             org.metadatacenter.artifacts.model.core.fields.constraints.ClassValueConstraint.class),
         localFields(ClassValueConstraint.class));
     assertEquals(recordComponents(
-            org.metadatacenter.artifacts.model.core.fields.constraints.ControlledTermValueConstraintsAction.class),
-        localFields(Action.class));
-    assertEquals(recordComponents(
             org.metadatacenter.artifacts.model.core.fields.constraints.VersionSpec.class),
         ConstraintVersionDeserializer.VERSION_FIELDS);
   }
 
   @Test
-  void aPartCarriesItsConstraintsAndNoActions() throws Exception {
+  void aPartCarriesItsConstraints() throws Exception {
     BranchValueConstraint branch = mapper.readValue(
         "{\"acronym\":\"DOID\",\"uri\":\"http://purl.obolibrary.org/obo/DOID_4\",\"maxDepth\":1}",
         BranchValueConstraint.class);
@@ -52,7 +49,6 @@ class ValueConstraintsWireShapeTest {
     assertEquals(java.util.List.of(branch), part.getBranches());
     assertEquals(java.util.List.of(), part.getOntologies());
     assertEquals(java.util.List.of(), part.getClasses());
-    assertNull(part.getActions(), "actions apply to the combined answer, not to a part");
   }
 
   @Test

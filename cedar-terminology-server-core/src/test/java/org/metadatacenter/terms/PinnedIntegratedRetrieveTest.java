@@ -113,7 +113,7 @@ class PinnedIntegratedRetrieveTest {
 
   private static ValueConstraints constraints(String kind, String version) throws Exception {
     var root = MAPPER.createObjectNode();
-    for (String name : List.of("classes", "ontologies", "branches", "actions")) root.putArray(name);
+    for (String name : List.of("classes", "ontologies", "branches")) root.putArray(name);
     var item = ((com.fasterxml.jackson.databind.node.ArrayNode) root.path(kind)).addObject().put("version", version);
     switch (kind) {
       case "ontologies" -> item.put("uri", "http://data.bioontology.org/ontologies/PIN").put("acronym", "PIN").put("name", "Pin");

@@ -113,18 +113,12 @@ class TermVerificationRequestTest {
     assertEquals(200, resource.verify(request("{'classes': [{" + term + ", 'type': 'OntologyClass'}]}")).getStatus());
   }
 
-  @Test void actionsMustBeWellFormed() throws Exception {
+  @Test void actionsAreRefused() throws Exception {
     String action = "'termUri': '" + TERM + "', 'type': 'OntologyClass', 'source': 'DOID'";
+    assertRefused(request("{'actions': []}"));
     assertRefused(request("{'actions': {}}"));
-    assertRefused(request("{'actions': ['delete']}"));
-    assertRefused(request("{'actions': [{'termUri': 'DOID_4', 'type': 'OntologyClass', 'action': 'delete'}]}"));
-    assertRefused(request("{'actions': [{" + action.replace("OntologyClass", "Individual") + ", 'action': 'delete'}]}"));
-    for (String to : new String[]{"", ", 'to': -1", ", 'to': '2'", ", 'to': 2.5"})
-      assertRefused(request("{'actions': [{" + action + ", 'action': 'move'" + to + "}]}"));
-    assertEquals(200, resource.verify(request("{'actions': [{" + action + ", 'action': 'move', 'to': 2}]}")).getStatus());
-    StringBuilder many = new StringBuilder("{'actions': [");
-    for (int i = 0; i <= 1000; i++) many.append(i == 0 ? "" : ",").append("{" + action + ", 'action': 'delete'}");
-    assertRefused(request(many.append("]}").toString()));
+    assertRefused(request("{'actions': [{" + action + ", 'action': 'move', 'to': 2}]}"));
+    assertRefused(request("{'actions': [{" + action + ", 'action': 'delete'}]}"));
   }
 
   @Test void aBranchDepthIsANonnegativeInteger() throws Exception {

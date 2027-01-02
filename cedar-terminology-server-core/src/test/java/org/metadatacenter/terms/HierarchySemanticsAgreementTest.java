@@ -224,14 +224,4 @@ class HierarchySemanticsAgreementTest {
     assertEquals("failed", verifier.verify(BASE + "b", JSON.readValue(obsolete + "}", ValueConstraints.class), "")
         .status());
   }
-
-  @Test
-  void aMoveCannotBringBackAnInactiveTerm() throws Exception {
-    String moved = "{\"ontologies\":[{\"acronym\":\"EX\"}],\"actions\":[{\"action\":\"move\",\"to\":0,"
-        + "\"termUri\":\"" + BASE + "b\",\"type\":\"OntologyClass\",\"source\":\"EX\"}]";
-    assertEquals("failed", verifier.verify(BASE + "b", JSON.readValue(moved + "}", ValueConstraints.class), "")
-        .status());
-    assertEquals("passed", verifier.verify(BASE + "b",
-        JSON.readValue(moved + ",\"includeInactive\":true}", ValueConstraints.class), "").status());
-  }
 }

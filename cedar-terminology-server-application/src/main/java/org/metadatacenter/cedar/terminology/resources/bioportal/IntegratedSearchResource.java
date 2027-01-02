@@ -75,13 +75,12 @@ public class IntegratedSearchResource extends AbstractTerminologyServerResource 
           "admits the branch class and every class below it, descendant-of every class below it, and descendant-leaf " +
           "the classes below it that have no subclasses. Unless includeInactive is true, obsolete terms are left out. " +
           "A descendant-leaf branch whose ontology is not served locally returns 422, since BioPortal cannot list a " +
-          "branch's leaves. Moved terms looked up outside the matching results use their source constraint's " +
-          "release; terms absent from that release are not inserted. An unavailable or ambiguous fallback release " +
+          "branch's leaves. An unavailable or ambiguous fallback release " +
           "returns 422 pinnedVersionUnavailable. <br /> <br /> Some sample calls in Insomnia (https://insomnia.rest/) format are " +
           "available at https://github.com/metadatacenter/cedar-terminology-server/blob/develop/examples/" +
           "integrated-search.insomnia.json. <br /> <br />When the server reorders what BioPortal returns (several " +
-          "sources sorted together, one source listed without a query and sorted by label, or a field's actions " +
-          "applied), it reads up to the first 1,000 results of each source, reorders them as one list and pages " +
+          "sources sorted together or one source listed without a query and sorted by label" +
+          "), it reads up to the first 1,000 results of each source, reorders them as one list and pages " +
           "that list exactly. A source holding more is truncated, and the answer then carries countCapped: true, " +
           "with totalCount counting what was read. <br /> <br />The results are paged by limit (1 to " +
           PageLimits.MAX_LIMIT + ", default " + PageLimits.DEFAULT_LIMIT + "; a larger limit is refused with 400) and " +

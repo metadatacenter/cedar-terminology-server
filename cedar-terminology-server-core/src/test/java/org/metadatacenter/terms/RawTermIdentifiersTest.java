@@ -53,13 +53,6 @@ class RawTermIdentifiersTest {
           var found = router.integratedSearch(Optional.empty(), constraints, 1, 5, UNUSED_API_KEY, null);
           assertEquals(List.of(root, child), found.getCollection().stream().map(SearchResult::getLdId).sorted().toList());
           assertEquals(List.of(root, child), router.integratedRetrieve(constraints, 1, 5, UNUSED_API_KEY).getCollection().stream().map(SearchResult::getLdId).toList());
-          json.putArray("actions").addObject().put("action", "move").put("termUri", encodedInput ? encoded(child) : child)
-              .put("source", "RAW").put("type", "OntologyClass").put("to", 0);
-          constraints = mapper.treeToValue(json, ValueConstraints.class);
-          // A stored move is ignored: it adds no term to a search nothing matches, and leaves membership alone.
-          var moved = router.integratedSearch(Optional.of("no label matches"), constraints, 1, 5, UNUSED_API_KEY, null);
-          assertEquals(List.of(), moved.getCollection().stream().map(SearchResult::getLdId).toList());
-          assertEquals(0, moved.getTotalCount());
           if (!encodedInput) assertEquals("passed", local.verifyTerm(child, constraints, UNUSED_API_KEY).status());
         }
       }

@@ -1003,61 +1003,30 @@ public class LocalStoreResourceTest {
     }
   }
 
-  /**
-   * Stored fields still carry move actions, so a request holding one is accepted. A move is ignored:
-   * search answers what it answers without the move, a moved term outside the field is neither offered
-   * nor verified, and a move does not undo a delete.
-   */
   @Test
-  public void storedMovesAreAcceptedAndIgnoredBySearchAndMembership() throws Exception {
+  public void actionsAreRefusedBySearchRetrieveAndMembership() throws Exception {
     var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
     String base = "http://127.0.0.1:" + RULE.getLocalPort() + "/bioportal/";
-    for (String version : List.of("v1", "v2")) {
-      var plain = mapper.createObjectNode();
-      for (String key : List.of("ontologies", "valueSets", "classes")) plain.putArray(key);
-      plain.putArray("branches").addObject().put("acronym", ONT).put("uri", BASE + "cancer").put("version", version);
-      var moved = plain.deepCopy();
-      var actions = moved.putArray("actions");
-      actions.addObject().put("action", "move").put("termUri", BASE + "infection").put("source", ONT).put("type", "OntologyClass").put("to", 0);
-      actions.addObject().put("action", "move").put("termUri", BASE + "melanoma").put("source", ONT).put("type", "OntologyClass").put("to", 0);
-      for (String query : List.of("no label matches this", "melanoma", "cancer")) {
-        Assertions.assertEquals(searchIds(base, mapper, plain, query), searchIds(base, mapper, moved, query),
-            "a stored move changed the answer to '" + query + "' at " + version);
-      }
-      Assertions.assertEquals(List.of(), searchIds(base, mapper, moved, "no label matches this"));
-      Assertions.assertEquals("failed", verdict(base, mapper, moved, BASE + "infection"),
-          "a term outside the branch was admitted by a stored move at " + version);
-      Assertions.assertEquals("passed", verdict(base, mapper, moved, BASE + "melanoma"));
+    var constraints = mapper.createObjectNode();
+    for (String key : List.of("ontologies", "valueSets", "classes")) constraints.putArray(key);
+    constraints.putArray("branches").addObject().put("acronym", ONT).put("uri", BASE + "cancer").put("version", "v1");
+    constraints.putArray("actions").addObject().put("action", "move").put("termUri", BASE + "melanoma")
+        .put("source", ONT).put("type", "OntologyClass").put("to", 0);
 
-      var deleted = moved.deepCopy();
-      ((com.fasterxml.jackson.databind.node.ArrayNode) deleted.get("actions")).addObject().put("action", "delete")
-          .put("termUri", BASE + "melanoma").put("source", ONT).put("type", "OntologyClass");
-      Assertions.assertEquals("failed", verdict(base, mapper, deleted, BASE + "melanoma"));
-      Assertions.assertFalse(searchIds(base, mapper, deleted, "melanoma").contains(BASE + "melanoma"));
+    var search = mapper.createObjectNode().put("limit", 10).put("inputText", "melanoma");
+    search.set("valueConstraints", constraints);
+    try (Response response = clientBuilder.build().target(base + "integrated-search").request().post(Entity.json(search))) {
+      Assertions.assertEquals(400, response.getStatus());
     }
-  }
-
-  private List<String> searchIds(String base, com.fasterxml.jackson.databind.ObjectMapper mapper, JsonNode constraints,
-                                 String query) {
-    var body = mapper.createObjectNode().put("limit", 10).put("inputText", query);
-    body.set("valueConstraints", constraints);
-    try (Response response = clientBuilder.build().target(base + "integrated-search").request().post(Entity.json(body))) {
-      Assertions.assertEquals(200, response.getStatus());
-      JsonNode result = response.readEntity(JsonNode.class);
-      var ids = new java.util.ArrayList<String>();
-      result.path("collection").forEach(term -> ids.add(term.path("@id").asText()));
-      Assertions.assertEquals(ids.size(), result.path("totalCount").asInt());
-      return ids;
+    var retrieve = mapper.createObjectNode().put("limit", 10);
+    retrieve.set("valueConstraints", constraints);
+    try (Response response = clientBuilder.build().target(base + "integrated-retrieve").request().post(Entity.json(retrieve))) {
+      Assertions.assertEquals(400, response.getStatus());
     }
-  }
-
-  private String verdict(String base, com.fasterxml.jackson.databind.ObjectMapper mapper, JsonNode constraints,
-                         String iri) {
-    var body = mapper.createObjectNode().put("termIri", iri);
-    body.set("valueConstraints", constraints);
-    try (Response response = clientBuilder.build().target(base + "validate-term").request().post(Entity.json(body))) {
-      Assertions.assertEquals(200, response.getStatus());
-      return response.readEntity(JsonNode.class).path("status").asText();
+    var verify = mapper.createObjectNode().put("termIri", BASE + "melanoma");
+    verify.set("valueConstraints", constraints);
+    try (Response response = clientBuilder.build().target(base + "validate-term").request().post(Entity.json(verify))) {
+      Assertions.assertEquals(400, response.getStatus());
     }
   }
 

@@ -437,17 +437,7 @@ public class RoutingTerminologyService implements ITerminologyService {
   private PagedResults<SearchResult> localIntegratedSearch(ITerminologyService local, Optional<String> q, ValueConstraints valueConstraints,
                                                            int page, int pageSize, String apiKey, @Nullable String lang)
       throws IOException {
-    if (!ResultActions.present(valueConstraints)) {
-      return local.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang);
-    }
-    IntegratedSearchWindow.Window window = IntegratedSearchWindow.collect(List.of(
-        (p, size) -> local.integratedSearch(q, valueConstraints, p, size, apiKey, lang)));
-    List<SearchResult> arranged = ResultActions.apply(window.results(), valueConstraints);
-    PagedResults<SearchResult> results = Util.generatePaginatedResults(arranged, page, pageSize, Optional.empty());
-    if (window.truncated()) {
-      results.setCountCapped(true);
-    }
-    return results;
+    return local.integratedSearch(q, valueConstraints, page, pageSize, apiKey, lang);
   }
 
   /**
@@ -506,10 +496,6 @@ public class RoutingTerminologyService implements ITerminologyService {
       ITerminologyService composed = composedBackend(valueConstraints);
       return composedCall(() -> composed.integratedRetrieve(valueConstraints, page, pageSize, apiKey));
     }
-    // Splitting the request would discard its delete actions. Reject them consistently with the remote
-    // adapter, including on pinned and leaf-only requests. A stored move is harmless for unordered retrieval.
-    if (ResultActions.present(valueConstraints))
-      throw Util.badRequest("Retrieval does not support result actions.");
     if (!RetrievalSources.pinned(valueConstraints) && !RetrievalSources.restricted(valueConstraints)
         && !ConstraintSemantics.needsLeaves(valueConstraints) && !RetrievalSources.localOnly(valueConstraints)
         && !requiresLocalIdentifiers(valueConstraints)) {

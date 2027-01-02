@@ -78,9 +78,6 @@ public final class TermMembershipVerifier {
       checks.add(check(c, iri, inactive, apiKey, budget));
     }
 
-    boolean deleted = list(constraints.getActions()).stream()
-        .anyMatch(a -> iri.equals(a.getTermUri()) && "delete".equals(a.getAction()));
-    if (deleted) return answer(iri, false, "The identifier is excluded by the field's actions.");
     if (checks.isEmpty()) {
       return new TermVerification("notChecked", "semanticNotChecked",
           "The field declares no terminology membership constraint; term existence was not checked.", iri);

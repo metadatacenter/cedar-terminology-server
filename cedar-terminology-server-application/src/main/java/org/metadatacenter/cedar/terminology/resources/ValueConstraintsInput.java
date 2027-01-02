@@ -142,21 +142,7 @@ public final class ValueConstraintsInput {
       }
     }
     if (input.has("actions")) {
-      if (!input.path("actions").isArray() || input.path("actions").size() > 1000) {
-        throw refused("actions must be an array of at most 1000 actions.");
-      }
-      for (JsonNode action : input.path("actions")) {
-        if (!action.isObject()) throw refused("Each action must be an object.");
-        if (!action.path("termUri").isTextual() || !IriReference.toUri(action.path("termUri").textValue()).isAbsolute()) {
-          throw refused("Action termUri must be an absolute IRI.");
-        }
-        if (!Set.of("OntologyClass", "Value").contains(action.path("type").asText())) {
-          throw refused("An action must name an OntologyClass or Value.");
-        }
-        if ("move".equals(action.path("action").asText()) && !nonnegativeInt(action.path("to"))) {
-          throw refused("A move action requires a nonnegative integer position.");
-        }
-      }
+      throw refused("actions are not supported.");
     }
     for (JsonNode branch : input.path("branches")) {
       if (branch.has("maxDepth") && !nonnegativeInt(branch.path("maxDepth"))) {

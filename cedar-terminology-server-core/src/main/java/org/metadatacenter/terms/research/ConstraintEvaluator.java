@@ -328,11 +328,6 @@ public final class ConstraintEvaluator {
       }
       constraints = JSON.treeToValue(copy, ValueConstraints.class);
       state.includeInactive = constraints.isIncludeInactive();
-      if (constraints.getActions() != null) for (var action : constraints.getActions()) {
-        if (action == null || !Set.of("move", "delete").contains(Objects.toString(action.getAction(), ""))
-            || action.getTermUri() == null || action.getSource() == null || action.getSource().isBlank()
-            || action.getTermUri().isBlank()) throw new IllegalArgumentException();
-      }
       if (state.sources.isEmpty() && composed == null) state.problems.add("No supported terminology constraint");
       if (composed != null) state.evaluate(composed, constraints, projection);
       else for (Source source : state.sources) {
@@ -366,7 +361,6 @@ public final class ConstraintEvaluator {
           state.readOperand(true, () -> state.walk(store, source));
         }
       }
-      state.actions(constraints);
     } catch (IllegalArgumentException | JsonProcessingException e) {
       var refusal = org.metadatacenter.cedar.terminology.validation.integratedsearch.CodedCompositionException.find(e);
       state.problems.add(refusal == null ? "Malformed or unsupported constraint"
@@ -388,12 +382,12 @@ public final class ConstraintEvaluator {
               .anyMatch(s -> s.resolved == null && !state.listed.containsKey(s))
           ? TermVerification.unavailable(iri, "Cannot bind every source to an exact release.")
           : verifier.verify(iri, constraints, "");
-      String reason = state.actions.getOrDefault(iri, switch (decision) {
+      String reason = switch (decision) {
         case "included" -> "See membership paths";
         case "excluded" -> state.roots.contains(iri) ? "Branch root excluded by its operator or policy"
             : "Outside evaluated sources, depth or activity";
         default -> "See diagnostics";
-      });
+      };
       checks.put(iri, new Check(decision, reason, original));
     }
     if (observations == null) return result;
@@ -502,7 +496,6 @@ public final class ConstraintEvaluator {
     final Map<String,List<Evidence>> members = new TreeMap<>();
     final List<String> warnings = new ArrayList<>(), problems = new ArrayList<>();
     final List<Source> sources = new ArrayList<>();
-    final Map<String,String> actions = new HashMap<>();
     final Set<SnapshotStore> stores = new LinkedHashSet<>();
     final Set<String> roots = new HashSet<>();
     // The terms an ontology entry names as left out of it.
@@ -897,18 +890,6 @@ public final class ConstraintEvaluator {
 
     private void union(Map<String,Hit> into, Map<String,Hit> more) {
       more.forEach((iri, hit) -> into.merge(iri, hit, Hit::or));
-    }
-
-    /**
-     * Removes every term a 'delete' action names. A stored 'move' is ignored, as integrated search,
-     * retrieval and the membership check ignore it: it neither adds a term nor overrides a 'delete'.
-     */
-    void actions(ValueConstraints constraints) {
-      if (constraints.getActions() == null) return;
-      for (var action : constraints.getActions()) {
-        if (action.getAction().equals("delete")) actions.put(action.getTermUri(), "delete");
-      }
-      actions.keySet().forEach(members::remove);
     }
   }
 }

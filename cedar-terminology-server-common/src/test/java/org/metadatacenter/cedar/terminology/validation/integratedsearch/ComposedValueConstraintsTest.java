@@ -208,7 +208,6 @@ class ComposedValueConstraintsTest {
       "{'ontologies':[{'acronym':'CL'}],'values':[" + CLASS + "]}",
       "{'branches':[{'acronym':'CL','uri':'urn:root'}],'exclude':[" + CLASS + "],'values':[" + CLASS + "]}",
       "{'values':[" + CLASS + "],'classes':[{'uri':'urn:a','prefLabel':'a','type':'OntologyClass','source':'CL'}]}",
-      "{'values':[" + CLASS + "],'actions':[{'action':'delete','termUri':'urn:a','type':'OntologyClass','source':'CL'}]}",
       "{'exclude':[" + CLASS + "]}",
       "{'ontologies':[],'branches':[],'valueSets':[],'classes':[],'exclude':[" + CLASS + "]}",
       "{'values':[{'type':'reference','id':'" + VC + "a','version':'1.0.0','resolved':{'includeInactive':true}}]}",
@@ -221,10 +220,12 @@ class ComposedValueConstraintsTest {
 
   @Test
   void emptyGroupedListsBesideComposedOperandsSayNothingAndAreAccepted() throws Exception {
-    ValueConstraints constraints = read("{'ontologies':[],'branches':[],'valueSets':[],'classes':[],'actions':[],"
+    ValueConstraints constraints = read("{'ontologies':[],'branches':[],'valueSets':[],'classes':[],"
         + "'values':[" + CLASS + "]}");
     assertTrue(constraints.isComposed());
     assertEquals(1, constraints.getValues().size());
+    assertThrows(Exception.class, () -> PERMISSIVE.readValue(
+        json("{'values':[" + CLASS + "],'actions':[]}"), ValueConstraints.class));
   }
 
   @ParameterizedTest

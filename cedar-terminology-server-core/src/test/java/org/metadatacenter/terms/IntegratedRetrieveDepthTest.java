@@ -60,7 +60,7 @@ class IntegratedRetrieveDepthTest {
 
   private static ValueConstraints constraints(int depth, boolean mixed) throws Exception {
     var mapper = new ObjectMapper(); var root = mapper.createObjectNode();
-    for (String name : List.of("ontologies", "valueSets", "actions", "classes")) root.putArray(name);
+    for (String name : List.of("ontologies", "valueSets", "classes")) root.putArray(name);
     var branch = root.putArray("branches").addObject().put("uri", BASE + "root").put("acronym", "TREE");
     if (depth >= 0) branch.put("maxDepth", depth);
     if (mixed) ((com.fasterxml.jackson.databind.node.ArrayNode) root.path("classes")).addObject()
